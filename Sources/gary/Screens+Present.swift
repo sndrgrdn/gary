@@ -97,8 +97,18 @@ extension Screens {
         let base = theme(for: key.slot.kind)
         guard setup.config.barBackground == .clear, key.slot.kind == .bar || key.slot.kind == .barWidget,
               let display = displays.first(where: { $0.id == key.display }),
-              let color = barTextColor(display, base) else { return base }
-        return base.withForeground(color)
+              let colors = barTextColors(display, base) else { return base }
+        return base.withText(foreground: colors.foreground, dim: colors.dim, secondary: colors.secondary)
+    }
+
+    func refreshBarText() {
+        recolorBars()
+        // The desktop image can lag the URL the wallpaper capability reports.
+        for delay in [0.5, 1.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                MainActor.assumeIsolated { self?.recolorBars() }
+            }
+        }
     }
 
     func recolorBars() {
@@ -111,13 +121,13 @@ extension Screens {
         }
     }
 
-    private func barTextColor(_ display: DisplayInfo, _ base: Theme) -> RGBA? {
+    private func barTextColors(_ display: DisplayInfo, _ base: Theme) -> BarContrast.TextColors? {
         if let cached = barTextColors[display.id] {
             return cached
         }
-        guard let color = BarContrast.textColor(display: display, theme: base) else { return nil }
-        barTextColors[display.id] = color
-        return color
+        guard let colors = BarContrast.textColors(display: display, theme: base) else { return nil }
+        barTextColors[display.id] = colors
+        return colors
     }
 
     func fade(_ slot: SlotKey) -> Double {

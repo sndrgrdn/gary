@@ -18,7 +18,7 @@ final class Screens {
     private var clickMonitors: [Any] = []
     private var previousApp: NSRunningApplication?
     private var wallpaperObserver: NSObjectProtocol?
-    var barTextColors: [String: RGBA] = [:]
+    var barTextColors: [String: BarContrast.TextColors] = [:]
     private let parked = ParkedMounts()
     let tooltipPanel: TooltipPanel
     let theme: CurrentTheme
@@ -35,7 +35,7 @@ final class Screens {
         wallpaperObserver = NotificationCenter.default.addObserver(
             forName: .garyWallpaperChanged, object: nil, queue: .main,
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.recolorBars() }
+            MainActor.assumeIsolated { self?.refreshBarText() }
         }
         // The first pass can run before the wallpaper is readable, so try once more after startup.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in

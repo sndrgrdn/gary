@@ -2,11 +2,17 @@ import AppKit
 import GaryCore
 
 enum BarContrast {
+    struct TextColors: Equatable {
+        let foreground: RGBA
+        let dim: RGBA
+        let secondary: RGBA
+    }
+
     static let columns = 48
     static let rows = 6
-    static let target = 7.0 // WCAG AAA for normal text.
+    static let aaaContrast = 7.0
 
-    static func textColor(display: DisplayInfo, theme: Theme) -> RGBA? {
+    static func textColors(display: DisplayInfo, theme: Theme) -> TextColors? {
         guard let screen = NSScreen.screens.first(where: { $0.uuid == display.id }),
               let url = NSWorkspace.shared.desktopImageURL(for: screen),
               let image = NSImage(contentsOf: url),
@@ -14,20 +20,25 @@ enum BarContrast {
               let foreground = theme.colors["foreground"],
               let background = theme.colors["background"]
         else { return nil }
-        let strip = stripLuminance(of: pixels, topFraction: display.band / display.frame.height)
+        let strip = stripLuminance(of: pixels, display: display.frame.size, band: display.band)
         guard !strip.isEmpty else { return nil }
-        return bestTextColor(strip: strip, foreground: foreground, background: background)
+        return TextColors(
+            foreground: bestTextColor(strip: strip, foreground: foreground, background: background),
+            dim: adjusted(theme.colors["dim"] ?? foreground, strip: strip),
+            secondary: adjusted(theme.colors["secondary"] ?? foreground, strip: strip),
+        )
     }
 
     static func bestTextColor(strip: [Double], foreground: RGBA, background: RGBA) -> RGBA {
         let text = worstContrast(strip, foreground)
         let backdrop = worstContrast(strip, background)
-        let theme = backdrop > text ? background : foreground
-        let themeContrast = max(text, backdrop)
-        guard themeContrast < target else { return theme }
-        let dark = mix(theme, toward: RGBA(red: 0, green: 0, blue: 0), strip: strip)
-        let light = mix(theme, toward: RGBA(red: 1, green: 1, blue: 1), strip: strip)
-        // On a mid-tone strip neither endpoint may reach the target, so take the closer one.
+        return adjusted(backdrop > text ? background : foreground, strip: strip)
+    }
+
+    static func adjusted(_ color: RGBA, strip: [Double]) -> RGBA {
+        guard worstContrast(strip, color) < aaaContrast else { return color }
+        let dark = mix(color, toward: RGBA(red: 0, green: 0, blue: 0), strip: strip)
+        let light = mix(color, toward: RGBA(red: 1, green: 1, blue: 1), strip: strip)
         if dark.amount == 1, light.amount == 1 {
             return worstContrast(strip, light.color) >= worstContrast(strip, dark.color) ? light.color : dark.color
         }
@@ -52,9 +63,13 @@ enum BarContrast {
         return (high + 0.05) / (low + 0.05)
     }
 
-    static func stripLuminance(of image: CGImage, topFraction: Double) -> [Double] {
-        let height = max(1, Int((Double(image.height) * topFraction).rounded()))
-        guard let crop = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: min(height, image.height))) else { return [] }
+    static func stripLuminance(of image: CGImage, display: CGSize, band: Double) -> [Double] {
+        guard display.width > 0, display.height > 0, band > 0 else { return [] }
+        let scale = max(display.width / CGFloat(image.width), display.height / CGFloat(image.height))
+        let visible = display.height * scale
+        let top = max(0, (CGFloat(image.height) - visible) / 2)
+        let height = max(1, min(CGFloat(image.height) - top, band * scale))
+        guard let crop = image.cropping(to: CGRect(x: 0, y: top, width: CGFloat(image.width), height: height)) else { return [] }
         var pixels = [UInt8](repeating: 0, count: columns * rows * 4)
         guard let context = CGContext(
             data: &pixels,
@@ -79,12 +94,12 @@ enum BarContrast {
         func at(_ amount: Double) -> RGBA {
             color.mixed(with: other, amount)
         }
-        guard worstContrast(strip, at(1)) >= target else { return (at(1), 1) }
+        guard worstContrast(strip, at(1)) >= aaaContrast else { return (at(1), 1) }
         var low = 0.0
         var high = 1.0
         for _ in 0..<20 {
             let middle = (low + high) / 2
-            if worstContrast(strip, at(middle)) >= target {
+            if worstContrast(strip, at(middle)) >= aaaContrast {
                 high = middle
             } else {
                 low = middle

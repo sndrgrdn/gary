@@ -24,7 +24,7 @@ struct BarContrastTests {
         let theme = try #require(RGBA(hex: "#a9b1d6"))
         let background = try #require(RGBA(hex: "#1a1b26"))
         let result = BarContrast.bestTextColor(strip: strip, foreground: theme, background: background)
-        #expect(BarContrast.worstContrast(strip, result) >= BarContrast.target - 0.001)
+        #expect(BarContrast.worstContrast(strip, result) >= BarContrast.aaaContrast - 0.001)
         #expect(result.red > theme.red)
     }
 
@@ -33,7 +33,7 @@ struct BarContrastTests {
         let theme = try #require(RGBA(hex: "#a9b1d6"))
         let background = try #require(RGBA(hex: "#1a1b26"))
         let result = BarContrast.bestTextColor(strip: strip, foreground: theme, background: background)
-        #expect(BarContrast.worstContrast(strip, result) >= BarContrast.target - 0.001)
+        #expect(BarContrast.worstContrast(strip, result) >= BarContrast.aaaContrast - 0.001)
         #expect(BarContrast.luminance(result) < BarContrast.luminance(background))
     }
 
@@ -44,30 +44,41 @@ struct BarContrastTests {
         #expect(BarContrast.bestTextColor(strip: strip, foreground: theme, background: background) == white)
     }
 
-    @Test func `a white image sample reads as white`() throws {
+    @Test func `a dim colour under the target is adjusted too`() throws {
+        let strip = Array(repeating: 0.3, count: 288)
+        let dim = try #require(RGBA(hex: "#5a5f7a"))
+        let result = BarContrast.adjusted(dim, strip: strip)
+        #expect(BarContrast.worstContrast(strip, result) >= BarContrast.aaaContrast - 0.001)
+    }
+
+    @Test func `the top of the image is sampled`() throws {
         let context = try #require(CGContext(
-            data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+            data: nil, width: 4, height: 8, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue,
         ))
-        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        context.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        context.fill(CGRect(x: 0, y: 4, width: 4, height: 4))
         let image = try #require(context.makeImage())
-        let strip = BarContrast.stripLuminance(of: image, topFraction: 0.5)
+        let strip = BarContrast.stripLuminance(of: image, display: CGSize(width: 4, height: 8), band: 4)
         #expect(strip.count == BarContrast.columns * BarContrast.rows)
         #expect(strip.allSatisfy { abs($0 - 1) < 0.01 })
     }
 
-    @Test func `a foreground override dims toward the theme background`() throws {
+    @Test func `a text override sets the foreground and its secondary colours`() throws {
         let theme = try #require(try? Theme.parse(
             JSON.parse(Data(contentsOf: URL(fileURLWithPath: #filePath)
                     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
                     .appending(path: "Resources/theme.json"))),
             palette: Palette(nil, system: .dark),
         ).inBar)
-        let color = try #require(RGBA(hex: "#102030"))
-        let background = try #require(theme.colors["background"])
-        let updated = theme.withForeground(color)
-        #expect(updated.colors["foreground"] == color)
-        #expect(updated.colors["dim"] == color.mixed(with: background, 0.35))
+        let foreground = try #require(RGBA(hex: "#102030"))
+        let dim = try #require(RGBA(hex: "#202830"))
+        let secondary = try #require(RGBA(hex: "#303840"))
+        let updated = theme.withText(foreground: foreground, dim: dim, secondary: secondary)
+        #expect(updated.colors["foreground"] == foreground)
+        #expect(updated.colors["dim"] == dim)
+        #expect(updated.colors["secondary"] == secondary)
     }
 }

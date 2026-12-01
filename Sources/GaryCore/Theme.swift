@@ -73,14 +73,12 @@ public struct Theme: Equatable, Sendable {
         return theme
     }
 
-    public func withForeground(_ color: RGBA) -> Theme {
-        guard color != colors["foreground"] else { return self }
+    public func withText(foreground: RGBA, dim: RGBA, secondary: RGBA) -> Theme {
+        guard foreground != colors["foreground"] || dim != colors["dim"] || secondary != colors["secondary"] else { return self }
         var theme = self
-        theme.colors["foreground"] = color
-        if let background = colors["background"] {
-            theme.colors["dim"] = color.mixed(with: background, 0.35)
-            theme.colors["secondary"] = color.mixed(with: background, 0.3)
-        }
+        theme.colors["foreground"] = foreground
+        theme.colors["dim"] = dim
+        theme.colors["secondary"] = secondary
         return theme
     }
 
