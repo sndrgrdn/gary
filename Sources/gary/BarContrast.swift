@@ -18,15 +18,22 @@ enum BarContrast {
         return bestTextColor(strip: strip, foreground: foreground, background: background)
     }
 
+    static let target = 4.5
+
     static func bestTextColor(strip: [Double], foreground: RGBA, background: RGBA) -> RGBA {
         let text = ratios(strip, color: foreground)
         let backdrop = ratios(strip, color: background)
         let textLow = quantile(text, 0.1)
         let backdropLow = quantile(backdrop, 0.1)
-        if backdropLow > textLow || (backdropLow == textLow && sum(backdrop) > sum(text)) {
-            return background
+        let theme = if backdropLow > textLow || (backdropLow == textLow && sum(backdrop) > sum(text)) {
+            background
+        } else {
+            foreground
         }
-        return foreground
+        guard quantile(ratios(strip, color: theme), 0.1) < target else { return theme }
+        let white = RGBA(red: 1, green: 1, blue: 1)
+        let black = RGBA(red: 0, green: 0, blue: 0)
+        return quantile(ratios(strip, color: white), 0.1) >= quantile(ratios(strip, color: black), 0.1) ? white : black
     }
 
     static func linear(_ channel: Double) -> Double {

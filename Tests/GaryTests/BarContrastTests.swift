@@ -27,6 +27,13 @@ struct BarContrastTests {
         #expect(BarContrast.bestTextColor(strip: strip, foreground: white, background: black) == black)
     }
 
+    @Test func `a strip where neither theme colour reaches the target falls back to white`() throws {
+        let strip = Array(repeating: 0.17, count: 288)
+        let theme = try #require(RGBA(hex: "#a9b1d6"))
+        let background = try #require(RGBA(hex: "#1a1b26"))
+        #expect(BarContrast.bestTextColor(strip: strip, foreground: theme, background: background) == RGBA(red: 1, green: 1, blue: 1))
+    }
+
     @Test func `a white image sample reads as white`() throws {
         let context = try #require(CGContext(
             data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
