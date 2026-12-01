@@ -18,7 +18,7 @@ final class Screens {
     private var clickMonitors: [Any] = []
     private var previousApp: NSRunningApplication?
     private var wallpaperObserver: NSObjectProtocol?
-    var barDecisions: [String: BarContrast.Decision] = [:]
+    var barTextColors: [String: RGBA] = [:]
     private let parked = ParkedMounts()
     let tooltipPanel: TooltipPanel
     let theme: CurrentTheme
@@ -37,6 +37,7 @@ final class Screens {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.recolorBars() }
         }
+        // The first pass can run before the wallpaper is readable, so try once more after startup.
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             MainActor.assumeIsolated { self?.recolorBars() }
         }

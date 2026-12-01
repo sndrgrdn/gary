@@ -9,11 +9,8 @@ struct BarContrastTests {
     private let white = RGBA(red: 1, green: 1, blue: 1)
     private let black = RGBA(red: 0, green: 0, blue: 0)
 
-    @Test func `white text on a dark strip stays white`() {
+    @Test func `the theme colour with the better contrast wins`() {
         #expect(BarContrast.bestTextColor(strip: Array(repeating: 0, count: 288), foreground: white, background: black) == white)
-    }
-
-    @Test func `white text on a light strip takes the theme background`() {
         #expect(BarContrast.bestTextColor(strip: Array(repeating: 1, count: 288), foreground: white, background: black) == black)
     }
 

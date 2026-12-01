@@ -4,9 +4,9 @@ import GaryCore
 enum BarContrast {
     static let columns = 48
     static let rows = 6
-    static let target = 7.0
+    static let target = 7.0 // WCAG AAA for normal text.
 
-    static func decide(display: DisplayInfo, theme: Theme) -> Decision? {
+    static func textColor(display: DisplayInfo, theme: Theme) -> RGBA? {
         guard let screen = NSScreen.screens.first(where: { $0.uuid == display.id }),
               let url = NSWorkspace.shared.desktopImageURL(for: screen),
               let image = NSImage(contentsOf: url),
@@ -16,20 +16,18 @@ enum BarContrast {
         else { return nil }
         let strip = stripLuminance(of: pixels, topFraction: display.band / display.frame.height)
         guard !strip.isEmpty else { return nil }
-        return Decision(color: bestTextColor(strip: strip, foreground: foreground, background: background))
-    }
-
-    struct Decision: Equatable {
-        let color: RGBA
+        return bestTextColor(strip: strip, foreground: foreground, background: background)
     }
 
     static func bestTextColor(strip: [Double], foreground: RGBA, background: RGBA) -> RGBA {
         let text = worstContrast(strip, foreground)
         let backdrop = worstContrast(strip, background)
         let theme = backdrop > text ? background : foreground
-        guard worstContrast(strip, theme) < target else { return theme }
+        let themeContrast = max(text, backdrop)
+        guard themeContrast < target else { return theme }
         let dark = mix(theme, toward: RGBA(red: 0, green: 0, blue: 0), strip: strip)
         let light = mix(theme, toward: RGBA(red: 1, green: 1, blue: 1), strip: strip)
+        // On a mid-tone strip neither endpoint may reach the target, so take the closer one.
         if dark.amount == 1, light.amount == 1 {
             return worstContrast(strip, light.color) >= worstContrast(strip, dark.color) ? light.color : dark.color
         }
