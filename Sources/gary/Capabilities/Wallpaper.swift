@@ -48,4 +48,5 @@ private func setWallpaper(_ path: String, on display: String?) throws {
         let options = NSWorkspace.shared.desktopImageOptions(for: screen) ?? [:]
         try NSWorkspace.shared.setDesktopImageURL(URL(fileURLWithPath: path), for: screen, options: options)
     }
+    NotificationCenter.default.post(name: .garyWallpaperChanged, object: nil)
 }

@@ -112,6 +112,7 @@ final class Screens {
                 panel.animator().alphaValue = aside ? 0 : 1
             }
         }
+        bars[display]?.setAside(aside)
     }
 
     func mount(_ key: MountKey, _ tree: Node?) -> Bool {
