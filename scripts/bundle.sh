@@ -2,8 +2,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# macOS ties permission grants to the signing certificate, so a Developer ID keeps a
+# local build's grants the same as a release's. Fall back to the local certificate.
+developer_id() {
+    security find-identity -v -p codesigning 2>/dev/null |
+        awk -F'"' '/"Developer ID Application: / && !found { print $2; found = 1 }' || true
+}
+
 VERSION="${VERSION:-0.1}"
 BUILD="${BUILD:-1}"
+IDENTITY="${IDENTITY:-$(developer_id)}"
 IDENTITY="${IDENTITY:-Sander Local Signing}"
 TIMESTAMP="${TIMESTAMP:---timestamp=none}"
 CONFIG=release
