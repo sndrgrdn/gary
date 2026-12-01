@@ -22,16 +22,29 @@ struct BarContrastTests {
         #expect(BarContrast.bestTextColor(strip: strip, foreground: white, background: black) == white)
     }
 
-    @Test func `a strip with a bright fifth picks the background color`() {
-        let strip = Array(repeating: 0.05, count: 230) + Array(repeating: 0.9, count: 58)
-        #expect(BarContrast.bestTextColor(strip: strip, foreground: white, background: black) == black)
+    @Test func `theme text under the target is tinted toward white`() throws {
+        let strip = Array(repeating: 0.03, count: 288)
+        let theme = try #require(RGBA(hex: "#a9b1d6"))
+        let background = try #require(RGBA(hex: "#1a1b26"))
+        let result = BarContrast.bestTextColor(strip: strip, foreground: theme, background: background)
+        #expect(BarContrast.worstContrast(strip, result) >= BarContrast.target - 0.001)
+        #expect(result.red > theme.red)
     }
 
-    @Test func `a strip where neither theme colour reaches the target falls back to white`() throws {
+    @Test func `theme text under the target is shaded toward black`() throws {
+        let strip = Array(repeating: 0.3, count: 288)
+        let theme = try #require(RGBA(hex: "#a9b1d6"))
+        let background = try #require(RGBA(hex: "#1a1b26"))
+        let result = BarContrast.bestTextColor(strip: strip, foreground: theme, background: background)
+        #expect(BarContrast.worstContrast(strip, result) >= BarContrast.target - 0.001)
+        #expect(BarContrast.luminance(result) < BarContrast.luminance(background))
+    }
+
+    @Test func `a mid-grey strip takes the closer endpoint`() throws {
         let strip = Array(repeating: 0.17, count: 288)
         let theme = try #require(RGBA(hex: "#a9b1d6"))
         let background = try #require(RGBA(hex: "#1a1b26"))
-        #expect(BarContrast.bestTextColor(strip: strip, foreground: theme, background: background) == RGBA(red: 1, green: 1, blue: 1))
+        #expect(BarContrast.bestTextColor(strip: strip, foreground: theme, background: background) == white)
     }
 
     @Test func `a white image sample reads as white`() throws {

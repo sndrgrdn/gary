@@ -4,8 +4,9 @@ import GaryCore
 enum BarContrast {
     static let columns = 48
     static let rows = 6
+    static let target = 7.0
 
-    static func textColor(display: DisplayInfo, theme: Theme) -> RGBA? {
+    static func decide(display: DisplayInfo, theme: Theme) -> Decision? {
         guard let screen = NSScreen.screens.first(where: { $0.uuid == display.id }),
               let url = NSWorkspace.shared.desktopImageURL(for: screen),
               let image = NSImage(contentsOf: url),
@@ -15,25 +16,28 @@ enum BarContrast {
         else { return nil }
         let strip = stripLuminance(of: pixels, topFraction: display.band / display.frame.height)
         guard !strip.isEmpty else { return nil }
-        return bestTextColor(strip: strip, foreground: foreground, background: background)
+        return Decision(color: bestTextColor(strip: strip, foreground: foreground, background: background))
     }
 
-    static let target = 4.5
+    struct Decision: Equatable {
+        let color: RGBA
+    }
 
     static func bestTextColor(strip: [Double], foreground: RGBA, background: RGBA) -> RGBA {
-        let text = ratios(strip, color: foreground)
-        let backdrop = ratios(strip, color: background)
-        let textLow = quantile(text, 0.1)
-        let backdropLow = quantile(backdrop, 0.1)
-        let theme = if backdropLow > textLow || (backdropLow == textLow && sum(backdrop) > sum(text)) {
-            background
-        } else {
-            foreground
+        let text = worstContrast(strip, foreground)
+        let backdrop = worstContrast(strip, background)
+        let theme = backdrop > text ? background : foreground
+        guard worstContrast(strip, theme) < target else { return theme }
+        let dark = mix(theme, toward: RGBA(red: 0, green: 0, blue: 0), strip: strip)
+        let light = mix(theme, toward: RGBA(red: 1, green: 1, blue: 1), strip: strip)
+        if dark.amount == 1, light.amount == 1 {
+            return worstContrast(strip, light.color) >= worstContrast(strip, dark.color) ? light.color : dark.color
         }
-        guard quantile(ratios(strip, color: theme), 0.1) < target else { return theme }
-        let white = RGBA(red: 1, green: 1, blue: 1)
-        let black = RGBA(red: 0, green: 0, blue: 0)
-        return quantile(ratios(strip, color: white), 0.1) >= quantile(ratios(strip, color: black), 0.1) ? white : black
+        return dark.amount <= light.amount ? dark.color : light.color
+    }
+
+    static func worstContrast(_ strip: [Double], _ color: RGBA) -> Double {
+        quantile(ratios(strip, color: color), 0.1)
     }
 
     static func linear(_ channel: Double) -> Double {
@@ -73,6 +77,24 @@ enum BarContrast {
         }
     }
 
+    private static func mix(_ color: RGBA, toward other: RGBA, strip: [Double]) -> (color: RGBA, amount: Double) {
+        func at(_ amount: Double) -> RGBA {
+            color.mixed(with: other, amount)
+        }
+        guard worstContrast(strip, at(1)) >= target else { return (at(1), 1) }
+        var low = 0.0
+        var high = 1.0
+        for _ in 0..<20 {
+            let middle = (low + high) / 2
+            if worstContrast(strip, at(middle)) >= target {
+                high = middle
+            } else {
+                low = middle
+            }
+        }
+        return (at(high), high)
+    }
+
     private static func ratios(_ strip: [Double], color: RGBA) -> [Double] {
         let text = luminance(color)
         return strip.map { contrast(text, $0) }.sorted()
@@ -80,10 +102,6 @@ enum BarContrast {
 
     private static func quantile(_ values: [Double], _ fraction: Double) -> Double {
         values[min(values.count - 1, max(0, Int(Double(values.count) * fraction)))]
-    }
-
-    private static func sum(_ values: [Double]) -> Double {
-        values.reduce(0, +)
     }
 }
 

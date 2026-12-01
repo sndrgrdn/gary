@@ -18,7 +18,7 @@ final class Screens {
     private var clickMonitors: [Any] = []
     private var previousApp: NSRunningApplication?
     private var wallpaperObserver: NSObjectProtocol?
-    var barTextColors: [String: RGBA?] = [:]
+    var barDecisions: [String: BarContrast.Decision] = [:]
     private let parked = ParkedMounts()
     let tooltipPanel: TooltipPanel
     let theme: CurrentTheme

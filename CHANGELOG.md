@@ -6,7 +6,7 @@
 
 - The bar has `centerBegin` and `centerEnd` sections on either side of `center`, so a widget can sit beside the center without moving it.
 - `bar.background` in `shell.json` sets the bar to `opaque`, `glassy`, which blurs the desktop behind it, or `none`. `theme.json` sets its opacity with `bar.background-alpha`, and a glassy bar tints at `min(that, 0.35)`.
-- A clear bar samples the wallpaper behind it and switches its text between the theme's foreground and background colors, whichever reads better, falling back to white or black when neither reaches 4.5:1, so the bar stays readable without a background.
+- A clear bar samples the wallpaper behind it, switches its text between the theme's foreground and background colors, then tints or shades that text toward white or black by the least amount that reaches 7:1, so the bar is readable at WCAG AAA without a background.
 
 ### Development
 
