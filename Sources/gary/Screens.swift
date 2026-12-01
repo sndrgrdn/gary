@@ -37,6 +37,9 @@ final class Screens {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.recolorBars() }
         }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated { self?.recolorBars() }
+        }
     }
 
     func refresh(builtinBar: Bool) -> DisplayChange? {
