@@ -13,27 +13,15 @@ final class BarWindow {
     private let notchLeft = NSStackView()
     private let glass = NSVisualEffectView()
     private let tint = NSView()
-    private let scrimPanel: NSPanel
-    private let scrim = CAGradientLayer()
     private var constraints: [NSLayoutConstraint] = []
     private var theme: Theme?
     private var centerVisibility: [Bool] = []
-    private var aside = false
-    private var scrimValue: BarContrast.Scrim?
 
     init(display: DisplayInfo, level: Int) {
         self.display = display
         panel = makeSurfacePanel(level: level)
         content.wantsLayer = true
         panel.contentView = content
-        scrimPanel = makeSurfacePanel(level: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
-        scrimPanel.ignoresMouseEvents = true
-        let scrimView = NSView()
-        scrimView.wantsLayer = true
-        scrimView.layer = scrim
-        scrimPanel.contentView = scrimView
-        scrim.startPoint = CGPoint(x: 0.5, y: 1)
-        scrim.endPoint = CGPoint(x: 0.5, y: 0)
         glass.material = .underWindowBackground
         glass.blendingMode = .behindWindow
         glass.state = .active
@@ -88,8 +76,6 @@ final class BarWindow {
         let frame = display.frame
         let height = display.band
         panel.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), display: false)
-        let depth = height * 1.5
-        scrimPanel.setFrame(NSRect(x: frame.minX, y: frame.maxY - depth, width: frame.width, height: depth), display: false)
         apply(background: background, theme: theme)
         for stack in sections {
             stack.spacing = theme.bar.gap
@@ -105,40 +91,11 @@ final class BarWindow {
         let glassy = background == .glassy
         glass.isHidden = !glassy
         tint.isHidden = !glassy
-        if !glassy {
-            setScrim(nil)
-        }
         guard glassy else { return }
         glass.appearance = panel.appearance
         var tintColor = barColor
         tintColor.alpha = min(barColor.alpha, 0.35)
         tint.layer?.backgroundColor = NSColor(tintColor).cgColor
-    }
-
-    func setScrim(_ value: BarContrast.Scrim?) {
-        scrimValue = value
-        guard !aside, let value, value.alpha > 0 else {
-            scrimPanel.orderOut(nil)
-            return
-        }
-        let color = value.white ? NSColor.white : NSColor.black
-        let held = 1 / 1.5
-        scrim.locations = [0, NSNumber(value: held), 1]
-        scrim.colors = [
-            color.withAlphaComponent(value.alpha).cgColor,
-            color.withAlphaComponent(value.alpha).cgColor,
-            color.withAlphaComponent(0).cgColor,
-        ]
-        scrimPanel.orderFrontRegardless()
-    }
-
-    func setAside(_ aside: Bool) {
-        self.aside = aside
-        if aside {
-            scrimPanel.orderOut(nil)
-        } else {
-            setScrim(scrimValue)
-        }
     }
 
     private func updateConstraints(_ theme: Theme) {
@@ -188,7 +145,6 @@ final class BarWindow {
     }
 
     func close() {
-        scrimPanel.close()
         panel.close()
     }
 }

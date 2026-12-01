@@ -2,20 +2,10 @@ import AppKit
 import GaryCore
 
 enum BarContrast {
-    struct Scrim: Equatable {
-        let white: Bool
-        let alpha: Double
-    }
-
-    struct Decision: Equatable {
-        let color: RGBA
-        let scrim: Scrim?
-    }
-
     static let columns = 48
     static let rows = 6
 
-    static func decide(display: DisplayInfo, theme: Theme) -> Decision? {
+    static func textColor(display: DisplayInfo, theme: Theme) -> RGBA? {
         guard let screen = NSScreen.screens.first(where: { $0.uuid == display.id }),
               let url = NSWorkspace.shared.desktopImageURL(for: screen),
               let image = NSImage(contentsOf: url),
@@ -25,8 +15,7 @@ enum BarContrast {
         else { return nil }
         let strip = stripLuminance(of: pixels, topFraction: display.band / display.frame.height)
         guard !strip.isEmpty else { return nil }
-        let color = bestTextColor(strip: strip, foreground: foreground, background: background)
-        return Decision(color: color, scrim: scrim(strip: strip, foreground: color))
+        return bestTextColor(strip: strip, foreground: foreground, background: background)
     }
 
     static func bestTextColor(strip: [Double], foreground: RGBA, background: RGBA) -> RGBA {
@@ -40,22 +29,8 @@ enum BarContrast {
         return foreground
     }
 
-    static func scrim(strip: [Double], foreground: RGBA, target: Double = 4.5) -> Scrim? {
-        guard !strip.isEmpty else { return nil }
-        let text = luminance(foreground)
-        let worst = quantile(ratios(strip, color: foreground), 0.1)
-        guard worst < target else { return nil }
-        let dark = Scrim(white: false, alpha: alpha(strip: strip, text: text, overlay: 0, target: target))
-        let light = Scrim(white: true, alpha: alpha(strip: strip, text: text, overlay: 1, target: target))
-        return dark.alpha <= light.alpha ? dark : light
-    }
-
     static func linear(_ channel: Double) -> Double {
         channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
-    }
-
-    static func gamma(_ linear: Double) -> Double {
-        linear <= 0.0031308 ? linear * 12.92 : 1.055 * pow(linear, 1 / 2.4) - 0.055
     }
 
     static func luminance(_ color: RGBA) -> Double {
@@ -89,39 +64,6 @@ enum BarContrast {
             let blue = Double(pixels[index + 2]) / 255
             return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
         }
-    }
-
-    static func resultingContrast(strip: [Double], foreground: RGBA, scrim: Scrim) -> Double {
-        let text = luminance(foreground)
-        let overlay = scrim.white ? 1.0 : 0.0
-        let values = strip.map { contrast(text, composite($0, overlay, scrim.alpha)) }.sorted()
-        return quantile(values, 0.1)
-    }
-
-    private static func alpha(strip: [Double], text: Double, overlay: Double, target: Double) -> Double {
-        func meets(_ alpha: Double) -> Bool {
-            let values = strip.map { contrast(text, composite($0, overlay, alpha)) }.sorted()
-            return quantile(values, 0.1) >= target
-        }
-        if meets(0) {
-            return 0
-        }
-        guard meets(0.95) else { return 0.95 }
-        var low = 0.0
-        var high = 0.95
-        for _ in 0..<20 {
-            let middle = (low + high) / 2
-            if meets(middle) {
-                high = middle
-            } else {
-                low = middle
-            }
-        }
-        return high
-    }
-
-    private static func composite(_ value: Double, _ overlay: Double, _ alpha: Double) -> Double {
-        linear(gamma(value) * (1 - alpha) + overlay * alpha)
     }
 
     private static func ratios(_ strip: [Double], color: RGBA) -> [Double] {
