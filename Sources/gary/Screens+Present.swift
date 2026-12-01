@@ -34,7 +34,7 @@ extension Screens {
         }
         let change = refresh(builtinBar: builtinBar)
         for bar in bars.surfaces.values {
-            bar.layout(theme: theme.value)
+            bar.layout(theme: theme.value, background: setup.config.barBackground)
         }
         for (key, view) in mounts {
             view.tree.theme = theme(for: key.slot.kind)

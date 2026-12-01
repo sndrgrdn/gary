@@ -74,19 +74,20 @@ A font is `{ "family": "system", "size": 13, "weight": "regular" }`. `family` is
 
 Plugins read these values, in points, from `state.theme.spacing` and `state.theme.radius`, so changing them respaces and rounds every plugin alike:
 
-| Key               | Default           | Sets                                                                                                  |
-| ----------------- | ----------------- | ----------------------------------------------------------------------------------------------------- |
-| `spacing.item`    | `8`               | The gap between an icon and its label, and inside rows.                                               |
-| `spacing.section` | `16`              | Panel padding and the gap between blocks.                                                             |
-| `spacing.edge`    | `20`              | How far surfaces stay inside the display.                                                             |
-| `radius.control`  | `6`               | Rows, buttons, and other controls.                                                                    |
-| `radius.surface`  | `12`              | Panels, menus, toasts, and cards.                                                                     |
-| `bar.height`      | `32`              | The bar's height.                                                                                     |
-| `bar.gap`         | `spacing.section` | The gap between bar widgets. `0` lets widgets that draw their own fixed-width slots sit side by side. |
-| `bar.edge`        | `spacing.edge`    | How far the bar's left and right sections sit from the display's edges.                               |
+| Key                    | Default           | Sets                                                                                                  |
+| ---------------------- | ----------------- | ----------------------------------------------------------------------------------------------------- |
+| `spacing.item`         | `8`               | The gap between an icon and its label, and inside rows.                                               |
+| `spacing.section`      | `16`              | Panel padding and the gap between blocks.                                                             |
+| `spacing.edge`         | `20`              | How far surfaces stay inside the display.                                                             |
+| `radius.control`       | `6`               | Rows, buttons, and other controls.                                                                    |
+| `radius.surface`       | `12`              | Panels, menus, toasts, and cards.                                                                     |
+| `bar.height`           | `32`              | The bar's height.                                                                                     |
+| `bar.gap`              | `spacing.section` | The gap between bar widgets. `0` lets widgets that draw their own fixed-width slots sit side by side. |
+| `bar.edge`             | `spacing.edge`    | How far the bar's left and right sections sit from the display's edges.                               |
+| `bar.background-alpha` | `1`               | The bar's opacity, from `0` (invisible) to `1` (solid). A glassy bar tints at `min(this, 0.35)`.      |
 
 ## Change the theme from a plugin or script
 
 `gary applyTheme '<json>'` applies theme changes over the built-in theme until Gary restarts, such as `gary applyTheme '{"colors": {"accent": "#ff8800"}}'`. Where your `theme.json` sets the same key, your file wins. `gary applyTheme` without a payload drops the changes and reads the files again.
 
-A theme switcher can write `palette.toml` from a theme library. The [`sndrgrdn.theme`](https://github.com/sndrgrdn/gary-plugins/tree/main/sndrgrdn.theme) plugin does this for Omarchy themes, and sets the wallpaper to match.
+A theme switcher can write `palette.toml` from a theme library. The [`sndrgrdn.theme`](https://github.com/sndrgrdn/gary-plugins/tree/main/sndrgrdn.theme) plugin does this for Omarchy themes, sets the wallpaper to match, and applies the theme's `shell.toml` `[bar] background-alpha`.

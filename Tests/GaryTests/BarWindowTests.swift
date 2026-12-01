@@ -12,6 +12,16 @@ struct BarWindowTests {
         palette: Palette(nil, system: .dark),
     ).inBar
 
+    private static func theme(_ override: String) throws -> Theme {
+        try Theme.parse(
+            JSON.parse(Data(contentsOf: URL(fileURLWithPath: #filePath)
+                    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+                    .appending(path: "Resources/theme.json"))),
+            palette: Palette(nil, system: .dark),
+            override: JSON.parse(override),
+        ).inBar
+    }
+
     private func view(_ text: String, theme: Theme) -> TreeHostingView {
         TreeHostingView(
             tree: MountedTree(root: Node(.text(text)), theme: theme),
@@ -79,9 +89,82 @@ struct BarWindowTests {
         }
     }
 
+    @Test func `centerBegin and centerEnd flank the center, and the notch anchors the first of them`() throws {
+        let theme = try #require(Self.theme)
+        for notch in [nil, 760.0...968.0] {
+            let screen = DisplayInfo(id: "built-in", index: 0, frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), band: 32, notch: notch)
+            let bar = BarWindow(display: screen, level: 0)
+            defer { bar.close() }
+            bar.layout(theme: theme)
+            let before = view("before", theme: theme)
+            let clock = view("12:00", theme: theme)
+            let after = view("after", theme: theme)
+            bar.setSection(.centerBegin, [before])
+            bar.setSection(.center, [clock])
+            bar.setSection(.centerEnd, [after])
+            bar.content.layoutSubtreeIfNeeded()
+            let frames = [before, clock, after].map { $0.convert($0.bounds, to: nil) }
+            let gap = theme.spacing.section
+            #expect(abs(frames[0].maxX + gap - frames[1].minX) < 0.001)
+            #expect(abs(frames[1].maxX + gap - frames[2].minX) < 0.001)
+            if let notch {
+                #expect(abs(frames[0].minX - (notch.upperBound + theme.bar.gap)) < 0.001)
+            } else {
+                #expect(abs((frames[1].minX + frames[1].maxX) / 2 - 864) < 0.5)
+            }
+        }
+    }
+
+    @Test func `a centerBegin widget that renders later takes the notch anchor`() throws {
+        let theme = try #require(Self.theme)
+        let notch = 760.0...968.0
+        let screen = DisplayInfo(id: "built-in", index: 0, frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), band: 32, notch: notch)
+        let bar = BarWindow(display: screen, level: 0)
+        defer { bar.close() }
+        bar.layout(theme: theme)
+        let music = view("music", theme: theme)
+        let clock = view("12:00", theme: theme)
+        bar.setSection(.centerBegin, [music])
+        bar.setSection(.center, [clock])
+        _ = music.apply(nil)
+        bar.setSection(.centerBegin, [music])
+        bar.content.layoutSubtreeIfNeeded()
+        let anchored = clock.convert(clock.bounds, to: nil)
+        #expect(abs(anchored.minX - (notch.upperBound + theme.bar.gap)) < 0.001)
+
+        _ = music.apply(Node(.text("music")))
+        bar.setSection(.centerBegin, [music])
+        bar.content.layoutSubtreeIfNeeded()
+        let frames = [music, clock].map { $0.convert($0.bounds, to: nil) }
+        #expect(abs(frames[0].minX - (notch.upperBound + theme.bar.gap)) < 0.001)
+        #expect(abs(frames[0].maxX + theme.spacing.section - frames[1].minX) < 0.001)
+    }
+
+    @Test func `the background alpha fills the opaque bar and caps the glassy tint at 35 percent`() throws {
+        let translucent = try Self.theme(#"{"bar": {"background-alpha": 0.2}}"#)
+        let bar = BarWindow(display: display, level: 0)
+        defer { bar.close() }
+        bar.layout(theme: translucent, background: .opaque)
+        #expect(bar.content.layer?.backgroundColor?.alpha == CGFloat(0.2))
+        bar.apply(background: .glassy, theme: translucent)
+        let glass = try #require(bar.content.subviews.compactMap { $0 as? NSVisualEffectView }.first)
+        let tint = try #require(bar.content.subviews.first { $0.layer?.backgroundColor?.alpha ?? 0 > 0 })
+        #expect(!glass.isHidden)
+        #expect(tint.layer?.backgroundColor?.alpha == CGFloat(0.2))
+        let solid = try Self.theme(#"{"bar": {"background-alpha": 1}}"#)
+        bar.apply(background: .glassy, theme: solid)
+        #expect(tint.layer?.backgroundColor?.alpha == CGFloat(0.35))
+        bar.apply(background: .clear, theme: solid)
+        #expect(glass.isHidden)
+        #expect(tint.isHidden)
+        #expect(bar.content.layer?.backgroundColor?.alpha == 0)
+        bar.apply(background: .opaque, theme: solid)
+        #expect(bar.content.layer?.backgroundColor?.alpha == 1)
+    }
+
     @Test func `crowded sections truncate inside the screen, the notch and each other, and left and right keep their width`() throws {
         let theme = try #require(Self.theme)
-        let sections: [BarSection] = [.left, .notchLeft, .center, .right]
+        let sections: [BarSection] = [.left, .notchLeft, .centerBegin, .center, .centerEnd, .right]
         let crowds = sections.map { [$0] } + sections.indices.flatMap { index in sections[(index + 1)...].map { [sections[index], $0] } } + [sections]
         for notch in [nil, 760.0...968.0] {
             let screen = DisplayInfo(id: "built-in", index: 0, frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), band: 32, notch: notch)
@@ -103,16 +186,23 @@ struct BarWindowTests {
                 let crowded = frames(wide: wide)
                 let left = try #require(crowded[.left])
                 let notchLeft = try #require(crowded[.notchLeft])
+                let centerBegin = try #require(crowded[.centerBegin])
                 let center = try #require(crowded[.center])
+                let centerEnd = try #require(crowded[.centerEnd])
                 let right = try #require(crowded[.right])
                 let edge = theme.bar.edge
                 #expect(left.minX >= edge - 0.5 && right.maxX <= screen.frame.width - edge + 0.5, "\(wide) \(crowded)")
                 #expect(
-                    left.maxX <= notchLeft.minX + 0.5 && notchLeft.maxX <= center.minX + 0.5 && center.maxX <= right.minX + 0.5,
+                    left.maxX <= notchLeft.minX + 0.5 && notchLeft.maxX <= centerBegin.minX + 0.5
+                        && centerBegin.maxX <= center.minX + 0.5 && center.maxX <= centerEnd.minX + 0.5
+                        && centerEnd.maxX <= right.minX + 0.5,
                     "\(wide) \(crowded)",
                 )
                 if let notch {
-                    #expect(notchLeft.maxX <= notch.lowerBound + 0.5 && center.minX >= notch.upperBound - 0.5, "\(wide) \(crowded)")
+                    #expect(
+                        notchLeft.maxX <= notch.lowerBound + 0.5 && centerBegin.minX >= notch.upperBound - 0.5,
+                        "\(wide) \(crowded)",
+                    )
                 }
                 for section in [BarSection.left, .right] where !wide.contains(section) {
                     #expect(abs((crowded[section]?.width ?? 0) - (roomy[section]?.width ?? 0)) < 0.5, "\(wide) \(section) \(crowded)")

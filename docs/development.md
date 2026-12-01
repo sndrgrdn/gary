@@ -23,7 +23,7 @@ You need:
 | `just kill`     | Stops the running Gary.                                                                               |
 | `just isolated` | Builds a debug `build/Gary.app` and runs it next to your Gary, with its own home. See below.          |
 
-Set `IDENTITY` to the name of your certificate for `just bundle` and `just install`. It defaults to `Sander Local Signing`. Install Gary in `~/Applications` with `just install` while you work on it, so that macOS keeps its permission grants across rebuilds.
+Set `IDENTITY` to the name of your certificate for `just bundle` and `just install`. It defaults to your Developer ID Application certificate when the keychain has one, and to `Sander Local Signing` otherwise. Signing both local builds and releases with the same certificate keeps macOS permission grants across rebuilds, so install Gary in `~/Applications` with `just install` while you work on it.
 
 ## Run an isolated Gary
 

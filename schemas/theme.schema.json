@@ -12,6 +12,11 @@
     "bar": {
       "additionalProperties": false,
       "properties": {
+        "background-alpha": {
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number"
+        },
         "edge": {
           "minimum": 0,
           "type": "number"

@@ -1,7 +1,12 @@
 import Foundation
 
 public enum BarSection: String, CaseIterable, Sendable {
-    case left, center, right, notchLeft
+    case left, centerBegin, center, centerEnd, right, notchLeft
+}
+
+public enum BarBackground: String, CaseIterable, Sendable {
+    case opaque, glassy
+    case clear = "none"
 }
 
 public struct ShellConfigError: Error, Equatable, CustomStringConvertible {
@@ -18,15 +23,20 @@ public struct ShellConfig: Equatable, Sendable {
     public var disabledPlugins: Set<PluginID>
     public var settings: [PluginID: JSON]
     public var revealMenuBar: Bool
+    public var barBackground: BarBackground
     public var packages: [PackageSource]
     public var warnings: [ShellConfigError] = []
 
     public static let defaults = ShellConfig(
-        bar: [.left: [], .center: [], .right: [PluginID(builtin: "battery"), PluginID(builtin: "clock")], .notchLeft: []],
-        plugins: [], disabledPlugins: [], settings: [:], revealMenuBar: true, packages: [],
+        bar: [
+            .left: [], .centerBegin: [], .center: [], .centerEnd: [], .right: [PluginID(builtin: "battery"), PluginID(builtin: "clock")],
+            .notchLeft: [],
+        ],
+        plugins: [], disabledPlugins: [], settings: [:], revealMenuBar: true, barBackground: .opaque, packages: [],
     )
 
     private static let revealMenuBarKey = "revealMenuBar"
+    private static let backgroundKey = "background"
 
     public static func parse(_ json: JSON) throws -> ShellConfig {
         guard let fields = json.object else { throw ShellConfigError(path: "root", reason: "must be an object") }
@@ -78,18 +88,27 @@ public struct ShellConfig: Equatable, Sendable {
     }
 
     private mutating func parseBar(_ bar: JSON) {
-        let key = Self.revealMenuBarKey
+        let revealKey = Self.revealMenuBarKey
+        let backgroundKey = Self.backgroundKey
         guard let sections = bar.object else { warn("bar", "must be an object")
             return
         }
-        for unknown in sections.keys.sorted() where BarSection(rawValue: unknown) == nil && unknown != key {
-            warn("bar.\(unknown)", "is not " + BarSection.allCases.map(\.rawValue).joined(separator: ", ") + " or \(key)")
+        let fields = BarSection.allCases.map(\.rawValue) + [backgroundKey, revealKey]
+        for unknown in sections.keys.sorted() where !fields.contains(unknown) {
+            warn("bar.\(unknown)", "is not " + fields.dropLast().joined(separator: ", ") + " or \(revealKey)")
         }
-        if let reveal = sections[key] {
+        if let reveal = sections[revealKey] {
             if let value = reveal.bool {
                 revealMenuBar = value
             } else {
-                warn("bar.\(key)", "must be true or false")
+                warn("bar.\(revealKey)", "must be true or false")
+            }
+        }
+        if let background = sections[backgroundKey] {
+            if let name = background.string, let mode = BarBackground(rawValue: name) {
+                barBackground = mode
+            } else {
+                warn("bar.\(backgroundKey)", "must be " + BarBackground.allCases.map { "\"\($0.rawValue)\"" }.joined(separator: ", "))
             }
         }
         if BarSection.allCases.contains(where: { sections[$0.rawValue] != nil }) {

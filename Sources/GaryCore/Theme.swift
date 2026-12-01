@@ -40,6 +40,7 @@ public struct Theme: Equatable, Sendable {
         public var gap: Double
         public var edge: Double
         public var background: RGBA
+        public var backgroundAlpha: Double
         public var fonts: [String: FontToken]
     }
 
@@ -130,11 +131,16 @@ public struct Theme: Equatable, Sendable {
             control: number(radiusFields["control"], "radius.control"),
             surface: number(radiusFields["surface"], "radius.surface"),
         )
+        let backgroundAlpha = barFields["background-alpha"] == nil
+            ? 1.0
+            : try number(barFields["background-alpha"], "bar.background-alpha")
+        guard backgroundAlpha <= 1 else { throw ThemeError(path: "bar.background-alpha", reason: "must be between 0 and 1") }
         let bar = try Bar(
             height: number(barFields["height"], "bar.height"),
             gap: barFields["gap"] == nil ? spacing.section : number(barFields["gap"], "bar.gap"),
             edge: barFields["edge"] == nil ? spacing.edge : number(barFields["edge"], "bar.edge"),
             background: colors["bar"] ?? palette.background,
+            backgroundAlpha: backgroundAlpha,
             fonts: barFields["fonts"] == nil ? [:] : Self.fonts(barFields["fonts"], "bar.fonts"),
         )
         let motion = try Motion(fade: number(motionFields["fade"], "motion.fade"))

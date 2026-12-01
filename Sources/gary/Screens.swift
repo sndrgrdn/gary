@@ -39,6 +39,7 @@ final class Screens {
         displays = next
         let appearance = appearance
         let level = SurfaceLevels.bar
+        let background = setup.config.barBackground
         let barChange = bars.sync(builtinBar ? next : [], open: { [weak self] display in
             let bar = BarWindow(display: display, level: level)
             watchTopEdge(of: bar.content) { [weak self, weak bar] in
@@ -47,12 +48,15 @@ final class Screens {
                 }
             }
             bar.panel.appearance = appearance
-            bar.layout(theme: theme)
+            bar.layout(theme: theme, background: background)
             return bar
         }, update: { bar, display in
             bar.display = display
-            bar.layout(theme: theme)
+            bar.layout(theme: theme, background: background)
         }, close: { $0.close() })
+        for bar in bars.surfaces.values {
+            bar.apply(background: background, theme: theme)
+        }
         guard !change.isEmpty || !barChange.isEmpty else { return nil }
         for key in mounts.keys where change.removed.contains(key.display) || (key.slot.kind == .barWidget && bars[key.display] == nil) {
             unmount(key)

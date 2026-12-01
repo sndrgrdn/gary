@@ -27,6 +27,7 @@
   "radius": { "control": 6, "surface": 12 },
   "bar": {
     "height": 32,
+    "background-alpha": 1,
     "fonts": {
       "body": { "family": "monospaced", "size": 12, "weight": "regular" },
       "strong": { "family": "monospaced", "size": 12, "weight": "bold" },

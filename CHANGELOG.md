@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### New
+
+- The bar has `centerBegin` and `centerEnd` sections on either side of `center`, so a widget can sit beside the center without moving it.
+- `bar.background` in `shell.json` sets the bar to `opaque`, `glassy`, which blurs the desktop behind it, or `none`. `theme.json` sets its opacity with `bar.background-alpha`, and a glassy bar tints at `min(that, 0.35)`.
+
+### Development
+
+- `just run`, `just bundle` and `just install` sign with your Developer ID Application certificate when the keychain has one, so a local build keeps the same macOS permission grants as a release. Set `IDENTITY` to sign with another certificate.
+
 ## 0.8.0
 
 ### New

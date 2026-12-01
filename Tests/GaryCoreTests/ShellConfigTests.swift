@@ -53,14 +53,18 @@ struct ShellConfigTests {
     @Test func `an empty file keeps the defaults`() throws {
         #expect(try config("{}") == ShellConfig.defaults)
         let resolution = try ShellConfig.defaults.resolve(standard)
-        #expect(try resolution.bar == [.left: [], .center: [], .right: [id("gary.battery"), id("gary.clock")], .notchLeft: []])
+        #expect(try resolution.bar == [
+            .left: [], .centerBegin: [], .center: [], .centerEnd: [], .right: [id("gary.battery"), id("gary.clock")], .notchLeft: [],
+        ])
         #expect(try resolution.enabled == Set(["gary.clock", "gary.battery", "gary.today"].map(id)))
         #expect(resolution.warnings.isEmpty)
     }
 
     @Test func `a user bar replaces the default bar whole`() throws {
         let parsed = try config(#"{"bar": {"left": ["gary.clock"]}}"#)
-        #expect(try parsed.bar == [.left: [id("gary.clock")], .center: [], .right: [], .notchLeft: []])
+        #expect(try parsed.bar == [
+            .left: [id("gary.clock")], .centerBegin: [], .center: [], .centerEnd: [], .right: [], .notchLeft: [],
+        ])
         #expect(try parsed.resolve(standard).bar[.right]?.isEmpty == true)
         #expect(try parsed.resolve(standard).enabled.contains(id("gary.battery")))
     }
@@ -70,6 +74,24 @@ struct ShellConfigTests {
         let parsed = try config(#"{"bar": {"revealMenuBar": false}}"#)
         #expect(!parsed.revealMenuBar)
         #expect(parsed.bar == ShellConfig.defaults.bar)
+    }
+
+    @Test func `the bar background is opaque unless set to glassy or none`() throws {
+        #expect(ShellConfig.defaults.barBackground == .opaque)
+        #expect(try config(#"{"bar": {"background": "glassy"}}"#).barBackground == .glassy)
+        #expect(try config(#"{"bar": {"background": "none"}}"#).barBackground == .clear)
+        let invalid = try config(#"{"bar": {"background": "clear"}}"#)
+        #expect(invalid.barBackground == .opaque)
+        #expect(invalid.warnings == [
+            ShellConfigError(path: "bar.background", reason: "must be \"opaque\", \"glassy\", \"none\""),
+        ])
+    }
+
+    @Test func `the center sections sit on either side of the center`() throws {
+        let parsed = try config(#"{"bar": {"centerBegin": ["gary.clock"], "centerEnd": ["gary.battery"]}}"#)
+        #expect(try parsed.bar[.centerBegin] == [id("gary.clock")])
+        #expect(parsed.bar[.center]?.isEmpty == true)
+        #expect(try parsed.bar[.centerEnd] == [id("gary.battery")])
     }
 
     @Test func `a third party plugin runs only when named`() throws {
@@ -91,7 +113,9 @@ struct ShellConfigTests {
 
     @Test func `the bar skips unknown non widget and repeated entries with warnings`() throws {
         let resolution = try config(#"{"bar": {"left": ["acme.ghost", "gary.today", "gary.clock"], "right": ["gary.clock"]}}"#).resolve(standard)
-        #expect(try resolution.bar == [.left: [id("gary.clock")], .center: [], .right: [], .notchLeft: []])
+        #expect(try resolution.bar == [
+            .left: [id("gary.clock")], .centerBegin: [], .center: [], .centerEnd: [], .right: [], .notchLeft: [],
+        ])
         #expect(resolution.warnings == [
             "bar.left: no plugin acme.ghost", "bar.left: gary.today is not a bar widget", "bar.right: gary.clock is already in the bar",
         ])
@@ -130,7 +154,10 @@ struct ShellConfigTests {
             (#"{"bar": []}"#, ShellConfigError(path: "bar", reason: "must be an object")),
             (
                 #"{"bar": {"top": []}}"#,
-                ShellConfigError(path: "bar.top", reason: "is not left, center, right, notchLeft or revealMenuBar"),
+                ShellConfigError(
+                    path: "bar.top",
+                    reason: "is not left, centerBegin, center, centerEnd, right, notchLeft, background or revealMenuBar",
+                ),
             ),
             (#"{"bar": {"revealMenuBar": "no"}}"#, ShellConfigError(path: "bar.revealMenuBar", reason: "must be true or false")),
             (#"{"bar": {"left": ["Clock"]}}"#, ShellConfigError(path: "bar.left[0]", reason: "is not a plugin id")),
@@ -167,12 +194,19 @@ struct ShellConfigChangeTests {
         let next = try apply(.enable(widget, bar: .right), to: "{}")
         #expect(try ShellConfig.parse(next).bar == [
             .left: [],
+            .centerBegin: [],
             .center: [],
+            .centerEnd: [],
             .right: [#require(PluginID("gary.battery")), #require(PluginID("gary.clock")), widget],
             .notchLeft: [],
         ])
         #expect(next["plugins"] == nil && next["disabledPlugins"] == nil)
         #expect(try ShellConfig.applying(.enable(widget, bar: .left), to: next) == next)
+    }
+
+    @Test func `changing a bar section keeps the bar background`() throws {
+        let next = try apply(.enable(widget, bar: .left), to: #"{"bar": {"background": "glassy"}}"#)
+        #expect(try ShellConfig.parse(next).barBackground == .glassy)
     }
 
     @Test func `installing enables A plugin that shell json does not mention and leaves A mentioned one alone`() throws {
