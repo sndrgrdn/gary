@@ -36,8 +36,9 @@ extension Screens {
         for bar in bars.surfaces.values {
             bar.layout(theme: theme.value, background: setup.config.barBackground)
         }
+        barTextColors.removeAll()
         for (key, view) in mounts {
-            view.tree.theme = theme(for: key.slot.kind)
+            view.tree.theme = barTextTheme(key)
         }
         for key in mounts.keys {
             place(key)
@@ -90,6 +91,33 @@ extension Screens {
 
     func theme(for kind: PluginKind) -> Theme {
         kind == .bar || kind == .barWidget ? theme.value.inBar : theme.value
+    }
+
+    func barTextTheme(_ key: MountKey) -> Theme {
+        let base = theme(for: key.slot.kind)
+        guard setup.config.barBackground == .clear, key.slot.kind == .bar || key.slot.kind == .barWidget,
+              let display = displays.first(where: { $0.id == key.display }),
+              let color = barTextColor(display, base) else { return base }
+        return base.withForeground(color)
+    }
+
+    func recolorBars() {
+        barTextColors.removeAll()
+        for (key, view) in mounts where key.slot.kind == .bar || key.slot.kind == .barWidget {
+            let next = barTextTheme(key)
+            if view.tree.theme != next {
+                view.tree.theme = next
+            }
+        }
+    }
+
+    private func barTextColor(_ display: DisplayInfo, _ base: Theme) -> RGBA? {
+        if let cached = barTextColors[display.id] {
+            return cached
+        }
+        let color = BarContrast.textColor(display: display, theme: base)
+        barTextColors[display.id] = color
+        return color
     }
 
     func fade(_ slot: SlotKey) -> Double {

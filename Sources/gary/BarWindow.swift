@@ -13,29 +13,15 @@ final class BarWindow {
     private let notchLeft = NSStackView()
     private let glass = NSVisualEffectView()
     private let tint = NSView()
-    private let mistPanel: NSPanel
-    private let mist = CAGradientLayer()
     private var constraints: [NSLayoutConstraint] = []
     private var theme: Theme?
     private var centerVisibility: [Bool] = []
-    private var background: BarBackground = .opaque
-    private var aside = false
-    private var wallpaperObserver: NSObjectProtocol?
 
     init(display: DisplayInfo, level: Int) {
         self.display = display
         panel = makeSurfacePanel(level: level)
         content.wantsLayer = true
         panel.contentView = content
-        mistPanel = makeSurfacePanel(level: Int(CGWindowLevelForKey(.desktopWindow)) + 1)
-        mistPanel.ignoresMouseEvents = true
-        let mistView = NSView()
-        mistView.wantsLayer = true
-        mistView.layer = mist
-        mistPanel.contentView = mistView
-        mist.startPoint = CGPoint(x: 0.5, y: 1)
-        mist.endPoint = CGPoint(x: 0.5, y: 0)
-        mist.locations = [0, 0.14, 0.28, 0.42, 0.58, 0.72, 0.86, 1].map(NSNumber.init(value:))
         glass.material = .underWindowBackground
         glass.blendingMode = .behindWindow
         glass.state = .active
@@ -59,11 +45,6 @@ final class BarWindow {
             stack.alignment = .centerY
             stack.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(stack)
-        }
-        wallpaperObserver = NotificationCenter.default.addObserver(
-            forName: .garyWallpaperChanged, object: nil, queue: .main,
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.refreshMist() }
         }
     }
 
@@ -95,8 +76,6 @@ final class BarWindow {
         let frame = display.frame
         let height = display.band
         panel.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), display: false)
-        let depth = display.band * 1.5
-        mistPanel.setFrame(NSRect(x: frame.minX, y: frame.maxY - depth, width: frame.width, height: depth), display: false)
         apply(background: background, theme: theme)
         for stack in sections {
             stack.spacing = theme.bar.gap
@@ -106,51 +85,17 @@ final class BarWindow {
     }
 
     func apply(background: BarBackground, theme: Theme) {
-        self.background = background
         var barColor = theme.bar.background
         barColor.alpha = theme.bar.backgroundAlpha
         content.layer?.backgroundColor = background == .opaque ? NSColor(barColor).cgColor : NSColor.clear.cgColor
         let glassy = background == .glassy
         glass.isHidden = !glassy
         tint.isHidden = !glassy
-        if glassy {
-            glass.appearance = panel.appearance
-            var tintColor = barColor
-            tintColor.alpha = min(barColor.alpha, 0.35)
-            tint.layer?.backgroundColor = NSColor(tintColor).cgColor
-        }
-        refreshMist(theme: theme)
-    }
-
-    func setAside(_ aside: Bool) {
-        self.aside = aside
-        if aside {
-            mistPanel.orderOut(nil)
-        } else {
-            refreshMist()
-        }
-    }
-
-    private func refreshMist(theme: Theme? = nil) {
-        guard !aside, background == BarBackground.clear, let theme = theme ?? self.theme,
-              let screen = NSScreen.screens.first(where: { $0.uuid == display.id }),
-              let url = NSWorkspace.shared.desktopImageURL(for: screen),
-              let image = NSImage(contentsOf: url),
-              let pixels = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        else {
-            mistPanel.orderOut(nil)
-            return
-        }
-        let strip = BarMist.stripLuminance(of: pixels, topFraction: display.band / display.frame.height)
-        let foreground = theme.colors["foreground"] ?? theme.bar.background
-        guard BarMist.needsMist(strip: strip, foreground: foreground) else {
-            mistPanel.orderOut(nil)
-            return
-        }
-        let color = NSColor(theme.bar.background)
-        let alphas: [CGFloat] = [0.62, 0.61, 0.54, 0.40, 0.24, 0.10, 0.02, 0]
-        mist.colors = alphas.map { color.withAlphaComponent($0).cgColor }
-        mistPanel.orderFrontRegardless()
+        guard glassy else { return }
+        glass.appearance = panel.appearance
+        var tintColor = barColor
+        tintColor.alpha = min(barColor.alpha, 0.35)
+        tint.layer?.backgroundColor = NSColor(tintColor).cgColor
     }
 
     private func updateConstraints(_ theme: Theme) {
@@ -200,10 +145,6 @@ final class BarWindow {
     }
 
     func close() {
-        if let wallpaperObserver {
-            NotificationCenter.default.removeObserver(wallpaperObserver)
-        }
-        mistPanel.close()
         panel.close()
     }
 }

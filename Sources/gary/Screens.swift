@@ -17,6 +17,8 @@ final class Screens {
     private var asideTimer: Timer?
     private var clickMonitors: [Any] = []
     private var previousApp: NSRunningApplication?
+    private var wallpaperObserver: NSObjectProtocol?
+    var barTextColors: [String: RGBA?] = [:]
     private let parked = ParkedMounts()
     let tooltipPanel: TooltipPanel
     let theme: CurrentTheme
@@ -30,6 +32,11 @@ final class Screens {
         self.slots = slots
         self.hide = hide
         tooltipPanel = TooltipPanel(theme: theme.value)
+        wallpaperObserver = NotificationCenter.default.addObserver(
+            forName: .garyWallpaperChanged, object: nil, queue: .main,
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.recolorBars() }
+        }
     }
 
     func refresh(builtinBar: Bool) -> DisplayChange? {
@@ -57,6 +64,7 @@ final class Screens {
         for bar in bars.surfaces.values {
             bar.apply(background: background, theme: theme)
         }
+        recolorBars()
         guard !change.isEmpty || !barChange.isEmpty else { return nil }
         for key in mounts.keys where change.removed.contains(key.display) || (key.slot.kind == .barWidget && bars[key.display] == nil) {
             unmount(key)
@@ -112,7 +120,6 @@ final class Screens {
                 panel.animator().alphaValue = aside ? 0 : 1
             }
         }
-        bars[display]?.setAside(aside)
     }
 
     func mount(_ key: MountKey, _ tree: Node?) -> Bool {

@@ -73,6 +73,17 @@ public struct Theme: Equatable, Sendable {
         return theme
     }
 
+    public func withForeground(_ color: RGBA) -> Theme {
+        guard color != colors["foreground"] else { return self }
+        var theme = self
+        theme.colors["foreground"] = color
+        if let background = colors["background"] {
+            theme.colors["dim"] = color.mixed(with: background, 0.35)
+            theme.colors["secondary"] = color.mixed(with: background, 0.3)
+        }
+        return theme
+    }
+
     public func color(_ reference: String?) -> RGBA? {
         guard let reference, let expression = ColorExpr(reference) else { return nil }
         return expression.evaluate { colors[$0] ?? palette.colors[$0] }

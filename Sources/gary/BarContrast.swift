@@ -1,9 +1,33 @@
 import AppKit
 import GaryCore
 
-nonisolated enum BarMist {
+enum BarContrast {
     static let columns = 48
     static let rows = 6
+
+    static func textColor(display: DisplayInfo, theme: Theme) -> RGBA? {
+        guard let screen = NSScreen.screens.first(where: { $0.uuid == display.id }),
+              let url = NSWorkspace.shared.desktopImageURL(for: screen),
+              let image = NSImage(contentsOf: url),
+              let pixels = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let foreground = theme.colors["foreground"],
+              let background = theme.colors["background"]
+        else { return nil }
+        let strip = stripLuminance(of: pixels, topFraction: display.band / display.frame.height)
+        guard !strip.isEmpty else { return nil }
+        return bestTextColor(strip: strip, foreground: foreground, background: background)
+    }
+
+    static func bestTextColor(strip: [Double], foreground: RGBA, background: RGBA) -> RGBA {
+        let text = ratios(strip, color: foreground)
+        let backdrop = ratios(strip, color: background)
+        let textLow = quantile(text, 0.1)
+        let backdropLow = quantile(backdrop, 0.1)
+        if backdropLow > textLow || (backdropLow == textLow && sum(backdrop) > sum(text)) {
+            return background
+        }
+        return foreground
+    }
 
     static func linear(_ channel: Double) -> Double {
         channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
@@ -17,19 +41,6 @@ nonisolated enum BarMist {
         let high = max(first, second)
         let low = min(first, second)
         return (high + 0.05) / (low + 0.05)
-    }
-
-    static func needsMist(strip: [Double], foreground: RGBA) -> Bool {
-        guard !strip.isEmpty else { return false }
-        let text = luminance(foreground)
-        let ratios = strip.map { contrast(text, $0) }.sorted()
-        let p10 = ratios[percentile(0.1, of: ratios.count)]
-        let p50 = ratios[percentile(0.5, of: ratios.count)]
-        return p10 < 2.2 || (p10 < 3.2 && p50 < 4.5)
-    }
-
-    private static func percentile(_ fraction: Double, of count: Int) -> Int {
-        min(count - 1, max(0, Int(Double(count) * fraction)))
     }
 
     static func stripLuminance(of image: CGImage, topFraction: Double) -> [Double] {
@@ -53,6 +64,19 @@ nonisolated enum BarMist {
             let blue = Double(pixels[index + 2]) / 255
             return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue)
         }
+    }
+
+    private static func ratios(_ strip: [Double], color: RGBA) -> [Double] {
+        let text = luminance(color)
+        return strip.map { contrast(text, $0) }.sorted()
+    }
+
+    private static func quantile(_ values: [Double], _ fraction: Double) -> Double {
+        values[min(values.count - 1, max(0, Int(Double(values.count) * fraction)))]
+    }
+
+    private static func sum(_ values: [Double]) -> Double {
+        values.reduce(0, +)
     }
 }
 
