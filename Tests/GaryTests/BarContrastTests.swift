@@ -27,6 +27,30 @@ struct BarContrastTests {
         #expect(BarContrast.bestTextColor(strip: strip, foreground: white, background: black) == black)
     }
 
+    @Test func `a strip that already contrasts needs no scrim`() {
+        #expect(BarContrast.scrim(strip: Array(repeating: 0.0, count: 288), foreground: white) == nil)
+    }
+
+    @Test func `light text on a bright strip gets a dark scrim that reaches the target`() throws {
+        let strip = Array(repeating: 0.9, count: 288)
+        let scrim = try #require(BarContrast.scrim(strip: strip, foreground: white))
+        #expect(!scrim.white)
+        #expect(BarContrast.resultingContrast(strip: strip, foreground: white, scrim: scrim) >= 4.5)
+    }
+
+    @Test func `dark text on a dark strip gets a light scrim that reaches the target`() throws {
+        let strip: [Double] = Array(repeating: 0, count: 288)
+        let scrim = try #require(BarContrast.scrim(strip: strip, foreground: black))
+        #expect(scrim.white)
+        #expect(BarContrast.resultingContrast(strip: strip, foreground: black, scrim: scrim) >= 4.5)
+    }
+
+    @Test func `a brighter strip needs a stronger scrim`() throws {
+        let better = try #require(BarContrast.scrim(strip: Array(repeating: 0.75, count: 288), foreground: white))
+        let worse = try #require(BarContrast.scrim(strip: Array(repeating: 0.9, count: 288), foreground: white))
+        #expect(worse.alpha > better.alpha)
+    }
+
     @Test func `a white image sample reads as white`() throws {
         let context = try #require(CGContext(
             data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
