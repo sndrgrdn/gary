@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.0
+
 ### Upgrading
 
 - `bar.notchLeft` is gone. Move its widgets to `bar.centerBegin`, which on a display with a notch ends at its left edge. `gary doctor` reports a `bar.notchLeft` left in `shell.json`.
