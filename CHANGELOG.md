@@ -8,9 +8,9 @@
 
 ### New
 
-- The bar has `centerBegin` and `centerEnd` sections on either side of `center`, so a widget can sit beside the center without moving it. On a display with a notch, `centerBegin` ends at the notch's left edge and `center` starts at its right edge.
+- The bar has `centerBegin` and `centerEnd` sections beside `center`, so a widget can sit beside the center without moving it. On a display with a notch, `centerBegin` ends at the notch's left edge and `center` starts at its right edge.
 - `bar.background` in `shell.json` sets the bar to `opaque`, `glassy`, which blurs the desktop behind it, or `none`. `theme.json` sets its opacity with `bar.background-alpha`, and a glassy bar tints at `min(that, 0.35)`.
-- A clear bar samples the wallpaper behind it, switches its text between the theme's foreground and background colors, then tints or shades that text toward white or black by the least amount that reaches 7:1, so the bar is readable at WCAG AAA without a background.
+- A clear bar samples the wallpaper behind it and picks text colors that read at 7:1 (WCAG AAA): the theme's `foreground` or `background`, whichever reads better, then `dim` and `secondary`, each tinted or shaded toward white or black by the least amount that reaches the target. It samples again when the wallpaper changes.
 
 ### Development
 
