@@ -10,7 +10,6 @@ final class BarWindow {
     private let center = NSStackView()
     private let centerEnd = NSStackView()
     private let right = NSStackView()
-    private let notchLeft = NSStackView()
     private let glass = NSVisualEffectView()
     private let tint = NSView()
     private var constraints: [NSLayoutConstraint] = []
@@ -49,7 +48,7 @@ final class BarWindow {
     }
 
     private var sections: [NSStackView] {
-        [left, centerBegin, center, centerEnd, right, notchLeft]
+        [left, centerBegin, center, centerEnd, right]
     }
 
     private var centerSections: [NSStackView] {
@@ -63,7 +62,6 @@ final class BarWindow {
         case .center: center
         case .centerEnd: centerEnd
         case .right: right
-        case .notchLeft: notchLeft
         }
     }
 
@@ -103,28 +101,25 @@ final class BarWindow {
         let edge = theme.bar.edge
         let gap = theme.spacing.section
         let hug = theme.bar.gap
-        let firstCenter = centerSections.first(where: shows) ?? center
 
         NSLayoutConstraint.deactivate(constraints)
         constraints = sections.map { $0.centerYAnchor.constraint(equalTo: content.centerYAnchor) } + [
             left.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: edge),
             right.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -edge),
-            centerBegin.trailingAnchor.constraint(equalTo: center.leadingAnchor, constant: -gap),
             centerEnd.leadingAnchor.constraint(equalTo: center.trailingAnchor, constant: gap),
+            left.trailingAnchor.constraint(lessThanOrEqualTo: centerBegin.leadingAnchor, constant: -gap),
+            right.leadingAnchor.constraint(greaterThanOrEqualTo: centerEnd.trailingAnchor, constant: gap),
         ]
         if let notch = display.notch {
+            let afterNotch = [center, centerEnd].first(where: shows) ?? center
             constraints += [
-                firstCenter.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: notch.upperBound + hug),
-                notchLeft.trailingAnchor.constraint(equalTo: content.leadingAnchor, constant: notch.lowerBound - hug),
-                left.trailingAnchor.constraint(lessThanOrEqualTo: notchLeft.leadingAnchor, constant: -edge),
-                right.leadingAnchor.constraint(greaterThanOrEqualTo: centerEnd.trailingAnchor, constant: gap),
+                afterNotch.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: notch.upperBound + hug),
+                centerBegin.trailingAnchor.constraint(equalTo: content.leadingAnchor, constant: notch.lowerBound - hug),
             ]
         } else {
             constraints += [
                 center.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-                notchLeft.trailingAnchor.constraint(equalTo: firstCenter.leadingAnchor, constant: -hug),
-                left.trailingAnchor.constraint(lessThanOrEqualTo: notchLeft.leadingAnchor, constant: -gap),
-                right.leadingAnchor.constraint(greaterThanOrEqualTo: centerEnd.trailingAnchor, constant: gap),
+                centerBegin.trailingAnchor.constraint(equalTo: center.leadingAnchor, constant: -gap),
             ]
         }
         NSLayoutConstraint.activate(constraints)
@@ -133,8 +128,8 @@ final class BarWindow {
     func setSection(_ section: BarSection, _ views: [NSView]) {
         let resistance: NSLayoutConstraint.Priority = switch section {
         case .left, .right: .windowSizeStayPut - 1
-        case .centerBegin, .center, .centerEnd: .windowSizeStayPut - 2
-        case .notchLeft: .defaultLow
+        case .centerBegin: .defaultLow
+        case .center, .centerEnd: .windowSizeStayPut - 2
         }
         for view in views {
             view.setContentCompressionResistancePriority(resistance, for: .horizontal)

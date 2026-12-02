@@ -176,7 +176,7 @@ prepare() {
 import json, sys
 scenario = sys.argv[1]
 shell = json.load(open(sys.argv[2]))
-sections = ["left", "centerBegin", "center", "centerEnd", "right", "notchLeft"]
+sections = ["left", "centerBegin", "center", "centerEnd", "right"]
 bar = {section: [] for section in sections}
 plugins = []
 if scenario in ("all", "gate", "images", "growth", "attribution", "timeline"):

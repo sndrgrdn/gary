@@ -58,7 +58,7 @@ struct BarWindowTests {
         #expect(minX(clock, in: bar) == alone)
     }
 
-    @Test func `notchLeft ends and center starts at the notch, and without one center is centred with notchLeft beside it`() throws {
+    @Test func `centerBegin ends and center starts at the notch, and without one center is centred with centerBegin beside it`() throws {
         let theme = try #require(Self.theme)
         for notch in [nil, 760.0...968.0] {
             let screen = DisplayInfo(id: "built-in", index: 0, frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), band: 32, notch: notch)
@@ -67,29 +67,28 @@ struct BarWindowTests {
             bar.layout(theme: theme)
             let menu = view("menu", theme: theme)
             let music = view("music", theme: theme)
-            let indicator = view("●", theme: theme)
             let clock = view("12:00", theme: theme)
             let battery = view("battery", theme: theme)
             bar.setSection(.left, [menu])
-            bar.setSection(.notchLeft, [music])
-            bar.setSection(.center, [indicator, clock])
+            bar.setSection(.centerBegin, [music])
+            bar.setSection(.center, [clock])
             bar.setSection(.right, [battery])
             bar.content.layoutSubtreeIfNeeded()
-            let frames = [menu, music, indicator, clock, battery].map { $0.convert($0.bounds, to: nil) }
+            let frames = [menu, music, clock, battery].map { $0.convert($0.bounds, to: nil) }
             let gap = theme.bar.gap
 
-            #expect(frames[0].maxX < frames[1].minX && frames[3].maxX < frames[4].minX)
+            #expect(frames[0].maxX < frames[1].minX && frames[2].maxX < frames[3].minX)
             if let notch {
                 #expect(abs(frames[1].maxX - (notch.lowerBound - gap)) < 0.001)
                 #expect(abs(frames[2].minX - (notch.upperBound + gap)) < 0.001)
             } else {
-                #expect(abs((frames[2].minX + frames[3].maxX) / 2 - 864) < 0.001)
-                #expect(abs(frames[2].minX - frames[1].maxX - gap) < 0.001)
+                #expect(abs((frames[2].minX + frames[2].maxX) / 2 - 864) < 0.5)
+                #expect(abs(frames[1].maxX + theme.spacing.section - frames[2].minX) < 0.001)
             }
         }
     }
 
-    @Test func `centerBegin and centerEnd flank the center, and the notch anchors the first of them`() throws {
+    @Test func `centerBegin and centerEnd flank the center without a notch, and the notch splits them`() throws {
         let theme = try #require(Self.theme)
         for notch in [nil, 760.0...968.0] {
             let screen = DisplayInfo(id: "built-in", index: 0, frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), band: 32, notch: notch)
@@ -105,37 +104,38 @@ struct BarWindowTests {
             bar.content.layoutSubtreeIfNeeded()
             let frames = [before, clock, after].map { $0.convert($0.bounds, to: nil) }
             let gap = theme.spacing.section
-            #expect(abs(frames[0].maxX + gap - frames[1].minX) < 0.001)
             #expect(abs(frames[1].maxX + gap - frames[2].minX) < 0.001)
             if let notch {
-                #expect(abs(frames[0].minX - (notch.upperBound + theme.bar.gap)) < 0.001)
+                #expect(abs(frames[0].maxX - (notch.lowerBound - theme.bar.gap)) < 0.001)
+                #expect(abs(frames[1].minX - (notch.upperBound + theme.bar.gap)) < 0.001)
             } else {
+                #expect(abs(frames[0].maxX + gap - frames[1].minX) < 0.001)
                 #expect(abs((frames[1].minX + frames[1].maxX) / 2 - 864) < 0.5)
             }
         }
     }
 
-    @Test func `a centerBegin widget that renders later takes the notch anchor`() throws {
+    @Test func `a center section that renders later takes the notch anchor`() throws {
         let theme = try #require(Self.theme)
         let notch = 760.0...968.0
         let screen = DisplayInfo(id: "built-in", index: 0, frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), band: 32, notch: notch)
         let bar = BarWindow(display: screen, level: 0)
         defer { bar.close() }
         bar.layout(theme: theme)
-        let music = view("music", theme: theme)
         let clock = view("12:00", theme: theme)
-        bar.setSection(.centerBegin, [music])
+        let after = view("after", theme: theme)
         bar.setSection(.center, [clock])
-        _ = music.apply(nil)
-        bar.setSection(.centerBegin, [music])
+        bar.setSection(.centerEnd, [after])
+        _ = clock.apply(nil)
+        bar.setSection(.center, [clock])
         bar.content.layoutSubtreeIfNeeded()
-        let anchored = clock.convert(clock.bounds, to: nil)
+        let anchored = after.convert(after.bounds, to: nil)
         #expect(abs(anchored.minX - (notch.upperBound + theme.bar.gap)) < 0.001)
 
-        _ = music.apply(Node(.text("music")))
-        bar.setSection(.centerBegin, [music])
+        _ = clock.apply(Node(.text("12:00")))
+        bar.setSection(.center, [clock])
         bar.content.layoutSubtreeIfNeeded()
-        let frames = [music, clock].map { $0.convert($0.bounds, to: nil) }
+        let frames = [clock, after].map { $0.convert($0.bounds, to: nil) }
         #expect(abs(frames[0].minX - (notch.upperBound + theme.bar.gap)) < 0.001)
         #expect(abs(frames[0].maxX + theme.spacing.section - frames[1].minX) < 0.001)
     }
@@ -164,7 +164,7 @@ struct BarWindowTests {
 
     @Test func `crowded sections truncate inside the screen, the notch and each other, and left and right keep their width`() throws {
         let theme = try #require(Self.theme)
-        let sections: [BarSection] = [.left, .notchLeft, .centerBegin, .center, .centerEnd, .right]
+        let sections: [BarSection] = [.left, .centerBegin, .center, .centerEnd, .right]
         let crowds = sections.map { [$0] } + sections.indices.flatMap { index in sections[(index + 1)...].map { [sections[index], $0] } } + [sections]
         for notch in [nil, 760.0...968.0] {
             let screen = DisplayInfo(id: "built-in", index: 0, frame: CGRect(x: 0, y: 0, width: 1728, height: 1117), band: 32, notch: notch)
@@ -185,7 +185,6 @@ struct BarWindowTests {
             for wide in crowds {
                 let crowded = frames(wide: wide)
                 let left = try #require(crowded[.left])
-                let notchLeft = try #require(crowded[.notchLeft])
                 let centerBegin = try #require(crowded[.centerBegin])
                 let center = try #require(crowded[.center])
                 let centerEnd = try #require(crowded[.centerEnd])
@@ -193,14 +192,13 @@ struct BarWindowTests {
                 let edge = theme.bar.edge
                 #expect(left.minX >= edge - 0.5 && right.maxX <= screen.frame.width - edge + 0.5, "\(wide) \(crowded)")
                 #expect(
-                    left.maxX <= notchLeft.minX + 0.5 && notchLeft.maxX <= centerBegin.minX + 0.5
-                        && centerBegin.maxX <= center.minX + 0.5 && center.maxX <= centerEnd.minX + 0.5
-                        && centerEnd.maxX <= right.minX + 0.5,
+                    left.maxX <= centerBegin.minX + 0.5 && centerBegin.maxX <= center.minX + 0.5
+                        && center.maxX <= centerEnd.minX + 0.5 && centerEnd.maxX <= right.minX + 0.5,
                     "\(wide) \(crowded)",
                 )
                 if let notch {
                     #expect(
-                        notchLeft.maxX <= notch.lowerBound + 0.5 && centerBegin.minX >= notch.upperBound - 0.5,
+                        centerBegin.maxX <= notch.lowerBound + 0.5 && center.minX >= notch.upperBound - 0.5,
                         "\(wide) \(crowded)",
                     )
                 }

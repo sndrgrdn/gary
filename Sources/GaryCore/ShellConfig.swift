@@ -1,7 +1,7 @@
 import Foundation
 
 public enum BarSection: String, CaseIterable, Sendable {
-    case left, centerBegin, center, centerEnd, right, notchLeft
+    case left, centerBegin, center, centerEnd, right
 }
 
 public enum BarBackground: String, CaseIterable, Sendable {
@@ -30,7 +30,6 @@ public struct ShellConfig: Equatable, Sendable {
     public static let defaults = ShellConfig(
         bar: [
             .left: [], .centerBegin: [], .center: [], .centerEnd: [], .right: [PluginID(builtin: "battery"), PluginID(builtin: "clock")],
-            .notchLeft: [],
         ],
         plugins: [], disabledPlugins: [], settings: [:], revealMenuBar: true, barBackground: .opaque, packages: [],
     )

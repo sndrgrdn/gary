@@ -54,7 +54,7 @@ struct ShellConfigTests {
         #expect(try config("{}") == ShellConfig.defaults)
         let resolution = try ShellConfig.defaults.resolve(standard)
         #expect(try resolution.bar == [
-            .left: [], .centerBegin: [], .center: [], .centerEnd: [], .right: [id("gary.battery"), id("gary.clock")], .notchLeft: [],
+            .left: [], .centerBegin: [], .center: [], .centerEnd: [], .right: [id("gary.battery"), id("gary.clock")],
         ])
         #expect(try resolution.enabled == Set(["gary.clock", "gary.battery", "gary.today"].map(id)))
         #expect(resolution.warnings.isEmpty)
@@ -63,7 +63,7 @@ struct ShellConfigTests {
     @Test func `a user bar replaces the default bar whole`() throws {
         let parsed = try config(#"{"bar": {"left": ["gary.clock"]}}"#)
         #expect(try parsed.bar == [
-            .left: [id("gary.clock")], .centerBegin: [], .center: [], .centerEnd: [], .right: [], .notchLeft: [],
+            .left: [id("gary.clock")], .centerBegin: [], .center: [], .centerEnd: [], .right: [],
         ])
         #expect(try parsed.resolve(standard).bar[.right]?.isEmpty == true)
         #expect(try parsed.resolve(standard).enabled.contains(id("gary.battery")))
@@ -114,7 +114,7 @@ struct ShellConfigTests {
     @Test func `the bar skips unknown non widget and repeated entries with warnings`() throws {
         let resolution = try config(#"{"bar": {"left": ["acme.ghost", "gary.today", "gary.clock"], "right": ["gary.clock"]}}"#).resolve(standard)
         #expect(try resolution.bar == [
-            .left: [id("gary.clock")], .centerBegin: [], .center: [], .centerEnd: [], .right: [], .notchLeft: [],
+            .left: [id("gary.clock")], .centerBegin: [], .center: [], .centerEnd: [], .right: [],
         ])
         #expect(resolution.warnings == [
             "bar.left: no plugin acme.ghost", "bar.left: gary.today is not a bar widget", "bar.right: gary.clock is already in the bar",
@@ -156,7 +156,7 @@ struct ShellConfigTests {
                 #"{"bar": {"top": []}}"#,
                 ShellConfigError(
                     path: "bar.top",
-                    reason: "is not left, centerBegin, center, centerEnd, right, notchLeft, background or revealMenuBar",
+                    reason: "is not left, centerBegin, center, centerEnd, right, background or revealMenuBar",
                 ),
             ),
             (#"{"bar": {"revealMenuBar": "no"}}"#, ShellConfigError(path: "bar.revealMenuBar", reason: "must be true or false")),
@@ -198,7 +198,6 @@ struct ShellConfigChangeTests {
             .center: [],
             .centerEnd: [],
             .right: [#require(PluginID("gary.battery")), #require(PluginID("gary.clock")), widget],
-            .notchLeft: [],
         ])
         #expect(next["plugins"] == nil && next["disabledPlugins"] == nil)
         #expect(try ShellConfig.applying(.enable(widget, bar: .left), to: next) == next)

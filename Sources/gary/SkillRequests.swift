@@ -133,7 +133,7 @@ extension Skill {
 
     ### Add, move, or remove a widget in the bar
 
-    The bar's layout is `bar` in `~/.config/gary/shell.json`, not a plugin. `gary plugin enable <id>` adds a bar widget to the end of the section its manifest's `bar` field names, and `gary plugin disable <id>` turns a plugin off. To move or reorder widgets, edit the id lists in `bar.left`, `bar.centerBegin`, `bar.center`, `bar.centerEnd`, `bar.right`, and `bar.notchLeft`. Set `bar.background` to `glassy` for a blurred bar or `none` for a clear one. Naming any section replaces the default sections, so list `gary.clock` and `gary.battery` if the user wants to keep them. Gary applies a saved `shell.json` at once and logs the fields it ignores. Check that no widget shows `not-in-bar` in `gary listPlugins`, compare the widgets' `x` positions in `gary tree <id>/bar-widget`, and run `gary doctor`.
+    The bar's layout is `bar` in `~/.config/gary/shell.json`, not a plugin. `gary plugin enable <id>` adds a bar widget to the end of the section its manifest's `bar` field names, and `gary plugin disable <id>` turns a plugin off. To move or reorder widgets, edit the id lists in `bar.left`, `bar.centerBegin`, `bar.center`, `bar.centerEnd`, and `bar.right`. Set `bar.background` to `glassy` for a blurred bar or `none` for a clear one. Naming any section replaces the default sections, so list `gary.clock` and `gary.battery` if the user wants to keep them. Gary applies a saved `shell.json` at once and logs the fields it ignores. Check that no widget shows `not-in-bar` in `gary listPlugins`, compare the widgets' `x` positions in `gary tree <id>/bar-widget`, and run `gary doctor`.
 
     ### Change the colors, fonts, or spacing
 

@@ -2,9 +2,13 @@
 
 ## Unreleased
 
+### Upgrading
+
+- `bar.notchLeft` is gone. Move its widgets to `bar.centerBegin`, which on a display with a notch ends at its left edge. `gary doctor` reports a `bar.notchLeft` left in `shell.json`.
+
 ### New
 
-- The bar has `centerBegin` and `centerEnd` sections on either side of `center`, so a widget can sit beside the center without moving it.
+- The bar has `centerBegin` and `centerEnd` sections on either side of `center`, so a widget can sit beside the center without moving it. On a display with a notch, `centerBegin` ends at the notch's left edge and `center` starts at its right edge.
 - `bar.background` in `shell.json` sets the bar to `opaque`, `glassy`, which blurs the desktop behind it, or `none`. `theme.json` sets its opacity with `bar.background-alpha`, and a glassy bar tints at `min(that, 0.35)`.
 - A clear bar samples the wallpaper behind it, switches its text between the theme's foreground and background colors, then tints or shades that text toward white or black by the least amount that reaches 7:1, so the bar is readable at WCAG AAA without a background.
 
