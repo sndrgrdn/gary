@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- A bar stays at the top of its display when you connect or disconnect another display. Before, macOS could move it partway down the screen.
+
 ## 0.9.0
 
 ### Upgrading

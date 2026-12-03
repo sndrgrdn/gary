@@ -15,6 +15,7 @@ final class BarWindow {
     private var constraints: [NSLayoutConstraint] = []
     private var theme: Theme?
     private var centerVisibility: [Bool] = []
+    private var moveObserver: NSObjectProtocol?
 
     init(display: DisplayInfo, level: Int) {
         self.display = display
@@ -39,6 +40,10 @@ final class BarWindow {
                 view.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             ]
         })
+        // macOS moves windows off a display that goes away, even when the bar's own display keeps its frame.
+        moveObserver = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: panel, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pin() }
+        }
         for stack in sections {
             stack.orientation = .horizontal
             stack.alignment = .centerY
@@ -71,15 +76,23 @@ final class BarWindow {
 
     func layout(theme: Theme, background: BarBackground = .opaque) {
         self.theme = theme
-        let frame = display.frame
-        let height = display.band
-        panel.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), display: false)
+        panel.setFrame(target, display: false)
         apply(background: background, theme: theme)
         for stack in sections {
             stack.spacing = theme.bar.gap
         }
         updateConstraints(theme)
         panel.orderFrontRegardless()
+    }
+
+    private var target: NSRect {
+        NSRect(x: display.frame.minX, y: display.frame.maxY - display.band, width: display.frame.width, height: display.band)
+    }
+
+    private func pin() {
+        guard panel.frame != target else { return }
+        log("bar on \(display.id.prefix(8)) moved to \(panel.frame), so it returns to \(target)")
+        panel.setFrame(target, display: true)
     }
 
     func apply(background: BarBackground, theme: Theme) {
@@ -140,6 +153,9 @@ final class BarWindow {
     }
 
     func close() {
+        if let moveObserver {
+            NotificationCenter.default.removeObserver(moveObserver)
+        }
         panel.close()
     }
 }
