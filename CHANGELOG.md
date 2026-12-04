@@ -5,6 +5,7 @@
 ### Fixed
 
 - A bar stays at the top of its display when you connect or disconnect another display. Before, macOS could move it partway down the screen.
+- The `clock` and `focus` topics change at the start of each minute after the Mac sleeps or the clock is set. Before, their timer stopped counting during sleep, so a clock could show the previous minute for up to a minute until Gary restarted.
 
 ## 0.9.0
 

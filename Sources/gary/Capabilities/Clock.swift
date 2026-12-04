@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import GaryCore
 
 nonisolated extension Capability {
@@ -33,14 +33,9 @@ private final class ClockTopic: TopicFeed {
     init(_ publish: @escaping @Sendable (JSON, Trace) -> Void) {
         self.publish = publish
         send(Trace("clock-start"))
-        let next = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 60).rounded(.down) * 60 + 60)
-        let timer = Timer(fire: next, interval: 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.send(Trace("clock")) } }
-        timer.tolerance = 0.2
-        RunLoop.main.add(timer, forMode: .common)
+        let stop = everyMinute(on: .main) { [weak self] in MainActor.assumeIsolated { self?.send(Trace("clock")) } }
         observations = [
-            Observation { timer.invalidate() },
-            Observation(NSWorkspace.shared.notificationCenter, NSWorkspace.didWakeNotification) { [weak self] in self?.send(Trace("wake")) },
-            Observation(.default, .NSSystemClockDidChange) { [weak self] in self?.send(Trace("clock-change")) },
+            Observation(stop),
             Observation(.default, NSLocale.currentLocaleDidChangeNotification) { [weak self] in self?.send(Trace("locale-change")) },
         ]
     }

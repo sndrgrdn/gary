@@ -1,5 +1,6 @@
 import Foundation
 @preconcurrency import JavaScriptCore
+import notify
 
 typealias StartTimer = @Sendable (_ seconds: TimeInterval, _ repeats: Bool, _ queue: DispatchQueue, _ fire: @escaping @Sendable () -> Void)
     -> @Sendable () -> Void
@@ -19,6 +20,31 @@ nonisolated func dispatchTimer(
     timer.setEventHandler(handler: fire)
     timer.resume()
     return { timer.cancel() }
+}
+
+/// Calls `fire` on `queue` at the start of each wall-clock minute, and when the system clock is set.
+/// A wall-clock dispatch timer keeps counting while the Mac sleeps, unlike `Timer` and uptime dispatch timers.
+nonisolated func everyMinute(on queue: DispatchQueue, _ fire: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
+    let timer = DispatchSource.makeTimerSource(queue: queue)
+    let arm: @Sendable () -> Void = {
+        let next = ((Date().timeIntervalSince1970 / 60).rounded(.down) + 1) * 60
+        timer.schedule(wallDeadline: DispatchWallTime(timespec: timespec(tv_sec: Int(next), tv_nsec: 0)), leeway: .milliseconds(100))
+    }
+    timer.setEventHandler {
+        arm()
+        fire()
+    }
+    var clockSet: Int32 = NOTIFY_TOKEN_INVALID
+    notify_register_dispatch(kNotifyClockSet, &clockSet, queue) { _ in
+        arm()
+        fire()
+    }
+    arm()
+    timer.resume()
+    return { [clockSet] in
+        notify_cancel(clockSet)
+        timer.cancel()
+    }
 }
 
 extension PluginRuntime {

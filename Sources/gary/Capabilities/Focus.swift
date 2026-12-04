@@ -43,13 +43,8 @@ private final class FocusTopic: TopicFeed {
         ) { [weak self] in
             self?.send(Trace("focus"))
         }
-        let next = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 / 60).rounded(.down) * 60 + 60)
-        let timer = Timer(fire: next, interval: 60, repeats: true) { [weak self] _ in
-            queue.async { [weak self] in self?.send(Trace("focus-minute")) }
-        }
-        timer.tolerance = 0.2
-        RunLoop.main.add(timer, forMode: .common)
-        observations = [Observation { watch.stop() }, Observation { timer.invalidate() }]
+        let stop = everyMinute(on: queue) { [weak self] in self?.send(Trace("focus-minute")) }
+        observations = [Observation { watch.stop() }, Observation(stop)]
         queue.async { [weak self] in self?.send(Trace("focus-start")) }
     }
 
