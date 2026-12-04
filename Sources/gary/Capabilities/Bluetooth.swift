@@ -220,19 +220,26 @@ final class BluetoothTopic: NSObject, TopicFeed {
         send(Trace("bluetooth-start"))
     }
 
-    @objc private func connected(_: IOBluetoothUserNotification, device: IOBluetoothDevice) {
-        if let disconnect = device
-            .register(forDisconnectNotification: self, selector: #selector(disconnected(_:device:)))
-        {
-            notifications.append(disconnect)
+    @objc private nonisolated func connected(_: IOBluetoothUserNotification, device: IOBluetoothDevice) {
+        nonisolated(unsafe) let device = device
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let disconnect = device
+                .register(forDisconnectNotification: self, selector: #selector(disconnected(_:device:)))
+            {
+                notifications.append(disconnect)
+            }
+            send(Trace("bluetooth-connect"))
         }
-        send(Trace("bluetooth-connect"))
     }
 
-    @objc private func disconnected(_ notification: IOBluetoothUserNotification, device _: IOBluetoothDevice) {
-        notification.unregister()
-        notifications.removeAll { $0 === notification }
-        send(Trace("bluetooth-disconnect"))
+    @objc private nonisolated func disconnected(_ notification: IOBluetoothUserNotification, device _: IOBluetoothDevice) {
+        nonisolated(unsafe) let notification = notification
+        DispatchQueue.main.async { [weak self] in
+            notification.unregister()
+            self?.notifications.removeAll { $0 === notification }
+            self?.send(Trace("bluetooth-disconnect"))
+        }
     }
 
     func send(_ trace: Trace) {
