@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.9.2
+
 ### Fixed
 
 - Gary no longer crashes when a Bluetooth device connects or disconnects. Before, macOS could report the connection on a background queue, Gary stopped at once, and the supervisor gave up after six crashes in a minute, leaving no bar.
