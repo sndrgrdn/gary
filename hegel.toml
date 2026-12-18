@@ -1,0 +1,16 @@
+# Property-test settings (https://hegel.dev). Tests should not pin `test_cases` in their attribute unless the
+# property is unusually expensive or unusually rich: the profiles below scale the whole suite.
+#
+#   cargo test                              development: 500 cases per property
+#   CI=1 cargo test                         ci: 2000 cases, derandomized, no failure database
+#   HEGEL_DEFAULT_PROFILE=soak cargo test   soak: 50000 cases per property (`just soak`)
+
+[profiles.development]
+test_cases = 500
+
+[profiles.ci]
+test_cases = 2000
+
+[profiles.soak]
+test_cases = 50000
+suppress_health_check = ["too_slow"]

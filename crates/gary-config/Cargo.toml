@@ -1,0 +1,26 @@
+[package]
+name = "gary-config"
+description = "Configuration parsing and validation for Gary: manifest.json (v2), shell.json, theme.json, palette.toml, package sources, and paths"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+hegel = ["dep:hegeltest", "gary-types/hegel"]
+
+[dependencies]
+gary-types = { workspace = true }
+hegeltest = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+hegeltest = { workspace = true }
+gary-types = { workspace = true, features = ["hegel"] }
+gary-config = { path = ".", features = ["hegel"] }
+
+[lints]
+workspace = true

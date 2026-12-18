@@ -1,0 +1,18 @@
+[package]
+name = "gary-script"
+description = "Per-slot rune-psychoscript VM lifecycle, off-thread .psbc precompilation, @gary/* host modules, and custom Rune HostNodes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-config = { workspace = true }
+gary-types = { workspace = true }
+rune = { workspace = true }
+rune-psychoscript = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,21 @@
+[package]
+name = "gary-pkg"
+description = "Managed plugin package store, deterministic manifest discovery, sync planner, and atomic staging"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-config = { workspace = true }
+gary-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+hegeltest = { workspace = true }
+gary-config = { workspace = true, features = ["hegel"] }
+
+[lints]
+workspace = true

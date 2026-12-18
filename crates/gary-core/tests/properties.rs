@@ -1,0 +1,488 @@
+#![forbid(unsafe_code)]
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
+use gary_core::sim::SimHost;
+use gary_core::{
+    Effect, Event, ReplayState, Shell, ShellPhase, SlotPhase, Supervisor, SupervisorAction,
+    SupervisorState, Tokens,
+};
+use gary_protocol::{ProcessExit, Request, Response};
+use gary_types::{
+    BarBackground, CapabilityName, DisplayId, DisplayInfo, Instant, Permission, Pid, PluginKind,
+    PluginOrigin, Rect, Rgba, SlotKey, SurfaceAddress, SurfaceLayer, Topic, TopicCapability,
+    generators as tg,
+};
+use hegel::{TestCase, generators as gs};
+
+#[allow(clippy::expect_used)]
+fn sample_display(index: usize) -> DisplayInfo {
+    DisplayInfo {
+        id: DisplayId::parse(format!("display-{index}")).expect("id"),
+        index,
+        frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+        band: 38.0,
+        notch: None,
+        refresh_rate: 120,
+    }
+}
+
+#[allow(clippy::expect_used)]
+fn manifest(id: &str, json_body: &str) -> PluginManifest {
+    let raw = format!(r#"{{"schemaVersion":2,"id":"{id}",{json_body}}}"#);
+    PluginManifest::parse_json(&raw, PluginOrigin::User).expect("valid test manifest")
+}
+
+#[test]
+fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanliness() {
+    let pid = Pid::new(1000).expect("pid");
+    let mut shell = Shell::new(pid, true);
+    let mut sim = SimHost::new();
+
+    let clock = manifest(
+        "user.clock",
+        r#""kinds":["bar-widget","menu"],"entryPoints":{"bar-widget":"clock.tsx","menu":"menu.tsx"},"subscribes":["clock"]"#,
+    );
+    let mut cfg = ShellConfig::default();
+    cfg.enabled.insert(clock.id.clone());
+
+    let mut theme = Theme::from_palette(&Palette::default());
+    theme.bar.background = BarBackground::None;
+
+    let d0 = sample_display(0);
+    let start_effects = sim.drive(
+        &mut shell,
+        Event::Started {
+            own_pid: pid,
+            drives_system: true,
+            displays: vec![d0.clone()],
+            config: cfg.clone(),
+            theme: theme.clone(),
+            catalog: vec![clock.clone()],
+        },
+    );
+    shell.check_invariants().expect("invariants");
+
+    let bw_slot = SlotKey::new(clock.id.clone(), PluginKind::BarWidget);
+    let vm1 = start_effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::StartVm { slot, vm, .. } if slot == &bw_slot => Some(*vm),
+            _ => None,
+        })
+        .expect("vm1");
+
+    // Load VM and deliver duplicate VmLoaded -> must NOT kill vm1!
+    let _ = sim.drive(
+        &mut shell,
+        Event::VmLoaded {
+            slot: bw_slot.clone(),
+            vm: vm1,
+        },
+    );
+    let dup = sim.drive(
+        &mut shell,
+        Event::VmLoaded {
+            slot: bw_slot.clone(),
+            vm: vm1,
+        },
+    );
+    assert!(
+        !dup.iter()
+            .any(|e| matches!(e, Effect::StopVm { vm, .. } if *vm == vm1))
+    );
+    assert!(
+        sim.running_vms
+            .get(&bw_slot)
+            .is_some_and(|s| s.contains(&vm1))
+    );
+
+    // Unenabled/unknown slot VmLoaded must NOT start feeds in StateHub.
+    let bogus = SlotKey::new(
+        gary_types::PluginId::parse("user.ghost").expect("id"),
+        PluginKind::Service,
+    );
+    let mut toks = Tokens::new();
+    let _ = sim.drive(
+        &mut shell,
+        Event::VmLoaded {
+            slot: bogus,
+            vm: toks.issue_vm(),
+        },
+    );
+    shell.check_invariants().expect("ghost VmLoaded invariant");
+
+    // Mount focusable menu, then re-mount with focusable: false -> invariants MUST still hold!
+    let addr = SurfaceAddress::main(clock.id.clone());
+    let _ = sim.drive(
+        &mut shell,
+        Event::ShowSurface {
+            address: addr.clone(),
+            origin: None,
+            layer: SurfaceLayer::Overlay,
+            focusable: true,
+        },
+    );
+    let _ = sim.drive(
+        &mut shell,
+        Event::ShowSurface {
+            address: addr.clone(),
+            origin: None,
+            layer: SurfaceLayer::Overlay,
+            focusable: false,
+        },
+    );
+    shell
+        .check_invariants()
+        .expect("focusable toggle invariant");
+
+    // IPC Request::Replay must conclude cleanly and leave StateHub in ReplayState::Idle with live feeds running.
+    let req_id = toks.issue_request();
+    let _ = sim.drive(
+        &mut shell,
+        Event::IpcRequest {
+            id: req_id,
+            request: Request::Replay {
+                jsonl: r#"{"atMs":0,"topic":"clock","value":{"t":1}}"#.to_owned(),
+                plugin: None,
+                span_ms: 100,
+            },
+        },
+    );
+    assert_eq!(shell.hub().replay_state(), &ReplayState::Idle);
+    assert_eq!(&sim.running_feeds, shell.hub().running_feeds());
+
+    // Claim from running slot works; claim from non-running slot is ignored.
+    let _ = sim.drive(
+        &mut shell,
+        Event::ClaimMenuBarHide {
+            owner: bw_slot.clone(),
+        },
+    );
+    assert!(sim.menubar_hidden);
+    let _ = sim.drive(
+        &mut shell,
+        Event::TopEdgeEntered {
+            display: d0.id.clone(),
+            native_menu_bar_shown: false,
+        },
+    );
+    assert!(shell.reveal().is_empty());
+
+    // Repeated WallpaperChanged must NOT accumulate leaked armed timers.
+    for _ in 0..5 {
+        let _ = sim.drive(&mut shell, Event::WallpaperChanged);
+    }
+    let bar_timers = sim
+        .armed_timers
+        .keys()
+        .filter(|t| matches!(t.kind, gary_core::TimerKind::BarContrastResample(_)))
+        .count();
+    assert_eq!(
+        bar_timers, 1,
+        "must cancel previous resample timer before arming new one"
+    );
+
+    // Shutdown cleans up EVERY VM, surface, feed, timer, and system claim!
+    let _ = sim.drive(
+        &mut shell,
+        Event::ShutdownRequested {
+            exit: ProcessExit::Ok,
+        },
+    );
+    assert_eq!(shell.phase(), ShellPhase::ShuttingDown);
+    assert!(
+        sim.running_vms.is_empty(),
+        "leaked VMs: {:?}",
+        sim.running_vms
+    );
+    assert!(sim.mounted_surfaces.is_empty());
+    assert!(sim.parked_surfaces.is_empty());
+    assert!(sim.running_feeds.is_empty());
+    assert!(
+        sim.armed_timers.is_empty(),
+        "leaked timers: {:?}",
+        sim.armed_timers
+    );
+    assert!(!sim.menubar_hidden);
+    assert!(sim.dock_reserve.is_none());
+    assert!(!sim.restore_persisted);
+    shell.check_invariants().expect("post-shutdown invariants");
+}
+
+#[test]
+fn supervisor_terminal_state_is_absorbing() {
+    let mut sup = Supervisor::new();
+    assert_eq!(
+        sup.on_child_exit(1, Instant::from_millis(10)),
+        SupervisorAction::NoOp
+    );
+    assert_eq!(sup.start(), SupervisorAction::SpawnChild);
+    for i in 0..4 {
+        assert!(matches!(
+            sup.on_child_exit(1, Instant::from_millis(100 + i * 10)),
+            SupervisorAction::WaitAndSpawn(_)
+        ));
+        assert_eq!(sup.on_pause_elapsed(), Some(SupervisorAction::SpawnChild));
+    }
+    assert_eq!(
+        sup.on_child_exit(1, Instant::from_millis(200)),
+        SupervisorAction::RestoreDesktopAndExit(ProcessExit::Error)
+    );
+    assert_eq!(sup.state(), SupervisorState::Terminated(ProcessExit::Error));
+    // Must NEVER resurrect on 76 or start!
+    assert_eq!(
+        sup.on_child_exit(76, Instant::from_millis(300)),
+        SupervisorAction::Exit(ProcessExit::Error)
+    );
+    assert_eq!(sup.start(), SupervisorAction::Exit(ProcessExit::Error));
+    assert_eq!(sup.state(), SupervisorState::Terminated(ProcessExit::Error));
+    sup.check_invariants().expect("invariants");
+}
+
+#[hegel::test]
+fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(tc: TestCase) {
+    let pid = Pid::new(4242).expect("pid");
+    let drives_system = tc.draw(gs::booleans());
+    let d0 = tc.draw(tg::display_infos(0));
+    let d1 = tc.draw(tg::display_infos(1));
+    let m1 = manifest(
+        "user.alpha",
+        r#""kinds":["bar-widget","menu"],"entryPoints":{"bar-widget":"w.tsx","menu":"m.tsx"},"subscribes":["clock","battery"]"#,
+    );
+    let m2 = manifest(
+        "user.beta",
+        r#""kinds":["service","overlay"],"entryPoints":{"service":"s.ts","overlay":"o.tsx"},"subscribes":["clock"]"#,
+    );
+    let mut cfg = ShellConfig::default();
+    cfg.enabled.insert(m1.id.clone());
+    cfg.enabled.insert(m2.id.clone());
+
+    let start = Event::Started {
+        own_pid: pid,
+        drives_system,
+        displays: vec![d0.clone(), d1.clone()],
+        config: cfg,
+        theme: Theme::from_palette(&Palette::default()),
+        catalog: vec![m1.clone(), m2.clone()],
+    };
+
+    let steps = tc.draw(gs::integers::<usize>().min_value(5).max_value(25));
+    let mut ops = Vec::with_capacity(steps);
+    let slot_a = SlotKey::new(m1.id.clone(), PluginKind::BarWidget);
+    let slot_b = SlotKey::new(m2.id.clone(), PluginKind::Service);
+    let addr_a = SurfaceAddress::main(m1.id.clone());
+    let addr_b = SurfaceAddress::main(m2.id.clone());
+    let clock_topic = Topic::Capability(TopicCapability::new(CapabilityName::Clock).expect("t"));
+
+    for _ in 0..steps {
+        let op = tc.draw(gs::integers::<u8>().min_value(0).max_value(13));
+        let dt_ms = tc.draw(gs::integers::<u64>().min_value(0).max_value(5_000));
+        ops.push((op, dt_ms));
+    }
+
+    let run = || -> (Shell, SimHost) {
+        let mut shell = Shell::new(pid, drives_system);
+        let mut sim = SimHost::new();
+        let _ = sim.drive(&mut shell, start.clone());
+        shell.check_invariants().expect("post-start invariants");
+        for &(op, dt_ms) in &ops {
+            let _ = sim.advance(&mut shell, Duration::from_millis(dt_ms));
+            let ev = match op {
+                0 => Event::ShowSurface {
+                    address: addr_a.clone(),
+                    origin: None,
+                    layer: SurfaceLayer::Overlay,
+                    focusable: true,
+                },
+                1 => Event::ShowSurface {
+                    address: addr_a.clone(),
+                    origin: None,
+                    layer: SurfaceLayer::Overlay,
+                    focusable: false,
+                },
+                2 => Event::HideSurface {
+                    address: addr_a.clone(),
+                },
+                3 => Event::ShowSurface {
+                    address: addr_b.clone(),
+                    origin: None,
+                    layer: SurfaceLayer::Top,
+                    focusable: true,
+                },
+                4 => Event::ClickOutside {
+                    at: gary_types::Point::ZERO,
+                },
+                5 => Event::ClaimMenuBarHide {
+                    owner: slot_a.clone(),
+                },
+                6 => Event::ReleaseMenuBarHide {
+                    owner: slot_a.clone(),
+                },
+                7 => Event::TopEdgeEntered {
+                    display: d0.id.clone(),
+                    native_menu_bar_shown: false,
+                },
+                8 => Event::MenuBarRevealSampled {
+                    display: d0.id.clone(),
+                    pointer_in_band: false,
+                    native_menu_bar_revealed: false,
+                },
+                9 => Event::TopicPublished {
+                    topic: clock_topic.clone(),
+                    value: serde_json::json!({ "tick": dt_ms }),
+                },
+                10 => Event::ClaimDockReserve {
+                    owner: slot_b.clone(),
+                    edge: "bottom".into(),
+                    size: 48.0,
+                },
+                11 => Event::ReleaseDockReserve {
+                    owner: slot_b.clone(),
+                },
+                12 => Event::DisplaysChanged {
+                    displays: vec![d0.clone()],
+                    focused: Some(d0.id.clone()),
+                },
+                _ => {
+                    if let Some(SlotPhase::Loading { vm }) =
+                        shell.slots().get(&slot_a).map(|r| &r.phase)
+                    {
+                        Event::VmLoaded {
+                            slot: slot_a.clone(),
+                            vm: *vm,
+                        }
+                    } else {
+                        Event::WallpaperChanged
+                    }
+                }
+            };
+            let _ = sim.drive(&mut shell, ev);
+            shell.check_invariants().expect("step invariants");
+            assert_eq!(&sim.running_feeds, shell.hub().running_feeds());
+        }
+        let _ = sim.drive(
+            &mut shell,
+            Event::ShutdownRequested {
+                exit: ProcessExit::Ok,
+            },
+        );
+        shell.check_invariants().expect("shutdown invariants");
+        assert!(sim.armed_timers.is_empty());
+        assert!(sim.running_vms.is_empty());
+        assert!(sim.running_feeds.is_empty());
+        (shell, sim)
+    };
+
+    let (s1, h1) = run();
+    let (s2, h2) = run();
+    assert_eq!(s1, s2);
+    assert_eq!(h1.running_feeds, h2.running_feeds);
+    assert_eq!(h1.menubar_hidden, h2.menubar_hidden);
+    assert_eq!(h1.mounted_surfaces, h2.mounted_surfaces);
+}
+
+#[test]
+fn clear_bar_contrast_clears_on_mode_change_and_onboarding_reprompts_new_permission() {
+    let pid = Pid::new(3000).expect("pid");
+    let mut shell = Shell::new(pid, true);
+    let mut sim = SimHost::new();
+
+    let wifi = manifest(
+        "user.wifi",
+        r#""kinds":["bar-widget"],"entryPoints":{"bar-widget":"wifi.tsx"},"uses":["wifi"]"#,
+    );
+    let audio = manifest(
+        "user.audio",
+        r#""kinds":["service"],"entryPoints":{"service":"a.ts"},"uses":["audio"]"#,
+    );
+    let mut cfg = ShellConfig::default();
+    cfg.enabled.insert(wifi.id.clone());
+    let mut theme = Theme::from_palette(&Palette::default());
+    theme.bar.background = BarBackground::None;
+
+    let d0 = sample_display(0);
+    let _ = sim.drive(
+        &mut shell,
+        Event::Started {
+            own_pid: pid,
+            drives_system: true,
+            displays: vec![d0.clone()],
+            config: cfg.clone(),
+            theme: theme.clone(),
+            catalog: vec![wifi.clone()],
+        },
+    );
+
+    let _ = sim.drive(
+        &mut shell,
+        Event::WallpaperBandSampled {
+            display: d0.id.clone(),
+            average: Rgba::from_u8(20, 20, 24, 255),
+        },
+    );
+    assert!(sim.bar_contrast.get(&d0.id).and_then(|c| *c).is_some());
+
+    // Switching bar background to Solid emits SetBarContrastForeground { color: None }.
+    theme.bar.background = BarBackground::Solid;
+    let _ = sim.drive(
+        &mut shell,
+        Event::ConfigReloaded {
+            config: cfg.clone(),
+            theme: theme.clone(),
+            catalog: vec![wifi.clone()],
+        },
+    );
+    assert_eq!(sim.bar_contrast.get(&d0.id), Some(&None));
+
+    // Dismissing Location onboarding does NOT suppress a newly added AudioCapture permission.
+    let _ = sim.drive(
+        &mut shell,
+        Event::PermissionsUpdated {
+            location_reported: true,
+            granted: BTreeSet::new(),
+        },
+    );
+    let _ = sim.drive(&mut shell, Event::OnboardingDismissed);
+    cfg.enabled.insert(audio.id.clone());
+    let effects = sim.drive(
+        &mut shell,
+        Event::ConfigReloaded {
+            config: cfg,
+            theme,
+            catalog: vec![wifi, audio],
+        },
+    );
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::SummonOnboarding { missing } if missing.contains(&Permission::AudioCapture)
+    )));
+
+    // SimHost::advance near Instant::MAX with Duration::MAX must terminate cleanly without hanging.
+    sim.now = Instant::from_nanos(u64::MAX - 500_000_000);
+    let _ = sim.advance_bounded(&mut shell, Duration::MAX, 32);
+    shell.check_invariants().expect("invariants");
+}
+
+#[test]
+fn trace_request_does_not_self_echo() {
+    let pid = Pid::new(5000).expect("pid");
+    let mut shell = Shell::new(pid, false);
+    let mut sim = SimHost::new();
+    let mut toks = Tokens::new();
+
+    let id1 = toks.issue_request();
+    let _ = sim.drive(
+        &mut shell,
+        Event::IpcRequest {
+            id: id1,
+            request: Request::Trace { cursor: 0 },
+        },
+    );
+    assert_eq!(
+        sim.ipc_replies.get(&id1),
+        Some(&Response::ok_json(serde_json::json!([])))
+    );
+}

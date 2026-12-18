@@ -1,1 +1,118 @@
-You own and manage this repo.
+# Gary Contributor Guide
+
+This file is the engineering contract for Gary (`Gary.app`, `com.sndrgrdn.gary`), a programmable macOS
+desktop shell built in Rust on [Rune](https://github.com/anomalyco/rune) and
+[PsychoScript](https://github.com/anomalyco/psychoscript). `README.md` and `docs/` describe user
+behaviour.
+
+## Scope
+
+Gary runs on macOS 26 and later on Apple Silicon. Plugins are TypeScript/TSX/JS/JSX modules compiled
+and executed in-process by `rune-psychoscript` against `@rune/ui`, `@rune/signal`, `task`, and
+capability-gated `@gary/*` host modules.
+
+The code and its Hegel properties are the specification: each behaviour is stated by the test or
+property beside it.
+
+## Layout
+
+Layers run downward. A crate depends only on crates below it.
+
+| Crate | What it is | Platform |
+|---|---|---|
+| `crates/gary` | Single binary: CLI, supervisor, app daemon, `restore-after`, `grant-probe` (`#![forbid(unsafe_code)]`) | macOS |
+| `crates/gary-shell` | Rune host driver: multi-display bar, overlays, toasts, IPC bridge (`#![forbid(unsafe_code)]`) | macOS |
+| `crates/gary-script` | Per-slot `rune-psychoscript` VM lifecycle, off-thread `.psbc` compile, custom `HostNode`s (`#![forbid(unsafe_code)]`) | any |
+| `crates/gary-caps` | 32 capability controllers and `@gary/*` host module bindings (`#![forbid(unsafe_code)]`) | macOS |
+| `crates/gary-macos` | All macOS OS/FFI/AppKit/SkyLight/IOKit/CoreAudio/AX/Vision wrappers and `dlsym` SPI table | macOS |
+| `crates/gary-core` | Pure shell coordinator, `StateHub`, and every explicit state machine (`M0..M11`) against `Platform` ports, plus a simulated macOS (`sim`) | any |
+| `crates/gary-socket` | The CLI Unix socket: `rustix` `poll` server and client | unix |
+| `crates/gary-pkg` | Managed plugin package store (git, npm, local folder, atomic staging) | any |
+| `crates/gary-protocol` | NDJSON IPC protocol, CLI command vocabulary, replay records, bounded `LineBuffer` | any |
+| `crates/gary-config` | `manifest.json` (v2), `shell.json`, `theme.json`, `palette.toml`, package sources, paths | any |
+| `crates/gary-types` | Newtypes, geometry, color/WCAG contrast, hotkeys, media/hyper keys, `RestartBudget`, time, `InvariantViolation` | any |
+
+- Everything except `gary-macos` is `#![forbid(unsafe_code)]`. Everything below `gary-macos` has no
+  macOS dependency and builds and tests on Linux. `gary-core` never names an AppKit, CoreGraphics,
+  IOKit, SkyLight, Rune, or PsychoScript type.
+- Native handles (`CGImage`, `AXUIElement`, `CFRunLoop`, Objective-C objects) stay in `gary-macos`.
+- `docs/architecture/` documents the shell's design: modules, every state machine, events and effects,
+  ports, the simulated macOS, wiring, and risks. Read it before changing `gary-core`, and update it in
+  the same change.
+
+## Explicit state machines
+
+No implicit state machines. Any behaviour with modes or phases is an explicit state machine: root
+lifecycle, plugin slot load/reload/restart, surface mounting and parking, builtin bar and contrast
+resampling, menu-bar reveal, `StateHub` subscriptions and replay, system claims (menubar/dock/hyperkey),
+input gates (hyper/media/hotkeys), config sync, onboarding/permissions, diagnostics/trace, and
+supervisor supervision.
+
+- **No encoded state.** Do not encode state in combinations of `bool`s, `Option`s, timestamps, counters,
+  generation numbers, or ad-hoc flags.
+- **Shape.**
+  - One `enum State` whose variants carry only the data valid in that state.
+  - One total transition function `step(&mut self, cx: &mut Cx<'_>, event: Event) -> Vec<Effect>` with
+    an exhaustive `match` and no `_` arm over internal enums.
+  - Effects are returned as data for the caller to run, never performed inside transitions.
+  - Timers and asynchronous completions arrive as events carrying monotonic `Token` / `RequestId`s;
+    stale fires are ignored by matching tokens rather than cancel flags.
+- Document each machine in `docs/architecture/state-machines.md` and at its definition.
+
+## Determinism
+
+Every source of nondeterminism is an explicit input.
+
+- No wall clock, monotonic clock, environment, randomness, thread, or sleep in pure crates
+  (`clippy.toml` disallows the calls). Time arrives in `Input { now, wall, event }`.
+- Never let `HashMap`/`HashSet` iteration order leak into behaviour or output: use `BTreeMap` /
+  `BTreeSet`, or sort explicitly.
+- Same inputs produce bit-for-bit identical outputs on every run and machine.
+
+## Rust
+
+- Edition 2024, pinned toolchain (`1.100.1`), default `rustfmt`. `scripts/check` runs clippy with
+  `-D warnings` under the workspace lints.
+- **No panics outside tests.** No `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!`, slice indexing,
+  or checked-failure arithmetic on reachable input. Return `Option`/`Result` or make the case
+  unrepresentable. Where an invariant truly rules failure out, use `#[expect(clippy::expect_used, reason = "...")]` on the smallest scope.
+- Errors are enums implementing `std::error::Error` and `Display` by hand.
+- `unsafe` lives in `gary-macos` only, opted in per module with `#![allow(unsafe_code)]`. Every block
+  has a `// SAFETY:` comment and wraps raw handles in RAII types immediately.
+- Keep visibility narrow (`pub(crate)` first). Public items have doc comments. Use `#[must_use]` on
+  values that must not be dropped.
+- Code shape: keep Rust files under 800 non-test lines (1,500 hard cap, 1,000 for test files;
+  `scripts/file-size.sh`), and split into a module folder before approaching 800.
+- Personal paths, hostnames, and credentials stay out of code, scripts, and fixtures.
+
+## Testing
+
+1. **Unit and integration tests** pin behaviour in each crate's `tests/` suite (or `#[cfg(test)]`).
+2. **Hegel properties** (`hegeltest`, [hegel.dev](https://hegel.dev); skill in `.agents/skills/hegel`):
+   - One property per test, grounded in a documented contract, signature, or invariant.
+   - Draw the full documented domain, including hostile inputs. Test both accept and reject directions.
+   - Stateful machines get `#[hegel::state_machine]` tests calling `check_invariants()`.
+   - Do not pin `test_cases` without a reason; `hegel.toml` scales the suite.
+   - Before finishing a crate, a separate agent derives contract properties without seeing your tests.
+3. **`check_invariants`**. Every stateful type exposes `fn check_invariants(&self) -> Result<(), InvariantViolation>`.
+
+Generators live in `generators` behind a `hegel` feature; simulated platform support sits behind `sim`
+(which `hegel` turns on). None of it compiles into default release builds.
+
+## Live-system safety
+
+A real `Gary.app` may be running on the machine you work on.
+
+- Never launch `Gary.app`, run `gary app`, or run anything that modifies the desk Mac's menu bar, Dock,
+  brightness, audio devices/taps, wallpaper, windows, or sends input events. Never kill or reconfigure a
+  running Gary instance.
+- Never read or write the real `$TMPDIR/gary.sock`, `~/.config/gary`, or `~/Library/Logs/gary.log`.
+  Every test takes paths as parameters and uses a temporary directory.
+- The default test suite is 100% hermetic. Live macOS tests are `#[ignore]`d and gated on `GARY_LIVE=1`.
+- Live verification happens in a disposable macOS VM, never on a desk Mac.
+
+## Verification
+
+- `scripts/check` is the single gate: fmt, file size, clippy (`--all-features` and shipped config),
+  tests, doc tests, and `git diff --check`. Run `scripts/check -p <crate>` while owning one crate.
+- `just soak` runs Hegel properties at 50,000 cases per property.

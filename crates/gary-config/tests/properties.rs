@@ -1,0 +1,248 @@
+#![forbid(unsafe_code)]
+
+use std::path::Path;
+
+use gary_config::{
+    GaryPaths, ManifestError, PackageSource, Palette, PaletteError, PluginManifest, ShellConfig,
+    ShellConfigError, Theme, ThemeError, generators,
+};
+use gary_types::{BarSection, ColorError, PluginOrigin};
+use hegel::{TestCase, generators as gs};
+
+#[hegel::test]
+fn package_source_display_and_json_roundtrip(tc: TestCase) {
+    let src = tc.draw(generators::package_sources());
+    let reparsed = PackageSource::parse(&src.to_string());
+    assert_eq!(reparsed, Ok(src.clone()));
+    let json = serde_json::to_string(&src).expect("serialize");
+    let from_json: PackageSource = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(from_json, src);
+}
+
+#[hegel::test]
+fn package_source_rejects_hostile_inputs(tc: TestCase) {
+    let bad = tc.draw(gs::sampled_from(
+        &[
+            "",
+            "git:github.com/my org/repo",
+            "git:././.",
+            "git:github.com/a/b#ref#extra",
+            "npm:..",
+            "npm:@../..",
+            "npm:foo@../../evil",
+            "npm:foo@1@2",
+            "path:",
+            "path:   ",
+            "path:/tmp/trailing ",
+            "path:/tmp/\0bad",
+            "http://example.com",
+        ][..],
+    ));
+    assert!(PackageSource::parse(bad).is_err(), "must reject {bad:?}");
+}
+
+#[hegel::test]
+fn palette_toml_overrides_builtins_and_keeps_defaults(tc: TestCase) {
+    let pal = tc.draw(generators::palettes());
+    assert!(pal.get("background").is_some());
+    assert!(pal.get("foreground").is_some());
+    assert!(pal.get("accent").is_some());
+}
+
+#[hegel::test]
+fn generated_manifests_satisfy_invariants_and_roundtrip_json(tc: TestCase) {
+    let manifest = tc.draw(generators::valid_manifests());
+    manifest.check_invariants().expect("valid manifest");
+    let json = serde_json::to_string(&manifest).expect("serialize");
+    let reparsed = PluginManifest::parse_json(&json, manifest.origin).expect("reparse");
+    assert_eq!(reparsed, manifest);
+}
+
+#[hegel::test]
+fn generated_shell_configs_satisfy_invariants_and_roundtrip_json(tc: TestCase) {
+    let cfg = tc.draw(generators::shell_configs());
+    cfg.check_invariants().expect("valid shell config");
+    let json = serde_json::to_string(&cfg).expect("serialize");
+    let reparsed = ShellConfig::parse_json(&json).expect("reparse");
+    assert_eq!(reparsed, cfg);
+}
+
+#[hegel::test]
+fn manifest_rejects_non_v2_schema_versions(tc: TestCase) {
+    let v = tc.draw(gs::integers::<u32>().min_value(0).max_value(10));
+    if v == 2 {
+        return;
+    }
+    let raw = format!(
+        r#"{{"schemaVersion":{v},"id":"user.clock","kinds":["bar-widget"],"entryPoints":{{"bar-widget":"widget.tsx"}}}}"#
+    );
+    assert_eq!(
+        PluginManifest::parse_json(&raw, PluginOrigin::User),
+        Err(ManifestError::UnsupportedSchemaVersion(v))
+    );
+}
+
+#[test]
+fn theme_resolves_forward_references_overrides_and_rejects_cycles() {
+    let pal = Palette::default();
+    let forward = r##"{
+        "colors": {
+            "a_derived": "lighten(z_base, 0.2)",
+            "z_base": "#112233",
+            "background": "#ffffff",
+            "a_bg": "darken(background, 0.5)",
+            "z_bg": "darken(background, 0.5)"
+        },
+        "bar": { "height": 34, "paddingX": 8, "background": "glassy", "glassyAlpha": 0.9 }
+    }"##;
+    let theme = Theme::parse_json(forward, &pal).expect("forward refs resolve");
+    assert_eq!(theme.colors.get("a_bg"), theme.colors.get("z_bg"));
+    assert!((theme.bar.glassy_alpha - 0.35).abs() < 1e-12);
+
+    let cycle = r#"{"colors": {"a": "lighten(b, 0.1)", "b": "darken(a, 0.1)"}}"#;
+    assert!(matches!(
+        Theme::parse_json(cycle, &pal),
+        Err(ThemeError::InvalidColor {
+            error: ColorError::CyclicReference(_),
+            ..
+        })
+    ));
+
+    let self_cycle = r#"{"colors": {"background": "lighten(background, 0.1)"}}"#;
+    assert!(matches!(
+        Theme::parse_json(self_cycle, &pal),
+        Err(ThemeError::InvalidColor {
+            error: ColorError::CyclicReference(_),
+            ..
+        })
+    ));
+
+    let unknown_nested = r#"{"bar": {"height": 32, "paddingX": 8, "background": "solid", "glassyAlpha": 0.2, "extra": 1}}"#;
+    assert!(matches!(
+        Theme::parse_json(unknown_nested, &pal),
+        Err(ThemeError::InvalidJson(_))
+    ));
+}
+
+#[test]
+fn palette_rejects_unaddressable_keys() {
+    assert!(matches!(
+        Palette::parse_toml(r##""a b" = "#ffffff""##),
+        Err(PaletteError::InvalidKey(_))
+    ));
+    assert!(matches!(
+        Palette::parse_toml(r##""#fff" = "#ffffff""##),
+        Err(PaletteError::InvalidKey(_))
+    ));
+}
+
+#[test]
+fn manifest_validates_user_reserved_namespace_dotfiles_and_entry_traversal() {
+    let reserved = r#"{
+        "schemaVersion": 2,
+        "id": "gary.clock",
+        "kinds": ["bar-widget"],
+        "entryPoints": { "bar-widget": "widget.tsx" }
+    }"#;
+    assert!(matches!(
+        PluginManifest::parse_json(reserved, PluginOrigin::User),
+        Err(ManifestError::ReservedId(_))
+    ));
+    let builtin = PluginManifest::parse_json(reserved, PluginOrigin::Builtin).expect("builtin ok");
+    builtin.check_invariants().expect("invariants");
+
+    for bad_entry in ["../escape.tsx", ".ts", "sub/.tsx", " .js", "a\0.ts"] {
+        let raw = serde_json::json!({
+            "schemaVersion": 2,
+            "id": "user.evil",
+            "kinds": ["bar-widget"],
+            "entryPoints": { "bar-widget": bad_entry }
+        })
+        .to_string();
+        assert!(
+            matches!(
+                PluginManifest::parse_json(&raw, PluginOrigin::User),
+                Err(ManifestError::InvalidEntryPoint(_))
+            ),
+            "must reject entry {bad_entry:?}"
+        );
+    }
+
+    let ws_hk = r#"{
+        "schemaVersion": 2,
+        "id": "user.hk",
+        "kinds": ["service"],
+        "entryPoints": { "service": "svc.ts" },
+        "hotkeys": { "   ": "cmd+a" }
+    }"#;
+    assert!(matches!(
+        PluginManifest::parse_json(ws_hk, PluginOrigin::User),
+        Err(ManifestError::InvalidHotkey { .. })
+    ));
+}
+
+#[test]
+fn manifest_computes_permissions_and_rejects_topic_only_uses() {
+    let raw = r#"{
+        "schemaVersion": 2,
+        "id": "user.media",
+        "kinds": ["panel"],
+        "entryPoints": { "panel": "panel.tsx" },
+        "uses": ["audio", "screen"],
+        "subscribes": ["focus"],
+        "mediakeys": ["play"]
+    }"#;
+    let m = PluginManifest::parse_json(raw, PluginOrigin::User).expect("valid");
+    let perms = m.required_permissions();
+    assert!(perms.contains(&gary_types::Permission::AudioCapture));
+    assert!(perms.contains(&gary_types::Permission::Accessibility));
+    assert!(perms.contains(&gary_types::Permission::ScreenRecording));
+    assert!(perms.contains(&gary_types::Permission::FullDiskAccess));
+
+    let bad_uses = r#"{
+        "schemaVersion": 2,
+        "id": "user.bad",
+        "kinds": ["bar-widget"],
+        "entryPoints": { "bar-widget": "w.tsx" },
+        "uses": ["battery"]
+    }"#;
+    assert!(matches!(
+        PluginManifest::parse_json(bad_uses, PluginOrigin::User),
+        Err(ManifestError::CapabilityWithoutHostService(_))
+    ));
+}
+
+#[test]
+fn shell_config_rejects_duplicate_bar_widgets_and_packages() {
+    let dup_bar = r#"{
+        "bar": { "left": ["user.a"], "right": ["user.a"] }
+    }"#;
+    assert!(matches!(
+        ShellConfig::parse_json(dup_bar),
+        Err(ShellConfigError::DuplicateBarPlugin(_))
+    ));
+
+    let dup_pkg = r#"{
+        "packages": ["git:github.com/sndrgrdn/gary-plugins#main", "git:github.com/sndrgrdn/gary-plugins#dev"]
+    }"#;
+    assert!(matches!(
+        ShellConfig::parse_json(dup_pkg),
+        Err(ShellConfigError::DuplicatePackage(_))
+    ));
+
+    let ok = ShellConfig::parse_json(r#"{"bar":{"centerBegin":["user.a"]}}"#).expect("valid");
+    assert!(
+        ok.enabled
+            .contains(&gary_types::PluginId::parse("user.a").unwrap())
+    );
+    assert_eq!(ok.bar.get(&BarSection::CenterBegin).map(Vec::len), Some(1));
+}
+
+#[test]
+fn paths_under_root_stay_confined() {
+    let root = Path::new("/tmp/gary-test-root");
+    let paths = GaryPaths::under_root(root);
+    assert!(paths.shell_config().starts_with(root));
+    assert!(paths.packages_dir().starts_with(root));
+    assert!(paths.system_restore_file().starts_with(root));
+}

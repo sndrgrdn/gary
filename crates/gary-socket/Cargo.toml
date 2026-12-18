@@ -1,0 +1,15 @@
+[package]
+name = "gary-socket"
+description = "Safe rustix-backed Unix domain NDJSON socket server and client for Gary IPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-protocol = { workspace = true }
+rustix = { workspace = true, features = ["std", "event", "net"] }
+
+[lints]
+workspace = true
