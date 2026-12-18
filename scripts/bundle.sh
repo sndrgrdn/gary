@@ -9,46 +9,34 @@ developer_id() {
         awk -F'"' '/"Developer ID Application: / && !found { print $2; found = 1 }' || true
 }
 
-VERSION="${VERSION:-0.1}"
+VERSION="${VERSION:-0.10.0-alpha.1}"
 BUILD="${BUILD:-1}"
 IDENTITY="${IDENTITY:-$(developer_id)}"
 IDENTITY="${IDENTITY:-Sander Local Signing}"
 TIMESTAMP="${TIMESTAMP:---timestamp=none}"
-CONFIG=release
-[[ "${1:-}" == "--debug" ]] && CONFIG=debug
+PROFILE=release
+CARGO_FLAGS=(--release)
+if [[ "${1:-}" == "--debug" ]]; then
+    PROFILE=debug
+    CARGO_FLAGS=()
+fi
 
-BUILD_FLAGS=(-c "$CONFIG" --jobs 4 --arch arm64)
-swift build "${BUILD_FLAGS[@]}"
+cargo build "${CARGO_FLAGS[@]}" -p gary
 
-BIN="$(swift build "${BUILD_FLAGS[@]}" --show-bin-path)"
+BIN="target/$PROFILE/gary"
 APP=build/Gary.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN/gary" "$APP/Contents/MacOS/gary"
+cp "$BIN" "$APP/Contents/MacOS/gary"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD" "$APP/Contents/Info.plist"
 cp Resources/theme.json Resources/Gary.icns scripts/install.sh "$APP/Contents/Resources/"
-rsync -a --exclude gary.d.ts --exclude manifest.schema.json --exclude tsconfig.json Resources/plugins/ "$APP/Contents/Resources/plugins/"
-cp Resources/Gary.icns "$APP/Contents/Resources/plugins/onboarding/"
-rsync -a --exclude /README.md --exclude gary.d.ts --exclude manifest.schema.json --exclude node_modules examples/ "$APP/Contents/Resources/examples/"
-cp Resources/vendor/sucrase.js Resources/vendor/sucrase.LICENSE Resources/vendor/effect.js Resources/vendor/effect.LICENSE "$APP/Contents/Resources/"
-"$APP/Contents/MacOS/gary" plugin types "$APP/Contents/Resources/types" >/dev/null
 
-ADAPTER="$APP/Contents/Frameworks/MediaRemoteAdapter.framework"
-mkdir -p "$ADAPTER/Versions/A/Resources" "$APP/Contents/Resources/mediaremote-adapter"
-cp "$BIN/libMediaRemoteAdapter.dylib" "$ADAPTER/Versions/A/MediaRemoteAdapter"
-install_name_tool -id @rpath/MediaRemoteAdapter.framework/Versions/A/MediaRemoteAdapter "$ADAPTER/Versions/A/MediaRemoteAdapter" 2>/dev/null
-plutil -create xml1 "$ADAPTER/Versions/A/Resources/Info.plist"
-plutil -insert CFBundleIdentifier -string com.sndrgrdn.gary.MediaRemoteAdapter "$ADAPTER/Versions/A/Resources/Info.plist"
-plutil -insert CFBundleExecutable -string MediaRemoteAdapter "$ADAPTER/Versions/A/Resources/Info.plist"
-plutil -insert CFBundlePackageType -string FMWK "$ADAPTER/Versions/A/Resources/Info.plist"
-ln -s A "$ADAPTER/Versions/Current"
-ln -s Versions/Current/MediaRemoteAdapter "$ADAPTER/MediaRemoteAdapter"
-ln -s Versions/Current/Resources "$ADAPTER/Resources"
-cp Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl Vendor/mediaremote-adapter/LICENSE "$APP/Contents/Resources/mediaremote-adapter/"
+mkdir -p "$APP/Contents/Resources/mediaremote-adapter"
+cp Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl Vendor/mediaremote-adapter/LICENSE \
+    "$APP/Contents/Resources/mediaremote-adapter/"
 
-sign() { codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" "${@:2}" "$1"; }
-sign "$ADAPTER"
-sign "$APP" --entitlements Resources/Gary.entitlements
-echo "built $APP ($CONFIG, $VERSION build $BUILD)"
+codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" \
+    --entitlements Resources/Gary.entitlements "$APP"
+echo "built $APP ($PROFILE, $VERSION build $BUILD)"

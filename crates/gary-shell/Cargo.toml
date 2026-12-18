@@ -1,0 +1,25 @@
+[package]
+name = "gary-shell"
+description = "Rune host driver: multi-display bar, overlays, built-in plugins, SF Symbol cache, and Shell::step IPC driver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-caps = { workspace = true }
+gary-config = { workspace = true }
+gary-core = { workspace = true }
+gary-macos = { workspace = true }
+gary-pkg = { workspace = true }
+gary-protocol = { workspace = true }
+gary-script = { workspace = true }
+gary-socket = { workspace = true }
+gary-types = { workspace = true }
+rune = { workspace = true }
+rune-psychoscript = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

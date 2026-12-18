@@ -1,0 +1,25 @@
+[package]
+name = "gary-macos"
+description = "Safe macOS FFI/ObjC/SkyLight/IOKit/CoreGraphics/Vision wrappers and dynamic SPI table for Gary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-types = { workspace = true }
+libc = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { workspace = true }
+objc2-app-kit = { workspace = true, features = ["NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSScreen", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-core-foundation = { workspace = true, features = ["CFCGTypes", "CFString"] }
+objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGError", "CGImage"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSDictionary", "NSGeometry", "NSString"] }
+objc2-vision = { workspace = true, features = ["VNDetectBarcodesRequest", "VNRecognizeTextRequest", "VNRequest"] }
+
+[lints]
+workspace = true

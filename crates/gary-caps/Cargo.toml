@@ -1,0 +1,22 @@
+[package]
+name = "gary-caps"
+description = "All 32 Gary capability controllers and @gary/<name> host module bindings for rune-psychoscript"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-macos = { workspace = true }
+gary-script = { workspace = true }
+gary-types = { workspace = true }
+rune-psychoscript = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+gary-config = { workspace = true }
+
+[lints]
+workspace = true
