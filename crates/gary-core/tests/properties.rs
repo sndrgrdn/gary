@@ -8,7 +8,7 @@ use gary_core::{
     Effect, Event, ReplayState, Shell, ShellPhase, SlotPhase, Supervisor, SupervisorAction,
     SupervisorState, Tokens,
 };
-use gary_protocol::{ProcessExit, Request, Response};
+use gary_protocol::{ProcessExit, Request};
 use gary_types::{
     BarBackground, CapabilityName, DisplayId, DisplayInfo, DockEdge, Instant, Pid, PluginKind,
     PluginOrigin, Rect, Rgba, SlotKey, SurfaceAddress, SurfaceLayer, Topic, TopicCapability,
@@ -441,6 +441,18 @@ fn trace_request_does_not_self_echo() {
     let mut shell = Shell::new(pid, false);
     let mut sim = SimHost::new();
     let mut toks = Tokens::new();
+    let theme = Theme::from_palette(&Palette::default());
+    let _ = sim.drive(
+        &mut shell,
+        Event::Started {
+            own_pid: pid,
+            drives_system: false,
+            displays: vec![],
+            config: ShellConfig::default(),
+            theme,
+            catalog: vec![],
+        },
+    );
 
     let id1 = toks.issue_request();
     let _ = sim.drive(
@@ -450,9 +462,19 @@ fn trace_request_does_not_self_echo() {
             request: Request::Trace { cursor: 0 },
         },
     );
+    let first = sim.ipc_replies.get(&id1).cloned();
+    let id2 = toks.issue_request();
+    let _ = sim.drive(
+        &mut shell,
+        Event::IpcRequest {
+            id: id2,
+            request: Request::Trace { cursor: 0 },
+        },
+    );
     assert_eq!(
-        sim.ipc_replies.get(&id1),
-        Some(&Response::ok_json(serde_json::json!([])))
+        sim.ipc_replies.get(&id2),
+        first.as_ref(),
+        "Trace request must not record a new trace entry about itself"
     );
 }
 

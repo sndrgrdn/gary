@@ -180,6 +180,17 @@ impl SurfaceManager {
         effects
     }
 
+    /// Unmounts every surface for which `keep` returns `false` (e.g. removed from manifest).
+    pub fn retain_declared(&mut self, mut keep: impl FnMut(&MountKey) -> bool) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let removed: Vec<MountKey> = self.mounts.keys().filter(|k| !keep(k)).cloned().collect();
+        for key in removed {
+            self.unmount_key(&key, true, &mut effects);
+        }
+        self.sync_click_monitor(&mut effects);
+        effects
+    }
+
     /// Unmounts every surface belonging to `slot` (for example on slot stop or disable).
     pub fn unmount_slot(&mut self, slot: &SlotKey) -> Vec<Effect> {
         let mut effects = Vec::new();

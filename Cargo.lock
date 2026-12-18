@@ -317,6 +317,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "gary-tear"
+version = "0.10.0-alpha.1"
+dependencies = [
+ "gary-caps",
+ "gary-config",
+ "gary-core",
+ "gary-pkg",
+ "gary-protocol",
+ "gary-script",
+ "gary-shell",
+ "gary-socket",
+ "gary-types",
+ "rune-psychoscript",
+ "serde",
+ "serde_json",
+ "tear-host",
+]
+
+[[package]]
 name = "gary-types"
 version = "0.10.0-alpha.1"
 dependencies = [
@@ -2076,6 +2095,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tear-host"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=6bc9ebc8737aac2f7941e6629a3877892286d22e#6bc9ebc8737aac2f7941e6629a3877892286d22e"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "tear-protocol",
+]
+
+[[package]]
+name = "tear-protocol"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/tear?rev=6bc9ebc8737aac2f7941e6629a3877892286d22e#6bc9ebc8737aac2f7941e6629a3877892286d22e"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

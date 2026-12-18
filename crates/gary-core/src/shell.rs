@@ -86,6 +86,14 @@ impl Shell {
         if self.phase == ShellPhase::ShuttingDown {
             return Vec::new();
         }
+        if self.phase == ShellPhase::Booting
+            && !matches!(
+                event,
+                Event::Started { .. } | Event::ShutdownRequested { .. }
+            )
+        {
+            return Vec::new();
+        }
         let mut effects = Vec::new();
         match event {
             Event::Started {
@@ -158,7 +166,7 @@ impl Shell {
                 layer,
                 focusable,
             } => {
-                self.show_surface(&address, origin, layer, focusable, &mut effects);
+                drop(self.show_surface(&address, origin, layer, focusable, &mut effects));
             }
             Event::HideSurface { address } => {
                 self.hide_surface(&address, &mut effects);
@@ -302,6 +310,27 @@ impl Shell {
             effects.extend(self.claims.release_slot(&slot));
         }
 
+        // Unmount any surface whose name was removed from its plugin's manifest while staying enabled.
+        let catalog = &self.catalog;
+        effects.extend(self.surfaces.retain_declared(|key| {
+            catalog
+                .get(&key.slot.plugin)
+                .and_then(|m| m.surfaces.get(&key.slot.kind))
+                .is_some_and(|names| names.contains(&key.surface))
+        }));
+
+        // Resync StateHub subscriptions for already-running slots whose manifest subscribes changed.
+        let running_slots: Vec<SlotKey> = self
+            .slots
+            .slots()
+            .iter()
+            .filter(|(_, rec)| matches!(rec.phase, crate::plugin_slots::SlotPhase::Running { .. }))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for slot in running_slots {
+            self.sync_slot_subscriptions(&slot, effects);
+        }
+
         self.sync_input_gates();
         if !self.config.reveal_menu_bar {
             effects.extend(self.reveal.restore_all());
@@ -365,18 +394,16 @@ impl Shell {
         layer: SurfaceLayer,
         focusable: bool,
         effects: &mut Vec<Effect>,
-    ) {
+    ) -> Result<(), String> {
         let Some(slot) = self.find_surface_slot(addr) else {
-            return;
+            return Err(format!("unknown surface {}:{}", addr.plugin, addr.surface));
         };
-        match self.slots.ensure_loaded(&slot, &mut self.tokens) {
-            Ok(load_effects) => effects.extend(load_effects),
-            Err(_) => return,
-        }
+        let load_effects = self.slots.ensure_loaded(&slot, &mut self.tokens)?;
+        effects.extend(load_effects);
         let targets = ScreenSelector::Focused
             .select(self.surfaces.displays(), self.surfaces.focused_display());
         let Some(display) = targets.first() else {
-            return;
+            return Ok(());
         };
         let rect = origin
             .map(|r| display.attachment(r))
@@ -387,6 +414,7 @@ impl Shell {
             display: display.id.clone(),
         };
         effects.extend(self.surfaces.mount(key, layer, focusable, rect));
+        Ok(())
     }
 
     fn hide_surface(&mut self, addr: &SurfaceAddress, effects: &mut Vec<Effect>) {
@@ -466,21 +494,12 @@ impl Shell {
                 self.shutdown(ProcessExit::Ok, effects);
             }
             Request::Summon { target } => {
-                if self.find_surface_slot(&target).is_none() {
-                    effects.push(Effect::IpcReply {
-                        id,
-                        response: Response::err(format!(
-                            "unknown surface {}:{}",
-                            target.plugin, target.surface
-                        )),
-                    });
-                } else {
-                    self.show_surface(&target, None, SurfaceLayer::Overlay, true, effects);
-                    effects.push(Effect::IpcReply {
-                        id,
-                        response: Response::ok_text("ok"),
-                    });
-                }
+                let response =
+                    match self.show_surface(&target, None, SurfaceLayer::Overlay, true, effects) {
+                        Ok(()) => Response::ok_text("ok"),
+                        Err(msg) => Response::err(msg),
+                    };
+                effects.push(Effect::IpcReply { id, response });
             }
             Request::Hide { target } => {
                 if self.find_surface_slot(&target).is_none() {
@@ -515,15 +534,16 @@ impl Shell {
                         && k.surface == target.surface
                         && matches!(v, crate::surfaces::MountState::Mounted { .. })
                 });
-                if is_mounted {
+                let response = if is_mounted {
                     self.hide_surface(&target, effects);
+                    Response::ok_text("ok")
                 } else {
-                    self.show_surface(&target, None, SurfaceLayer::Overlay, true, effects);
-                }
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_text("ok"),
-                });
+                    match self.show_surface(&target, None, SurfaceLayer::Overlay, true, effects) {
+                        Ok(()) => Response::ok_text("ok"),
+                        Err(msg) => Response::err(msg),
+                    }
+                };
+                effects.push(Effect::IpcReply { id, response });
             }
             Request::ReloadPlugins { plugin } => {
                 effects.extend(self.slots.request_reload(plugin.as_ref(), &mut self.tokens));

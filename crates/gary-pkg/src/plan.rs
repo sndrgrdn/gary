@@ -62,6 +62,7 @@ impl InstalledRegistry {
 
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         let mut seen_dirs = BTreeSet::new();
+        let mut seen_plugins = BTreeSet::new();
         for (key, pkg) in &self.packages {
             ensure(
                 pkg.source.identity().as_str() == key,
@@ -83,6 +84,13 @@ impl InstalledRegistry {
                 "InstalledRegistry",
                 || format!("duplicate store_dir_name {:?}", pkg.store_dir_name),
             )?;
+            for pid in &pkg.plugins {
+                ensure(
+                    seen_plugins.insert(pid.as_str()),
+                    "InstalledRegistry",
+                    || format!("duplicate plugin id {pid} across installed packages"),
+                )?;
+            }
         }
         Ok(())
     }

@@ -357,15 +357,30 @@ impl ShellDriver {
             } => {
                 let json_args: Vec<serde_json::Value> =
                     args.into_iter().map(serde_json::Value::String).collect();
-                let found = self
-                    .vms
-                    .iter()
-                    .find(|(k, _)| k.plugin == plugin)
-                    .map(|(_, loaded)| loaded.vm.call_json(&method, &json_args));
+                let mut result: Option<Result<serde_json::Value, String>> = None;
+                for kind in PluginKind::HANDLER_ORDER {
+                    let key = SlotKey::new(plugin.clone(), kind);
+                    let Some(loaded) = self.vms.get(&key) else {
+                        continue;
+                    };
+                    match loaded.vm.call_json(&method, &json_args) {
+                        Ok(val) => {
+                            result = Some(Ok(val));
+                            break;
+                        }
+                        Err(e) if e.message.starts_with("no function ") => {
+                            result.get_or_insert(Err(e.message));
+                        }
+                        Err(e) => {
+                            result = Some(Err(e.message));
+                            break;
+                        }
+                    }
+                }
                 self.flush_capability_commands(now, wall);
-                match found {
+                match result {
                     Some(Ok(val)) => Response::ok_json(val),
-                    Some(Err(e)) => Response::err(e.message),
+                    Some(Err(msg)) => Response::err(msg),
                     None => Response::err(format!("no running VM for plugin {plugin}")),
                 }
             }

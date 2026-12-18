@@ -260,6 +260,8 @@ impl ShellDriver {
                 Ok(_outcome) => {
                     existing.vm_id = vm_id;
                     existing.vm.trim_idle();
+                    // Release v1 hotkeys/HyperKey holds before draining any new registrations v2 emitted.
+                    self.release_slot_input_holds(&slot);
                     self.mark_slot_dirty(&slot);
                     next.push_back(Event::VmLoaded { slot, vm: vm_id });
                 }

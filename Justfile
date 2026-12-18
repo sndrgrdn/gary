@@ -13,6 +13,11 @@ test *args:
 soak *args:
     HEGEL_DEFAULT_PROFILE=soak mise exec -- mbx nextest run --locked --workspace --all-features --profile soak {{args}}
 
+# Run Tear model-based tests (pass --masks run to fail on known bugs).
+tear *args:
+    mise exec -- mbx build -p gary-tear
+    bunx --bun @anomaly/tear test --host target/debug/gary-tear {{args}}
+
 # Inspect Mr. Boxington cache savings and last build critical path.
 build-stats:
     mise exec -- mbx stats

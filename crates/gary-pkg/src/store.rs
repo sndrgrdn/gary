@@ -24,7 +24,14 @@ pub enum StoreError {
     Discovery(DiscoveryError),
     SymlinkNotAllowed(PathBuf),
     NoPluginsFound(PathBuf),
-    MissingEntryPoint { plugin: String, path: PathBuf },
+    MissingEntryPoint {
+        plugin: String,
+        path: PathBuf,
+    },
+    DuplicatePluginId {
+        plugin: String,
+        existing_package: String,
+    },
     UnsupportedWithoutTool(PackageSource),
 }
 
@@ -49,6 +56,13 @@ impl fmt::Display for StoreError {
                 f,
                 "plugin {plugin} references missing entry point {}",
                 path.display()
+            ),
+            Self::DuplicatePluginId {
+                plugin,
+                existing_package,
+            } => write!(
+                f,
+                "plugin {plugin} is already provided by installed package {existing_package}"
             ),
             Self::UnsupportedWithoutTool(src) => write!(
                 f,
@@ -161,6 +175,22 @@ impl PackageStore {
                 }
             }
             plugin_ids.insert(dp.manifest.id.clone());
+        }
+
+        for (existing_id, existing_pkg) in &registry.packages {
+            if existing_id == id.as_str() {
+                continue;
+            }
+            if let Some(dup) = plugin_ids
+                .iter()
+                .find(|p| existing_pkg.plugins.contains(*p))
+            {
+                drop(fs::remove_dir_all(&staging_dir));
+                return Err(StoreError::DuplicatePluginId {
+                    plugin: dup.to_string(),
+                    existing_package: existing_id.clone(),
+                });
+            }
         }
 
         let record = InstalledPackage {
