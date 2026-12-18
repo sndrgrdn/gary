@@ -19,9 +19,18 @@ CARGO_FLAGS=(--release)
 if [[ "${1:-}" == "--debug" ]]; then
     PROFILE=debug
     CARGO_FLAGS=()
+elif [[ "${1:-}" == "--soak" ]]; then
+    PROFILE=soak
+    CARGO_FLAGS=(--profile soak)
 fi
 
-cargo build "${CARGO_FLAGS[@]}" -p gary
+if command -v mbx >/dev/null 2>&1; then
+    mbx build "${CARGO_FLAGS[@]}" -p gary
+elif command -v mise >/dev/null 2>&1; then
+    mise exec -- cargo build "${CARGO_FLAGS[@]}" -p gary
+else
+    cargo build "${CARGO_FLAGS[@]}" -p gary
+fi
 
 BIN="target/$PROFILE/gary"
 APP=build/Gary.app

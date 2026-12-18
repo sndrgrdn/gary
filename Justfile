@@ -17,3 +17,19 @@ soak *args:
 build-stats:
     mise exec -- mbx stats
     mise exec -- mbx analyze
+
+# Live macOS 27 Tart VM verification harness (never touches the desk Mac).
+vm-setup:
+    scripts/vm-setup.sh
+
+vm-install:
+    scripts/vm-install.sh
+
+vm-check *args:
+    scripts/vm-check.sh {{args}}
+
+vm-reset:
+    scripts/vm-reset.sh
+
+vm-stop:
+    scripts/vm-stop.sh

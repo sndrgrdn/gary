@@ -91,6 +91,10 @@ fn main() -> ExitCode {
     let mut socket_path = default_socket_path();
 
     while let Some(arg) = args.peek() {
+        if arg.starts_with("-psn_") {
+            let _ = args.next();
+            continue;
+        }
         match arg.as_str() {
             "--config-dir" => {
                 let _ = args.next();
@@ -135,6 +139,13 @@ fn main() -> ExitCode {
     }
 
     let Some(cmd) = args.next() else {
+        let in_app_bundle = std::env::current_exe()
+            .ok()
+            .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
+        if in_app_bundle {
+            let platform: Arc<dyn Platform> = Arc::new(MacosPlatform::new());
+            return run_supervisor(&paths, &socket_path, platform.as_ref());
+        }
         println!("{}", usage());
         return exit_with(ProcessExit::Usage);
     };
