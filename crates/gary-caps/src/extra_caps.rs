@@ -257,6 +257,28 @@ pub(crate) fn bind_nowplaying(platform: &Arc<dyn Platform>, host: &mut Host<'_>)
     });
     host.ctx().obj_set_str(obj, "get", get);
     host.ctx().obj_set_str(obj, "command", cmd);
+    for (name, action) in [
+        ("play", MediaCommand::Play),
+        ("pause", MediaCommand::Pause),
+        ("toggle", MediaCommand::Toggle),
+        ("next", MediaCommand::Next),
+        ("previous", MediaCommand::Previous),
+    ] {
+        let p = Arc::clone(platform);
+        let f = host.ctx().new_local_fn(name, move |_ctx, _args| {
+            Ok(Val::bool(p.send_media_command(action)))
+        });
+        host.ctx().obj_set_str(obj, name, f);
+    }
+    let p_seek = Arc::clone(platform);
+    let seek = host.ctx().new_local_fn("seek", move |ctx, args| {
+        let secs = Data::from_val(ctx, args.get(0))
+            .to_json()
+            .as_f64()
+            .ok_or_else(|| ctx.type_error("nowplaying.seek expects seconds number"))?;
+        Ok(Val::bool(p_seek.seek_media(secs)))
+    });
+    host.ctx().obj_set_str(obj, "seek", seek);
     host.register_module("@gary/nowplaying", obj);
     Ok(())
 }
@@ -507,14 +529,92 @@ pub(crate) fn bind_network(host: &mut Host<'_>) -> JsResult<()> {
     Ok(())
 }
 
-pub(crate) fn bind_metadata_module(name: &'static str, host: &mut Host<'_>) -> JsResult<()> {
-    let obj = host.ctx().new_object(2);
-    let name_val = host.ctx().new_str(name);
-    let list_fn = host.ctx().new_local_fn("list", move |ctx, _args| {
-        Ok(Data::from_json(&serde_json::json!([])).to_val(ctx))
+pub(crate) fn bind_calendar(platform: &Arc<dyn Platform>, host: &mut Host<'_>) -> JsResult<()> {
+    let obj = host.ctx().new_object(3);
+    let p1 = Arc::clone(platform);
+    let snap = host.ctx().new_local_fn("snapshot", move |ctx, _args| {
+        Ok(to_data(&p1.calendar_snapshot()).to_val(ctx))
     });
-    host.ctx().obj_set_str(obj, "name", name_val);
-    host.ctx().obj_set_str(obj, "list", list_fn);
-    host.register_module(&format!("@gary/{name}"), obj);
+    let p2 = Arc::clone(platform);
+    let calendars = host.ctx().new_local_fn("calendars", move |ctx, _args| {
+        p2.calendar_list()
+            .map(|list| to_data(&list).to_val(ctx))
+            .map_err(|e| ctx.error(&e))
+    });
+    let p3 = Arc::clone(platform);
+    let events = host.ctx().new_local_fn("events", move |ctx, args| {
+        let start = Data::from_val(ctx, args.get(0))
+            .to_json()
+            .as_f64()
+            .ok_or_else(|| ctx.type_error("calendar.events expects (startMs, endMs) numbers"))?;
+        let end = Data::from_val(ctx, args.get(1))
+            .to_json()
+            .as_f64()
+            .ok_or_else(|| ctx.type_error("calendar.events expects (startMs, endMs) numbers"))?;
+        if !start.is_finite() || !end.is_finite() {
+            return Err(ctx.error("calendar.events timestamps must be finite"));
+        }
+        p3.calendar_events(start.round() as i64, end.round() as i64)
+            .map(|list| to_data(&list).to_val(ctx))
+            .map_err(|e| ctx.error(&e))
+    });
+    host.ctx().obj_set_str(obj, "snapshot", snap);
+    host.ctx().obj_set_str(obj, "calendars", calendars);
+    host.ctx().obj_set_str(obj, "events", events);
+    host.register_module("@gary/calendar", obj);
+    Ok(())
+}
+
+pub(crate) fn bind_colorpicker(platform: &Arc<dyn Platform>, host: &mut Host<'_>) -> JsResult<()> {
+    let obj = host.ctx().new_object(1);
+    let p = Arc::clone(platform);
+    let pick = host
+        .ctx()
+        .new_local_fn("pick", move |ctx, _args| match p.pick_color() {
+            Ok(Some(hex)) => Ok(ctx.new_str(&hex)),
+            Ok(None) => Ok(Val::NULL),
+            Err(e) => Err(ctx.error(&e)),
+        });
+    host.ctx().obj_set_str(obj, "pick", pick);
+    host.register_module("@gary/colorpicker", obj);
+    Ok(())
+}
+
+pub(crate) fn bind_tray(platform: &Arc<dyn Platform>, host: &mut Host<'_>) -> JsResult<()> {
+    let obj = host.ctx().new_object(2);
+    let p1 = Arc::clone(platform);
+    let snap = host.ctx().new_local_fn("snapshot", move |ctx, _args| {
+        Ok(to_data(&p1.tray_snapshot()).to_val(ctx))
+    });
+    let p2 = Arc::clone(platform);
+    let press = host.ctx().new_local_fn("press", move |ctx, args| {
+        let Some(id) = ctx.as_str(args.get(0)) else {
+            return Err(ctx.type_error("tray.press expects an item id string"));
+        };
+        let raw_opts = Data::from_val(ctx, args.get(1)).to_json();
+        let button = match raw_opts.get("button").and_then(serde_json::Value::as_str) {
+            Some("right") => gary_types::TrayPressButton::Right,
+            _ => gary_types::TrayPressButton::Left,
+        };
+        let modifiers = raw_opts
+            .get("modifiers")
+            .and_then(serde_json::Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let opts = gary_types::TrayPressOptions { button, modifiers };
+        p2.tray_press(&id, &opts)
+            .map(|opened| {
+                Data::from_json(&serde_json::json!({ "id": id, "opened": opened })).to_val(ctx)
+            })
+            .map_err(|e| ctx.error(&e))
+    });
+    host.ctx().obj_set_str(obj, "snapshot", snap);
+    host.ctx().obj_set_str(obj, "press", press);
+    host.register_module("@gary/tray", obj);
     Ok(())
 }

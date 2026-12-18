@@ -236,3 +236,99 @@ export function run() {
     drop(fs::remove_file(outside));
     drop(fs::remove_dir_all(sandbox));
 }
+
+#[test]
+fn calendar_colorpicker_tray_nowplaying_seek_hotkeys_and_hyperkey_wire_end_to_end() {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let sandbox = std::env::temp_dir().join(format!("gary-caps-all6-{}-{id}", std::process::id()));
+    assert!(fs::create_dir_all(&sandbox).is_ok());
+
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = fake.clone();
+    let reg = Arc::new(CapabilityRegistry::new(platform, &sandbox));
+    let slot = SlotKey::new(
+        PluginId::parse("user.all6").expect("id"),
+        PluginKind::Service,
+    );
+    let allowed: BTreeSet<CapabilityName> = [
+        CapabilityName::Calendar,
+        CapabilityName::ColorPicker,
+        CapabilityName::Tray,
+        CapabilityName::NowPlaying,
+        CapabilityName::Hotkeys,
+        CapabilityName::HyperKey,
+    ]
+    .into_iter()
+    .collect();
+    let bridge = HostBinder::new_bridge(&Theme::from_palette(&Palette::default()), BTreeMap::new());
+    let binder = HostBinder {
+        slot: slot.clone(),
+        allowed_uses: allowed,
+        subscribed_topics: BTreeSet::new(),
+        bridge,
+        capabilities: Some(Arc::clone(&reg) as Arc<dyn gary_script::CapabilityBinder>),
+    };
+
+    let code = r#"
+const cal = require("@gary/calendar");
+const cp = require("@gary/colorpicker");
+const tray = require("@gary/tray");
+const np = require("@gary/nowplaying");
+const hk = require("@gary/hotkeys");
+const hyper = require("@gary/hyperkey");
+
+export function run() {
+  const cals = cal.calendars();
+  const evs = cal.events(1000, 10000000);
+  const picked = cp.pick();
+  const tSnap = tray.snapshot();
+  const pressed = tray.press("tray-1", { button: "right", modifiers: ["cmd"] });
+  const seekOk = np.seek(42.5);
+  const playOk = np.play();
+  hk.register("launch", "hyper+m");
+  hk.unregister("launch");
+  hyper.start({ shift: true, tap: "escape", tapThresholdMs: 180 });
+  hyper.stop();
+  return {
+    calCount: cals.length,
+    evCount: evs.length,
+    picked,
+    trayItems: tSnap.items.length,
+    trayOpened: pressed.opened,
+    seekOk,
+    playOk,
+  };
+}
+"#;
+
+    let sources = precompile_sources("all6.ts", &[("all6.ts", code)]).expect("precompile");
+    let vm = PluginVm::start(slot, sources, binder, None, PluginVmConfig::default());
+    assert!(vm.error().is_none(), "boot error: {:?}", vm.error());
+    let out = vm.call_json("run", &[]).expect("run");
+    assert_eq!(out["calCount"], 1);
+    assert_eq!(out["evCount"], 1);
+    assert_eq!(out["picked"], "#3b82f6");
+    assert_eq!(out["trayItems"], 1);
+    assert_eq!(out["trayOpened"], true);
+    assert_eq!(out["seekOk"], true);
+    assert_eq!(out["playOk"], true);
+
+    let cmds = reg.drain_commands();
+    assert_eq!(
+        cmds.len(),
+        4,
+        "expected RegisterHotkey, UnregisterHotkey, SetHyperKey, ReleaseHyperKey: {cmds:?}"
+    );
+    let muts = fake.take_mutations();
+    assert!(muts.iter().any(|m| matches!(m, FakeMutation::PickColor)));
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::TrayPress(..)))
+    );
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::SeekMedia(s) if (*s - 42.5).abs() < 1e-6))
+    );
+
+    drop(fs::remove_dir_all(sandbox));
+}

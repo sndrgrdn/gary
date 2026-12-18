@@ -33,9 +33,10 @@ pub use permissions::{Permission, PermissionReport, PermissionState, Permissions
 pub use platform::{
     AppInfo, AppsSnapshot, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot,
     AwakeMode, BarcodeResult, BatterySnapshot, BluetoothSnapshot, BrightnessDisplay,
-    BrightnessSnapshot, CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge,
-    DockSnapshot, FocusSnapshot, InstalledApp, MediaCommand, NotificationPost, NowPlayingSnapshot,
-    PasteResult, Platform, PlatformEvent, PowerAction, RasterImage, RestoreState, SessionSnapshot,
-    SystemSnapshot, WallpaperInfo, WifiSnapshot,
+    BrightnessSnapshot, CalendarEvent, CalendarInfo, CalendarSnapshot, CapabilityProbe,
+    ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, FocusSnapshot, InstalledApp,
+    MediaCommand, NotificationPost, NowPlayingSnapshot, PasteResult, Platform, PlatformEvent,
+    PowerAction, RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, TrayItem,
+    TrayPressButton, TrayPressOptions, TraySnapshot, WallpaperInfo, WifiSnapshot,
 };
 pub use time::{Instant, WallTime, nanos};

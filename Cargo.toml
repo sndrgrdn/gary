@@ -37,6 +37,7 @@ rune = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7
 rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", features = ["serde"] }
 hegeltest = "0.54.5"
 libc = "0.2"
+block2 = "0.6"
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std"] }
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std"] }

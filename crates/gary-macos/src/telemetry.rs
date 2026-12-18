@@ -10,10 +10,7 @@ use std::ptr::NonNull;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gary_types::{
-    FocusSnapshot, MediaCommand, NotificationPost, NowPlayingSnapshot, SessionSnapshot,
-    WifiSnapshot,
-};
+use gary_types::{FocusSnapshot, NotificationPost, SessionSnapshot, WifiSnapshot};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 
 use crate::spi;
@@ -262,17 +259,6 @@ pub fn local_utc_offset_secs() -> i32 {
     // SAFETY: `localtime_r` returned non-null, initializing `tm`.
     let tm = unsafe { tm.assume_init() };
     tm.tm_gmtoff as i32
-}
-
-/// Returns default now-playing snapshot (extended when MediaRemote adapter runs).
-#[must_use]
-pub fn now_playing_snapshot() -> NowPlayingSnapshot {
-    NowPlayingSnapshot::default()
-}
-
-/// Sends a media playback command.
-pub fn send_media_command(_cmd: MediaCommand) -> bool {
-    true
 }
 
 /// Posts a user notification via `osascript display notification` with control-char sanitization.

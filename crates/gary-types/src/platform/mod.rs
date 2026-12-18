@@ -11,15 +11,17 @@ pub mod fake;
 pub use dto::{
     AppInfo, AppsSnapshot, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot,
     AwakeMode, BarcodeResult, BatterySnapshot, BluetoothSnapshot, BrightnessDisplay,
-    BrightnessSnapshot, CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge,
-    DockSnapshot, FocusSnapshot, InstalledApp, MediaCommand, NotificationPost, NowPlayingSnapshot,
-    PasteResult, PlatformEvent, PowerAction, RasterImage, RestoreState, SessionSnapshot,
-    SystemSnapshot, WallpaperInfo, WifiSnapshot,
+    BrightnessSnapshot, CalendarEvent, CalendarInfo, CalendarSnapshot, CapabilityProbe,
+    ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, FocusSnapshot, InstalledApp,
+    MediaCommand, NotificationPost, NowPlayingSnapshot, PasteResult, PlatformEvent, PowerAction,
+    RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, TrayItem, TrayPressButton,
+    TrayPressOptions, TraySnapshot, WallpaperInfo, WifiSnapshot,
 };
 
 use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
 use crate::id::{DisplayId, Pid};
+use crate::input::HyperKeySpec;
 use crate::permissions::PermissionsPort;
 
 /// Single translation trait ("the mapper") between macOS 27.3 and Gary's pure-Rust stack.
@@ -193,6 +195,46 @@ pub trait Platform: Send + Sync + 'static {
     /// Sends a media playback control command.
     fn send_media_command(&self, _cmd: MediaCommand) -> bool {
         false
+    }
+
+    /// Seeks the active now-playing track to `seconds`.
+    fn seek_media(&self, _seconds: f64) -> bool {
+        false
+    }
+
+    /// Samples calendar availability and revision count (`calendar` topic).
+    fn calendar_snapshot(&self) -> CalendarSnapshot {
+        CalendarSnapshot::default()
+    }
+
+    /// Lists user calendars from EventKit.
+    fn calendar_list(&self) -> Result<Vec<CalendarInfo>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Lists calendar events overlapping `[start_ms, end_ms]` (Unix epoch milliseconds).
+    fn calendar_events(&self, _start_ms: i64, _end_ms: i64) -> Result<Vec<CalendarEvent>, String> {
+        Ok(Vec::new())
+    }
+
+    /// Invokes the native macOS screen color sampler, returning `#rrggbb` or `None` on Escape.
+    fn pick_color(&self) -> Result<Option<String>, String> {
+        Err("colorpicker unavailable on this platform".to_owned())
+    }
+
+    /// Samples menu-bar tray status items (`tray` topic).
+    fn tray_snapshot(&self) -> TraySnapshot {
+        TraySnapshot::default()
+    }
+
+    /// Presses a menu-bar tray item by `id`, returning whether it opened a menu/popover.
+    fn tray_press(&self, _id: &str, _opts: &TrayPressOptions) -> Result<bool, String> {
+        Err("tray.press unavailable on this platform".to_owned())
+    }
+
+    /// Activates, updates, or releases the native Hyper key event tap and Caps Lock remapping.
+    fn set_hyperkey(&self, _spec: Option<HyperKeySpec>) -> Result<(), String> {
+        Ok(())
     }
 
     /// Executes a power lifecycle action (sleep, lock, restart, shut down, log out).

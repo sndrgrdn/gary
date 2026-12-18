@@ -164,7 +164,7 @@ class GaryChecker:
             "entryPoints": {"overlay": "index.tsx"},
             "surfaces": {"overlay": ["main"]},
             "uses": {
-                "overlay": ["audio", "wifi", "clipboard", "files", "exec"]
+                "overlay": ["audio", "wifi", "clipboard", "files", "exec", "tray", "calendar", "nowplaying", "hotkeys"]
             },
             "subscribes": {"overlay": ["clock"]},
         }
@@ -177,6 +177,10 @@ const wifi = require("@gary/wifi");
 const clipboard = require("@gary/clipboard");
 const files = require("@gary/files");
 const exec = require("@gary/exec");
+const tray = require("@gary/tray");
+const cal = require("@gary/calendar");
+const np = require("@gary/nowplaying");
+const hk = require("@gary/hotkeys");
 
 let reloads = 0;
 
@@ -195,6 +199,11 @@ export function probeCapabilities() {
   let execTimedOut = false;
   try { exec.exec(["/bin/sleep", "3"], { timeoutMs: 80 }); } catch (_e) { execTimedOut = true; }
   const echo = exec.exec(["/bin/echo", "gary-ok"]);
+  const t = tray.snapshot();
+  const cSnap = cal.snapshot();
+  const npSnap = np.get();
+  hk.register("vm-test", "hyper+m");
+  hk.unregister("vm-test");
   return {
     hasAudioDevices: Array.isArray(a.devices),
     wifiHasPoweredBool: typeof w.powered === "boolean",
@@ -202,6 +211,9 @@ export function probeCapabilities() {
     symlinkBlocked,
     execTimedOut,
     echoOut: String(echo.stdout || "").trim(),
+    trayAvailable: t.available === true,
+    calendarHasAvailableBool: typeof cSnap.available === "boolean",
+    nowPlayingHasFlag: typeof npSnap.isPlaying === "boolean",
   };
 }
 
@@ -348,6 +360,9 @@ export function main(view: any) {
                     and probe.get("symlinkBlocked") is True
                     and probe.get("execTimedOut") is True
                     and probe.get("echoOut") == "gary-ok"
+                    and probe.get("trayAvailable") is True
+                    and probe.get("calendarHasAvailableBool") is True
+                    and probe.get("nowPlayingHasFlag") is True
                 )
                 mounted = isinstance(tree_open, dict) and len(tree_open.get("mounts", [])) > 0
                 ok = probe_ok and rc_s == 0 and mounted and shot_ov is not None

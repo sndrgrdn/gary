@@ -15,8 +15,8 @@ use gary_core::{Event, Input, Shell, TimerId, Tokens, VmId};
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_script::{HostBinder, PluginVm, SharedHostBridge, SymbolProvider};
 use gary_types::{
-    BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId,
-    PluginKind, Rgba, SlotKey, WallTime,
+    BarBackground, BarSection, DisplayId, DisplayInfo, HyperKeySpec, Instant, Pid, Platform,
+    PluginId, PluginKind, Rgba, SlotKey, WallTime,
 };
 use rune::Tx;
 use rune_psychoscript::Data;
@@ -92,6 +92,8 @@ pub struct ShellDriver {
     pub(crate) last_ipc_reply: Option<Response>,
     pub(crate) cmd_scratch: Vec<CapCommand>,
     pub(crate) dock_autohide_prior: Option<bool>,
+    pub(crate) hyperkey_holds: BTreeMap<SlotKey, HyperKeySpec>,
+    pub(crate) plugin_hotkeys: BTreeMap<(SlotKey, String), gary_types::Hotkey>,
     pub(crate) toasts: VecDeque<ToastItem>,
     pub(crate) overlay_metrics: Vec<OverlaySurfaceMetrics>,
     pub(crate) exited: Option<ProcessExit>,
@@ -138,6 +140,8 @@ impl ShellDriver {
             last_ipc_reply: None,
             cmd_scratch: Vec::new(),
             dock_autohide_prior: None,
+            hyperkey_holds: BTreeMap::new(),
+            plugin_hotkeys: BTreeMap::new(),
             toasts: VecDeque::new(),
             overlay_metrics: Vec::new(),
             exited: None,

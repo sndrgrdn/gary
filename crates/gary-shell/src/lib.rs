@@ -11,6 +11,7 @@ pub mod feeds;
 mod inspect;
 mod ipc;
 pub mod live;
+mod scheduler;
 pub mod symbols;
 
 pub use builtins::{BuiltinPlugin, builtin_plugins};

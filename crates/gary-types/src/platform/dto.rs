@@ -387,3 +387,79 @@ pub enum PlatformEvent {
     },
     FocusRestored(Pid),
 }
+
+/// Summary of one macOS Calendar source (`calendar.calendars()`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarInfo {
+    pub id: String,
+    pub title: String,
+    pub color: String,
+    pub source: String,
+}
+
+/// One calendar event in a date range (`calendar.events(startMs, endMs)`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarEvent {
+    pub id: String,
+    pub calendar: String,
+    pub title: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub all_day: bool,
+    pub location: Option<String>,
+    pub color: String,
+}
+
+/// Snapshot of calendar availability & change revision (`calendar` topic).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarSnapshot {
+    pub available: bool,
+    pub reason: Option<String>,
+    pub count: u64,
+}
+
+/// One status item visible in the macOS menu-bar tray (`tray` topic).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayItem {
+    pub id: String,
+    pub app: String,
+    pub name: String,
+    pub pid: i32,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub icon: Option<String>,
+}
+
+/// Snapshot of menu-bar tray status items (`tray` topic).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TraySnapshot {
+    pub available: bool,
+    pub reason: Option<String>,
+    pub items: Vec<TrayItem>,
+}
+
+/// Mouse button used when pressing a menu-bar tray item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrayPressButton {
+    #[default]
+    Left,
+    Right,
+}
+
+/// Options for pressing a menu-bar tray item (`tray.press(id, opts)`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayPressOptions {
+    pub button: TrayPressButton,
+    pub modifiers: Vec<String>,
+}

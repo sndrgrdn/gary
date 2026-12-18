@@ -6,13 +6,15 @@ use std::sync::Mutex;
 use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
 use crate::id::{DisplayId, Pid};
+use crate::input::HyperKeySpec;
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
     AppInfo, AppsSnapshot, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot,
-    AwakeMode, BarcodeResult, BatterySnapshot, BluetoothSnapshot, CapabilityProbe,
-    ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, FocusSnapshot, InstalledApp,
-    MediaCommand, NotificationPost, NowPlayingSnapshot, PasteResult, Platform, PowerAction,
-    RasterImage, SessionSnapshot, SystemSnapshot, WallpaperInfo, WifiSnapshot,
+    AwakeMode, BarcodeResult, BatterySnapshot, BluetoothSnapshot, CalendarEvent, CalendarInfo,
+    CalendarSnapshot, CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge,
+    DockSnapshot, FocusSnapshot, InstalledApp, MediaCommand, NotificationPost, NowPlayingSnapshot,
+    PasteResult, Platform, PowerAction, RasterImage, SessionSnapshot, SystemSnapshot, TrayItem,
+    TrayPressOptions, TraySnapshot, WallpaperInfo, WifiSnapshot,
 };
 
 /// Recorded host mutation observed on [`FakePlatform`].
@@ -39,6 +41,10 @@ pub enum FakeMutation {
     Paste,
     PostNotification(NotificationPost),
     SetWallpaper(String, Option<DisplayId>),
+    SeekMedia(f64),
+    PickColor,
+    TrayPress(String, TrayPressOptions),
+    SetHyperKey(Option<HyperKeySpec>),
 }
 
 struct Inner {
@@ -553,5 +559,87 @@ impl Platform for FakePlatform {
             symbology: "QR".to_owned(),
             payload: Some("https://gary.local".to_owned()),
         }])
+    }
+
+    fn seek_media(&self, seconds: f64) -> bool {
+        if let Ok(mut g) = self.inner.lock() {
+            g.mutations.push(FakeMutation::SeekMedia(seconds));
+        }
+        seconds.is_finite() && seconds >= 0.0
+    }
+
+    fn calendar_snapshot(&self) -> CalendarSnapshot {
+        CalendarSnapshot {
+            available: true,
+            reason: None,
+            count: 1,
+        }
+    }
+
+    fn calendar_list(&self) -> Result<Vec<CalendarInfo>, String> {
+        Ok(vec![CalendarInfo {
+            id: "fake-cal".to_owned(),
+            title: "Work".to_owned(),
+            color: "#3b82f6".to_owned(),
+            source: "Local".to_owned(),
+        }])
+    }
+
+    fn calendar_events(&self, start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>, String> {
+        if end_ms < start_ms {
+            return Ok(Vec::new());
+        }
+        Ok(vec![CalendarEvent {
+            id: "evt-1".to_owned(),
+            calendar: "fake-cal".to_owned(),
+            title: "Standup".to_owned(),
+            start_ms,
+            end_ms: start_ms.saturating_add(1_800_000).min(end_ms),
+            all_day: false,
+            location: None,
+            color: "#3b82f6".to_owned(),
+        }])
+    }
+
+    fn pick_color(&self) -> Result<Option<String>, String> {
+        if let Ok(mut g) = self.inner.lock() {
+            g.mutations.push(FakeMutation::PickColor);
+        }
+        Ok(Some("#3b82f6".to_owned()))
+    }
+
+    fn tray_snapshot(&self) -> TraySnapshot {
+        TraySnapshot {
+            available: true,
+            reason: None,
+            items: vec![TrayItem {
+                id: "tray-1".to_owned(),
+                app: "com.apple.controlcenter".to_owned(),
+                name: "Control Center".to_owned(),
+                pid: 100,
+                title: Some("Control Center".to_owned()),
+                description: None,
+                x: 1200.0,
+                y: 0.0,
+                width: 24.0,
+                height: 24.0,
+                icon: None,
+            }],
+        }
+    }
+
+    fn tray_press(&self, id: &str, opts: &TrayPressOptions) -> Result<bool, String> {
+        if let Ok(mut g) = self.inner.lock() {
+            g.mutations
+                .push(FakeMutation::TrayPress(id.to_owned(), opts.clone()));
+        }
+        Ok(id == "tray-1")
+    }
+
+    fn set_hyperkey(&self, spec: Option<HyperKeySpec>) -> Result<(), String> {
+        if let Ok(mut g) = self.inner.lock() {
+            g.mutations.push(FakeMutation::SetHyperKey(spec));
+        }
+        Ok(())
     }
 }

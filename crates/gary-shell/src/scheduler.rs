@@ -1,0 +1,111 @@
+//! Zero-idle-wake `Condvar` deadline signal, config-directory fingerprint watcher, and Rune
+//! `Shortcut` translation helpers for [`crate::live`].
+
+use std::fs;
+use std::path::Path;
+use std::sync::{Condvar, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use gary_types::{Hotkey, Instant, Modifiers, WallTime};
+
+pub(crate) const NO_WAKE_DEADLINE: u64 = u64::MAX;
+
+pub(crate) struct SchedulerState {
+    pub next_wake_ns: u64,
+    pub shutdown: bool,
+}
+
+pub(crate) struct SchedulerSignal {
+    pub state: Mutex<SchedulerState>,
+    pub cvar: Condvar,
+}
+
+impl SchedulerSignal {
+    pub fn new(initial_wake_ns: u64) -> Self {
+        Self {
+            state: Mutex::new(SchedulerState {
+                next_wake_ns: initial_wake_ns,
+                shutdown: false,
+            }),
+            cvar: Condvar::new(),
+        }
+    }
+
+    pub fn set_deadline(&self, deadline_ns: u64) {
+        if let Ok(mut st) = self.state.lock()
+            && st.next_wake_ns != deadline_ns
+        {
+            st.next_wake_ns = deadline_ns;
+            self.cvar.notify_one();
+        }
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut st) = self.state.lock() {
+            st.shutdown = true;
+            self.cvar.notify_one();
+        }
+    }
+}
+
+/// Samples current wall-clock time at the OS event-loop boundary.
+#[must_use]
+pub fn now_wall() -> WallTime {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "live runtime samples wall clock at the OS event-loop boundary"
+    )]
+    let micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    WallTime::from_micros(micros)
+}
+
+/// Computes deterministic monotonic [`Instant`] relative to `origin`.
+#[must_use]
+pub fn monotonic_since(origin: std::time::Instant) -> Instant {
+    let ns = origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+    Instant::from_nanos(ns)
+}
+
+pub(crate) fn config_dir_fingerprint(dir: &Path) -> u64 {
+    let mut hash: u64 = 14_695_981_039_346_656_037;
+    let watch_files = [
+        dir.join("shell.json"),
+        dir.join("theme.json"),
+        dir.join("palette.toml"),
+        dir.join("plugins"),
+    ];
+    for path in watch_files {
+        if let Ok(meta) = fs::metadata(&path)
+            && let Ok(mtime) = meta.modified()
+            && let Ok(dur) = mtime.duration_since(UNIX_EPOCH)
+        {
+            hash ^= dur.as_nanos() as u64;
+            hash = hash.wrapping_mul(1_099_511_628_211);
+        }
+    }
+    hash
+}
+
+pub(crate) fn hotkey_to_rune_shortcut(
+    hotkey: Hotkey,
+) -> Result<rune::Shortcut, rune::ShortcutError> {
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    let mods = hotkey.modifiers();
+    if mods.contains(Modifiers::CTRL) {
+        parts.push("ctrl");
+    }
+    if mods.contains(Modifiers::ALT) {
+        parts.push("alt");
+    }
+    if mods.contains(Modifiers::SHIFT) {
+        parts.push("shift");
+    }
+    if mods.contains(Modifiers::CMD) {
+        parts.push("cmd");
+    }
+    parts.push(hotkey.key().as_str());
+    rune::Shortcut::parse_on(&parts.join("+"), rune::KeyPlatform::Mac)
+}

@@ -167,9 +167,12 @@ fn sample_topic(
             CapabilityName::WiFi => {
                 serde_json::to_value(platform.wifi_snapshot()).unwrap_or(serde_json::Value::Null)
             }
-            CapabilityName::Calendar | CapabilityName::Notifications | CapabilityName::Tray => {
-                serde_json::json!({ "items": [] })
+            CapabilityName::Calendar => serde_json::to_value(platform.calendar_snapshot())
+                .unwrap_or(serde_json::Value::Null),
+            CapabilityName::Tray => {
+                serde_json::to_value(platform.tray_snapshot()).unwrap_or(serde_json::Value::Null)
             }
+            CapabilityName::Notifications => serde_json::json!({ "items": [] }),
             CapabilityName::ColorPicker
             | CapabilityName::Exec
             | CapabilityName::Files

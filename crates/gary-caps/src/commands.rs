@@ -1,6 +1,6 @@
 //! Pure capability command messages emitted by plugin host calls for `gary-shell` / `gary-core`.
 
-use gary_types::{DockEdge, SlotKey, SurfaceAddress};
+use gary_types::{DockEdge, Hotkey, HyperKeySpec, SlotKey, SurfaceAddress};
 use serde::{Deserialize, Serialize};
 
 /// Severity level for `@gary/toast` notifications.
@@ -44,5 +44,21 @@ pub enum CapCommand {
     HideSurface {
         owner: SlotKey,
         address: SurfaceAddress,
+    },
+    RegisterHotkey {
+        owner: SlotKey,
+        id: String,
+        hotkey: Hotkey,
+    },
+    UnregisterHotkey {
+        owner: SlotKey,
+        id: String,
+    },
+    SetHyperKey {
+        owner: SlotKey,
+        spec: HyperKeySpec,
+    },
+    ReleaseHyperKey {
+        owner: SlotKey,
     },
 }

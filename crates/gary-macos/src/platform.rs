@@ -10,8 +10,8 @@ use gary_types::{
 
 use crate::permissions::MacosPermissions;
 use crate::{
-    apps, audio, battery, clipboard, display, power, spi, symbols, system, telemetry, vision,
-    wallpaper,
+    apps, audio, battery, calendar, clipboard, colorpicker, display, hyperkey, nowplaying, power,
+    spi, symbols, system, telemetry, tray, vision, wallpaper,
 };
 
 /// The single macOS 27.3 translation adapter ("the mapper") implementing [`Platform`].
@@ -207,11 +207,47 @@ impl Platform for MacosPlatform {
     }
 
     fn now_playing_snapshot(&self) -> NowPlayingSnapshot {
-        telemetry::now_playing_snapshot()
+        nowplaying::now_playing_snapshot()
     }
 
     fn send_media_command(&self, cmd: MediaCommand) -> bool {
-        telemetry::send_media_command(cmd)
+        nowplaying::send_media_command(cmd)
+    }
+
+    fn seek_media(&self, seconds: f64) -> bool {
+        nowplaying::seek_media(seconds)
+    }
+
+    fn calendar_snapshot(&self) -> gary_types::CalendarSnapshot {
+        calendar::calendar_snapshot()
+    }
+
+    fn calendar_list(&self) -> Result<Vec<gary_types::CalendarInfo>, String> {
+        calendar::calendar_list()
+    }
+
+    fn calendar_events(
+        &self,
+        start_ms: i64,
+        end_ms: i64,
+    ) -> Result<Vec<gary_types::CalendarEvent>, String> {
+        calendar::calendar_events(start_ms, end_ms)
+    }
+
+    fn pick_color(&self) -> Result<Option<String>, String> {
+        colorpicker::pick_color()
+    }
+
+    fn tray_snapshot(&self) -> gary_types::TraySnapshot {
+        tray::tray_snapshot()
+    }
+
+    fn tray_press(&self, id: &str, opts: &gary_types::TrayPressOptions) -> Result<bool, String> {
+        tray::tray_press(id, opts)
+    }
+
+    fn set_hyperkey(&self, spec: Option<gary_types::HyperKeySpec>) -> Result<(), String> {
+        hyperkey::set_hyperkey(spec)
     }
 
     fn power_action(&self, action: PowerAction) -> Result<(), String> {

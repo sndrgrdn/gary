@@ -4,17 +4,16 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::Duration;
 
 use gary_core::Event;
 use gary_protocol::ProcessExit;
 use gary_socket::SocketError;
 use gary_types::{
-    BarBackground, DisplayId, Instant, Rect, SlotKey, SurfaceLayer, SurfaceName, WallTime,
+    BarBackground, DisplayId, Hotkey, Instant, Rect, SlotKey, SurfaceLayer, SurfaceName,
 };
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, KeyPolicy, NativeDisplayId,
@@ -26,8 +25,10 @@ use crate::driver::{
     IpcInbox, OverlayCommand, OverlaySurfaceMetrics, ShellDriver, ShellDriverConfig,
     ShellDriverError, start_ipc_server_with_wake,
 };
-
-const NO_WAKE_DEADLINE: u64 = u64::MAX;
+use crate::scheduler::{
+    NO_WAKE_DEADLINE, SchedulerSignal, config_dir_fingerprint, hotkey_to_rune_shortcut,
+};
+pub use crate::scheduler::{monotonic_since, now_wall};
 
 thread_local! {
     /// Main UI-thread handle to [`ShellDriver`], accessed lock-free by Rune bar/surface/toast views.
@@ -41,45 +42,6 @@ fn with_ui_driver<R>(f: impl FnOnce(&ShellDriver) -> R) -> Option<R> {
         let drv = rc.try_borrow().ok()?;
         Some(f(&drv))
     })
-}
-
-/// Shared deadline + shutdown state for the zero-idle-wake background scheduler thread.
-struct SchedulerState {
-    next_wake_ns: u64,
-    shutdown: bool,
-}
-
-struct SchedulerSignal {
-    state: Mutex<SchedulerState>,
-    cvar: Condvar,
-}
-
-impl SchedulerSignal {
-    fn new(initial_wake_ns: u64) -> Self {
-        Self {
-            state: Mutex::new(SchedulerState {
-                next_wake_ns: initial_wake_ns,
-                shutdown: false,
-            }),
-            cvar: Condvar::new(),
-        }
-    }
-
-    fn set_deadline(&self, deadline_ns: u64) {
-        if let Ok(mut st) = self.state.lock()
-            && st.next_wake_ns != deadline_ns
-        {
-            st.next_wake_ns = deadline_ns;
-            self.cvar.notify_one();
-        }
-    }
-
-    fn shutdown(&self) {
-        if let Ok(mut st) = self.state.lock() {
-            st.shutdown = true;
-            self.cvar.notify_one();
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -108,6 +70,11 @@ enum BackgroundSignal {
         near_top: bool,
     },
     OutsidePress,
+    HotkeyPressed {
+        slot: SlotKey,
+        id: String,
+        hotkey: Hotkey,
+    },
 }
 
 struct LiveAppState {
@@ -120,31 +87,11 @@ struct LiveAppState {
     scheduler: Arc<SchedulerSignal>,
     bar_overlays: BTreeMap<DisplayId, OverlayHandle<BarOverlayState>>,
     surface_overlays: BTreeMap<SurfaceOverlayKey, OverlayHandle<SurfaceOverlayState>>,
+    registered_shortcuts: BTreeMap<(SlotKey, String), rune::ShortcutId>,
     toast_overlay: Option<OverlayHandle<ToastOverlayState>>,
     toasts_visible: bool,
     exit_slot: Arc<Mutex<Option<ProcessExit>>>,
     _pointer_sub: Option<Box<dyn std::any::Any>>,
-}
-
-/// Samples current wall-clock time at the OS event-loop boundary.
-#[must_use]
-pub fn now_wall() -> WallTime {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "live runtime samples wall clock at the OS event-loop boundary"
-    )]
-    let micros = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros().min(i64::MAX as u128) as i64)
-        .unwrap_or(0);
-    WallTime::from_micros(micros)
-}
-
-/// Computes deterministic monotonic [`Instant`] relative to `origin`.
-#[must_use]
-pub fn monotonic_since(origin: std::time::Instant) -> Instant {
-    let ns = origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-    Instant::from_nanos(ns)
 }
 
 fn display_target_for(display: &DisplayId) -> DisplayTarget {
@@ -221,6 +168,18 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
                         at: gary_types::Point::ZERO,
                     },
                 );
+                dirty = true;
+            }
+            BackgroundSignal::HotkeyPressed { slot, id, hotkey } => {
+                let _ignored = drv.call_slot_json(
+                    &slot,
+                    "onHotkey",
+                    &[
+                        serde_json::Value::String(id),
+                        serde_json::Value::String(hotkey.to_string()),
+                    ],
+                );
+                drv.dispatch(now, wall, Event::HotkeyPressed { hotkey });
                 dirty = true;
             }
         }
@@ -536,6 +495,31 @@ fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayCommand) {
                 handle.close();
             }
         }
+        OverlayCommand::RegisterHotkey { slot, id, hotkey } => {
+            let key = (slot.clone(), id.clone());
+            if let Some(prev) = state.registered_shortcuts.remove(&key) {
+                drop(app_h.unregister_shortcut(prev));
+            }
+            if let Ok(shortcut) = hotkey_to_rune_shortcut(hotkey) {
+                let bg_tx = state.bg_tx.clone();
+                let wake_h = app_h.clone();
+                if let Ok(sid) = app_h.register_shortcut(shortcut, move |_st, _tx| {
+                    drop(bg_tx.send(BackgroundSignal::HotkeyPressed {
+                        slot: slot.clone(),
+                        id: id.clone(),
+                        hotkey,
+                    }));
+                    wake_h.wake();
+                }) {
+                    state.registered_shortcuts.insert(key, sid);
+                }
+            }
+        }
+        OverlayCommand::UnregisterHotkey { slot, id } => {
+            if let Some(sid) = state.registered_shortcuts.remove(&(slot, id)) {
+                drop(app_h.unregister_shortcut(sid));
+            }
+        }
     }
 }
 
@@ -546,26 +530,6 @@ fn rect_to_placement(rect: Rect) -> OverlayPlacement {
         width: rect.size.width.max(1.0) as f32,
         height: rect.size.height.max(1.0) as f32,
     }
-}
-
-fn config_dir_fingerprint(dir: &Path) -> u64 {
-    let mut hash: u64 = 14_695_981_039_346_656_037;
-    let watch_files = [
-        dir.join("shell.json"),
-        dir.join("theme.json"),
-        dir.join("palette.toml"),
-        dir.join("plugins"),
-    ];
-    for path in watch_files {
-        if let Ok(meta) = fs::metadata(&path)
-            && let Ok(mtime) = meta.modified()
-            && let Ok(dur) = mtime.duration_since(UNIX_EPOCH)
-        {
-            hash ^= dur.as_nanos() as u64;
-            hash = hash.wrapping_mul(1_099_511_628_211);
-        }
-    }
-    hash
 }
 
 /// Runs Gary's live native macOS Rune shell (`App::windowless().keep_running()`).
@@ -673,6 +637,7 @@ pub fn run_live_shell(cfg: ShellDriverConfig) -> Result<ProcessExit, ShellDriver
             scheduler: scheduler_for_init,
             bar_overlays: BTreeMap::new(),
             surface_overlays: BTreeMap::new(),
+            registered_shortcuts: BTreeMap::new(),
             toast_overlay: None,
             toasts_visible: false,
             exit_slot: exit_for_init,

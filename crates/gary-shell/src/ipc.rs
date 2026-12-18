@@ -6,7 +6,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
 use gary_protocol::Response;
-use gary_types::{BarBackground, DisplayId, Instant, Rect, SlotKey, SurfaceLayer, SurfaceName};
+use gary_types::{
+    BarBackground, DisplayId, Hotkey, Instant, Rect, SlotKey, SurfaceLayer, SurfaceName,
+};
 
 /// Pending IPC line received on the background `gary-socket` thread awaiting UI-thread dispatch.
 pub struct IpcEnvelope {
@@ -75,6 +77,15 @@ pub enum OverlayCommand {
         slot: SlotKey,
         surface: SurfaceName,
         display: DisplayId,
+    },
+    RegisterHotkey {
+        slot: SlotKey,
+        id: String,
+        hotkey: Hotkey,
+    },
+    UnregisterHotkey {
+        slot: SlotKey,
+        id: String,
     },
 }
 

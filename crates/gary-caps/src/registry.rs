@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use gary_script::CapabilityBinder;
 use gary_types::{
-    CapabilityName, DisplayId, DockEdge, Permission, PermissionState, Platform, SlotKey,
-    SurfaceAddress,
+    CapabilityName, DisplayId, DockEdge, Hotkey, HyperKeySpec, KeyName, Modifiers, Permission,
+    PermissionState, Platform, SlotKey, SurfaceAddress,
 };
 use rune_psychoscript::{Data, Host, JsResult, Val};
 
@@ -434,6 +434,96 @@ impl CapabilityRegistry {
         host.register_module("@gary/screen", obj);
         Ok(())
     }
+
+    fn bind_hotkeys(&self, slot: &SlotKey, host: &mut Host<'_>) -> JsResult<()> {
+        let obj = host.ctx().new_object(2);
+        let q1 = Arc::clone(&self.commands);
+        let s1 = slot.clone();
+        let register = host.ctx().new_local_fn("register", move |ctx, args| {
+            let Some(id) = ctx.as_str(args.get(0)) else {
+                return Err(ctx.type_error("hotkeys.register expects (id, accelerator) strings"));
+            };
+            let Some(accel) = ctx.as_str(args.get(1)) else {
+                return Err(ctx.type_error("hotkeys.register expects (id, accelerator) strings"));
+            };
+            let hotkey = Hotkey::parse(&accel)
+                .map_err(|e| ctx.error(&format!("invalid hotkey {accel}: {e}")))?;
+            if let Ok(mut q) = q1.lock() {
+                q.push(CapCommand::RegisterHotkey {
+                    owner: s1.clone(),
+                    id,
+                    hotkey,
+                });
+            }
+            Ok(Val::UNDEFINED)
+        });
+        let q2 = Arc::clone(&self.commands);
+        let s2 = slot.clone();
+        let unregister = host.ctx().new_local_fn("unregister", move |ctx, args| {
+            let Some(id) = ctx.as_str(args.get(0)) else {
+                return Err(ctx.type_error("hotkeys.unregister expects an id string"));
+            };
+            if let Ok(mut q) = q2.lock() {
+                q.push(CapCommand::UnregisterHotkey {
+                    owner: s2.clone(),
+                    id,
+                });
+            }
+            Ok(Val::UNDEFINED)
+        });
+        host.ctx().obj_set_str(obj, "register", register);
+        host.ctx().obj_set_str(obj, "unregister", unregister);
+        host.register_module("@gary/hotkeys", obj);
+        Ok(())
+    }
+
+    fn bind_hyperkey(&self, slot: &SlotKey, host: &mut Host<'_>) -> JsResult<()> {
+        let obj = host.ctx().new_object(2);
+        let q1 = Arc::clone(&self.commands);
+        let s1 = slot.clone();
+        let start = host.ctx().new_local_fn("start", move |ctx, args| {
+            let opts = Data::from_val(ctx, args.get(0)).to_json();
+            let mut spec = HyperKeySpec::default();
+            if opts.get("shift").and_then(serde_json::Value::as_bool) == Some(true) {
+                spec.modifiers = spec.modifiers.union(Modifiers::SHIFT);
+            }
+            if let Some(tap) = opts.get("tap") {
+                if tap.is_null() {
+                    spec.tap_key = None;
+                } else if let Some(s) = tap.as_str() {
+                    spec.tap_key = Some(
+                        KeyName::parse(s)
+                            .map_err(|e| ctx.error(&format!("invalid hyperkey tap {s}: {e}")))?,
+                    );
+                }
+            }
+            if let Some(ms) = opts
+                .get("tapThresholdMs")
+                .and_then(serde_json::Value::as_u64)
+            {
+                spec.tap_threshold_ms = ms.clamp(50, 1000);
+            }
+            if let Ok(mut q) = q1.lock() {
+                q.push(CapCommand::SetHyperKey {
+                    owner: s1.clone(),
+                    spec,
+                });
+            }
+            Ok(Val::UNDEFINED)
+        });
+        let q2 = Arc::clone(&self.commands);
+        let s2 = slot.clone();
+        let stop = host.ctx().new_local_fn("stop", move |_ctx, _args| {
+            if let Ok(mut q) = q2.lock() {
+                q.push(CapCommand::ReleaseHyperKey { owner: s2.clone() });
+            }
+            Ok(Val::UNDEFINED)
+        });
+        host.ctx().obj_set_str(obj, "start", start);
+        host.ctx().obj_set_str(obj, "stop", stop);
+        host.register_module("@gary/hyperkey", obj);
+        Ok(())
+    }
 }
 
 impl CapabilityBinder for CapabilityRegistry {
@@ -470,11 +560,11 @@ impl CapabilityBinder for CapabilityRegistry {
             CapabilityName::Vision => extra_caps::bind_vision(&self.platform, host),
             CapabilityName::Wallpaper => extra_caps::bind_wallpaper(&self.platform, host),
             CapabilityName::WiFi => extra_caps::bind_wifi(&self.platform, host),
-            CapabilityName::Calendar
-            | CapabilityName::ColorPicker
-            | CapabilityName::Hotkeys
-            | CapabilityName::HyperKey
-            | CapabilityName::Tray => extra_caps::bind_metadata_module(cap.as_str(), host),
+            CapabilityName::Calendar => extra_caps::bind_calendar(&self.platform, host),
+            CapabilityName::ColorPicker => extra_caps::bind_colorpicker(&self.platform, host),
+            CapabilityName::Hotkeys => self.bind_hotkeys(slot, host),
+            CapabilityName::HyperKey => self.bind_hyperkey(slot, host),
+            CapabilityName::Tray => extra_caps::bind_tray(&self.platform, host),
             CapabilityName::Battery
             | CapabilityName::Clock
             | CapabilityName::Focus

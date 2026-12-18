@@ -53,6 +53,7 @@ impl ShellDriver {
             Effect::StopVm { slot, vm } => {
                 if self.vms.get(&slot).is_some_and(|l| l.vm_id == vm) {
                     self.vms.remove(&slot);
+                    self.release_slot_input_holds(&slot);
                     self.mark_slot_dirty(&slot);
                 }
             }
@@ -201,8 +202,13 @@ impl ShellDriver {
             Effect::NotifyPluginDisabled { plugin, reason } => {
                 self.push_toast(format!("Disabled {plugin}"), Some(reason), now, 5_000);
             }
+            Effect::DispatchHotkey { slot, hotkey } => {
+                if let Some(loaded) = self.vms.get(&slot) {
+                    let arg = serde_json::Value::String(hotkey.to_string());
+                    let _ignored = loaded.vm.call_json("onHotkey", &[arg]);
+                }
+            }
             Effect::SetClickOutsideMonitor(_)
-            | Effect::DispatchHotkey { .. }
             | Effect::DispatchMediaKey { .. }
             | Effect::Log { .. } => {}
         }
@@ -354,6 +360,57 @@ impl ShellDriver {
             CapCommand::HideSurface { address, .. } => {
                 next.push_back(Event::HideSurface { address });
             }
+            CapCommand::RegisterHotkey { owner, id, hotkey } => {
+                self.plugin_hotkeys
+                    .insert((owner.clone(), id.clone()), hotkey);
+                self.overlay_commands
+                    .push_back(OverlayCommand::RegisterHotkey {
+                        slot: owner,
+                        id,
+                        hotkey,
+                    });
+            }
+            CapCommand::UnregisterHotkey { owner, id } => {
+                if self
+                    .plugin_hotkeys
+                    .remove(&(owner.clone(), id.clone()))
+                    .is_some()
+                {
+                    self.overlay_commands
+                        .push_back(OverlayCommand::UnregisterHotkey { slot: owner, id });
+                }
+            }
+            CapCommand::SetHyperKey { owner, spec } => {
+                self.hyperkey_holds.insert(owner, spec);
+                let _ignored = self.platform.set_hyperkey(Some(spec));
+            }
+            CapCommand::ReleaseHyperKey { owner } => {
+                if self.hyperkey_holds.remove(&owner).is_some() {
+                    let active = self.hyperkey_holds.values().last().copied();
+                    let _ignored = self.platform.set_hyperkey(active);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn release_slot_input_holds(&mut self, slot: &SlotKey) {
+        if self.hyperkey_holds.remove(slot).is_some() {
+            let active = self.hyperkey_holds.values().last().copied();
+            let _ignored = self.platform.set_hyperkey(active);
+        }
+        let ids: Vec<String> = self
+            .plugin_hotkeys
+            .keys()
+            .filter(|(s, _)| s == slot)
+            .map(|(_, id)| id.clone())
+            .collect();
+        for id in ids {
+            self.plugin_hotkeys.remove(&(slot.clone(), id.clone()));
+            self.overlay_commands
+                .push_back(OverlayCommand::UnregisterHotkey {
+                    slot: slot.clone(),
+                    id,
+                });
         }
     }
 }

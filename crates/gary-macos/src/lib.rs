@@ -10,8 +10,12 @@ compile_error!("gary-macos targets latest macOS on Apple Silicon (aarch64-apple-
 pub mod apps;
 pub mod audio;
 pub mod battery;
+pub mod calendar;
 pub mod clipboard;
+pub mod colorpicker;
 pub mod display;
+pub mod hyperkey;
+pub mod nowplaying;
 pub mod permissions;
 pub mod platform;
 pub mod power;
@@ -19,6 +23,7 @@ pub mod spi;
 pub mod symbols;
 pub mod system;
 pub mod telemetry;
+pub mod tray;
 pub mod vision;
 pub mod wallpaper;
 

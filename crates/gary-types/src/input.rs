@@ -40,6 +40,7 @@ impl Modifiers {
     pub const CTRL: Self = Self(1 << 1);
     pub const ALT: Self = Self(1 << 2);
     pub const SHIFT: Self = Self(1 << 3);
+    pub const HYPER: Self = Self(Self::CTRL.0 | Self::ALT.0 | Self::CMD.0);
 
     #[must_use]
     pub const fn is_empty(self) -> bool {
@@ -68,6 +69,7 @@ impl Modifiers {
             "ctrl" | "control" => Ok(Self::CTRL),
             "alt" | "opt" | "option" => Ok(Self::ALT),
             "shift" => Ok(Self::SHIFT),
+            "hyper" => Ok(Self::HYPER),
             _ => Err(InputError::UnknownModifier(raw.to_owned())),
         }
     }
@@ -250,7 +252,7 @@ impl Hotkey {
         for &m in mod_parts {
             let parsed =
                 Modifiers::parse_one(m).map_err(|_| InputError::InvalidHotkey(raw.to_owned()))?;
-            if modifiers.contains(parsed) {
+            if (modifiers.bits() & parsed.bits()) != 0 {
                 return Err(InputError::InvalidHotkey(raw.to_owned()));
             }
             modifiers = modifiers.union(parsed);
