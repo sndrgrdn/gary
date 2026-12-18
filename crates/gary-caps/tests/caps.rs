@@ -10,7 +10,8 @@ use gary_config::{Palette, Theme};
 use gary_script::{HostBinder, PluginVm, PluginVmConfig, precompile_sources};
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
 use gary_types::{
-    CapabilityName, DockEdge, Permission, PermissionState, Platform, PluginId, PluginKind, SlotKey,
+    AudioScope, AwakeMode, CapabilityName, DockEdge, MediaCommand, Permission, PermissionState,
+    Platform, PluginId, PluginKind, PowerAction, SlotKey,
 };
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
@@ -31,18 +32,7 @@ fn catalog_lists_all_32_capabilities_and_routes_through_platform_mapper() {
         PluginId::parse("user.captest").expect("id"),
         PluginKind::Service,
     );
-    let mut allowed = BTreeSet::new();
-    for cap in [
-        CapabilityName::MenuBar,
-        CapabilityName::Dock,
-        CapabilityName::Toast,
-        CapabilityName::Clipboard,
-        CapabilityName::Brightness,
-        CapabilityName::Files,
-        CapabilityName::Permissions,
-    ] {
-        allowed.insert(cap);
-    }
+    let allowed: BTreeSet<CapabilityName> = CapabilityName::ALL.into_iter().collect();
 
     let bridge = HostBinder::new_bridge(&Theme::from_palette(&Palette::default()), BTreeMap::new());
     let binder = HostBinder {
@@ -54,13 +44,25 @@ fn catalog_lists_all_32_capabilities_and_routes_through_platform_mapper() {
     };
 
     let code = r#"
-const menubar = require("@gary/menubar");
-const dock = require("@gary/dock");
-const toast = require("@gary/toast");
-const clipboard = require("@gary/clipboard");
+const apps = require("@gary/apps");
+const audio = require("@gary/audio");
+const bt = require("@gary/bluetooth");
 const brightness = require("@gary/brightness");
+const clipboard = require("@gary/clipboard");
+const dock = require("@gary/dock");
+const exec = require("@gary/exec");
 const files = require("@gary/files");
+const menubar = require("@gary/menubar");
+const network = require("@gary/network");
+const notify = require("@gary/notify");
+const nowplaying = require("@gary/nowplaying");
+const paste = require("@gary/paste");
 const perms = require("@gary/permissions");
+const power = require("@gary/power");
+const toast = require("@gary/toast");
+const vision = require("@gary/vision");
+const wallpaper = require("@gary/wallpaper");
+const wifi = require("@gary/wifi");
 
 export function run() {
   menubar.hide();
@@ -74,12 +76,39 @@ export function run() {
   const bright = brightness.get();
   files.writeText("notes/a.txt", "safe");
   const content = files.readText("notes/a.txt");
+  const exists = files.exists("notes/a.txt");
   let blocked = false;
   try { files.readText("../escape.txt"); } catch (e) { blocked = true; }
+
   const before = perms.check("accessibility");
   const afterOne = perms.request("accessibility");
   const all = perms.requestAll();
-  return { clip, bright, content, blocked, badEdge, before, afterOne, allCount: Object.keys(all.statuses).length };
+
+  apps.launch("com.apple.Safari");
+  audio.setVolume(0.7, "output");
+  audio.setMuted(true, "output");
+  bt.setPower(false);
+  nowplaying.command("next");
+  power.stayAwake("display");
+  power.lock();
+  const pasted = paste.paste();
+  notify.post({ title: "Hi", body: "Ready", sound: true });
+  const ocr = vision.readText("/tmp/sample.png");
+  const qr = vision.readCodes("/tmp/sample.png");
+  const walls = wallpaper.set("/tmp/wall.png");
+  const wifiInfo = wifi.info();
+  const echo = exec.exec(["/bin/echo", "fast"]);
+
+  let badUrl = false;
+  try { network.fetch("file:///etc/passwd"); } catch (e) { badUrl = true; }
+
+  return {
+    clip, bright, content, exists, blocked, badEdge, badUrl,
+    before, afterOne, allCount: Object.keys(all.statuses).length,
+    pastedName: pasted.name, ocr, qrCount: qr.length,
+    wallCount: walls.length, ssid: wifiInfo.ssid,
+    echoOut: echo.stdout.trim(), echoStatus: echo.status,
+  };
 }
 "#;
 
@@ -96,13 +125,21 @@ export function run() {
     let out = vm.call_json("run", &[]).expect("run");
     assert_eq!(out["clip"], "hello-gary");
     assert_eq!(out["content"], "safe");
+    assert_eq!(out["exists"], true);
     assert_eq!(out["blocked"], true);
     assert_eq!(out["badEdge"], true);
+    assert_eq!(out["badUrl"], true);
     assert_eq!(out["before"], "notDetermined");
     assert_eq!(out["afterOne"], "granted");
     assert_eq!(out["allCount"], 9);
+    assert_eq!(out["pastedName"], "Finder");
+    assert_eq!(out["ocr"], "fake-ocr-text");
+    assert_eq!(out["qrCount"], 1);
+    assert_eq!(out["wallCount"], 1);
+    assert_eq!(out["ssid"], "GaryLab");
+    assert_eq!(out["echoOut"], "fast");
+    assert_eq!(out["echoStatus"], 0);
 
-    // Every single permission is now granted on FakePlatform!
     assert!(fake.permissions().check_all().all_granted());
     assert_eq!(
         fake.permissions().check(Permission::ScreenRecording),
@@ -112,6 +149,14 @@ export function run() {
     let mutations = fake.take_mutations();
     assert!(mutations.contains(&FakeMutation::WriteClipboard("hello-gary".to_owned())));
     assert!(mutations.contains(&FakeMutation::RequestPermission(Permission::Accessibility)));
+    assert!(mutations.contains(&FakeMutation::LaunchApp("com.apple.Safari".to_owned())));
+    assert!(mutations.contains(&FakeMutation::SetAudioVolume(AudioScope::Output, 0.7)));
+    assert!(mutations.contains(&FakeMutation::SetAudioMuted(AudioScope::Output, true)));
+    assert!(mutations.contains(&FakeMutation::SetBluetoothPower(false)));
+    assert!(mutations.contains(&FakeMutation::MediaCommand(MediaCommand::Next)));
+    assert!(mutations.contains(&FakeMutation::StayAwake(AwakeMode::Display)));
+    assert!(mutations.contains(&FakeMutation::PowerAction(PowerAction::Lock)));
+    assert!(mutations.contains(&FakeMutation::Paste));
 
     let cmds = reg.drain_commands();
     assert!(cmds.contains(&CapCommand::ClaimMenuBarHide {

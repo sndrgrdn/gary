@@ -1,14 +1,20 @@
-//! Single macOS 27 Apple Silicon implementation of [`gary_types::Platform`].
+//! Single macOS 27.3 Apple Silicon implementation of [`gary_types::Platform`].
 
 use gary_types::{
-    DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, MediaKey, PermissionsPort, Platform,
-    RasterImage, SurfaceLayer, SystemSnapshot,
+    AppInfo, AppsSnapshot, AudioScope, AudioSnapshot, AwakeMode, BarcodeResult, BatterySnapshot,
+    BluetoothSnapshot, ClipboardSnapshot, DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge,
+    DockSnapshot, FocusSnapshot, InstalledApp, MediaCommand, MediaKey, NotificationPost,
+    NowPlayingSnapshot, PasteResult, PermissionsPort, Pid, Platform, PowerAction, RasterImage,
+    Rgba, SessionSnapshot, SurfaceLayer, SystemSnapshot, WallpaperInfo, WifiSnapshot,
 };
 
 use crate::permissions::MacosPermissions;
-use crate::{clipboard, display, spi, symbols, system, vision};
+use crate::{
+    apps, audio, battery, clipboard, display, power, spi, symbols, system, telemetry, vision,
+    wallpaper,
+};
 
-/// The single macOS 27 translation adapter ("the mapper") implementing [`Platform`].
+/// The single macOS 27.3 translation adapter ("the mapper") implementing [`Platform`].
 #[derive(Debug, Default)]
 pub struct MacosPlatform {
     permissions: MacosPermissions,
@@ -76,6 +82,13 @@ impl Platform for MacosPlatform {
         clipboard::write_text(text)
     }
 
+    fn clipboard_snapshot(&self) -> ClipboardSnapshot {
+        ClipboardSnapshot {
+            count: clipboard::change_count(),
+            has_text: clipboard::read_text().is_some(),
+        }
+    }
+
     fn get_brightness(&self, display: Option<&DisplayId>) -> Option<f32> {
         spi::get_builtin_brightness(Self::parse_cg_display_id(display))
     }
@@ -100,6 +113,13 @@ impl Platform for MacosPlatform {
         spi::set_dock_reserve(reserve)
     }
 
+    fn dock_snapshot(&self) -> DockSnapshot {
+        DockSnapshot {
+            autohide: spi::get_dock_autohide().unwrap_or(false),
+            rect: spi::get_dock_rect().map(|(r, _, _)| r),
+        }
+    }
+
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         symbols::rasterize_sf_symbol(name, point_size, scale)
     }
@@ -115,5 +135,116 @@ impl Platform for MacosPlatform {
             symbols_available: symbols::rasterize_sf_symbol("battery.100", 14.0, 2).is_some(),
             display_count: display::snapshot_displays().len(),
         }
+    }
+
+    fn battery_snapshot(&self) -> BatterySnapshot {
+        battery::battery_snapshot()
+    }
+
+    fn apps_snapshot(&self) -> AppsSnapshot {
+        apps::apps_snapshot()
+    }
+
+    fn installed_apps(&self) -> Vec<InstalledApp> {
+        apps::installed_apps()
+    }
+
+    fn launch_app(&self, app: &str) -> Result<AppInfo, String> {
+        apps::launch_app(app)
+    }
+
+    fn activate_app(&self, app: &str) -> Result<AppInfo, String> {
+        apps::activate_app(app)
+    }
+
+    fn quit_app(&self, app: &str) -> usize {
+        apps::quit_app(app)
+    }
+
+    fn restore_app_focus(&self, pid: Pid) -> bool {
+        apps::restore_app_focus(pid)
+    }
+
+    fn audio_snapshot(&self) -> AudioSnapshot {
+        audio::audio_snapshot()
+    }
+
+    fn set_audio_volume(&self, scope: AudioScope, volume: f32) -> bool {
+        audio::set_volume(scope, volume)
+    }
+
+    fn set_audio_muted(&self, scope: AudioScope, muted: bool) -> bool {
+        audio::set_muted(scope, muted)
+    }
+
+    fn set_default_audio_device(&self, scope: AudioScope, device_id: &str) -> bool {
+        audio::set_default_device(scope, device_id)
+    }
+
+    fn bluetooth_snapshot(&self) -> BluetoothSnapshot {
+        BluetoothSnapshot {
+            available: true,
+            power: None,
+        }
+    }
+
+    fn set_bluetooth_power(&self, enabled: bool) -> bool {
+        spi::set_bluetooth_power(enabled)
+    }
+
+    fn focus_snapshot(&self) -> FocusSnapshot {
+        telemetry::focus_snapshot()
+    }
+
+    fn session_snapshot(&self) -> SessionSnapshot {
+        telemetry::session_snapshot()
+    }
+
+    fn wifi_snapshot(&self) -> WifiSnapshot {
+        telemetry::wifi_snapshot()
+    }
+
+    fn now_playing_snapshot(&self) -> NowPlayingSnapshot {
+        telemetry::now_playing_snapshot()
+    }
+
+    fn send_media_command(&self, cmd: MediaCommand) -> bool {
+        telemetry::send_media_command(cmd)
+    }
+
+    fn power_action(&self, action: PowerAction) -> Result<(), String> {
+        power::power_action(action)
+    }
+
+    fn set_stay_awake(&self, mode: AwakeMode) -> Result<(), String> {
+        power::set_stay_awake(mode)
+    }
+
+    fn paste_into_frontmost(&self) -> Result<PasteResult, String> {
+        power::paste_into_frontmost()
+    }
+
+    fn post_notification(&self, post: &NotificationPost) -> Result<(), String> {
+        telemetry::post_notification(post)
+    }
+
+    fn get_wallpapers(&self) -> Vec<WallpaperInfo> {
+        wallpaper::get_wallpapers()
+    }
+
+    fn set_wallpaper(&self, path: &str, display: Option<&DisplayId>) -> Result<(), String> {
+        wallpaper::set_wallpaper(path, display)
+    }
+
+    fn sample_wallpaper_band(&self, display: &DisplayId) -> Option<Rgba> {
+        wallpaper::sample_wallpaper_band(display)
+    }
+
+    fn vision_read_text(&self, image_path: &str) -> Result<String, String> {
+        vision::read_text(image_path)
+    }
+
+    fn vision_read_codes(&self, image_path: &str) -> Result<Vec<BarcodeResult>, String> {
+        vision::read_codes(image_path)
     }
 }

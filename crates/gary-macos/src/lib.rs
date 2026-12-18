@@ -1,20 +1,26 @@
 //! The single macOS 27.3 Apple Silicon translation layer ("the mapper") for Gary.
 //!
-//! Only this crate speaks Apple frameworks, Objective-C, SkyLight, DisplayServices, IOKit, and
-//! TCC. Every crate above it depends strictly on `gary_types::Platform` and
+//! Only this crate speaks Apple frameworks, Objective-C, SkyLight, DisplayServices, CoreAudio,
+//! IOKit, Vision, and TCC. Every crate above it depends strictly on `gary_types::Platform` and
 //! `gary_types::PermissionsPort`.
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("gary-macos targets latest macOS on Apple Silicon (aarch64-apple-darwin) only");
 
+pub mod apps;
+pub mod audio;
+pub mod battery;
 pub mod clipboard;
 pub mod display;
 pub mod permissions;
 pub mod platform;
+pub mod power;
 pub mod spi;
 pub mod symbols;
 pub mod system;
+pub mod telemetry;
 pub mod vision;
+pub mod wallpaper;
 
 pub use permissions::MacosPermissions;
 pub use platform::MacosPlatform;

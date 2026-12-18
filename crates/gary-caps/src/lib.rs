@@ -6,6 +6,7 @@
 //! dedicated [`gary_types::PermissionsPort`]; shell-coordinated claims route through [`CapCommand`].
 
 pub mod commands;
+mod extra_caps;
 pub mod registry;
 
 pub use commands::{CapCommand, ToastLevel};

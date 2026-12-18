@@ -31,7 +31,11 @@ pub use input::{Hotkey, HyperKeySpec, InputError, KeyName, MediaKey, Modifiers};
 pub use invariant::{InvariantViolation, ensure};
 pub use permissions::{Permission, PermissionReport, PermissionState, PermissionsPort};
 pub use platform::{
-    CapabilityProbe, DiagnosticsSnapshot, DockEdge, Platform, RasterImage, RestoreState,
-    SystemSnapshot,
+    AppInfo, AppsSnapshot, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot,
+    AwakeMode, BarcodeResult, BatterySnapshot, BluetoothSnapshot, BrightnessDisplay,
+    BrightnessSnapshot, CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge,
+    DockSnapshot, FocusSnapshot, InstalledApp, MediaCommand, NotificationPost, NowPlayingSnapshot,
+    PasteResult, Platform, PlatformEvent, PowerAction, RasterImage, RestoreState, SessionSnapshot,
+    SystemSnapshot, WallpaperInfo, WifiSnapshot,
 };
 pub use time::{Instant, WallTime, nanos};

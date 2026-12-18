@@ -1,7 +1,8 @@
-//! Dedicated macOS 27 implementation of [`gary_types::PermissionsPort`].
+//! Dedicated macOS 27.3 implementation of [`gary_types::PermissionsPort`].
 //!
-//! Handles all 9 Gary app-level permissions cleanly in one place (`check`, `check_all`,
-//! `request`, `request_all`, `open_settings`).
+//! Uses native macOS check/prompt APIs (`AXIsProcessTrustedWithOptions`,
+//! `CGPreflightScreenCaptureAccess` / `CGRequestScreenCaptureAccess`, `TCCAccessPreflight`)
+//! with System Settings deep-link fallback so Gary can grant everything cleanly in one layer.
 
 use std::process::Command;
 
@@ -9,7 +10,7 @@ use gary_types::{Permission, PermissionState, PermissionsPort};
 
 use crate::spi;
 
-/// macOS 27 permissions backend implementing [`PermissionsPort`].
+/// macOS 27.3 permissions backend implementing [`PermissionsPort`].
 #[derive(Debug, Default)]
 pub struct MacosPermissions;
 
@@ -69,14 +70,28 @@ impl MacosPermissions {
 
 impl PermissionsPort for MacosPermissions {
     fn check(&self, perm: Permission) -> PermissionState {
-        let Some(service) = Self::tcc_service(perm) else {
-            return PermissionState::NotDetermined;
-        };
-        match spi::tcc_preflight(service) {
-            Some(0) => PermissionState::Granted,
-            Some(1) => PermissionState::Denied,
-            Some(_) => PermissionState::NotDetermined,
-            None => PermissionState::Unavailable,
+        match perm {
+            Permission::Accessibility => match spi::ax_is_trusted() {
+                Some(true) => PermissionState::Granted,
+                Some(false) => PermissionState::NotDetermined,
+                None => PermissionState::Unavailable,
+            },
+            Permission::ScreenRecording => match spi::cg_preflight_screen_capture() {
+                Some(true) => PermissionState::Granted,
+                Some(false) => PermissionState::NotDetermined,
+                None => PermissionState::Unavailable,
+            },
+            other => {
+                let Some(service) = Self::tcc_service(other) else {
+                    return PermissionState::NotDetermined;
+                };
+                match spi::tcc_preflight(service) {
+                    Some(0) => PermissionState::Granted,
+                    Some(1) => PermissionState::Denied,
+                    Some(_) => PermissionState::NotDetermined,
+                    None => PermissionState::Unavailable,
+                }
+            }
         }
     }
 
@@ -84,6 +99,15 @@ impl PermissionsPort for MacosPermissions {
         let current = self.check(perm);
         if current.is_granted() {
             return current;
+        }
+        match perm {
+            Permission::Accessibility if spi::ax_request_trust_prompt() == Some(true) => {
+                return PermissionState::Granted;
+            }
+            Permission::ScreenRecording if spi::cg_request_screen_capture() == Some(true) => {
+                return PermissionState::Granted;
+            }
+            _ => {}
         }
         let _opened = self.open_settings(Some(perm));
         self.check(perm)

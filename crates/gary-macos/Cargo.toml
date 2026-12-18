@@ -11,11 +11,12 @@ publish.workspace = true
 gary-types = { workspace = true }
 libc = { workspace = true }
 objc2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSScreen", "objc2-core-foundation", "objc2-core-graphics"] }
-objc2-core-foundation = { workspace = true, features = ["CFCGTypes", "CFString"] }
-objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGError", "CGImage"] }
-objc2-foundation = { workspace = true, features = ["NSArray", "NSDictionary", "NSGeometry", "NSString"] }
-objc2-vision = { workspace = true, features = ["VNDetectBarcodesRequest", "VNRecognizeTextRequest", "VNRequest"] }
+objc2-app-kit = { workspace = true, features = ["NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSRunningApplication", "NSScreen", "NSWorkspace", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-core-foundation = { workspace = true, features = ["CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGWindow"] }
+objc2-foundation = { workspace = true, features = ["NSArray", "NSDictionary", "NSEnumerator", "NSGeometry", "NSString", "NSURL"] }
+objc2-vision = { workspace = true, features = ["VNDetectBarcodesRequest", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

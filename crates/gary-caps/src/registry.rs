@@ -9,11 +9,13 @@ use std::sync::{Arc, Mutex};
 
 use gary_script::CapabilityBinder;
 use gary_types::{
-    CapabilityName, DockEdge, Permission, PermissionState, Platform, SlotKey, SurfaceAddress,
+    CapabilityName, DisplayId, DockEdge, Permission, PermissionState, Platform, SlotKey,
+    SurfaceAddress,
 };
 use rune_psychoscript::{Data, Host, JsResult, Val};
 
 use crate::commands::{CapCommand, ToastLevel};
+use crate::extra_caps;
 
 /// Metadata summary describing one capability in Gary's 32-capability catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,7 +74,7 @@ impl CapabilityRegistry {
     }
 
     fn bind_menubar(&self, slot: &SlotKey, host: &mut Host<'_>) -> JsResult<()> {
-        let obj = host.ctx().new_object(2);
+        let obj = host.ctx().new_object(3);
         let q1 = Arc::clone(&self.commands);
         let s1 = slot.clone();
         let hide = host.ctx().new_local_fn("hide", move |_ctx, _args| {
@@ -89,14 +91,23 @@ impl CapabilityRegistry {
             }
             Ok(Val::UNDEFINED)
         });
+        let q3 = Arc::clone(&self.commands);
+        let s3 = slot.clone();
+        let restore = host.ctx().new_local_fn("restore", move |_ctx, _args| {
+            if let Ok(mut q) = q3.lock() {
+                q.push(CapCommand::ReleaseMenuBarHide { owner: s3.clone() });
+            }
+            Ok(Val::UNDEFINED)
+        });
         host.ctx().obj_set_str(obj, "hide", hide);
         host.ctx().obj_set_str(obj, "show", show);
+        host.ctx().obj_set_str(obj, "restore", restore);
         host.register_module("@gary/menubar", obj);
         Ok(())
     }
 
     fn bind_dock(&self, slot: &SlotKey, host: &mut Host<'_>) -> JsResult<()> {
-        let obj = host.ctx().new_object(2);
+        let obj = host.ctx().new_object(5);
         let q1 = Arc::clone(&self.commands);
         let s1 = slot.clone();
         let reserve = host.ctx().new_local_fn("reserve", move |ctx, args| {
@@ -129,8 +140,25 @@ impl CapabilityRegistry {
             }
             Ok(Val::UNDEFINED)
         });
+        let p_hide = Arc::clone(&self.platform);
+        let hide = host.ctx().new_local_fn("hide", move |_ctx, _args| {
+            Ok(Val::from(p_hide.set_dock_autohide(true)))
+        });
+        let p_show = Arc::clone(&self.platform);
+        let show = host.ctx().new_local_fn("show", move |_ctx, _args| {
+            Ok(Val::from(p_show.set_dock_autohide(false)))
+        });
+        let p_state = Arc::clone(&self.platform);
+        let state = host.ctx().new_local_fn("state", move |ctx, _args| {
+            let val =
+                serde_json::to_value(p_state.dock_snapshot()).unwrap_or(serde_json::Value::Null);
+            Ok(Data::from_json(&val).to_val(ctx))
+        });
         host.ctx().obj_set_str(obj, "reserve", reserve);
         host.ctx().obj_set_str(obj, "release", release);
+        host.ctx().obj_set_str(obj, "hide", hide);
+        host.ctx().obj_set_str(obj, "show", show);
+        host.ctx().obj_set_str(obj, "state", state);
         host.register_module("@gary/dock", obj);
         Ok(())
     }
@@ -168,7 +196,7 @@ impl CapabilityRegistry {
     }
 
     fn bind_clipboard(&self, host: &mut Host<'_>) -> JsResult<()> {
-        let obj = host.ctx().new_object(2);
+        let obj = host.ctx().new_object(3);
         let p_read = Arc::clone(&self.platform);
         let read = host.ctx().new_local_fn("readText", move |ctx, _args| {
             match p_read.read_clipboard_text() {
@@ -181,17 +209,27 @@ impl CapabilityRegistry {
             let text = ctx.as_str(args.get(0)).unwrap_or_default();
             Ok(Val::from(p_write.write_clipboard_text(&text)))
         });
+        let p_snap = Arc::clone(&self.platform);
+        let snap = host.ctx().new_local_fn("snapshot", move |ctx, _args| {
+            let val = serde_json::to_value(p_snap.clipboard_snapshot())
+                .unwrap_or(serde_json::Value::Null);
+            Ok(Data::from_json(&val).to_val(ctx))
+        });
         host.ctx().obj_set_str(obj, "readText", read);
         host.ctx().obj_set_str(obj, "writeText", write);
+        host.ctx().obj_set_str(obj, "snapshot", snap);
         host.register_module("@gary/clipboard", obj);
         Ok(())
     }
 
     fn bind_brightness(&self, host: &mut Host<'_>) -> JsResult<()> {
-        let obj = host.ctx().new_object(2);
+        let obj = host.ctx().new_object(3);
         let p_get = Arc::clone(&self.platform);
-        let get = host.ctx().new_local_fn("get", move |ctx, _args| {
-            let val = f64::from(p_get.get_brightness(None).unwrap_or(0.5));
+        let get = host.ctx().new_local_fn("get", move |ctx, args| {
+            let display = ctx
+                .as_str(args.get(0))
+                .and_then(|s| DisplayId::parse(s).ok());
+            let val = f64::from(p_get.get_brightness(display.as_ref()).unwrap_or(0.5));
             Ok(Data::from(val).to_val(ctx))
         });
         let p_set = Arc::clone(&self.platform);
@@ -200,16 +238,26 @@ impl CapabilityRegistry {
                 .as_f64()
                 .unwrap_or(0.5)
                 .clamp(0.0, 1.0) as f32;
-            Ok(Val::from(p_set.set_brightness(None, level)))
+            let display = ctx
+                .as_str(args.get(1))
+                .and_then(|s| DisplayId::parse(s).ok());
+            Ok(Val::from(p_set.set_brightness(display.as_ref(), level)))
+        });
+        let p_snap = Arc::clone(&self.platform);
+        let snap = host.ctx().new_local_fn("snapshot", move |ctx, _args| {
+            let val = serde_json::to_value(p_snap.brightness_snapshot())
+                .unwrap_or(serde_json::Value::Null);
+            Ok(Data::from_json(&val).to_val(ctx))
         });
         host.ctx().obj_set_str(obj, "get", get);
         host.ctx().obj_set_str(obj, "set", set);
+        host.ctx().obj_set_str(obj, "snapshot", snap);
         host.register_module("@gary/brightness", obj);
         Ok(())
     }
 
     fn bind_files(&self, host: &mut Host<'_>) -> JsResult<()> {
-        let obj = host.ctx().new_object(2);
+        let obj = host.ctx().new_object(4);
         let root_r = self.files_root.clone();
         let read = host.ctx().new_local_fn("readText", move |ctx, args| {
             let Some(rel) = ctx.as_str(args.get(0)) else {
@@ -242,8 +290,40 @@ impl CapabilityRegistry {
                 Err(e) => Err(ctx.error(&format!("write failed: {e}"))),
             }
         });
+        let root_e = self.files_root.clone();
+        let exists = host.ctx().new_local_fn("exists", move |ctx, args| {
+            let Some(rel) = ctx.as_str(args.get(0)) else {
+                return Ok(Val::from(false));
+            };
+            Ok(Val::from(
+                safe_join(&root_e, &rel).is_some_and(|p| p.exists()),
+            ))
+        });
+        let root_l = self.files_root.clone();
+        let list = host.ctx().new_local_fn("list", move |ctx, args| {
+            let target = match ctx.as_str(args.get(0)) {
+                Some(rel) if !rel.is_empty() => match safe_join(&root_l, &rel) {
+                    Some(p) => p,
+                    None => return Err(ctx.error("path escapes sandbox root")),
+                },
+                _ => root_l.clone(),
+            };
+            let mut names = Vec::new();
+            if let Ok(rd) = fs::read_dir(&target) {
+                for entry in rd.flatten() {
+                    if let Some(n) = entry.file_name().to_str() {
+                        names.push(n.to_owned());
+                    }
+                }
+            }
+            names.sort();
+            let val = serde_json::to_value(names).unwrap_or(serde_json::Value::Null);
+            Ok(Data::from_json(&val).to_val(ctx))
+        });
         host.ctx().obj_set_str(obj, "readText", read);
         host.ctx().obj_set_str(obj, "writeText", write);
+        host.ctx().obj_set_str(obj, "exists", exists);
+        host.ctx().obj_set_str(obj, "list", list);
         host.register_module("@gary/files", obj);
         Ok(())
     }
@@ -309,7 +389,7 @@ impl CapabilityRegistry {
     }
 
     fn bind_screen(&self, slot: &SlotKey, host: &mut Host<'_>) -> JsResult<()> {
-        let obj = host.ctx().new_object(3);
+        let obj = host.ctx().new_object(4);
         let name_val = host.ctx().new_str("screen");
         let q1 = Arc::clone(&self.commands);
         let s1 = slot.clone();
@@ -341,19 +421,17 @@ impl CapabilityRegistry {
             }
             Ok(Val::UNDEFINED)
         });
+        let p_disp = Arc::clone(&self.platform);
+        let displays = host.ctx().new_local_fn("displays", move |ctx, _args| {
+            let val =
+                serde_json::to_value(p_disp.snapshot_displays()).unwrap_or(serde_json::Value::Null);
+            Ok(Data::from_json(&val).to_val(ctx))
+        });
         host.ctx().obj_set_str(obj, "name", name_val);
         host.ctx().obj_set_str(obj, "summon", summon);
         host.ctx().obj_set_str(obj, "hide", hide);
+        host.ctx().obj_set_str(obj, "displays", displays);
         host.register_module("@gary/screen", obj);
-        Ok(())
-    }
-
-    fn bind_stub_capability(&self, cap: CapabilityName, host: &mut Host<'_>) -> JsResult<()> {
-        let cap_str = cap.as_str();
-        let obj = host.ctx().new_object(1);
-        let name_val = host.ctx().new_str(cap_str);
-        host.ctx().obj_set_str(obj, "name", name_val);
-        host.register_module(&format!("@gary/{cap_str}"), obj);
         Ok(())
     }
 }
@@ -369,15 +447,40 @@ impl CapabilityBinder for CapabilityRegistry {
             return Ok(());
         }
         match cap {
-            CapabilityName::MenuBar => self.bind_menubar(slot, host),
-            CapabilityName::Dock => self.bind_dock(slot, host),
-            CapabilityName::Toast => self.bind_toast(slot, host),
-            CapabilityName::Clipboard => self.bind_clipboard(host),
+            CapabilityName::Apps => extra_caps::bind_apps(&self.platform, host),
+            CapabilityName::Audio => extra_caps::bind_audio(&self.platform, host),
+            CapabilityName::Bluetooth => extra_caps::bind_bluetooth(&self.platform, host),
             CapabilityName::Brightness => self.bind_brightness(host),
+            CapabilityName::Clipboard => self.bind_clipboard(host),
+            CapabilityName::Dock => self.bind_dock(slot, host),
+            CapabilityName::Exec => extra_caps::bind_exec(host),
             CapabilityName::Files => self.bind_files(host),
+            CapabilityName::MenuBar => self.bind_menubar(slot, host),
+            CapabilityName::Network => extra_caps::bind_network(host),
+            CapabilityName::Notifications => {
+                extra_caps::bind_notify("@gary/notifications", &self.platform, host)
+            }
+            CapabilityName::Notify => extra_caps::bind_notify("@gary/notify", &self.platform, host),
+            CapabilityName::NowPlaying => extra_caps::bind_nowplaying(&self.platform, host),
+            CapabilityName::Paste => extra_caps::bind_paste(&self.platform, host),
             CapabilityName::Permissions => self.bind_permissions(host),
+            CapabilityName::Power => extra_caps::bind_power(&self.platform, host),
             CapabilityName::Screen => self.bind_screen(slot, host),
-            other => self.bind_stub_capability(other, host),
+            CapabilityName::Toast => self.bind_toast(slot, host),
+            CapabilityName::Vision => extra_caps::bind_vision(&self.platform, host),
+            CapabilityName::Wallpaper => extra_caps::bind_wallpaper(&self.platform, host),
+            CapabilityName::WiFi => extra_caps::bind_wifi(&self.platform, host),
+            CapabilityName::Calendar
+            | CapabilityName::ColorPicker
+            | CapabilityName::Hotkeys
+            | CapabilityName::HyperKey
+            | CapabilityName::Tray => extra_caps::bind_metadata_module(cap.as_str(), host),
+            CapabilityName::Battery
+            | CapabilityName::Clock
+            | CapabilityName::Focus
+            | CapabilityName::MediaKeys
+            | CapabilityName::Session
+            | CapabilityName::System => Ok(()),
         }
     }
 }
