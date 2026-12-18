@@ -65,6 +65,11 @@ impl GaryPaths {
     }
 
     #[must_use]
+    pub fn storage_dir(&self) -> PathBuf {
+        self.support_dir.join("storage")
+    }
+
+    #[must_use]
     pub fn system_restore_file(&self) -> PathBuf {
         self.support_dir.join("system-restore.json")
     }

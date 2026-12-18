@@ -332,3 +332,165 @@ export function run() {
 
     drop(fs::remove_dir_all(sandbox));
 }
+
+#[test]
+fn api_specs_match_live_vm_exports_with_zero_drift() {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let sandbox = std::env::temp_dir().join(format!("gary-api-drift-{}-{id}", std::process::id()));
+    assert!(fs::create_dir_all(&sandbox).is_ok());
+
+    let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
+    let reg = Arc::new(CapabilityRegistry::new(platform, &sandbox));
+    let slot = SlotKey::new(
+        PluginId::parse("user.drift").expect("id"),
+        PluginKind::Service,
+    );
+    let allowed: BTreeSet<CapabilityName> = CapabilityName::ALL.into_iter().collect();
+    let bridge = HostBinder::new_bridge(&Theme::from_palette(&Palette::default()), BTreeMap::new());
+    let binder = HostBinder {
+        slot: slot.clone(),
+        allowed_uses: allowed,
+        subscribed_topics: BTreeSet::new(),
+        bridge,
+        capabilities: Some(reg),
+    };
+
+    let code = r#"
+export function inspect(specifiers: string[]) {
+  const out: Record<string, string[]> = {};
+  for (const spec of specifiers) {
+    const mod = require(spec);
+    out[spec] = Object.keys(mod).sort();
+  }
+  return out;
+}
+"#;
+    let sources = precompile_sources("inspect.ts", &[("inspect.ts", code)]).expect("precompile");
+    let vm = PluginVm::start(slot, sources, binder, None, PluginVmConfig::default());
+    assert!(vm.error().is_none(), "boot error: {:?}", vm.error());
+
+    // Every capability with a host service must appear in MODULE_SPECS.
+    let spec_caps: BTreeSet<CapabilityName> = gary_caps::api::module_specs()
+        .iter()
+        .filter_map(|s| match s.kind {
+            gary_caps::api::ModuleKind::Capability(c) => Some(c),
+            gary_caps::api::ModuleKind::Core => None,
+        })
+        .collect();
+    let expected_caps: BTreeSet<CapabilityName> = CapabilityName::ALL
+        .into_iter()
+        .filter(|c| c.has_host_service())
+        .collect();
+    assert_eq!(
+        spec_caps, expected_caps,
+        "MODULE_SPECS capability coverage drifted from CapabilityName::has_host_service"
+    );
+
+    let specifiers: Vec<serde_json::Value> = gary_caps::api::module_specs()
+        .iter()
+        .map(|s| serde_json::Value::String(s.specifier.to_owned()))
+        .collect();
+    let live = vm
+        .call_json("inspect", &[serde_json::Value::Array(specifiers)])
+        .expect("inspect");
+
+    for spec in gary_caps::api::module_specs() {
+        let got: Vec<String> = live[spec.specifier]
+            .as_array()
+            .expect("array")
+            .iter()
+            .filter_map(|v| v.as_str().map(ToOwned::to_owned))
+            .collect();
+        let mut expected: Vec<String> = spec.exports.iter().map(|s| (*s).to_owned()).collect();
+        expected.sort();
+        assert_eq!(
+            got, expected,
+            "module {} exports drifted between runtime and gary_caps::api::MODULE_SPECS",
+            spec.specifier
+        );
+    }
+
+    let dts = gary_caps::api::emit_dts(None);
+    for spec in gary_caps::api::module_specs() {
+        assert!(
+            dts.contains(&format!("declare module \"{}\"", spec.specifier)),
+            "emit_dts missing {}",
+            spec.specifier
+        );
+    }
+    assert!(gary_caps::api::render_api_doc(None).is_ok());
+    assert!(gary_caps::api::render_api_doc(Some("audio")).is_ok());
+    assert!(gary_caps::api::render_api_doc(Some("exec")).is_ok());
+    assert!(gary_caps::api::render_api_doc(Some("storage")).is_ok());
+    assert!(gary_caps::api::render_api_doc(Some("manifest")).is_ok());
+    assert!(gary_caps::api::render_api_doc(Some("jsx")).is_ok());
+    assert!(gary_caps::api::render_api_doc(Some("nope")).is_err());
+
+    drop(fs::remove_dir_all(sandbox));
+}
+
+#[test]
+fn exec_spawn_streams_cr_lf_stdin_stderr_and_cleans_up_on_kill() {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let sandbox = std::env::temp_dir().join(format!("gary-spawn-test-{}-{id}", std::process::id()));
+    assert!(fs::create_dir_all(&sandbox).is_ok());
+
+    let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
+    let reg = Arc::new(CapabilityRegistry::new(platform, &sandbox));
+    let slot = SlotKey::new(
+        PluginId::parse("user.spawner").expect("id"),
+        PluginKind::Service,
+    );
+    let allowed: BTreeSet<CapabilityName> = [CapabilityName::Exec].into_iter().collect();
+    let bridge = HostBinder::new_bridge(&Theme::from_palette(&Palette::default()), BTreeMap::new());
+    let binder = HostBinder {
+        slot: slot.clone(),
+        allowed_uses: allowed,
+        subscribed_topics: BTreeSet::new(),
+        bridge,
+        capabilities: Some(reg),
+    };
+
+    let code = r#"
+import * as execMod from "@gary/exec";
+
+export function runStream() {
+  const proc = execMod.spawn([
+    "/bin/sh",
+    "-c",
+    "read line; printf 'got:%s\\rstep2\\n' \"$line\"; printf 'warn1\\n' >&2",
+  ]);
+  const wrote = proc.write("hello-gary\n");
+  proc.closeStdin();
+  const res = proc.wait(3000);
+  return { wrote, res };
+}
+
+export function spawnAndKill() {
+  const proc = execMod.spawn(["/bin/sleep", "30"]);
+  const before = proc.poll();
+  proc.kill();
+  const after = proc.poll();
+  return { beforeExited: before.exited, afterExited: after.exited };
+}
+"#;
+    let sources = precompile_sources("spawn.ts", &[("spawn.ts", code)]).expect("precompile");
+    let vm = PluginVm::start(slot, sources, binder, None, PluginVmConfig::default());
+    assert!(vm.error().is_none(), "boot error: {:?}", vm.error());
+
+    let stream = vm.call_json("runStream", &[]).expect("runStream");
+    assert_eq!(stream["wrote"], true);
+    assert_eq!(stream["res"]["exited"], true);
+    assert_eq!(stream["res"]["status"], 0);
+    assert_eq!(
+        stream["res"]["stdout"],
+        serde_json::json!(["got:hello-gary", "step2"])
+    );
+    assert_eq!(stream["res"]["stderr"], serde_json::json!(["warn1"]));
+
+    let killed = vm.call_json("spawnAndKill", &[]).expect("spawnAndKill");
+    assert_eq!(killed["beforeExited"], false);
+    assert_eq!(killed["afterExited"], true);
+
+    drop(fs::remove_dir_all(sandbox));
+}

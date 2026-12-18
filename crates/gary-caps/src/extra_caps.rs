@@ -347,7 +347,7 @@ pub(crate) fn bind_wifi(platform: &Arc<dyn Platform>, host: &mut Host<'_>) -> Js
 }
 
 pub(crate) fn bind_exec(host: &mut Host<'_>) -> JsResult<()> {
-    let obj = host.ctx().new_object(1);
+    let obj = host.ctx().new_object(2);
     let exec = host.ctx().new_local_fn("exec", move |ctx, args| {
         let argv_json = Data::from_val(ctx, args.get(0)).to_json();
         let Some(arr) = argv_json.as_array() else {
@@ -469,7 +469,9 @@ pub(crate) fn bind_exec(host: &mut Host<'_>) -> JsResult<()> {
             Err(msg) => Err(ctx.error(&msg)),
         }
     });
+    let spawn = crate::spawn::make_spawn_fn(host);
     host.ctx().obj_set_str(obj, "exec", exec);
+    host.ctx().obj_set_str(obj, "spawn", spawn);
     host.register_module("@gary/exec", obj);
     Ok(())
 }

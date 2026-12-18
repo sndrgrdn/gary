@@ -13,7 +13,7 @@ use gary_caps::{CapCommand, CapabilityRegistry};
 use gary_config::GaryPaths;
 use gary_core::{Event, Input, Shell, TimerId, Tokens, VmId};
 use gary_protocol::{ProcessExit, Request, Response};
-use gary_script::{HostBinder, PluginVm, SharedHostBridge, SymbolProvider};
+use gary_script::{PluginVm, SharedHostBridge, SymbolProvider};
 use gary_types::{
     BarBackground, BarSection, DisplayId, DisplayInfo, HyperKeySpec, Instant, Pid, Platform,
     PluginId, PluginKind, Rgba, SlotKey, WallTime,
@@ -102,7 +102,11 @@ impl ShellDriver {
     pub fn boot(cfg: ShellDriverConfig) -> Result<Self, ShellDriverError> {
         let disk = load_disk_state(&cfg.paths)?;
         let bar_slots = build_bar_slots(&disk.config);
-        let bridge = HostBinder::new_bridge(&disk.theme, BTreeMap::new());
+        let bridge = gary_script::HostBridge::new_with_storage(
+            &disk.theme,
+            BTreeMap::new(),
+            Some(cfg.paths.storage_dir()),
+        );
         let capabilities = Arc::new(CapabilityRegistry::new(
             Arc::clone(&cfg.platform),
             &cfg.paths.config_dir,

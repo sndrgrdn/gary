@@ -5,10 +5,11 @@ use std::fs;
 use std::path::Path;
 use std::process::ExitCode;
 
+use gary_caps::api::render_api_doc;
 use gary_config::{GaryPaths, PackageSource, ShellConfig};
 use gary_pkg::{PackageStore, discover_plugins, plan_sync};
 use gary_protocol::ProcessExit;
-use gary_shell::builtin_plugins;
+use gary_shell::{PluginCheckOptions, builtin_plugins, check_plugin_dir};
 use gary_types::{PluginId, PluginOrigin};
 
 fn exit_with(code: ProcessExit) -> ExitCode {
@@ -53,6 +54,8 @@ pub(crate) fn run_plugin_cli(args: &[String], paths: &GaryPaths) -> ExitCode {
     match sub {
         None | Some("list") => cmd_list(paths),
         Some("new") => cmd_new(args.get(1).map(String::as_str), paths),
+        Some("check") => cmd_check(&args[1..], paths),
+        Some("api") => cmd_api(args.get(1).map(String::as_str)),
         Some("enable") => cmd_toggle_enabled(args.get(1).map(String::as_str), true, paths),
         Some("disable") => cmd_toggle_enabled(args.get(1).map(String::as_str), false, paths),
         Some("install") => cmd_install(args.get(1).map(String::as_str), paths),
@@ -60,7 +63,7 @@ pub(crate) fn run_plugin_cli(args: &[String], paths: &GaryPaths) -> ExitCode {
         Some("sync") => cmd_sync(paths),
         Some(other) => {
             eprintln!(
-                "unknown plugin subcommand \"{other}\" (use list, new, enable, disable, install, remove, or sync)"
+                "unknown plugin subcommand \"{other}\" (use list, new, check, api, enable, disable, install, remove, or sync)"
             );
             exit_with(ProcessExit::Usage)
         }
@@ -140,7 +143,7 @@ fn cmd_new(id_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
         "entryPoints": { "bar-widget": "index.tsx" },
         "subscribes": ["clock"],
     });
-    let entry_tsx = r#"const state = require("@gary/state");
+    let entry_tsx = r#"import * as state from "@gary/state";
 
 export function render() {
   const now = state.latest("clock")?.text ?? "--:--";
@@ -349,4 +352,57 @@ fn cmd_sync(paths: &GaryPaths) -> ExitCode {
         })
     );
     exit_with(ProcessExit::Ok)
+}
+
+fn cmd_check(args: &[String], paths: &GaryPaths) -> ExitCode {
+    let mut target: Option<&str> = None;
+    let mut opts = PluginCheckOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "--no-typecheck" => opts.typecheck = false,
+            other if target.is_none() => target = Some(other),
+            other => {
+                eprintln!("unexpected argument \"{other}\" for plugin check");
+                return exit_with(ProcessExit::Usage);
+            }
+        }
+    }
+    let Some(raw) = target else {
+        eprintln!("plugin check requires <plugin-dir|plugin-id> [--no-typecheck]");
+        return exit_with(ProcessExit::Usage);
+    };
+    let candidate = Path::new(raw);
+    let dir = if candidate.is_dir() {
+        candidate.to_path_buf()
+    } else {
+        let user_dir = paths.user_plugins_dir().join(raw);
+        if user_dir.is_dir() {
+            user_dir
+        } else {
+            candidate.to_path_buf()
+        }
+    };
+    let report = check_plugin_dir(&dir, &opts);
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&report.to_json()).unwrap_or_else(|_| "{}".to_owned())
+    );
+    if report.ok {
+        exit_with(ProcessExit::Ok)
+    } else {
+        exit_with(ProcessExit::Error)
+    }
+}
+
+fn cmd_api(topic: Option<&str>) -> ExitCode {
+    match render_api_doc(topic) {
+        Ok(text) => {
+            print!("{text}");
+            exit_with(ProcessExit::Ok)
+        }
+        Err(msg) => {
+            eprintln!("{msg}");
+            exit_with(ProcessExit::Usage)
+        }
+    }
 }

@@ -102,6 +102,17 @@ impl PluginVm {
         self.script.error()
     }
 
+    /// Returns error-level diagnostic messages recorded by the VM (including render-time throws).
+    #[must_use]
+    pub fn error_logs(&self) -> Vec<String> {
+        self.script
+            .log()
+            .into_iter()
+            .filter(|line| matches!(line.level, rune_psychoscript::LogLevel::Error))
+            .map(|line| line.message)
+            .collect()
+    }
+
     /// Prewarms a replacement VM so the next [`reload`](Self::reload) swaps in ~0.1 ms.
     pub fn prewarm(&self) {
         self.script.prewarm();

@@ -167,3 +167,148 @@ export function hang() { while (true) {} }
     assert!(vm.reload(fresh).is_ok());
     assert_eq!(vm.call_json("getCount", &[]).expect("recovered"), 0);
 }
+
+#[test]
+fn storage_module_persists_atomically_shares_across_kinds_and_isolates_plugins() {
+    let tmp = std::env::temp_dir().join(format!("gary-storage-test-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&tmp));
+    assert!(std::fs::create_dir_all(&tmp).is_ok());
+
+    let plugin_a = PluginId::parse("user.alpha").expect("a");
+    let plugin_b = PluginId::parse("user.beta").expect("b");
+    let bridge = gary_script::HostBridge::new_with_storage(
+        &Theme::from_palette(&Palette::default()),
+        BTreeMap::new(),
+        Some(tmp.clone()),
+    );
+
+    let code = r#"
+import * as storage from "@gary/storage";
+
+export function put(k: string, v: any) { storage.set(k, v); }
+export function get(k: string) { return storage.get(k) ?? null; }
+export function keys() { return storage.keys(); }
+export function all() { return storage.getAll(); }
+export function del(k: string) { return storage.remove(k); }
+export function clear() { storage.clear(); }
+"#;
+    let src = precompile_sources("svc.ts", &[("svc.ts", code)]).expect("precompile");
+
+    let vm_a_svc = PluginVm::start(
+        SlotKey::new(plugin_a.clone(), PluginKind::Service),
+        src.clone(),
+        HostBinder {
+            slot: SlotKey::new(plugin_a.clone(), PluginKind::Service),
+            allowed_uses: BTreeSet::new(),
+            subscribed_topics: BTreeSet::new(),
+            bridge: bridge.clone(),
+            capabilities: None,
+        },
+        None,
+        PluginVmConfig::default(),
+    );
+    assert!(
+        vm_a_svc.error().is_none(),
+        "boot err: {:?}",
+        vm_a_svc.error()
+    );
+    assert!(
+        vm_a_svc
+            .call_json(
+                "put",
+                &[
+                    serde_json::json!("quota"),
+                    serde_json::json!({ "used": 42 })
+                ]
+            )
+            .is_ok()
+    );
+
+    // Another kind of the same plugin sees the persisted value.
+    let vm_a_menu = PluginVm::start(
+        SlotKey::new(plugin_a.clone(), PluginKind::Menu),
+        src.clone(),
+        HostBinder {
+            slot: SlotKey::new(plugin_a.clone(), PluginKind::Menu),
+            allowed_uses: BTreeSet::new(),
+            subscribed_topics: BTreeSet::new(),
+            bridge: bridge.clone(),
+            capabilities: None,
+        },
+        None,
+        PluginVmConfig::default(),
+    );
+    assert_eq!(
+        vm_a_menu
+            .call_json("get", &[serde_json::json!("quota")])
+            .expect("get"),
+        serde_json::json!({ "used": 42 })
+    );
+
+    // Different plugin cannot see plugin_a's storage.
+    let vm_b = PluginVm::start(
+        SlotKey::new(plugin_b.clone(), PluginKind::Service),
+        src.clone(),
+        HostBinder {
+            slot: SlotKey::new(plugin_b, PluginKind::Service),
+            allowed_uses: BTreeSet::new(),
+            subscribed_topics: BTreeSet::new(),
+            bridge: bridge.clone(),
+            capabilities: None,
+        },
+        None,
+        PluginVmConfig::default(),
+    );
+    assert_eq!(
+        vm_b.call_json("get", &[serde_json::json!("quota")])
+            .expect("get b"),
+        serde_json::Value::Null
+    );
+
+    // Fresh HostBridge against the same directory reloads persisted JSON from disk.
+    let bridge2 = gary_script::HostBridge::new_with_storage(
+        &Theme::from_palette(&Palette::default()),
+        BTreeMap::new(),
+        Some(tmp.clone()),
+    );
+    let vm_a_restarted = PluginVm::start(
+        SlotKey::new(plugin_a, PluginKind::Service),
+        src,
+        HostBinder {
+            slot: SlotKey::new(
+                PluginId::parse("user.alpha").expect("a"),
+                PluginKind::Service,
+            ),
+            allowed_uses: BTreeSet::new(),
+            subscribed_topics: BTreeSet::new(),
+            bridge: bridge2,
+            capabilities: None,
+        },
+        None,
+        PluginVmConfig::default(),
+    );
+    assert_eq!(
+        vm_a_restarted
+            .call_json("get", &[serde_json::json!("quota")])
+            .expect("restarted get"),
+        serde_json::json!({ "used": 42 })
+    );
+    assert_eq!(
+        vm_a_restarted.call_json("keys", &[]).expect("keys"),
+        serde_json::json!(["quota"])
+    );
+    assert_eq!(
+        vm_a_restarted
+            .call_json("del", &[serde_json::json!("quota")])
+            .expect("del"),
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        vm_a_restarted
+            .call_json("keys", &[])
+            .expect("keys after del"),
+        serde_json::json!([])
+    );
+
+    drop(std::fs::remove_dir_all(tmp));
+}

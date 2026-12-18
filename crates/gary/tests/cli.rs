@@ -170,5 +170,110 @@ fn cli_plugin_new_enable_disable_install_sync_remove_are_hermetic() {
         .expect("plugin disable");
     assert!(disabled.status.success());
 
+    // 4. `gary plugin api` prints zero-drift signatures from the binary itself
+    let api_overview = Command::new(bin)
+        .args(["plugin", "api"])
+        .output()
+        .expect("plugin api");
+    assert!(api_overview.status.success());
+    let api_text = String::from_utf8_lossy(&api_overview.stdout);
+    assert!(api_text.contains("@gary/storage"));
+    assert!(api_text.contains("@gary/exec"));
+
+    let api_exec = Command::new(bin)
+        .args(["plugin", "api", "exec"])
+        .output()
+        .expect("plugin api exec");
+    assert!(api_exec.status.success());
+    let api_exec_text = String::from_utf8_lossy(&api_exec.stdout);
+    assert!(api_exec_text.contains("export function spawn("));
+
+    // 5. `gary plugin check` passes on the scaffolded plugin and leaves zero extra files behind
+    let sample_dir = tmp.join("plugins").join("user.sample");
+    let before_entries: Vec<String> = fs::read_dir(&sample_dir)
+        .expect("readdir")
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    let checked = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&tmp)
+        .args(["plugin", "check", "user.sample"])
+        .output()
+        .expect("plugin check");
+    assert!(
+        checked.status.success(),
+        "plugin check failed: {}",
+        String::from_utf8_lossy(&checked.stdout)
+    );
+    let check_json: serde_json::Value =
+        serde_json::from_slice(&checked.stdout).expect("check JSON");
+    assert_eq!(check_json["ok"], true);
+    assert_eq!(check_json["pluginId"], "user.sample");
+    assert_eq!(
+        check_json["slotsChecked"],
+        serde_json::json!(["user.sample/bar-widget"])
+    );
+    let after_entries: Vec<String> = fs::read_dir(&sample_dir)
+        .expect("readdir after")
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert_eq!(
+        before_entries, after_entries,
+        "plugin check must never write files into the plugin directory"
+    );
+
+    // 6. `gary plugin check` catches undeclared @gary/<cap> imports
+    fs::write(
+        sample_dir.join("index.tsx"),
+        "import * as audio from \"@gary/audio\";\nexport function render() { return <text>{String(audio.snapshot().muted)}</text>; }\n",
+    )
+    .expect("write undeclared cap");
+    let bad_cap = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&tmp)
+        .args(["plugin", "check", "user.sample", "--no-typecheck"])
+        .output()
+        .expect("plugin check bad cap");
+    assert!(!bad_cap.status.success());
+    let bad_cap_json: serde_json::Value =
+        serde_json::from_slice(&bad_cap.stdout).expect("bad cap JSON");
+    assert_eq!(bad_cap_json["ok"], false);
+    assert!(
+        bad_cap_json["errors"]
+            .as_array()
+            .expect("errors")
+            .iter()
+            .any(|e| e
+                .as_str()
+                .unwrap_or("")
+                .contains("not listed in manifest.uses"))
+    );
+
+    // 7. `gary plugin check` catches render-time runtime errors
+    fs::write(
+        sample_dir.join("index.tsx"),
+        "export function render() { throw new Error(\"boom-in-render\"); }\n",
+    )
+    .expect("write render crash");
+    let bad_render = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&tmp)
+        .args(["plugin", "check", "user.sample", "--no-typecheck"])
+        .output()
+        .expect("plugin check bad render");
+    assert!(!bad_render.status.success());
+    let bad_render_json: serde_json::Value =
+        serde_json::from_slice(&bad_render.stdout).expect("bad render JSON");
+    assert_eq!(bad_render_json["ok"], false);
+    assert!(
+        bad_render_json["errors"]
+            .as_array()
+            .expect("errors")
+            .iter()
+            .any(|e| e.as_str().unwrap_or("").contains("boom-in-render"))
+    );
+
     drop(fs::remove_dir_all(tmp));
 }

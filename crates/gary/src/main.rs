@@ -74,8 +74,8 @@ Commands:
   action <target> <name>        Invoke a named surface action
   capture <target> <path>       Capture a surface artifact (.png or .json)
   frames [seconds]              Read live frame, VM, and topic feed telemetry
-  plugin <list|new|enable|disable|install|remove|sync> [...]
-                                Manage local and packaged Gary plugins
+  plugin <list|new|check|api|enable|disable|install|remove|sync> [...]
+                                Manage, validate, and inspect Gary v2 plugins and APIs
   restore-after                 Restore menu bar / Dock if a prior run crashed
   app [--headless]              Run the live Rune Gary shell (or headless IPC daemon)
   supervise                     Run Gary under the M11 crash supervisor"
