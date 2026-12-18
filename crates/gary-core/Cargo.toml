@@ -9,21 +9,16 @@ publish.workspace = true
 
 [features]
 sim = []
-hegel = ["sim", "dep:hegeltest", "gary-types/hegel", "gary-config/hegel", "gary-protocol/hegel"]
 
 [dependencies]
 gary-config = { workspace = true }
 gary-protocol = { workspace = true }
 gary-types = { workspace = true }
-hegeltest = { workspace = true, optional = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-hegeltest = { workspace = true }
-gary-types = { workspace = true, features = ["hegel"] }
-gary-config = { workspace = true, features = ["hegel"] }
-gary-protocol = { workspace = true, features = ["hegel"] }
-gary-core = { path = ".", features = ["hegel"] }
+tear-pbt = { workspace = true }
+gary-core = { path = ".", features = ["sim"] }
 
 [lints]
 workspace = true

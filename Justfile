@@ -9,9 +9,10 @@ check *args:
 test *args:
     mise exec -- mbx nextest run --locked --workspace --all-features {{args}}
 
-# The property suite at 50,000 cases per property (thin-LTO soak profile).
+# Nightly Tear property soak (1,000 cases/property) + 500-run Tear model suite.
 soak *args:
-    HEGEL_DEFAULT_PROFILE=soak mise exec -- mbx nextest run --locked --workspace --all-features --profile soak {{args}}
+    PBT_PROFILE=nightly mise exec -- mbx nextest run --locked --workspace --all-features --profile soak {{args}}
+    just tear --masks run --runs 500
 
 # Run Tear model-based tests (pass --masks run to fail on known bugs).
 tear *args:

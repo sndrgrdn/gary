@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::expect_used)]
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -6,9 +7,9 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gary_config::{PackageSource, generators as cg};
+use gary_config::PackageSource;
 use gary_pkg::{InstalledPackage, InstalledRegistry, PackageStore, StoreError, plan_sync};
-use hegel::{TestCase, generators as gs};
+use tear_pbt::prelude::*;
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -19,57 +20,87 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-#[hegel::test]
-fn plan_sync_is_idempotent_after_applying_plan(tc: TestCase) {
-    let n_desired = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
-    let mut desired = Vec::with_capacity(n_desired);
-    for _ in 0..n_desired {
-        desired.push(tc.draw(cg::package_sources()));
-    }
+fn package_source_gen() -> Gen<PackageSource> {
+    let git = gens::tuple((
+        gens::constant_from([
+            "github.com/sndrgrdn/gary-plugins",
+            "github.com/anomalyco/widgets",
+        ]),
+        gens::option(gens::constant_from(["main", "v1.0.0", "dev"])),
+    ))
+    .map(|(repo, rf)| PackageSource::Git {
+        repo: repo.to_owned(),
+        reference: rf.map(str::to_owned),
+    });
+    let npm = gens::tuple((
+        gens::constant_from(["gary-clock", "@gary/widgets"]),
+        gens::option(gens::constant_from(["1.0.0", "latest"])),
+    ))
+    .map(|(n, v)| PackageSource::Npm {
+        name: n.to_owned(),
+        version: v.map(str::to_owned),
+    });
+    let path = gens::constant_from(["/tmp/plug-a", "./local/widgets"])
+        .map(|d| PackageSource::Path(d.to_owned()));
+    gens::tuple((gens::u8_range(0..=2), git, npm, path)).map(|(tag, g, n, p)| match tag {
+        0 => g,
+        1 => n,
+        _ => p,
+    })
+}
 
-    let n_inst = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
-    let mut registry = InstalledRegistry::new();
-    for i in 0..n_inst {
-        let src = tc.draw(cg::package_sources());
-        let id = src.identity();
-        registry.insert(
-            &id,
-            InstalledPackage {
-                source: src,
-                store_dir_name: format!("pkg-{i}"),
-                plugins: BTreeSet::new(),
-            },
-        );
-    }
-    registry.check_invariants().expect("initial invariants");
+#[tear_pbt::test]
+fn plan_sync_is_idempotent_after_applying_plan() {
+    property(
+        gens::tuple((
+            gens::vec(package_source_gen(), 0..=6),
+            gens::vec(package_source_gen(), 0..=6),
+        )),
+        |_cx, (desired, initial)| {
+            let mut registry = InstalledRegistry::new();
+            for (i, src) in initial.into_iter().enumerate() {
+                let id = src.identity();
+                registry.insert(
+                    &id,
+                    InstalledPackage {
+                        source: src,
+                        store_dir_name: format!("pkg-{i}"),
+                        plugins: BTreeSet::new(),
+                    },
+                );
+            }
+            prop_assert!(registry.check_invariants().is_ok());
 
-    let plan = plan_sync(&desired, &registry);
-    for id in &plan.to_remove {
-        registry.packages.remove(id);
-    }
-    for (idx, src) in plan
-        .to_install
-        .iter()
-        .chain(plan.to_update.iter())
-        .enumerate()
-    {
-        let id = src.identity();
-        registry.insert(
-            &id,
-            InstalledPackage {
-                source: src.clone(),
-                store_dir_name: format!("pkg-applied-{idx}"),
-                plugins: BTreeSet::new(),
-            },
-        );
-    }
-    registry.check_invariants().expect("post-apply invariants");
+            let plan = plan_sync(&desired, &registry);
+            for id in &plan.to_remove {
+                registry.packages.remove(id);
+            }
+            for (idx, src) in plan
+                .to_install
+                .iter()
+                .chain(plan.to_update.iter())
+                .enumerate()
+            {
+                let id = src.identity();
+                registry.insert(
+                    &id,
+                    InstalledPackage {
+                        source: src.clone(),
+                        store_dir_name: format!("pkg-applied-{idx}"),
+                        plugins: BTreeSet::new(),
+                    },
+                );
+            }
+            prop_assert!(registry.check_invariants().is_ok());
 
-    let second = plan_sync(&desired, &registry);
-    assert!(
-        second.is_empty(),
-        "expected empty second plan, got {second:?}"
-    );
+            let second = plan_sync(&desired, &registry);
+            prop_assert!(
+                second.is_empty(),
+                "expected empty second plan, got {second:?}"
+            );
+        },
+    )
+    .check();
 }
 
 #[test]
@@ -98,19 +129,16 @@ fn local_path_install_rejects_symlinks_and_corrupt_registry_and_cleans_staging()
     let mut reg = store.load_registry().expect("empty registry");
     let src = PackageSource::parse(&format!("path:{}", src_dir.display())).expect("source");
 
-    // Symlink loop must be rejected immediately without stack overflow and leave no staging dirs.
     symlink(&src_dir, src_dir.join("loop")).expect("symlink");
     let err = store.install_local_path(&src, &mut reg);
     assert!(matches!(err, Err(StoreError::SymlinkNotAllowed(_))));
     assert!(reg.packages.is_empty());
     drop(fs::remove_file(src_dir.join("loop")));
 
-    // Valid install succeeds and survives reload.
     let installed = store.install_local_path(&src, &mut reg).expect("install");
     assert_eq!(installed.plugins.len(), 1);
     assert_eq!(store.load_registry().expect("reload"), reg);
 
-    // Corrupt registry with store_dir_name = "." or "../victim" must be rejected on load!
     for evil in [".", "..", "../escape", "/tmp/evil", "registry.json"] {
         let bad = serde_json::json!({
             "packages": {
@@ -128,7 +156,6 @@ fn local_path_install_rejects_symlinks_and_corrupt_registry_and_cleans_staging()
         );
     }
 
-    // Restore valid registry and remove cleanly.
     store.save_registry(&reg).expect("restore");
     assert!(
         store

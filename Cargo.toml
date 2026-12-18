@@ -36,7 +36,7 @@ gary-shell = { path = "crates/gary-shell" }
 
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", features = ["macos-backdrop", "macos-background-cursor", "tooling"] }
 rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", features = ["serde"] }
-hegeltest = "0.54.5"
+tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "6bc9ebc8737aac2f7941e6629a3877892286d22e" }
 tear-host = { git = "https://github.com/anomalyco/tear", rev = "6bc9ebc8737aac2f7941e6629a3877892286d22e" }
 libc = "0.2"
 block2 = "0.6"

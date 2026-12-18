@@ -6,8 +6,6 @@
 pub mod budget;
 pub mod capability;
 pub mod color;
-#[cfg(feature = "hegel")]
-pub mod generators;
 pub mod geometry;
 pub mod id;
 pub mod input;

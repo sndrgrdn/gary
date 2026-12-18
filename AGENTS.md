@@ -11,8 +11,8 @@ Gary runs on macOS 27.3 and later on Apple Silicon. Plugins are TypeScript/TSX/J
 and executed in-process by `rune-psychoscript` against `@rune/ui`, `@rune/signal`, `task`, and
 capability-gated `@gary/*` host modules.
 
-The code and its Hegel properties are the specification: each behaviour is stated by the test or
-property beside it.
+The code, its Tear property tests (`tear-pbt`), and its Tear models (`crates/gary-tear`) are the
+specification: each behaviour is stated by the test, property, or model beside it.
 
 ## Layout
 
@@ -88,16 +88,15 @@ Every source of nondeterminism is an explicit input.
 ## Testing
 
 1. **Unit and integration tests** pin behaviour in each crate's `tests/` suite (or `#[cfg(test)]`).
-2. **Hegel properties** (`hegeltest`, [hegel.dev](https://hegel.dev); skill in `.agents/skills/hegel`):
+2. **Tear property tests** (`tear-pbt`, `#[tear_pbt::test]` under `cargo test` / `nextest`):
    - One property per test, grounded in a documented contract, signature, or invariant.
-   - Draw the full documented domain, including hostile inputs. Test both accept and reject directions.
-   - Stateful machines get `#[hegel::state_machine]` tests calling `check_invariants()`.
-   - Do not pin `test_cases` without a reason; `hegel.toml` scales the suite.
-   - Before finishing a crate, a separate agent derives contract properties without seeing your tests.
-3. **`check_invariants`**. Every stateful type exposes `fn check_invariants(&self) -> Result<(), InvariantViolation>`.
+   - Draw small, collision-rich domains plus hostile inputs; test both accept and reject directions.
+   - `tear-pbt` stays strictly in `[dev-dependencies]` and never compiles into release builds.
+3. **Tear model tests** (`tear-host` in `crates/gary-tear`, run via `just tear`):
+   - Stateful and concurrent subsystems (`Shell`, `ShellDriver`, `PackageStore`, `gary-socket`, `PluginVm`, `@gary/files`) are verified by stateless/minimal-state Tear models checking real contracts and `check_invariants()`.
+4. **`check_invariants`**. Every stateful type exposes `fn check_invariants(&self) -> Result<(), InvariantViolation>`.
 
-Generators live in `generators` behind a `hegel` feature; simulated platform support sits behind `sim`
-(which `hegel` turns on). None of it compiles into default release builds.
+Simulated platform support sits behind `sim` / `test-support` features and never compiles into default release builds.
 
 ## Live-system safety
 
@@ -115,4 +114,4 @@ A real `Gary.app` may be running on the machine you work on.
 
 - `scripts/check` is the single gate: fmt, file size, clippy (`--all-features` and shipped config),
   tests, doc tests, and `git diff --check`. Run `scripts/check -p <crate>` while owning one crate.
-- `just soak` runs Hegel properties at 50,000 cases per property.
+- `just tear` runs all Tear models (`crates/gary-tear`); `just soak` runs `PBT_PROFILE=nightly` properties and 500-run Tear models.

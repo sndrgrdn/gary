@@ -1,6 +1,6 @@
 # Simulated macOS Host (`gary_core::sim`)
 
-Behind the `sim` feature (automatically enabled by `hegel`), `gary_core::sim::SimHost` executes
+Behind the `sim` feature, `gary_core::sim::SimHost` executes
 every `Effect` emitted by `Shell::step` in deterministic virtual time:
 
 - `SimHost::drive(&mut shell, event)` stamps `(now, wall)`, runs `shell.step`, and applies every

@@ -1,4 +1,4 @@
-//! Structured invariant violations checked by state machines and Hegel properties.
+//! Structured invariant violations checked by state machines and Tear properties.
 
 use std::error::Error;
 use std::fmt;

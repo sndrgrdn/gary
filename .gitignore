@@ -1,5 +1,5 @@
 /target/
-.hegel/
+.tear-failures/
 /build/
 /dist/
 /tmp/

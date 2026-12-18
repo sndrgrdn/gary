@@ -1,28 +1,208 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::expect_used)]
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use gary_config::{
     GaryPaths, ManifestError, PackageSource, Palette, PaletteError, PluginManifest, ShellConfig,
-    ShellConfigError, Theme, ThemeError, generators,
+    ShellConfigError, Theme, ThemeError,
 };
-use gary_types::{BarSection, ColorError, PluginOrigin};
-use hegel::{TestCase, generators as gs};
+use gary_types::{
+    BarSection, CapabilityName, ColorError, Hotkey, KeyName, MediaKey, Modifiers, PluginId,
+    PluginKind, PluginOrigin, Rgba, SurfaceName, Topic, TopicCapability,
+};
+use tear_pbt::prelude::*;
 
-#[hegel::test]
-fn package_source_display_and_json_roundtrip(tc: TestCase) {
-    let src = tc.draw(generators::package_sources());
-    let reparsed = PackageSource::parse(&src.to_string());
-    assert_eq!(reparsed, Ok(src.clone()));
-    let json = serde_json::to_string(&src).expect("serialize");
-    let from_json: PackageSource = serde_json::from_str(&json).expect("deserialize");
-    assert_eq!(from_json, src);
+fn plugin_id_gen() -> Gen<PluginId> {
+    gens::tuple((
+        gens::constant_from(["user", "acme", "org1", "dev-team"]),
+        gens::constant_from(["alpha", "beta", "clock", "bar-1", "widget"]),
+    ))
+    .map(|(a, b)| PluginId::parse(&format!("{a}.{b}")).expect("valid"))
 }
 
-#[hegel::test]
-fn package_source_rejects_hostile_inputs(tc: TestCase) {
-    let bad = tc.draw(gs::sampled_from(
-        &[
+fn package_source_gen() -> Gen<PackageSource> {
+    let git = gens::tuple((
+        gens::constant_from(["github.com", "gitlab.com"]),
+        gens::constant_from(["sndrgrdn", "anomalyco", "user1"]),
+        gens::constant_from(["gary-plugins", "widgets", "desk-pack"]),
+        gens::option(gens::constant_from(["main", "v1.0.0", "dev"])),
+    ))
+    .map(|(h, o, r, rf)| PackageSource::Git {
+        repo: format!("{h}/{o}/{r}"),
+        reference: rf.map(str::to_owned),
+    });
+
+    let npm = gens::tuple((
+        gens::constant_from(["gary-clock", "@gary/widgets", "@user/bar-pack"]),
+        gens::option(gens::constant_from(["1.0.0", "2.3.4-beta.1", "latest"])),
+    ))
+    .map(|(n, v)| PackageSource::Npm {
+        name: n.to_owned(),
+        version: v.map(str::to_owned),
+    });
+
+    let path = gens::constant_from(["/tmp/plug-a", "./local/widgets", "my-plugins"])
+        .map(|d| PackageSource::Path(d.to_owned()));
+
+    gens::tuple((gens::u8_range(0..=2), git, npm, path)).map(|(tag, g, n, p)| match tag {
+        0 => g,
+        1 => n,
+        _ => p,
+    })
+}
+
+fn palette_gen() -> Gen<Palette> {
+    let entry = gens::tuple((
+        gens::bool(),
+        gens::u8_range(0..=255),
+        gens::u8_range(0..=255),
+        gens::u8_range(0..=255),
+    ));
+    gens::vec(entry, 6..=6).map(|entries| {
+        let keys = ["background", "foreground", "accent", "good", "warn", "bad"];
+        let mut lines = Vec::new();
+        for (k, (use_it, r, g, b)) in keys.into_iter().zip(entries) {
+            if use_it {
+                let c = Rgba::from_u8(r, g, b, 255);
+                lines.push(format!("{k} = \"{}\"", c.to_hex()));
+            }
+        }
+        Palette::parse_toml(&lines.join("\n")).unwrap_or_default()
+    })
+}
+
+fn manifest_gen() -> Gen<PluginManifest> {
+    let kinds_gen = gens::vec(gens::constant_from(PluginKind::ALL), 1..=3);
+    let cap_gen = gens::constant_from(CapabilityName::ALL);
+    let ext_gen = gens::constant_from([".ts", ".tsx", ".js", ".jsx"]);
+    let mk_gen = gens::option(gens::constant_from(MediaKey::ALL));
+    let hk_gen = gens::option(gens::constant_from(["cmd+a", "ctrl+alt+space", "hyper+m"]));
+    gens::tuple((
+        plugin_id_gen(),
+        gens::bool_with_prob(0.15),
+        kinds_gen,
+        ext_gen,
+        cap_gen,
+        mk_gen,
+        hk_gen,
+    ))
+    .map(|(mut id, is_builtin, kind_list, ext, cap, mk, hk)| {
+        let origin = if id.is_reserved() || is_builtin {
+            id = PluginId::builtin("sample").unwrap_or(id);
+            PluginOrigin::Builtin
+        } else {
+            PluginOrigin::User
+        };
+        let kinds: BTreeSet<PluginKind> = kind_list.into_iter().collect();
+        let mut entry_points = BTreeMap::new();
+        let mut surfaces = BTreeMap::new();
+        let mut uses = BTreeMap::new();
+        let mut subscribes = BTreeMap::new();
+        for (idx, &kind) in kinds.iter().enumerate() {
+            entry_points.insert(kind, format!("{}{ext}", kind.as_str()));
+            if kind.is_surface() {
+                let mut set = BTreeSet::new();
+                if let Ok(parsed) = SurfaceName::parse(&format!("surf-{idx}")) {
+                    set.insert(parsed);
+                }
+                surfaces.insert(kind, set);
+            }
+            if cap.has_host_service() {
+                uses.insert(kind, [cap].into_iter().collect());
+            }
+            if let Ok(tc) = TopicCapability::new(CapabilityName::Clock) {
+                subscribes.insert(kind, [Topic::Capability(tc)].into_iter().collect());
+            }
+        }
+        let mut hotkeys = BTreeMap::new();
+        if let Some(raw_hk) = hk
+            && let Ok(parsed) = Hotkey::parse(raw_hk)
+        {
+            hotkeys.insert("toggle".to_owned(), parsed);
+        }
+        let mut mediakeys = BTreeSet::new();
+        if let Some(m) = mk {
+            mediakeys.insert(m);
+        }
+        let _ = (KeyName::parse, Modifiers::CMD);
+        PluginManifest {
+            schema_version: 2,
+            id: id.clone(),
+            name: id.to_string(),
+            origin,
+            kinds,
+            entry_points,
+            uses,
+            subscribes,
+            surfaces,
+            hotkeys,
+            mediakeys,
+            keep_loaded: BTreeSet::new(),
+            default_settings: BTreeMap::new(),
+        }
+    })
+}
+
+fn shell_config_gen() -> Gen<ShellConfig> {
+    gens::tuple((
+        gens::vec(
+            gens::tuple((plugin_id_gen(), gens::constant_from(BarSection::ALL))),
+            0..=6,
+        ),
+        gens::vec(plugin_id_gen(), 0..=3),
+        gens::vec(package_source_gen(), 0..=3),
+        gens::bool(),
+    ))
+    .map(|(bar_pairs, extras, raw_pkgs, reveal_menu_bar)| {
+        let mut bar: BTreeMap<BarSection, Vec<PluginId>> = BarSection::ALL
+            .into_iter()
+            .map(|s| (s, Vec::new()))
+            .collect();
+        let mut enabled = BTreeSet::new();
+        for (id, sec) in bar_pairs {
+            if enabled.insert(id.clone())
+                && let Some(list) = bar.get_mut(&sec)
+            {
+                list.push(id);
+            }
+        }
+        for id in extras {
+            enabled.insert(id);
+        }
+        let mut packages = Vec::new();
+        let mut seen = BTreeSet::new();
+        for p in raw_pkgs {
+            if seen.insert(p.identity()) {
+                packages.push(p);
+            }
+        }
+        ShellConfig {
+            bar,
+            enabled,
+            settings: BTreeMap::new(),
+            packages,
+            reveal_menu_bar,
+        }
+    })
+}
+
+#[tear_pbt::test]
+fn package_source_display_and_json_roundtrip() {
+    property(package_source_gen(), |_cx, src| {
+        prop_assert_eq!(PackageSource::parse(&src.to_string()), Ok(src.clone()));
+        let json = serde_json::to_string(&src).expect("serialize");
+        let from_json: PackageSource = serde_json::from_str(&json).expect("deserialize");
+        prop_assert_eq!(from_json, src);
+    })
+    .check();
+}
+
+#[tear_pbt::test]
+fn package_source_rejects_hostile_inputs() {
+    property(
+        gens::constant_from([
             "",
             "git:github.com/my org/repo",
             "git:././.",
@@ -36,50 +216,59 @@ fn package_source_rejects_hostile_inputs(tc: TestCase) {
             "path:/tmp/trailing ",
             "path:/tmp/\0bad",
             "http://example.com",
-        ][..],
-    ));
-    assert!(PackageSource::parse(bad).is_err(), "must reject {bad:?}");
+        ]),
+        |_cx, bad| {
+            prop_assert!(PackageSource::parse(bad).is_err(), "must reject {bad:?}");
+        },
+    )
+    .check();
 }
 
-#[hegel::test]
-fn palette_toml_overrides_builtins_and_keeps_defaults(tc: TestCase) {
-    let pal = tc.draw(generators::palettes());
-    assert!(pal.get("background").is_some());
-    assert!(pal.get("foreground").is_some());
-    assert!(pal.get("accent").is_some());
+#[tear_pbt::test]
+fn palette_toml_overrides_builtins_and_keeps_defaults() {
+    property(palette_gen(), |_cx, pal| {
+        prop_assert!(pal.get("background").is_some());
+        prop_assert!(pal.get("foreground").is_some());
+        prop_assert!(pal.get("accent").is_some());
+    })
+    .check();
 }
 
-#[hegel::test]
-fn generated_manifests_satisfy_invariants_and_roundtrip_json(tc: TestCase) {
-    let manifest = tc.draw(generators::valid_manifests());
-    manifest.check_invariants().expect("valid manifest");
-    let json = serde_json::to_string(&manifest).expect("serialize");
-    let reparsed = PluginManifest::parse_json(&json, manifest.origin).expect("reparse");
-    assert_eq!(reparsed, manifest);
+#[tear_pbt::test]
+fn generated_manifests_satisfy_invariants_and_roundtrip_json() {
+    property(manifest_gen(), |_cx, manifest| {
+        prop_assert!(manifest.check_invariants().is_ok());
+        let json = serde_json::to_string(&manifest).expect("serialize");
+        let reparsed = PluginManifest::parse_json(&json, manifest.origin).expect("reparse");
+        prop_assert_eq!(reparsed, manifest);
+    })
+    .check();
 }
 
-#[hegel::test]
-fn generated_shell_configs_satisfy_invariants_and_roundtrip_json(tc: TestCase) {
-    let cfg = tc.draw(generators::shell_configs());
-    cfg.check_invariants().expect("valid shell config");
-    let json = serde_json::to_string(&cfg).expect("serialize");
-    let reparsed = ShellConfig::parse_json(&json).expect("reparse");
-    assert_eq!(reparsed, cfg);
+#[tear_pbt::test]
+fn generated_shell_configs_satisfy_invariants_and_roundtrip_json() {
+    property(shell_config_gen(), |_cx, cfg| {
+        prop_assert!(cfg.check_invariants().is_ok());
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let reparsed = ShellConfig::parse_json(&json).expect("reparse");
+        prop_assert_eq!(reparsed, cfg);
+    })
+    .check();
 }
 
-#[hegel::test]
-fn manifest_rejects_non_v2_schema_versions(tc: TestCase) {
-    let v = tc.draw(gs::integers::<u32>().min_value(0).max_value(10));
-    if v == 2 {
-        return;
-    }
-    let raw = format!(
-        r#"{{"schemaVersion":{v},"id":"user.clock","kinds":["bar-widget"],"entryPoints":{{"bar-widget":"widget.tsx"}}}}"#
-    );
-    assert_eq!(
-        PluginManifest::parse_json(&raw, PluginOrigin::User),
-        Err(ManifestError::UnsupportedSchemaVersion(v))
-    );
+#[tear_pbt::test]
+fn manifest_rejects_non_v2_schema_versions() {
+    property(gens::u32_range(0..=10), |_cx, v| {
+        assume!(v != 2);
+        let raw = format!(
+            r#"{{"schemaVersion":{v},"id":"user.clock","kinds":["bar-widget"],"entryPoints":{{"bar-widget":"widget.tsx"}}}}"#
+        );
+        prop_assert_eq!(
+            PluginManifest::parse_json(&raw, PluginOrigin::User),
+            Err(ManifestError::UnsupportedSchemaVersion(v))
+        );
+    })
+    .check();
 }
 
 #[test]
@@ -245,7 +434,7 @@ fn shell_config_rejects_duplicate_bar_widgets_and_packages() {
     let ok = ShellConfig::parse_json(r#"{"bar":{"centerBegin":["user.a"]}}"#).expect("valid");
     assert!(
         ok.enabled
-            .contains(&gary_types::PluginId::parse("user.a").unwrap())
+            .contains(&PluginId::parse("user.a").expect("valid"))
     );
     assert_eq!(ok.bar.get(&BarSection::CenterBegin).map(Vec::len), Some(1));
 }

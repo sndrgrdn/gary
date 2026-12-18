@@ -7,19 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
-[features]
-hegel = ["dep:hegeltest", "gary-types/hegel"]
-
 [dependencies]
 gary-types = { workspace = true }
-hegeltest = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-hegeltest = { workspace = true }
-gary-types = { workspace = true, features = ["hegel"] }
-gary-protocol = { path = ".", features = ["hegel"] }
+tear-pbt = { workspace = true }
 
 [lints]
 workspace = true

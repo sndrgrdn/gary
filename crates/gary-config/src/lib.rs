@@ -2,8 +2,6 @@
 
 //! Configuration parsing, validation, crash-restore persistence, and path layout for Gary.
 
-#[cfg(feature = "hegel")]
-pub mod generators;
 pub mod manifest;
 pub mod package;
 pub mod palette;

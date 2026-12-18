@@ -9,16 +9,14 @@ publish.workspace = true
 
 [features]
 test-support = []
-hegel = ["dep:hegeltest", "test-support"]
 
 [dependencies]
-hegeltest = { workspace = true, optional = true }
 serde = { workspace = true }
 
 [dev-dependencies]
-hegeltest = { workspace = true }
 serde_json = { workspace = true }
-gary-types = { path = ".", features = ["hegel"] }
+tear-pbt = { workspace = true }
+gary-types = { path = ".", features = ["test-support"] }
 
 [lints]
 workspace = true
