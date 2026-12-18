@@ -193,29 +193,12 @@ impl SurfaceManager {
 
     /// Unmounts every surface belonging to `slot` (for example on slot stop or disable).
     pub fn unmount_slot(&mut self, slot: &SlotKey) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        let keys: Vec<MountKey> = self
-            .mounts
-            .keys()
-            .filter(|k| &k.slot == slot)
-            .cloned()
-            .collect();
-        for key in keys {
-            self.unmount_key(&key, true, &mut effects);
-        }
-        self.sync_click_monitor(&mut effects);
-        effects
+        self.retain_declared(|k| &k.slot != slot)
     }
 
     /// Unmounts every surface across all slots on shutdown.
     pub fn unmount_all(&mut self) -> Vec<Effect> {
-        let mut effects = Vec::new();
-        let keys: Vec<MountKey> = self.mounts.keys().cloned().collect();
-        for key in keys {
-            self.unmount_key(&key, true, &mut effects);
-        }
-        self.sync_click_monitor(&mut effects);
-        effects
+        self.retain_declared(|_| false)
     }
 
     /// Parks all mounted `Menu` surfaces on a click outside.

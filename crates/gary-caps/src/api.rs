@@ -24,6 +24,14 @@ pub struct ModuleSpec {
     pub dts_body: &'static str,
 }
 
+const NOTIFY_DTS_BODY: &str = r#"  export interface NotificationPost {
+    title: string;
+    subtitle?: string;
+    body?: string;
+    sound?: boolean;
+  }
+  export function post(req: string | NotificationPost, body?: string): void;"#;
+
 /// All always-available core modules plus all capability-gated host modules.
 pub const MODULE_SPECS: &[ModuleSpec] = &[
     ModuleSpec {
@@ -285,13 +293,7 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
         kind: ModuleKind::Capability(CapabilityName::Notifications),
         summary: "Post macOS user notifications.",
         exports: &["post"],
-        dts_body: r#"  export interface NotificationPost {
-    title: string;
-    subtitle?: string;
-    body?: string;
-    sound?: boolean;
-  }
-  export function post(req: string | NotificationPost, body?: string): void;"#,
+        dts_body: NOTIFY_DTS_BODY,
     },
     ModuleSpec {
         specifier: "@gary/notify",
@@ -299,13 +301,7 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
         kind: ModuleKind::Capability(CapabilityName::Notify),
         summary: "Alias for @gary/notifications.",
         exports: &["post"],
-        dts_body: r#"  export interface NotificationPost {
-    title: string;
-    subtitle?: string;
-    body?: string;
-    sound?: boolean;
-  }
-  export function post(req: string | NotificationPost, body?: string): void;"#,
+        dts_body: NOTIFY_DTS_BODY,
     },
     ModuleSpec {
         specifier: "@gary/nowplaying",

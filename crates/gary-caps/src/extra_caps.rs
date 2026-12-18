@@ -349,20 +349,7 @@ pub(crate) fn bind_wifi(platform: &Arc<dyn Platform>, host: &mut Host<'_>) -> Js
 pub(crate) fn bind_exec(host: &mut Host<'_>) -> JsResult<()> {
     let obj = host.ctx().new_object(2);
     let exec = host.ctx().new_local_fn("exec", move |ctx, args| {
-        let argv_json = Data::from_val(ctx, args.get(0)).to_json();
-        let Some(arr) = argv_json.as_array() else {
-            return Err(ctx.type_error("exec.exec expects a non-empty string[] argv"));
-        };
-        let mut argv = Vec::with_capacity(arr.len());
-        for item in arr {
-            let Some(s) = item.as_str() else {
-                return Err(ctx.type_error("exec.exec argv elements must be strings"));
-            };
-            argv.push(s.to_owned());
-        }
-        let Some((prog, rest)) = argv.split_first() else {
-            return Err(ctx.error("exec.exec argv must not be empty"));
-        };
+        let (prog, rest) = crate::spawn::parse_argv(ctx, args.get(0), "exec.exec")?;
         let opts = Data::from_val(ctx, args.get(1)).to_json();
         let stdin_bytes = opts
             .get("stdin")
@@ -426,13 +413,7 @@ pub(crate) fn bind_exec(host: &mut Host<'_>) -> JsResult<()> {
                     )]
                     let now = Instant::now();
                     if now >= deadline {
-                        // Terminate entire process group (-pgid) so grandchildren never orphan.
-                        let pgid = child.id();
-                        drop(
-                            Command::new("/bin/kill")
-                                .args(["-9", &format!("-{pgid}")])
-                                .status(),
-                        );
+                        crate::spawn::terminate_process_group(child.id());
                         drop(child.kill());
                         drop(child.wait());
                         break Err(format!("exec timed out after {timeout_ms}ms"));

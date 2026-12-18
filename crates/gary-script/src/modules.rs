@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 
 use gary_config::Theme;
@@ -119,12 +119,6 @@ impl HostBridge {
         })
     }
 
-    /// Returns the disk storage root directory, if configured.
-    #[must_use]
-    pub fn storage_root(&self) -> Option<PathBuf> {
-        self.storage.lock().ok().and_then(|s| s.root.clone())
-    }
-
     /// Replaces the live theme snapshot seen by `@gary/theme.get()`.
     pub fn set_theme(&self, theme: &Theme) {
         let val = serde_json::to_value(theme).unwrap_or(serde_json::Value::Null);
@@ -217,12 +211,6 @@ impl HostBridge {
         guard.ensure_loaded(plugin).clear();
         guard.persist(plugin)
     }
-}
-
-/// Ensures `path` is a readable directory path (helper for storage tests).
-#[must_use]
-pub fn storage_file_for(root: &Path, plugin: &PluginId) -> PathBuf {
-    root.join(format!("{}.json", plugin.as_str()))
 }
 
 /// Thread-safe handle shared between the host shell and plugin VMs.

@@ -6,14 +6,55 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rune_psychoscript::{Data, Host, Val};
+use rune_psychoscript::{Data, Host, HostCtx, Val};
 
 const MAX_BUFFERED_LINES: usize = 512;
 const MAX_LINE_BYTES: usize = 64 * 1024;
 const MAX_CONCURRENT_CHILDREN: usize = 16;
+
+/// Parses a non-empty `string[]` argv argument shared by `@gary/exec.exec` and `@gary/exec.spawn`.
+pub(crate) fn parse_argv(
+    ctx: &mut HostCtx<'_>,
+    arg: Val,
+    fn_name: &str,
+) -> Result<(String, Vec<String>), Val> {
+    let argv_json = Data::from_val(ctx, arg).to_json();
+    let Some(arr) = argv_json.as_array() else {
+        return Err(ctx.type_error(&format!("{fn_name} expects a non-empty string[] argv")));
+    };
+    let mut argv = Vec::with_capacity(arr.len());
+    for item in arr {
+        let Some(s) = item.as_str() else {
+            return Err(ctx.type_error(&format!("{fn_name} argv elements must be strings")));
+        };
+        argv.push(s.to_owned());
+    }
+    let Some((prog, rest)) = argv.split_first() else {
+        return Err(ctx.error(&format!("{fn_name} argv must not be empty")));
+    };
+    Ok((prog.clone(), rest.to_vec()))
+}
+
+/// Terminates an entire Unix process group (`-pgid`) so grandchild processes never orphan.
+pub(crate) fn terminate_process_group(pgid: u32) {
+    drop(
+        Command::new("/bin/kill")
+            .args(["-9", &format!("-{pgid}")])
+            .status(),
+    );
+}
+
+fn exited_fallback() -> serde_json::Value {
+    serde_json::json!({
+        "stdout": [],
+        "stderr": [],
+        "exited": true,
+        "status": -1
+    })
+}
 
 struct LineQueue {
     lines: VecDeque<String>,
@@ -38,7 +79,10 @@ impl LineQueue {
     }
 }
 
-fn spawn_line_reader<R: Read + Send + 'static>(mut reader: R, queue: Arc<Mutex<LineQueue>>) {
+fn spawn_line_reader<R: Read + Send + 'static>(
+    mut reader: R,
+    queue: Arc<Mutex<LineQueue>>,
+) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut buf = [0u8; 4096];
         let mut pending = Vec::<u8>::new();
@@ -69,7 +113,7 @@ fn spawn_line_reader<R: Read + Send + 'static>(mut reader: R, queue: Arc<Mutex<L
                 q.push(line);
             }
         }
-    });
+    })
 }
 
 struct SpawnedChild {
@@ -78,35 +122,41 @@ struct SpawnedChild {
     stdin: Option<ChildStdin>,
     stdout: Arc<Mutex<LineQueue>>,
     stderr: Arc<Mutex<LineQueue>>,
+    stdout_thread: Option<JoinHandle<()>>,
+    stderr_thread: Option<JoinHandle<()>>,
     exit_status: Option<i32>,
 }
 
 impl SpawnedChild {
+    fn join_readers(&mut self) {
+        if let Some(h) = self.stdout_thread.take() {
+            drop(h.join());
+        }
+        if let Some(h) = self.stderr_thread.take() {
+            drop(h.join());
+        }
+    }
+
     fn refresh_exit(&mut self) {
         if self.exit_status.is_some() {
             return;
         }
         if let Ok(Some(st)) = self.child.try_wait() {
             self.exit_status = Some(st.code().unwrap_or(-1));
+            self.join_readers();
         }
     }
 
     fn kill_and_reap(&mut self) {
         self.stdin = None;
         if self.exit_status.is_some() {
+            self.join_readers();
             return;
         }
-        drop(
-            Command::new("/bin/kill")
-                .args(["-9", &format!("-{}", self.pgid)])
-                .status(),
-        );
+        terminate_process_group(self.pgid);
         drop(self.child.kill());
-        if let Ok(st) = self.child.wait() {
-            self.exit_status = Some(st.code().unwrap_or(-1));
-        } else {
-            self.exit_status = Some(-1);
-        }
+        self.exit_status = Some(self.child.wait().ok().and_then(|s| s.code()).unwrap_or(-1));
+        self.join_readers();
     }
 
     fn drain_poll(&mut self) -> serde_json::Value {
@@ -167,24 +217,11 @@ impl Drop for SpawnTable {
 pub(crate) fn make_spawn_fn(host: &mut Host<'_>) -> Val {
     let table = Arc::new(Mutex::new(SpawnTable::new()));
     host.ctx().new_local_fn("spawn", move |ctx, args| {
-        let argv_json = Data::from_val(ctx, args.get(0)).to_json();
-        let Some(arr) = argv_json.as_array() else {
-            return Err(ctx.type_error("exec.spawn expects a non-empty string[] argv"));
-        };
-        let mut argv = Vec::with_capacity(arr.len());
-        for item in arr {
-            let Some(s) = item.as_str() else {
-                return Err(ctx.type_error("exec.spawn argv elements must be strings"));
-            };
-            argv.push(s.to_owned());
-        }
-        let Some((prog, rest)) = argv.split_first() else {
-            return Err(ctx.error("exec.spawn argv must not be empty"));
-        };
+        let (prog, rest) = parse_argv(ctx, args.get(0), "exec.spawn")?;
 
         let opts = Data::from_val(ctx, args.get(1)).to_json();
-        let mut cmd = Command::new(prog);
-        cmd.args(rest)
+        let mut cmd = Command::new(&prog);
+        cmd.args(&rest)
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -218,12 +255,14 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>) -> Val {
         let stdin = child.stdin.take();
         let stdout_q = Arc::new(Mutex::new(LineQueue::new()));
         let stderr_q = Arc::new(Mutex::new(LineQueue::new()));
-        if let Some(out) = child.stdout.take() {
-            spawn_line_reader(out, Arc::clone(&stdout_q));
-        }
-        if let Some(err) = child.stderr.take() {
-            spawn_line_reader(err, Arc::clone(&stderr_q));
-        }
+        let stdout_thread = child
+            .stdout
+            .take()
+            .map(|out| spawn_line_reader(out, Arc::clone(&stdout_q)));
+        let stderr_thread = child
+            .stderr
+            .take()
+            .map(|err| spawn_line_reader(err, Arc::clone(&stderr_q)));
 
         let id = guard.next_id;
         guard.next_id = guard.next_id.saturating_add(1);
@@ -235,6 +274,8 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>) -> Val {
                 stdin,
                 stdout: stdout_q,
                 stderr: stderr_q,
+                stdout_thread,
+                stderr_thread,
                 exit_status: None,
             },
         );
@@ -272,26 +313,11 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>) -> Val {
 
         let t_poll = Arc::clone(&table);
         let poll_fn = ctx.new_local_fn("poll", move |ctx, _args| {
-            let Ok(mut g) = t_poll.lock() else {
-                return Ok(Data::from_json(&serde_json::json!({
-                    "stdout": [],
-                    "stderr": [],
-                    "exited": true,
-                    "status": -1
-                }))
-                .to_val(ctx));
-            };
-            let snap = g.children.get_mut(&id).map_or_else(
-                || {
-                    serde_json::json!({
-                        "stdout": [],
-                        "stderr": [],
-                        "exited": true,
-                        "status": -1
-                    })
-                },
-                SpawnedChild::drain_poll,
-            );
+            let snap = t_poll
+                .lock()
+                .ok()
+                .and_then(|mut g| g.children.get_mut(&id).map(SpawnedChild::drain_poll))
+                .unwrap_or_else(exited_fallback);
             Ok(Data::from_json(&snap).to_val(ctx))
         });
 
@@ -317,12 +343,6 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>) -> Val {
                     })
                     .unwrap_or(true);
                 if done {
-                    // Brief yield so reader threads finish draining final buffered pipes.
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "allow pipe reader threads to flush final bytes after child exit"
-                    )]
-                    thread::sleep(Duration::from_millis(5));
                     break;
                 }
                 #[expect(
@@ -342,14 +362,7 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>) -> Val {
                 .lock()
                 .ok()
                 .and_then(|mut g| g.children.get_mut(&id).map(SpawnedChild::drain_poll))
-                .unwrap_or_else(|| {
-                    serde_json::json!({
-                        "stdout": [],
-                        "stderr": [],
-                        "exited": true,
-                        "status": -1
-                    })
-                });
+                .unwrap_or_else(exited_fallback);
             Ok(Data::from_json(&snap).to_val(ctx))
         });
 

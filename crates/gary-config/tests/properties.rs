@@ -9,8 +9,8 @@ use gary_config::{
     ShellConfigError, Theme, ThemeError,
 };
 use gary_types::{
-    BarSection, CapabilityName, ColorError, Hotkey, KeyName, MediaKey, Modifiers, PluginId,
-    PluginKind, PluginOrigin, Rgba, SurfaceName, Topic, TopicCapability,
+    BarSection, CapabilityName, ColorError, Hotkey, MediaKey, PluginId, PluginKind, PluginOrigin,
+    Rgba, SurfaceName, Topic, TopicCapability,
 };
 use tear_pbt::prelude::*;
 
@@ -126,7 +126,6 @@ fn manifest_gen() -> Gen<PluginManifest> {
         if let Some(m) = mk {
             mediakeys.insert(m);
         }
-        let _ = (KeyName::parse, Modifiers::CMD);
         PluginManifest {
             schema_version: 2,
             id: id.clone(),

@@ -106,17 +106,18 @@ impl Platform for DryRunPlatform {
     }
 
     fn snapshot_displays(&self) -> Vec<DisplayInfo> {
-        vec![DisplayInfo {
-            id: DisplayId::parse("display-0").unwrap_or_else(|_| {
-                #[expect(clippy::expect_used, reason = "literal display id is valid")]
-                DisplayId::parse("main").expect("valid")
-            }),
-            index: 0,
-            frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
-            band: 38.0,
-            notch: None,
-            refresh_rate: 120,
-        }]
+        DisplayId::parse("display-0")
+            .ok()
+            .into_iter()
+            .map(|id| DisplayInfo {
+                id,
+                index: 0,
+                frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+                band: 38.0,
+                notch: None,
+                refresh_rate: 120,
+            })
+            .collect()
     }
 
     fn read_clipboard_text(&self) -> Option<String> {
@@ -252,8 +253,24 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
         }
     }
 
-    // Static check for @gary/* module imports/requires.
+    // Static check for @gary/* module imports/requires (per-kind when file is a unique kind entry).
     for (rel, content) in &script_files {
+        let entry_kinds: Vec<PluginKind> = manifest
+            .entry_points
+            .iter()
+            .filter(|(_, entry)| entry.as_str() == rel.as_str())
+            .map(|(&k, _)| k)
+            .collect();
+        let allowed_for_file: BTreeSet<CapabilityName> = if entry_kinds.is_empty() {
+            all_declared_uses.clone()
+        } else {
+            entry_kinds
+                .iter()
+                .filter_map(|k| manifest.uses.get(k))
+                .flatten()
+                .copied()
+                .collect()
+        };
         for (line_no, spec) in scan_gary_specifiers(content) {
             match find_module_spec(&spec) {
                 None => report.errors.push(format!(
@@ -261,7 +278,7 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
                 )),
                 Some(info) => {
                     if let ModuleKind::Capability(cap) = info.kind
-                        && !all_declared_uses.contains(&cap)
+                        && !allowed_for_file.contains(&cap)
                     {
                         report.errors.push(format!(
                             "{rel}:{line_no}: imports \"{spec}\" but capability \"{}\" is not listed in manifest.uses",
@@ -283,15 +300,12 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
         .map(|(p, c)| (p.as_str(), c.as_str()))
         .collect();
 
-    let id = NEXT_CHECK_ID.fetch_add(1, Ordering::Relaxed);
-    let sandbox =
-        std::env::temp_dir().join(format!("gary-plugin-check-{}-{id}", std::process::id()));
-    drop(fs::create_dir_all(&sandbox));
+    let sandbox = TempDir::new("gary-plugin-check");
 
     let platform: Arc<dyn Platform> = Arc::new(DryRunPlatform {
         perms: DryRunPermissions,
     });
-    let capabilities = Arc::new(CapabilityRegistry::new(platform, &sandbox));
+    let capabilities = Arc::new(CapabilityRegistry::new(platform, sandbox.path()));
     let theme = Theme::from_palette(&Palette::default());
 
     for &kind in &manifest.kinds {
@@ -369,7 +383,7 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
         report.slots_checked.push(slot.to_string());
     }
 
-    drop(fs::remove_dir_all(&sandbox));
+    drop(sandbox);
 
     // Optional ephemeral TypeScript check (writes only to a temp dir, never into the plugin dir).
     if opts.typecheck {
@@ -416,6 +430,27 @@ fn collect_script_files(
     }
 }
 
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let id = NEXT_CHECK_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("{prefix}-{}-{id}", std::process::id()));
+        drop(fs::create_dir_all(&path));
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        drop(fs::remove_dir_all(&self.0));
+    }
+}
+
 fn scan_gary_specifiers(source: &str) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     for (idx, line) in source.lines().enumerate() {
@@ -431,8 +466,14 @@ fn scan_gary_specifiers(source: &str) -> Vec<(usize, String)> {
                 && line[i + 1..].starts_with("@gary/")
                 && let Some(end_rel) = line[i + 1..].find(q as char)
             {
+                let before = line[..i].trim_end();
+                let is_module_load = before.ends_with("from")
+                    || before.ends_with("import")
+                    || before.ends_with("require(")
+                    || before.ends_with("import(");
                 let spec = &line[i + 1..i + 1 + end_rel];
-                if spec.len() > 6
+                if is_module_load
+                    && spec.len() > 6
                     && spec
                         .bytes()
                         .skip(6)
@@ -465,17 +506,9 @@ fn run_ephemeral_typecheck(
         return;
     };
 
-    let id = NEXT_CHECK_ID.fetch_add(1, Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!("gary-tsc-{}-{id}", std::process::id()));
-    if let Err(e) = fs::create_dir_all(&tmp) {
-        report
-            .warnings
-            .push(format!("typecheck tmpdir failed: {e}"));
-        return;
-    }
-
-    let dts_path = tmp.join("gary.d.ts");
-    let tsconfig_path = tmp.join("tsconfig.json");
+    let tmp = TempDir::new("gary-tsc");
+    let dts_path = tmp.path().join("gary.d.ts");
+    let tsconfig_path = tmp.path().join("tsconfig.json");
     let dts = emit_dts(Some(allowed_uses));
     let dir_str = abs_dir.display().to_string();
     let tsconfig = serde_json::json!({
@@ -528,6 +561,4 @@ fn run_ephemeral_typecheck(
             }
         }
     }
-
-    drop(fs::remove_dir_all(&tmp));
 }
