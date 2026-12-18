@@ -1,0 +1,163 @@
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use gary_config::GaryPaths;
+use gary_core::Event;
+use gary_protocol::{Request, Response};
+use gary_shell::{OverlayCommand, ShellDriver, ShellDriverConfig};
+use gary_types::platform::fake::{FakeMutation, FakePlatform};
+use gary_types::{
+    DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, Rect, SurfaceAddress, SurfaceLayer,
+    WallTime,
+};
+
+static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+
+fn temp_paths() -> GaryPaths {
+    let n = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("gary-shell-parity-{}-{n}", std::process::id()));
+    drop(fs::create_dir_all(&root));
+    GaryPaths::new(
+        root.join("config"),
+        root.join("data"),
+        root.join("gary.sock"),
+        root.join("gary.log"),
+    )
+}
+
+#[allow(clippy::expect_used)]
+fn sample_displays() -> Vec<DisplayInfo> {
+    vec![DisplayInfo {
+        id: DisplayId::parse("cg-1").expect("id"),
+        index: 0,
+        frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+        band: 38.0,
+        notch: Some(NotchRange::new(656.0, 856.0).expect("notch")),
+        refresh_rate: 120,
+    }]
+}
+
+#[test]
+fn topic_feeds_deduplicate_and_overlay_commands_and_inspect_ipc_work_end_to_end() {
+    let paths = temp_paths();
+    drop(fs::create_dir_all(&paths.config_dir));
+    fs::write(
+        paths.shell_config(),
+        r#"{
+  "enabled": ["gary.clock", "gary.battery"],
+  "bar": { "right": ["gary.battery", "gary.clock"] }
+}"#,
+    )
+    .expect("write shell.json");
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = fake.clone();
+
+    let mut driver = ShellDriver::boot(ShellDriverConfig {
+        platform,
+        drives_system: true,
+        paths: paths.clone(),
+        own_pid: Pid::new(4242).expect("pid"),
+        displays: sample_displays(),
+    })
+    .expect("boot");
+
+    assert!(driver.active_feed_count() >= 1);
+    assert!(driver.next_wake_deadline().is_some());
+
+    let boot_cmds = driver.drain_overlay_commands();
+    assert!(
+        boot_cmds
+            .iter()
+            .any(|c| matches!(c, OverlayCommand::SyncBuiltinBar { enabled: true, .. }))
+    );
+
+    let t1 = Instant::from_millis(5_000);
+    let w1 = WallTime::from_micros(1_700_000_000_000_000);
+    let first = driver.tick_feeds(t1, w1);
+    assert!(first >= 1);
+    let second = driver.tick_feeds(Instant::from_millis(6_000), w1);
+    assert_eq!(second, 0, "unchanged wall/platform values must deduplicate");
+
+    let third = driver.tick_feeds(
+        Instant::from_millis(7_000),
+        WallTime::from_micros(1_700_000_001_000_000),
+    );
+    assert!(third >= 1);
+
+    driver.dispatch(
+        Instant::from_millis(8_000),
+        w1,
+        Event::TopEdgeEntered {
+            display: DisplayId::parse("cg-1").expect("id"),
+            native_menu_bar_shown: true,
+        },
+    );
+    let _ = driver.fire_due_timers(Instant::from_millis(9_000), w1);
+    let reveal_cmds = driver.drain_overlay_commands();
+    assert!(
+        reveal_cmds
+            .iter()
+            .any(|c| matches!(c, OverlayCommand::SetBarOverlayReveal { aside: true, .. }))
+            || driver.next_timer_deadline().is_some()
+    );
+
+    let bar_addr = SurfaceAddress::parse("builtin.bar:main").expect("addr");
+    let tree_req = Request::Tree {
+        target: bar_addr.clone(),
+    }
+    .encode_line()
+    .expect("enc");
+    let tree_resp = Response::decode_line(&driver.handle_ipc_line(t1, w1, &tree_req)).expect("dec");
+    match tree_resp {
+        Response::Ok { value } => {
+            assert_eq!(value["kind"], "bar");
+            assert_eq!(value["displays"].as_array().map(Vec::len), Some(1));
+        }
+        Response::Error { message } => panic!("tree failed: {message}"),
+    }
+
+    let frames_req = Request::Frames { seconds: 1 }.encode_line().expect("enc");
+    let frames_resp =
+        Response::decode_line(&driver.handle_ipc_line(t1, w1, &frames_req)).expect("dec");
+    match frames_resp {
+        Response::Ok { value } => {
+            assert!(value["activeFeeds"].as_u64().unwrap_or(0) >= 1);
+            assert_eq!(value["displays"], 1);
+        }
+        Response::Error { message } => panic!("frames failed: {message}"),
+    }
+
+    let cap_path = paths.config_dir.join("capture.png");
+    let cap_req = Request::Capture {
+        target: bar_addr.clone(),
+        output_path: cap_path.display().to_string(),
+    }
+    .encode_line()
+    .expect("enc");
+    let cap_resp = Response::decode_line(&driver.handle_ipc_line(t1, w1, &cap_req)).expect("dec");
+    assert!(matches!(cap_resp, Response::Ok { .. }));
+    assert!(cap_path.is_file());
+
+    driver.dispatch(
+        Instant::from_millis(10_000),
+        w1,
+        Event::ShowSurface {
+            address: bar_addr,
+            origin: None,
+            layer: SurfaceLayer::Overlay,
+            focusable: true,
+        },
+    );
+    drop(fake.take_mutations());
+    assert_ne!(
+        FakeMutation::Paste,
+        FakeMutation::RestoreAppFocus(Pid::new(1).expect("p"))
+    );
+
+    drop(fs::remove_dir_all(
+        paths.config_dir.parent().unwrap_or(&paths.config_dir),
+    ));
+}

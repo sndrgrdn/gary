@@ -6,6 +6,7 @@
 //! `Arc<dyn Platform>` into every layer above it.
 
 mod doctor;
+mod plugin_cli;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -82,8 +83,18 @@ Commands:
   reload-config                 Reload shell.json, theme.json, and palette.toml
   call <plugin> <method> [...]  Invoke an exported plugin function
   trace [cursor]                Read event trace entries since cursor
+  tree <plugin[:surface]>       Dump structured surface or bar tree JSON
+  click <target> <key>          Send a synthetic click to a surface element
+  hover <target> <key>          Send a synthetic hover to a surface element
+  scroll <target> <dx> <dy>     Send a synthetic scroll delta to a surface
+  key <target> <key>            Send a synthetic key press to a surface
+  action <target> <name>        Invoke a named surface action
+  capture <target> <path>       Capture a surface artifact (.png or .json)
+  frames [seconds]              Read live frame, VM, and topic feed telemetry
+  plugin <list|new|enable|disable|install|remove|sync> [...]
+                                Manage local and packaged Gary plugins
   restore-after                 Restore menu bar / Dock if a prior run crashed
-  app                           Run the Gary shell daemon
+  app [--headless]              Run the live Rune Gary shell (or headless IPC daemon)
   supervise                     Run Gary under the M11 crash supervisor"
 }
 
@@ -147,9 +158,10 @@ fn main() -> ExitCode {
             }
         }
         "permissions" | "grant-probe" => run_permissions(&rest, platform.as_ref()),
+        "plugin" => plugin_cli::run_plugin_cli(&rest, &paths),
         "restore-after" => run_restore_after(&paths, platform.as_ref()),
         "supervise" => run_supervisor(&paths, &socket_path, platform.as_ref()),
-        "app" => run_app(&paths, &socket_path, platform),
+        "app" => run_app(&rest, &paths, &socket_path, platform),
         _ => send_ipc_command(&cmd, &rest, &socket_path),
     }
 }
@@ -285,16 +297,40 @@ fn run_supervisor(paths: &GaryPaths, socket_path: &Path, platform: &dyn Platform
     }
 }
 
-fn run_app(paths: &GaryPaths, socket_path: &Path, platform: Arc<dyn Platform>) -> ExitCode {
+fn run_app(
+    args: &[String],
+    paths: &GaryPaths,
+    socket_path: &Path,
+    platform: Arc<dyn Platform>,
+) -> ExitCode {
     let Some(own_pid) = Pid::new(std::process::id() as i32) else {
         return exit_with(ProcessExit::Error);
     };
+    let headless = args.iter().any(|a| a == "--headless");
     let displays = platform.snapshot_displays();
+    let mut cfg_paths = paths.clone();
+    cfg_paths.socket_path = socket_path.to_path_buf();
+
+    if !headless {
+        return match gary_shell::run_live_shell(ShellDriverConfig {
+            platform,
+            drives_system: true,
+            paths: cfg_paths,
+            own_pid,
+            displays,
+        }) {
+            Ok(code) => exit_with(code),
+            Err(e) => {
+                eprintln!("gary live shell failed: {e}");
+                exit_with(ProcessExit::Error)
+            }
+        };
+    }
 
     let mut driver = match ShellDriver::boot(ShellDriverConfig {
         platform,
-        drives_system: true,
-        paths: paths.clone(),
+        drives_system: false,
+        paths: cfg_paths,
         own_pid,
         displays,
     }) {
@@ -450,6 +486,103 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
                 method: method.clone(),
                 args: args.iter().skip(2).cloned().collect(),
             })
+        }
+        "tree" => {
+            let raw = args
+                .first()
+                .ok_or_else(|| "tree requires <plugin[:surface]>".to_owned())?;
+            Ok(Request::Tree {
+                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
+            })
+        }
+        "click" => {
+            let raw = args
+                .first()
+                .ok_or_else(|| "click requires <target> <key>".to_owned())?;
+            let key = args
+                .get(1)
+                .ok_or_else(|| "click requires <target> <key>".to_owned())?;
+            Ok(Request::Click {
+                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
+                key: key.clone(),
+            })
+        }
+        "hover" => {
+            let raw = args
+                .first()
+                .ok_or_else(|| "hover requires <target> <key>".to_owned())?;
+            let key = args
+                .get(1)
+                .ok_or_else(|| "hover requires <target> <key>".to_owned())?;
+            Ok(Request::Hover {
+                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
+                key: key.clone(),
+            })
+        }
+        "scroll" => {
+            let raw = args
+                .first()
+                .ok_or_else(|| "scroll requires <target> <dx> <dy>".to_owned())?;
+            let dx = args
+                .get(1)
+                .ok_or_else(|| "scroll requires <target> <dx> <dy>".to_owned())?
+                .parse::<f64>()
+                .map_err(|_| "scroll dx must be a number".to_owned())?;
+            let dy = args
+                .get(2)
+                .ok_or_else(|| "scroll requires <target> <dx> <dy>".to_owned())?
+                .parse::<f64>()
+                .map_err(|_| "scroll dy must be a number".to_owned())?;
+            Ok(Request::Scroll {
+                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
+                dx,
+                dy,
+            })
+        }
+        "key" => {
+            let raw = args
+                .first()
+                .ok_or_else(|| "key requires <target> <key>".to_owned())?;
+            let key = args
+                .get(1)
+                .ok_or_else(|| "key requires <target> <key>".to_owned())?;
+            Ok(Request::Key {
+                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
+                key: key.clone(),
+            })
+        }
+        "action" => {
+            let raw = args
+                .first()
+                .ok_or_else(|| "action requires <target> <name>".to_owned())?;
+            let name = args
+                .get(1)
+                .ok_or_else(|| "action requires <target> <name>".to_owned())?;
+            Ok(Request::Action {
+                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
+                name: name.clone(),
+            })
+        }
+        "capture" => {
+            let raw = args
+                .first()
+                .ok_or_else(|| "capture requires <target> <output-path>".to_owned())?;
+            let output_path = args
+                .get(1)
+                .ok_or_else(|| "capture requires <target> <output-path>".to_owned())?;
+            Ok(Request::Capture {
+                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
+                output_path: output_path.clone(),
+            })
+        }
+        "frames" => {
+            let seconds = args
+                .first()
+                .map(|s| s.parse::<u32>())
+                .transpose()
+                .map_err(|_| "frames seconds must be an integer".to_owned())?
+                .unwrap_or(1);
+            Ok(Request::Frames { seconds })
         }
         other => Err(format!("unknown command \"{other}\" (run `gary --help`)")),
     }

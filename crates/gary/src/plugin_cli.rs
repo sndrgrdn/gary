@@ -1,0 +1,352 @@
+//! `gary plugin` CLI subcommands (`list`, `new`, `install`, `remove`, `sync`, `enable`, `disable`)
+//! backed by `gary-pkg` and atomic `shell.json` updates.
+
+use std::fs;
+use std::path::Path;
+use std::process::ExitCode;
+
+use gary_config::{GaryPaths, PackageSource, ShellConfig};
+use gary_pkg::{PackageStore, discover_plugins, plan_sync};
+use gary_protocol::ProcessExit;
+use gary_shell::builtin_plugins;
+use gary_types::{PluginId, PluginOrigin};
+
+fn exit_with(code: ProcessExit) -> ExitCode {
+    ExitCode::from((code.code() & 0xff) as u8)
+}
+
+fn read_shell_config(paths: &GaryPaths) -> Result<ShellConfig, String> {
+    match fs::read_to_string(paths.shell_config()) {
+        Ok(raw) => ShellConfig::parse_json(&raw).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(ShellConfig::default()),
+        Err(e) => Err(format!("failed to read shell.json: {e}")),
+    }
+}
+
+fn write_shell_config(paths: &GaryPaths, config: &ShellConfig) -> Result<(), String> {
+    if let Some(parent) = paths.shell_config().parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(config)
+        .map_err(|e| format!("failed to serialize shell.json: {e}"))?;
+    let tmp = paths.shell_config().with_extension("json.tmp");
+    fs::write(&tmp, format!("{json}\n")).map_err(|e| format!("write failed: {e}"))?;
+    fs::rename(&tmp, paths.shell_config()).map_err(|e| format!("rename failed: {e}"))
+}
+
+fn parse_package_source(raw: &str) -> Result<PackageSource, String> {
+    if let Ok(src) = PackageSource::parse(raw) {
+        return Ok(src);
+    }
+    let p = Path::new(raw);
+    if p.exists() {
+        let abs = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        return PackageSource::parse(&format!("path:{}", abs.display())).map_err(|e| e.to_string());
+    }
+    Err(format!(
+        "invalid package source \"{raw}\" (expected path:<dir>, git:<url>, npm:<pkg>, or an existing directory)"
+    ))
+}
+
+pub(crate) fn run_plugin_cli(args: &[String], paths: &GaryPaths) -> ExitCode {
+    let sub = args.first().map(String::as_str);
+    match sub {
+        None | Some("list") => cmd_list(paths),
+        Some("new") => cmd_new(args.get(1).map(String::as_str), paths),
+        Some("enable") => cmd_toggle_enabled(args.get(1).map(String::as_str), true, paths),
+        Some("disable") => cmd_toggle_enabled(args.get(1).map(String::as_str), false, paths),
+        Some("install") => cmd_install(args.get(1).map(String::as_str), paths),
+        Some("remove") => cmd_remove(args.get(1).map(String::as_str), paths),
+        Some("sync") => cmd_sync(paths),
+        Some(other) => {
+            eprintln!(
+                "unknown plugin subcommand \"{other}\" (use list, new, enable, disable, install, remove, or sync)"
+            );
+            exit_with(ProcessExit::Usage)
+        }
+    }
+}
+
+fn cmd_list(paths: &GaryPaths) -> ExitCode {
+    let config = match read_shell_config(paths) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
+    let builtins: Vec<String> = builtin_plugins()
+        .into_iter()
+        .map(|b| b.manifest.id.to_string())
+        .collect();
+    let user: Vec<String> = discover_plugins(&paths.user_plugins_dir(), PluginOrigin::User)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| d.manifest.id.to_string())
+        .collect();
+    let store = PackageStore::new(paths.packages_dir());
+    let registry = store.load_registry().unwrap_or_default();
+    let installed_packages: Vec<serde_json::Value> = registry
+        .packages
+        .iter()
+        .map(|(id, pkg)| {
+            serde_json::json!({
+                "id": id.as_str(),
+                "source": pkg.source.to_string(),
+                "plugins": pkg.plugins.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let enabled: Vec<String> = config.enabled.iter().map(ToString::to_string).collect();
+    println!(
+        "{}",
+        serde_json::to_string_pretty(&serde_json::json!({
+            "builtins": builtins,
+            "user": user,
+            "packages": installed_packages,
+            "enabled": enabled,
+        }))
+        .unwrap_or_else(|_| "{}".to_owned())
+    );
+    exit_with(ProcessExit::Ok)
+}
+
+fn cmd_new(id_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
+    let Some(raw_id) = id_arg else {
+        eprintln!("plugin new requires <namespace.name> (for example: user.hello)");
+        return exit_with(ProcessExit::Usage);
+    };
+    let id = match PluginId::parse(raw_id) {
+        Ok(id) => id,
+        Err(e) => {
+            eprintln!("invalid plugin id \"{raw_id}\": {e}");
+            return exit_with(ProcessExit::Usage);
+        }
+    };
+    let dir = paths.user_plugins_dir().join(id.as_str());
+    if dir.exists() {
+        eprintln!("plugin directory already exists: {}", dir.display());
+        return exit_with(ProcessExit::Error);
+    }
+    if let Err(e) = fs::create_dir_all(&dir) {
+        eprintln!("failed to create plugin directory: {e}");
+        return exit_with(ProcessExit::Error);
+    }
+    let manifest = serde_json::json!({
+        "schemaVersion": 2,
+        "id": id.as_str(),
+        "name": id.as_str(),
+        "kinds": ["bar-widget"],
+        "entryPoints": { "bar-widget": "index.tsx" },
+        "subscribes": ["clock"],
+    });
+    let entry_tsx = r#"const state = require("@gary/state");
+
+export function render() {
+  const now = state.latest("clock")?.text ?? "--:--";
+  return (
+    <row gap={4} px={6} py={2}>
+      <text>{`Hello ${now}`}</text>
+    </row>
+  );
+}
+"#;
+    if let Err(e) = fs::write(
+        dir.join("manifest.json"),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&manifest).unwrap_or_default()
+        ),
+    ) {
+        eprintln!("failed to write manifest.json: {e}");
+        return exit_with(ProcessExit::Error);
+    }
+    if let Err(e) = fs::write(dir.join("index.tsx"), entry_tsx) {
+        eprintln!("failed to write index.tsx: {e}");
+        return exit_with(ProcessExit::Error);
+    }
+    println!(
+        "{}",
+        serde_json::json!({ "created": id.as_str(), "dir": dir.display().to_string() })
+    );
+    exit_with(ProcessExit::Ok)
+}
+
+fn cmd_toggle_enabled(id_arg: Option<&str>, enable: bool, paths: &GaryPaths) -> ExitCode {
+    let Some(raw_id) = id_arg else {
+        eprintln!(
+            "plugin {} requires <plugin-id>",
+            if enable { "enable" } else { "disable" }
+        );
+        return exit_with(ProcessExit::Usage);
+    };
+    let id = match PluginId::parse(raw_id) {
+        Ok(id) => id,
+        Err(e) => {
+            eprintln!("invalid plugin id \"{raw_id}\": {e}");
+            return exit_with(ProcessExit::Usage);
+        }
+    };
+    let mut config = match read_shell_config(paths) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
+    if enable {
+        config.enabled.insert(id.clone());
+    } else {
+        config.enabled.remove(&id);
+    }
+    if let Err(e) = write_shell_config(paths, &config) {
+        eprintln!("{e}");
+        return exit_with(ProcessExit::Error);
+    }
+    println!(
+        "{}",
+        serde_json::json!({ "plugin": id.as_str(), "enabled": enable })
+    );
+    exit_with(ProcessExit::Ok)
+}
+
+fn cmd_install(spec_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
+    let Some(raw) = spec_arg else {
+        eprintln!("plugin install requires <path|source-spec>");
+        return exit_with(ProcessExit::Usage);
+    };
+    let source = match parse_package_source(raw) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return exit_with(ProcessExit::Usage);
+        }
+    };
+    let store = PackageStore::new(paths.packages_dir());
+    let mut registry = match store.load_registry() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to load package registry: {e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
+    let installed = match store.install_local_path(&source, &mut registry) {
+        Ok(rec) => rec,
+        Err(e) => {
+            eprintln!("install failed: {e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
+
+    let mut config = match read_shell_config(paths) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
+    let identity = source.identity();
+    if !config.packages.iter().any(|p| p.identity() == identity) {
+        config.packages.push(source.clone());
+        if let Err(e) = write_shell_config(paths, &config) {
+            eprintln!("{e}");
+            return exit_with(ProcessExit::Error);
+        }
+    }
+
+    println!(
+        "{}",
+        serde_json::json!({
+            "installed": identity.as_str(),
+            "source": source.to_string(),
+            "plugins": installed.plugins.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        })
+    );
+    exit_with(ProcessExit::Ok)
+}
+
+fn cmd_remove(spec_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
+    let Some(raw) = spec_arg else {
+        eprintln!("plugin remove requires <source-spec|package-identity>");
+        return exit_with(ProcessExit::Usage);
+    };
+    let store = PackageStore::new(paths.packages_dir());
+    let mut registry = match store.load_registry() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to load package registry: {e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
+    let target_id = if let Ok(src) = parse_package_source(raw) {
+        src.identity()
+    } else {
+        let Some(found) = registry
+            .packages
+            .values()
+            .find(|p| p.source.identity().as_str() == raw)
+            .map(|p| p.source.identity())
+        else {
+            eprintln!("installed package not found: {raw}");
+            return exit_with(ProcessExit::Error);
+        };
+        found
+    };
+
+    if let Err(e) = store.remove_by_identity(target_id.as_str(), &mut registry) {
+        eprintln!("remove failed: {e}");
+        return exit_with(ProcessExit::Error);
+    }
+
+    if let Ok(mut config) = read_shell_config(paths) {
+        config.packages.retain(|p| p.identity() != target_id);
+        drop(write_shell_config(paths, &config));
+    }
+
+    println!("{}", serde_json::json!({ "removed": target_id.as_str() }));
+    exit_with(ProcessExit::Ok)
+}
+
+fn cmd_sync(paths: &GaryPaths) -> ExitCode {
+    let config = match read_shell_config(paths) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
+    let store = PackageStore::new(paths.packages_dir());
+    let mut registry = match store.load_registry() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("failed to load package registry: {e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
+    let plan = plan_sync(&config.packages, &registry);
+    let mut installed = 0usize;
+    let mut removed = 0usize;
+    for src in plan.to_install.iter().chain(plan.to_update.iter()) {
+        if let Err(e) = store.install_local_path(src, &mut registry) {
+            eprintln!("sync install {src} failed: {e}");
+            return exit_with(ProcessExit::Error);
+        }
+        installed += 1;
+    }
+    for id in &plan.to_remove {
+        if let Err(e) = store.remove_by_identity(id, &mut registry) {
+            eprintln!("sync remove {id} failed: {e}");
+            return exit_with(ProcessExit::Error);
+        }
+        removed += 1;
+    }
+    println!(
+        "{}",
+        serde_json::json!({
+            "installed": installed,
+            "removed": removed,
+            "upToDate": plan.is_empty(),
+        })
+    );
+    exit_with(ProcessExit::Ok)
+}

@@ -19,13 +19,15 @@ use gary_script::{
     precompile_sources,
 };
 use gary_types::{
-    BarBackground, BarSection, DisplayInfo, Instant, Pid, Platform, PluginId, PluginKind,
-    PluginOrigin, RestoreState, SlotKey, SurfaceLayer, WallTime,
+    BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId,
+    PluginKind, PluginOrigin, Rect, RestoreState, SlotKey, SurfaceLayer, SurfaceName, WallTime,
 };
 use rune::Tx;
 use rune_psychoscript::{Data, Sources};
 
 use crate::builtins::{BuiltinPlugin, builtin_plugins};
+use crate::feeds::TopicFeedScheduler;
+use crate::inspect;
 use crate::symbols::PlatformSymbolProvider;
 
 const MAX_TOASTS: usize = 32;
@@ -68,9 +70,49 @@ pub struct IpcInbox {
     rx: Receiver<IpcEnvelope>,
 }
 
+/// Overlay lifecycle command queued by [`ShellDriver`] for [`crate::live`] (or headless tests).
+#[derive(Debug, Clone, PartialEq)]
+pub enum OverlayCommand {
+    SyncBuiltinBar {
+        enabled: bool,
+        displays: Vec<DisplayId>,
+        background: BarBackground,
+    },
+    SetBarOverlayReveal {
+        display: DisplayId,
+        aside: bool,
+    },
+    MountSurface {
+        slot: SlotKey,
+        surface: SurfaceName,
+        display: DisplayId,
+        layer: SurfaceLayer,
+        focusable: bool,
+        rect: Rect,
+    },
+    ParkSurface {
+        slot: SlotKey,
+        surface: SurfaceName,
+        display: DisplayId,
+    },
+    UnmountSurface {
+        slot: SlotKey,
+        surface: SurfaceName,
+        display: DisplayId,
+    },
+}
+
 /// Starts an exclusive `gary-socket` server forwarding NDJSON lines over an `mpsc` channel to the UI thread.
 pub fn start_ipc_server(
     socket_path: PathBuf,
+) -> Result<(gary_socket::Server, IpcInbox), gary_socket::SocketError> {
+    start_ipc_server_with_wake(socket_path, || {})
+}
+
+/// Starts an exclusive `gary-socket` server that invokes `on_wake` whenever a request arrives.
+pub fn start_ipc_server_with_wake(
+    socket_path: PathBuf,
+    on_wake: impl Fn() + Send + Sync + 'static,
 ) -> Result<(gary_socket::Server, IpcInbox), gary_socket::SocketError> {
     let (tx, rx) = mpsc::channel::<IpcEnvelope>();
     let server = gary_socket::Server::start_exclusive(
@@ -88,6 +130,7 @@ pub fn start_ipc_server(
                     .encode_line()
                     .unwrap_or_default();
             }
+            on_wake();
             reply_rx.recv().unwrap_or_else(|_| {
                 Response::err("shell closed before replying")
                     .encode_line()
@@ -117,6 +160,8 @@ pub struct ShellDriver {
     symbols: Arc<dyn SymbolProvider>,
     vms: BTreeMap<SlotKey, LoadedVm>,
     armed_timers: BTreeMap<TimerId, Instant>,
+    feeds: TopicFeedScheduler,
+    overlay_commands: VecDeque<OverlayCommand>,
     req_tokens: Tokens,
     last_ipc_reply: Option<Response>,
     cmd_scratch: Vec<CapCommand>,
@@ -152,6 +197,8 @@ impl ShellDriver {
             symbols,
             vms: BTreeMap::new(),
             armed_timers: BTreeMap::new(),
+            feeds: TopicFeedScheduler::new(),
+            overlay_commands: VecDeque::new(),
             req_tokens: Tokens::new(),
             last_ipc_reply: None,
             cmd_scratch: Vec::new(),
@@ -217,6 +264,67 @@ impl ShellDriver {
         self.armed_timers.values().copied().min()
     }
 
+    /// Returns the earliest deadline across both armed `gary-core` timers and active topic feeds.
+    #[must_use]
+    pub fn next_wake_deadline(&self) -> Option<Instant> {
+        match (self.next_timer_deadline(), self.feeds.next_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
+    /// Samples every due active topic feed from `Platform` and dispatches changed values into `Shell`.
+    pub fn tick_feeds(&mut self, now: Instant, wall: WallTime) -> usize {
+        let updates = self.feeds.sample_due(self.platform.as_ref(), now, wall);
+        let count = updates.len();
+        for (topic, value) in updates {
+            self.dispatch(now, wall, Event::TopicPublished { topic, value });
+        }
+        count
+    }
+
+    /// Reloads config, theme, palette, and discovered plugins from disk into `Shell`.
+    pub fn reload_from_disk(
+        &mut self,
+        now: Instant,
+        wall: WallTime,
+    ) -> Result<(), ShellDriverError> {
+        let (config, theme, builtins, roots, catalog) = load_disk_state(&self.paths)?;
+        self.builtin_sources = builtins;
+        self.plugin_roots = roots;
+        self.bridge.set_theme(&theme);
+        self.dispatch(
+            now,
+            wall,
+            Event::ConfigReloaded {
+                config,
+                theme,
+                catalog,
+            },
+        );
+        Ok(())
+    }
+
+    /// Drains all queued native overlay lifecycle commands for `crate::live` (or tests).
+    #[must_use]
+    pub fn drain_overlay_commands(&mut self) -> Vec<OverlayCommand> {
+        self.overlay_commands.drain(..).collect()
+    }
+
+    /// Number of currently running ref-counted topic feeds.
+    #[must_use]
+    pub fn active_feed_count(&self) -> usize {
+        self.feeds.active_count()
+    }
+
+    /// Returns whether any running VM exists for `plugin`.
+    #[must_use]
+    pub fn has_plugin_vm(&self, plugin: &PluginId) -> bool {
+        self.vms.keys().any(|k| &k.plugin == plugin)
+    }
+
     /// Fires every armed timer whose deadline is `<= now`.
     pub fn fire_due_timers(&mut self, now: Instant, wall: WallTime) -> usize {
         let due: Vec<TimerId> = self
@@ -239,6 +347,10 @@ impl ShellDriver {
             Ok(req) => req,
             Err(e) => return encode_response(&Response::err(e.to_string())),
         };
+
+        if let Some(resp) = inspect::try_handle(self, &request) {
+            return encode_response(&resp);
+        }
 
         // Host-driver handled requests (dedicated permissions layer, platform diagnostics, config reload, VM call).
         let reply = match request {
@@ -389,6 +501,31 @@ impl ShellDriver {
         bar
     }
 
+    /// Renders a named plugin surface into a Rune `El`.
+    pub fn render_surface<S: 'static>(
+        &self,
+        slot: &SlotKey,
+        surface: &str,
+        cx: &rune::Cx<S>,
+    ) -> rune::El {
+        self.vms
+            .get(slot)
+            .map_or_else(rune::el, |loaded| loaded.vm.surface(cx, surface))
+    }
+
+    /// Renders currently queued toasts into a Rune `El`.
+    pub fn render_toasts<S: 'static>(&self, _cx: &rune::Cx<S>) -> rune::El {
+        let mut stack = rune::col().gap(6.0);
+        for (title, body) in &self.toasts {
+            let mut card = rune::col().gap(2.0).child(rune::text(title));
+            if let Some(detail) = body {
+                card = card.child(rune::text(detail));
+            }
+            stack = stack.child(card);
+        }
+        stack
+    }
+
     #[must_use]
     pub const fn shell(&self) -> &Shell {
         &self.shell
@@ -495,17 +632,80 @@ impl ShellDriver {
             Effect::Exit(code) => {
                 self.exited = Some(code);
             }
-            Effect::MountSurface { .. }
-            | Effect::ParkSurface { .. }
-            | Effect::UnmountSurface { .. }
-            | Effect::SetClickOutsideMonitor(_)
-            | Effect::RestoreAppFocus(_)
-            | Effect::SyncBuiltinBar { .. }
+            Effect::StartTopicFeed(topic) => {
+                self.feeds.start(topic, now);
+            }
+            Effect::StopTopicFeed(topic) => {
+                self.feeds.stop(&topic);
+            }
+            Effect::SampleWallpaperBand { display } => {
+                if let Some(average) = self.platform.sample_wallpaper_band(&display) {
+                    next.push_back(Event::WallpaperBandSampled { display, average });
+                }
+            }
+            Effect::RestoreAppFocus(pid) => {
+                let _ok = self.platform.restore_app_focus(pid);
+            }
+            Effect::SyncBuiltinBar {
+                enabled,
+                displays,
+                background,
+            } => {
+                self.overlay_commands
+                    .push_back(OverlayCommand::SyncBuiltinBar {
+                        enabled,
+                        displays,
+                        background,
+                    });
+            }
+            Effect::SetBarOverlayReveal { display, aside } => {
+                self.overlay_commands
+                    .push_back(OverlayCommand::SetBarOverlayReveal { display, aside });
+            }
+            Effect::MountSurface {
+                slot,
+                surface,
+                display,
+                layer,
+                focusable,
+                rect,
+            } => {
+                self.overlay_commands
+                    .push_back(OverlayCommand::MountSurface {
+                        slot,
+                        surface,
+                        display,
+                        layer,
+                        focusable,
+                        rect,
+                    });
+            }
+            Effect::ParkSurface {
+                slot,
+                surface,
+                display,
+            } => {
+                self.overlay_commands
+                    .push_back(OverlayCommand::ParkSurface {
+                        slot,
+                        surface,
+                        display,
+                    });
+            }
+            Effect::UnmountSurface {
+                slot,
+                surface,
+                display,
+            } => {
+                self.overlay_commands
+                    .push_back(OverlayCommand::UnmountSurface {
+                        slot,
+                        surface,
+                        display,
+                    });
+            }
+            Effect::SetClickOutsideMonitor(_)
             | Effect::SetBarContrastForeground { .. }
-            | Effect::SampleWallpaperBand { .. }
-            | Effect::SetBarOverlayReveal { .. }
-            | Effect::StartTopicFeed(_)
-            | Effect::StopTopicFeed(_)
             | Effect::DispatchHotkey { .. }
             | Effect::DispatchMediaKey { .. }
             | Effect::Log { .. }
