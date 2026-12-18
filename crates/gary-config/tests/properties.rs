@@ -182,23 +182,35 @@ fn manifest_validates_user_reserved_namespace_dotfiles_and_entry_traversal() {
 }
 
 #[test]
-fn manifest_computes_permissions_and_rejects_topic_only_uses() {
-    let raw = r#"{
-        "schemaVersion": 2,
-        "id": "user.media",
-        "kinds": ["panel"],
-        "entryPoints": { "panel": "panel.tsx" },
-        "uses": ["audio", "screen"],
-        "subscribes": ["focus"],
-        "mediakeys": ["play"]
-    }"#;
-    let m = PluginManifest::parse_json(raw, PluginOrigin::User).expect("valid");
-    let perms = m.required_permissions();
-    assert!(perms.contains(&gary_types::Permission::AudioCapture));
-    assert!(perms.contains(&gary_types::Permission::Accessibility));
-    assert!(perms.contains(&gary_types::Permission::ScreenRecording));
-    assert!(perms.contains(&gary_types::Permission::FullDiskAccess));
+fn system_restore_file_roundtrips_and_clears_hermetically() {
+    let dir = std::env::temp_dir().join(format!("gary-cfg-restore-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let path = dir.join("system-restore.json");
+    assert_eq!(
+        gary_config::SystemRestoreFile::read(&path).expect("missing"),
+        None
+    );
 
+    let state = gary_types::RestoreState {
+        pid: 4242,
+        menubar_hidden: true,
+        dock_autohide_prior: Some(false),
+    };
+    gary_config::SystemRestoreFile::write(&path, &state).expect("write");
+    assert_eq!(
+        gary_config::SystemRestoreFile::read(&path).expect("read"),
+        Some(state)
+    );
+    gary_config::SystemRestoreFile::clear(&path).expect("clear");
+    assert_eq!(
+        gary_config::SystemRestoreFile::read(&path).expect("after clear"),
+        None
+    );
+    drop(std::fs::remove_dir_all(dir));
+}
+
+#[test]
+fn manifest_rejects_topic_only_uses() {
     let bad_uses = r#"{
         "schemaVersion": 2,
         "id": "user.bad",

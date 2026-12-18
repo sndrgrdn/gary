@@ -1,12 +1,10 @@
 //! Pure inputs delivered to `Shell::step`.
 
-use std::collections::BTreeSet;
-
 use gary_config::{PluginManifest, ShellConfig, Theme};
 use gary_protocol::{ProcessExit, Request, TopicRecord};
 use gary_types::{
-    DisplayId, DisplayInfo, Hotkey, Instant, MediaKey, Permission, Pid, PluginId, Point, Rect,
-    Rgba, SlotKey, SurfaceAddress, SurfaceLayer, SurfaceName, Topic, WallTime,
+    DisplayId, DisplayInfo, DockEdge, Hotkey, Instant, MediaKey, Pid, PluginId, Point, Rect, Rgba,
+    SlotKey, SurfaceAddress, SurfaceLayer, SurfaceName, Topic, WallTime,
 };
 
 use crate::timer::{RequestId, TimerId, VmId};
@@ -102,7 +100,7 @@ pub enum Event {
     },
     ClaimDockReserve {
         owner: SlotKey,
-        edge: String,
+        edge: DockEdge,
         size: f64,
     },
     ReleaseDockReserve {
@@ -115,11 +113,6 @@ pub enum Event {
         key: MediaKey,
         down: bool,
     },
-    PermissionsUpdated {
-        location_reported: bool,
-        granted: BTreeSet<Permission>,
-    },
-    OnboardingDismissed,
     FrameRecorded {
         duration_ns: u64,
         interval_ns: u64,

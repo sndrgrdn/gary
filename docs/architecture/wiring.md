@@ -1,27 +1,25 @@
 # Host Wiring (`gary-shell` and `gary`)
 
-`gary-shell::ShellDriver` connects the pure deterministic core (`gary-core::Shell`) to live
-`rune-psychoscript` VMs (`gary-script`), the 32 capability modules (`gary-caps`), macOS FFI/SPI
-(`gary-macos`), and the Unix domain socket server (`gary-socket`):
+`crates/gary` is the sole composition root: it instantiates `Arc::new(MacosPlatform::new())` once
+and injects `Arc<dyn Platform>` into `gary-shell::ShellDriver`, `gary-caps::CapabilityRegistry`,
+`PlatformSymbolProvider`, `doctor`, `permissions`, and `restore-after`.
 
 ```text
-CLI (gary) --NDJSON--> gary-socket::Server --> ShellDriver::handle_ipc_line
-                                                     |
-                                                     v
-                                           gary-core::Shell::step
-                                                     |
-                    +----------------+---------------+----------------+
-                    |                |                                |
-                    v                v                                v
-             gary-script       gary-caps                       gary-macos
-         (PluginVm / TSX)  (@gary/* modules)         (SF Symbols, SkyLight SPI,
-                    |                |                DisplayServices, Restore)
-                    +-------+--------+
-                            v
-                   Rune UI (5-section bar,
-                   overlays, SystemMaterial)
+gary (composition root: MacosPlatform -> Arc<dyn Platform>)
+  |
+  +--> gary permissions [check|grant|open]  ---> PermissionsPort (flat layer)
+  +--> gary doctor / restore-after          ---> Platform
+  +--> gary app (event-driven IPC + timer loop with real monotonic & wall clocks)
+         |
+         v
+   gary-shell::ShellDriver (UI thread, single source of truth in Shell)
+         |
+         +--> gary-core::Shell::step  (pure deterministic state machines)
+         +--> gary-script::PluginVm   (prewarmed TSX VMs, Arc<Data> host bridge)
+         +--> gary-caps               (@gary/* modules -> Platform + PermissionsPort)
+         +--> PlatformSymbolProvider  (zero-alloc-hit RwLock symbol cache -> Platform)
+         +--> Rune UI                 (5-section notched bar, SystemMaterial)
 ```
 
-- `DriverMode::Hermetic` executes the full pipeline (real `rune-psychoscript` VMs, real headless
-  `rune::Runtime` rendering, real temp Unix socket IPC) with zero macOS desktop mutations.
-- `DriverMode::LiveMacos` enables live macOS SPI and display queries for `gary app`.
+In tests, `FakePlatform` replaces `MacosPlatform` with zero `DriverMode` or `#[cfg(target_os)]`
+branches in `gary-caps` or `gary-shell`.

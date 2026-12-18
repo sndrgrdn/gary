@@ -20,21 +20,21 @@ Layers run downward. A crate depends only on crates below it.
 
 | Crate | What it is | Platform |
 |---|---|---|
-| `crates/gary` | Single binary: CLI, supervisor, app daemon, `restore-after`, `grant-probe` (`#![forbid(unsafe_code)]`) | macOS |
-| `crates/gary-shell` | Rune host driver: multi-display bar, overlays, toasts, IPC bridge (`#![forbid(unsafe_code)]`) | macOS |
-| `crates/gary-script` | Per-slot `rune-psychoscript` VM lifecycle, off-thread `.psbc` compile, custom `HostNode`s (`#![forbid(unsafe_code)]`) | any |
-| `crates/gary-caps` | 32 capability controllers and `@gary/*` host module bindings (`#![forbid(unsafe_code)]`) | macOS |
-| `crates/gary-macos` | All macOS OS/FFI/AppKit/SkyLight/IOKit/CoreAudio/AX/Vision wrappers and `dlsym` SPI table | macOS |
-| `crates/gary-core` | Pure shell coordinator, `StateHub`, and every explicit state machine (`M0..M11`) against `Platform` ports, plus a simulated macOS (`sim`) | any |
+| `crates/gary` | Single binary composition root (`MacosPlatform` -> `Arc<dyn Platform>`): CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 26 arm64 |
+| `crates/gary-shell` | Rune host driver: multi-display bar, prewarmed VMs, zero-alloc symbol cache, timer scheduler, IPC bridge against `Platform` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-script` | Per-slot `rune-psychoscript` VM lifecycle, `.psbc` compile, `Arc<Data>` host bridge, custom `HostNode`s (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-caps` | 32 capability controllers and `@gary/*` host module bindings against `Platform` + `PermissionsPort` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-macos` | Sole macOS 26 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 26 arm64 |
+| `crates/gary-core` | Pure shell coordinator, `StateHub`, and explicit state machines (`M0..M7, M10..M11`), plus `sim::SimHost` | pure Rust |
 | `crates/gary-socket` | The CLI Unix socket: `rustix` `poll` server and client | unix |
 | `crates/gary-pkg` | Managed plugin package store (git, npm, local folder, atomic staging) | any |
 | `crates/gary-protocol` | NDJSON IPC protocol, CLI command vocabulary, replay records, bounded `LineBuffer` | any |
 | `crates/gary-config` | `manifest.json` (v2), `shell.json`, `theme.json`, `palette.toml`, package sources, paths | any |
 | `crates/gary-types` | Newtypes, geometry, color/WCAG contrast, hotkeys, media/hyper keys, `RestartBudget`, time, `InvariantViolation` | any |
 
-- Everything except `gary-macos` is `#![forbid(unsafe_code)]`. Everything below `gary-macos` has no
-  macOS dependency and builds and tests on Linux. `gary-core` never names an AppKit, CoreGraphics,
-  IOKit, SkyLight, Rune, or PsychoScript type.
+- Everything except `gary-macos` is `#![forbid(unsafe_code)]`. Only `crates/gary` depends on
+  `gary-macos`, injecting `Arc<dyn Platform>` downward. Every crate above `gary-macos` talks
+  strictly to `gary_types::Platform` and `gary_types::PermissionsPort`.
 - Native handles (`CGImage`, `AXUIElement`, `CFRunLoop`, Objective-C objects) stay in `gary-macos`.
 - `docs/architecture/` documents the shell's design: modules, every state machine, events and effects,
   ports, the simulated macOS, wiring, and risks. Read it before changing `gary-core`, and update it in

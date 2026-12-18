@@ -1,21 +1,25 @@
 #![forbid(unsafe_code)]
 
-//! Single-binary entrypoint for `gary` (CLI, `doctor`, `restore-after`, `grant-probe`, `supervise`, `app`).
+//! Single-binary entrypoint for `gary` (CLI, `doctor`, `permissions`, `restore-after`, `supervise`, `app`).
+//!
+//! This is the ONLY crate that instantiates [`gary_macos::MacosPlatform`], injecting it as
+//! `Arc<dyn Platform>` into every layer above it.
 
 mod doctor;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gary_config::GaryPaths;
+use gary_config::{GaryPaths, SystemRestoreFile};
 use gary_core::{Supervisor, SupervisorAction};
-use gary_macos::SystemRestoreFile;
+use gary_macos::MacosPlatform;
 use gary_protocol::{MAX_MESSAGE_BYTES, ProcessExit, Request, Response};
 use gary_shell::driver::start_ipc_server;
-use gary_shell::{DriverMode, ShellDriver, ShellDriverConfig};
+use gary_shell::{ShellDriver, ShellDriverConfig};
 use gary_socket::{SocketError, request_line};
-use gary_types::{Instant, Permission, Pid, PluginId, SurfaceAddress, WallTime};
+use gary_types::{Instant, Permission, Pid, Platform, PluginId, SurfaceAddress, WallTime};
 
 fn default_socket_path() -> PathBuf {
     std::env::temp_dir().join("gary.sock")
@@ -39,29 +43,46 @@ fn default_config_paths() -> GaryPaths {
     )
 }
 
+fn now_wall() -> WallTime {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "process event loop samples wall clock at the OS boundary"
+    )]
+    let micros = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros().min(i64::MAX as u128) as i64)
+        .unwrap_or(0);
+    WallTime::from_micros(micros)
+}
+
+fn monotonic_since(origin: std::time::Instant) -> Instant {
+    let ns = origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+    Instant::from_nanos(ns)
+}
+
 fn usage() -> &'static str {
-    "gary — programmable macOS desktop shell (Rune + PsychoScript)
+    "gary — programmable macOS 26 desktop shell (Rune + PsychoScript)
 
 Usage:
   gary [--config-dir <dir>] [--socket <path>] <command> [args...]
 
 Commands:
-  doctor                        Run read-only environment, SPI, and config checks
+  doctor                        Run read-only environment, platform, and config checks
+  permissions [check|grant [name|all]|open [name]]
+                                Manage Gary's flat app-level macOS permissions
   ping                          Check whether a running gary daemon responds
   quit                          Ask the running gary daemon to shut down cleanly
   list                          List enabled plugin slots and phases
   stats                         Show frame timing and slot telemetry
-  permissions                   List missing macOS permissions
   summon <plugin[:surface]>     Show a plugin surface
   hide <plugin[:surface]>       Hide a plugin surface
   toggle <plugin[:surface]>     Toggle a plugin surface
   reload [plugin]               Hot-reload one or all plugin VMs
   rescan                        Rescan plugin directories
+  reload-config                 Reload shell.json, theme.json, and palette.toml
   call <plugin> <method> [...]  Invoke an exported plugin function
   trace [cursor]                Read event trace entries since cursor
-  request-permission <name>     Request a macOS permission
   restore-after                 Restore menu bar / Dock if a prior run crashed
-  grant-probe                   Print read-only preflight permission status
   app                           Run the Gary shell daemon
   supervise                     Run Gary under the M11 crash supervisor"
 }
@@ -110,10 +131,11 @@ fn main() -> ExitCode {
         return exit_with(ProcessExit::Usage);
     };
     let rest: Vec<String> = args.collect();
+    let platform: Arc<dyn Platform> = Arc::new(MacosPlatform::new());
 
     match cmd.as_str() {
         "doctor" => {
-            let (ok, report) = doctor::run_doctor(&paths, &socket_path);
+            let (ok, report) = doctor::run_doctor(&paths, &socket_path, platform.as_ref());
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
@@ -124,15 +146,77 @@ fn main() -> ExitCode {
                 exit_with(ProcessExit::Error)
             }
         }
-        "restore-after" => run_restore_after(&paths),
-        "grant-probe" => run_grant_probe(),
-        "supervise" => run_supervisor(&paths, &socket_path),
-        "app" => run_app(&paths, &socket_path),
+        "permissions" | "grant-probe" => run_permissions(&rest, platform.as_ref()),
+        "restore-after" => run_restore_after(&paths, platform.as_ref()),
+        "supervise" => run_supervisor(&paths, &socket_path, platform.as_ref()),
+        "app" => run_app(&paths, &socket_path, platform),
         _ => send_ipc_command(&cmd, &rest, &socket_path),
     }
 }
 
-fn run_restore_after(paths: &GaryPaths) -> ExitCode {
+fn run_permissions(args: &[String], platform: &dyn Platform) -> ExitCode {
+    let perms = platform.permissions();
+    match args.first().map(String::as_str) {
+        None | Some("check") => {
+            let report = perms.check_all();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "allGranted": report.all_granted(),
+                    "granted": report.granted(),
+                    "missing": report.missing(),
+                    "statuses": report.statuses,
+                }))
+                .unwrap_or_else(|_| "{}".to_owned())
+            );
+            exit_with(ProcessExit::Ok)
+        }
+        Some("grant") => match args.get(1).map(String::as_str) {
+            None | Some("all") => {
+                let report = perms.request_all();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
+                );
+                exit_with(ProcessExit::Ok)
+            }
+            Some(raw) => match Permission::parse(raw) {
+                Ok(p) => {
+                    let state = perms.request(p);
+                    println!("{}", serde_json::json!({ "permission": p, "state": state }));
+                    exit_with(ProcessExit::Ok)
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    exit_with(ProcessExit::Usage)
+                }
+            },
+        },
+        Some("open") => {
+            let target = match args.get(1) {
+                Some(raw) => match Permission::parse(raw) {
+                    Ok(p) => Some(p),
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return exit_with(ProcessExit::Usage);
+                    }
+                },
+                None => None,
+            };
+            if perms.open_settings(target) {
+                exit_with(ProcessExit::Ok)
+            } else {
+                exit_with(ProcessExit::Error)
+            }
+        }
+        Some(other) => {
+            eprintln!("unknown permissions subcommand \"{other}\" (use check, grant, or open)");
+            exit_with(ProcessExit::Usage)
+        }
+    }
+}
+
+fn run_restore_after(paths: &GaryPaths, platform: &dyn Platform) -> ExitCode {
     let file = paths.system_restore_file();
     match SystemRestoreFile::read(&file) {
         Ok(None) => {
@@ -140,17 +224,12 @@ fn run_restore_after(paths: &GaryPaths) -> ExitCode {
             exit_with(ProcessExit::Ok)
         }
         Ok(Some(state)) => {
-            #[cfg(target_os = "macos")]
-            {
-                if state.menubar_hidden {
-                    let _ok = gary_macos::spi::set_menubar_hidden(false);
-                }
-                if let Some(prior) = state.dock_autohide_prior {
-                    let _ok = gary_macos::spi::set_dock_autohide(prior);
-                }
+            if state.menubar_hidden {
+                let _ok = platform.set_menubar_hidden(false);
             }
-            #[cfg(not(target_os = "macos"))]
-            let _ = state;
+            if let Some(prior) = state.dock_autohide_prior {
+                let _ok = platform.set_dock_autohide(prior);
+            }
             let _ignored = SystemRestoreFile::clear(&file);
             println!("restored desktop state");
             exit_with(ProcessExit::Ok)
@@ -162,26 +241,18 @@ fn run_restore_after(paths: &GaryPaths) -> ExitCode {
     }
 }
 
-fn run_grant_probe() -> ExitCode {
-    #[cfg(target_os = "macos")]
-    let granted: Vec<&str> = gary_macos::system::preflight_permissions()
-        .into_iter()
-        .map(Permission::as_str)
-        .collect();
-    #[cfg(not(target_os = "macos"))]
-    let granted: Vec<&str> = Vec::new();
-    println!("{}", serde_json::json!({ "granted": granted }));
-    exit_with(ProcessExit::Ok)
-}
-
-fn run_supervisor(paths: &GaryPaths, socket_path: &std::path::Path) -> ExitCode {
+fn run_supervisor(paths: &GaryPaths, socket_path: &Path, platform: &dyn Platform) -> ExitCode {
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("could not locate gary executable");
         return exit_with(ProcessExit::Error);
     };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "supervisor process samples real monotonic clock for restart budget"
+    )]
+    let origin = std::time::Instant::now();
     let mut sup = Supervisor::new();
     let mut action = sup.start();
-    let mut virtual_ms = 0u64;
 
     loop {
         match action {
@@ -193,9 +264,8 @@ fn run_supervisor(paths: &GaryPaths, socket_path: &std::path::Path) -> ExitCode 
                     .arg(socket_path)
                     .arg("app")
                     .status();
-                virtual_ms = virtual_ms.saturating_add(1_000);
                 let code = status.ok().and_then(|s| s.code()).unwrap_or(1);
-                action = sup.on_child_exit(code, Instant::from_millis(virtual_ms));
+                action = sup.on_child_exit(code, monotonic_since(origin));
             }
             SupervisorAction::WaitAndSpawn(delay) => {
                 #[expect(
@@ -206,7 +276,7 @@ fn run_supervisor(paths: &GaryPaths, socket_path: &std::path::Path) -> ExitCode 
                 action = sup.on_pause_elapsed().unwrap_or(SupervisorAction::NoOp);
             }
             SupervisorAction::RestoreDesktopAndExit(code) => {
-                let _restored = run_restore_after(paths);
+                let _restored = run_restore_after(paths, platform);
                 return exit_with(code);
             }
             SupervisorAction::Exit(code) => return exit_with(code),
@@ -215,17 +285,15 @@ fn run_supervisor(paths: &GaryPaths, socket_path: &std::path::Path) -> ExitCode 
     }
 }
 
-fn run_app(paths: &GaryPaths, socket_path: &std::path::Path) -> ExitCode {
+fn run_app(paths: &GaryPaths, socket_path: &Path, platform: Arc<dyn Platform>) -> ExitCode {
     let Some(own_pid) = Pid::new(std::process::id() as i32) else {
         return exit_with(ProcessExit::Error);
     };
-    #[cfg(target_os = "macos")]
-    let displays = gary_macos::display::snapshot_displays();
-    #[cfg(not(target_os = "macos"))]
-    let displays = Vec::new();
+    let displays = platform.snapshot_displays();
 
     let mut driver = match ShellDriver::boot(ShellDriverConfig {
-        mode: DriverMode::LiveMacos,
+        platform,
+        drives_system: true,
         paths: paths.clone(),
         own_pid,
         displays,
@@ -246,22 +314,30 @@ fn run_app(paths: &GaryPaths, socket_path: &std::path::Path) -> ExitCode {
         }
     };
 
-    let mut now_ms = 1_000u64;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "daemon event loop samples real monotonic clock at the OS boundary"
+    )]
+    let origin = std::time::Instant::now();
     loop {
-        now_ms = now_ms.saturating_add(16);
-        let _ = driver.wait_and_drain_ipc(
-            &inbox,
-            Duration::from_millis(16),
-            Instant::from_millis(now_ms),
-            WallTime::EPOCH,
-        );
+        let now = monotonic_since(origin);
+        let wall = now_wall();
+        let _fired = driver.fire_due_timers(now, wall);
+        if let Some(code) = driver.exited() {
+            return exit_with(code);
+        }
+        let wait = driver
+            .next_timer_deadline()
+            .map(|deadline| deadline.saturating_since(now))
+            .unwrap_or(Duration::from_secs(60));
+        let _handled = driver.wait_and_drain_ipc(&inbox, wait, monotonic_since(origin), now_wall());
         if let Some(code) = driver.exited() {
             return exit_with(code);
         }
     }
 }
 
-fn send_ipc_command(cmd: &str, args: &[String], socket_path: &std::path::Path) -> ExitCode {
+fn send_ipc_command(cmd: &str, args: &[String], socket_path: &Path) -> ExitCode {
     let req = match parse_ipc_request(cmd, args) {
         Ok(r) => r,
         Err(msg) => {
@@ -312,7 +388,6 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
         "quit" => Ok(Request::Quit),
         "list" => Ok(Request::ListPlugins),
         "stats" => Ok(Request::Stats),
-        "permissions" => Ok(Request::Permissions),
         "rescan" => Ok(Request::RescanPlugins),
         "reload-config" => Ok(Request::ReloadConfig),
         "reload" => {

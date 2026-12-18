@@ -65,11 +65,6 @@ impl GaryPaths {
     }
 
     #[must_use]
-    pub fn onboarding_state(&self) -> PathBuf {
-        self.support_dir.join("onboarding.json")
-    }
-
-    #[must_use]
     pub fn system_restore_file(&self) -> PathBuf {
         self.support_dir.join("system-restore.json")
     }

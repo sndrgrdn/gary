@@ -1,11 +1,11 @@
-//! Deterministic simulated macOS host (`sim` feature) for executing `gary-core` [`Effect`]s in tests.
+//! Deterministic simulated host (`sim` feature) for executing `gary-core` [`Effect`]s in tests.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    DisplayId, Instant, Rect, Rgba, SlotKey, SurfaceLayer, SurfaceName, Topic, WallTime,
+    DisplayId, DockEdge, Instant, Rect, Rgba, SlotKey, SurfaceLayer, SurfaceName, Topic, WallTime,
 };
 
 use crate::effect::Effect;
@@ -13,7 +13,7 @@ use crate::event::{Event, Input};
 use crate::shell::Shell;
 use crate::timer::{RequestId, TimerCommand, TimerId, VmId};
 
-/// In-memory deterministic macOS simulation that executes [`Shell`] effects and manages virtual time.
+/// In-memory deterministic simulation that executes [`Shell`] effects and manages virtual time.
 #[derive(Debug, Clone)]
 pub struct SimHost {
     pub now: Instant,
@@ -25,9 +25,9 @@ pub struct SimHost {
     pub running_feeds: BTreeSet<Topic>,
     pub delivered_topics: Vec<(SlotKey, Topic, serde_json::Value)>,
     pub menubar_hidden: bool,
-    pub dock_reserve: Option<(String, f64)>,
+    pub dock_reserve: Option<(DockEdge, f64)>,
     pub restore_persisted: bool,
-    pub bar_levels: BTreeMap<DisplayId, (isize, f64)>,
+    pub bar_aside: BTreeMap<DisplayId, bool>,
     pub bar_contrast: BTreeMap<DisplayId, Option<Rgba>>,
     pub click_monitor_active: bool,
     pub ipc_replies: BTreeMap<RequestId, Response>,
@@ -55,7 +55,7 @@ impl SimHost {
             menubar_hidden: false,
             dock_reserve: None,
             restore_persisted: false,
-            bar_levels: BTreeMap::new(),
+            bar_aside: BTreeMap::new(),
             bar_contrast: BTreeMap::new(),
             click_monitor_active: false,
             ipc_replies: BTreeMap::new(),
@@ -63,7 +63,6 @@ impl SimHost {
         }
     }
 
-    /// Drives one [`Event`] through `shell` and applies every resulting [`Effect`] to the sim host.
     pub fn drive(&mut self, shell: &mut Shell, event: Event) -> Vec<Effect> {
         if let Event::VmFailed { ref slot, vm, .. } = event
             && let Some(set) = self.running_vms.get_mut(slot)
@@ -82,13 +81,10 @@ impl SimHost {
         effects
     }
 
-    /// Advances virtual time by `delta`, firing due timers in deterministic order (bounded at
-    /// 4,096 timer firings per call so periodic timers + `Duration::MAX` never hang).
     pub fn advance(&mut self, shell: &mut Shell, delta: Duration) -> Vec<Effect> {
         self.advance_bounded(shell, delta, 4_096)
     }
 
-    /// Advances virtual time by `delta`, firing at most `max_fires` timers.
     pub fn advance_bounded(
         &mut self,
         shell: &mut Shell,
@@ -180,12 +176,8 @@ impl SimHost {
                 Effect::SetBarContrastForeground { display, color } => {
                     self.bar_contrast.insert(display.clone(), *color);
                 }
-                Effect::SetBarOverlayReveal {
-                    display,
-                    level,
-                    opacity,
-                } => {
-                    self.bar_levels.insert(display.clone(), (*level, *opacity));
+                Effect::SetBarOverlayReveal { display, aside } => {
+                    self.bar_aside.insert(display.clone(), *aside);
                 }
                 Effect::StartTopicFeed(topic) => {
                     self.running_feeds.insert(topic.clone());
@@ -201,7 +193,7 @@ impl SimHost {
                     self.menubar_hidden = *hidden;
                 }
                 Effect::ApplyDockReserve(reserve) => {
-                    self.dock_reserve = reserve.clone();
+                    self.dock_reserve = *reserve;
                 }
                 Effect::PersistSystemRestore(persisted) => {
                     self.restore_persisted = *persisted;
@@ -217,7 +209,6 @@ impl SimHost {
                 | Effect::SampleWallpaperBand { .. }
                 | Effect::DispatchHotkey { .. }
                 | Effect::DispatchMediaKey { .. }
-                | Effect::SummonOnboarding { .. }
                 | Effect::Log { .. }
                 | Effect::NotifyPluginDisabled { .. } => {}
             }

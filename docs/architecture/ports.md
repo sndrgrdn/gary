@@ -1,17 +1,28 @@
-# Ports and Crate Boundaries
+# Ports, Single macOS Mapper, and Dedicated Permissions Layer
 
-Dependencies strictly flow downward:
+## 1. Single macOS 26 Translation Layer (`Platform`)
 
-1. `gary-types` -> pure value types, WCAG contrast, hotkeys, `RestartBudget`, `InvariantViolation`.
-2. `gary-config` -> `manifest.json` (v2), `shell.json`, `theme.json`, `palette.toml`, `PackageSource`, `GaryPaths`.
-3. `gary-protocol` -> 25 NDJSON IPC commands, `LineBuffer`, `TopicRecord`, `ProcessExit`.
-4. `gary-socket` -> `rustix` `poll`-based Unix domain NDJSON server/client (`0o600`, `SO_NOSIGPIPE`, 1 MiB cap).
-5. `gary-pkg` -> pure `plan_sync`, deterministic `discover_plugins`, atomic `PackageStore`.
-6. `gary-core` -> pure `M0..M11` state machines + `sim::SimHost`.
-7. `gary-script` -> `rune-psychoscript` VM wrapper, `.psbc` precompilation, `@gary/*` host module registry, custom Rune `HostNode`s.
-8. `gary-macos` -> all `unsafe` FFI/ObjC/SkyLight/IOKit/CoreAudio/AX/Vision bindings behind safe RAII handles.
-9. `gary-caps` -> 32 capability controllers and `@gary/<name>` host bindings.
-10. `gary-shell` -> Rune multi-display overlay host, built-in bar, toasts, and `Shell::step` driver.
-11. `gary` -> single binary CLI, supervisor (`M11`), app daemon, `restore-after`, `grant-probe`.
+All OS interactions cross a single pure-Rust trait defined in `crates/gary-types/src/platform.rs`:
 
-Only `gary-macos` may contain `unsafe`. Every other crate enforces `#![forbid(unsafe_code)]`.
+- `Platform` owns display enumeration, window Z-level mapping, clipboard, brightness, menu bar hide,
+  Dock auto-hide / reservation, SF Symbol rasterization, read-only system telemetry, diagnostics, and
+  access to `&dyn PermissionsPort`.
+- **Sole macOS implementation:** `crates/gary-macos` (`MacosPlatform`, `aarch64-apple-darwin` only,
+  cached `OnceLock<SpiTable>`).
+- **Compile-time enforcement:** Neither `gary-core`, `gary-script`, `gary-caps`, nor `gary-shell`
+  depends on `gary-macos`. Only `crates/gary` instantiates `MacosPlatform` and injects
+  `Arc<dyn Platform>` downward. When Apple changes a macOS API or SPI, only `crates/gary-macos`
+  changes.
+- **Hermetic testing:** Every crate above `gary-macos` injects `gary_types::platform::fake::FakePlatform`
+  and runs the exact production code paths without touching the host Mac.
+
+## 2. Dedicated Flat Permissions Layer (`PermissionsPort`)
+
+Defined in `crates/gary-types/src/permissions.rs` and implemented once in
+`crates/gary-macos/src/permissions.rs`:
+
+- Completely decoupled from plugin manifests, capability catalogs, and `gary-core`.
+- Exposes `check(perm)`, `check_all()`, `request(perm)`, `request_all()`, and `open_settings(perm?)`
+  over Gary's flat set of 9 app-level macOS permissions (`Permission::ALL`).
+- Plugins can still query or request individual permissions or everything via `@gary/permissions`,
+  and users can grant everything upfront via `gary permissions grant`.

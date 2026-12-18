@@ -143,8 +143,13 @@ impl PluginVm {
 
     /// Delivers a `StateHub` topic update by firing the plugin's `@gary/state` host signal.
     pub fn deliver_topic(&self, topic: &Topic, value: &serde_json::Value) -> bool {
+        self.deliver_topic_data(topic, &Data::from_json(value))
+    }
+
+    /// Delivers a pre-converted [`Data`] payload without re-parsing JSON per subscriber.
+    pub fn deliver_topic_data(&self, topic: &Topic, data: &Data) -> bool {
         let name = topic_signal_name(topic);
-        self.script.fire(&name, [Data::from_json(value)])
+        self.script.fire(&name, [data.clone()])
     }
 
     /// Invokes an exported plugin function and decodes its return value as JSON.

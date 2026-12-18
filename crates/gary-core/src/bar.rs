@@ -3,14 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use gary_types::{BarBackground, DisplayId, InvariantViolation, Rgba, SurfaceLayer, ensure};
+use gary_types::{BarBackground, DisplayId, InvariantViolation, Rgba, ensure};
 
 use crate::effect::Effect;
 use crate::timer::{TimerCommand, TimerId, TimerKind, Token, Tokens};
 
 const AAA_CONTRAST_TARGET: f64 = 7.0;
 const REVEAL_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const LEVEL_BELOW_MENUBAR: isize = 23;
 
 /// M3: Builtin 5-section bar enablement and clear-bar AAA contrast resampling.
 #[derive(Debug, Clone, PartialEq)]
@@ -96,7 +95,6 @@ impl BarController {
         effects
     }
 
-    /// Schedules wallpaper band resampling when the macOS wallpaper changes.
     pub fn on_wallpaper_changed(&mut self, tokens: &mut Tokens) -> Vec<Effect> {
         if !self.needs_contrast() {
             return Vec::new();
@@ -109,7 +107,6 @@ impl BarController {
         effects
     }
 
-    /// Handles a contrast resample timer firing (stale tokens ignored).
     pub fn on_resample_timer(&mut self, display: &DisplayId, token: Token) -> Vec<Effect> {
         if !self.needs_contrast() {
             return Vec::new();
@@ -124,7 +121,6 @@ impl BarController {
         }
     }
 
-    /// Computes WCAG AAA 7:1 contrast foreground color for a sampled wallpaper strip.
     pub fn on_wallpaper_sampled(&mut self, display: &DisplayId, average: Rgba) -> Vec<Effect> {
         if !self.needs_contrast() || !self.displays.contains(display) {
             return Vec::new();
@@ -139,7 +135,6 @@ impl BarController {
         }]
     }
 
-    /// Cancels all armed resample timers on shutdown.
     pub fn shutdown(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         for (d, tok) in std::mem::take(&mut self.resample_timers) {
@@ -219,7 +214,7 @@ pub enum RevealPhase {
     Aside { native_was_shown: bool },
 }
 
-/// M4: Drops Gary's bar overlay from level 26 to 23 when hovering the top edge to reveal macOS menu bar.
+/// M4: Moves Gary's bar overlay aside when hovering the top edge to reveal the native menu bar.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MenuBarReveal {
     aside: BTreeMap<DisplayId, RevealPhase>,
@@ -232,7 +227,6 @@ impl MenuBarReveal {
         Self::default()
     }
 
-    /// Moves a display's bar aside when allowed by config and system menu-bar claims.
     pub fn on_top_edge_entered(
         &mut self,
         display: DisplayId,
@@ -249,14 +243,12 @@ impl MenuBarReveal {
             .insert(display.clone(), RevealPhase::Aside { native_was_shown });
         effects.push(Effect::SetBarOverlayReveal {
             display,
-            level: LEVEL_BELOW_MENUBAR,
-            opacity: 0.0,
+            aside: true,
         });
         self.ensure_poll_timer(&mut effects, tokens);
         effects
     }
 
-    /// Restores a display's bar to level 26 once the pointer leaves the top band and native menu bar closes.
     pub fn on_sample(
         &mut self,
         display: &DisplayId,
@@ -271,15 +263,13 @@ impl MenuBarReveal {
             self.aside.remove(display);
             effects.push(Effect::SetBarOverlayReveal {
                 display: display.clone(),
-                level: SurfaceLayer::Notch.macos_level(),
-                opacity: 1.0,
+                aside: false,
             });
             self.cancel_poll_if_empty(&mut effects);
         }
         effects
     }
 
-    /// Drops any disconnected display from `aside` and stops polling if none remain.
     pub fn retain_displays(&mut self, valid: &BTreeSet<DisplayId>) -> Vec<Effect> {
         let mut effects = Vec::new();
         let vanished: Vec<DisplayId> = self
@@ -292,15 +282,13 @@ impl MenuBarReveal {
             self.aside.remove(&display);
             effects.push(Effect::SetBarOverlayReveal {
                 display,
-                level: SurfaceLayer::Notch.macos_level(),
-                opacity: 1.0,
+                aside: false,
             });
         }
         self.cancel_poll_if_empty(&mut effects);
         effects
     }
 
-    /// Restores all displays immediately when reveal is disabled or menu-bar hide claim becomes active.
     pub fn restore_all(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         let keys: Vec<DisplayId> = self.aside.keys().cloned().collect();
@@ -308,15 +296,13 @@ impl MenuBarReveal {
         for display in keys {
             effects.push(Effect::SetBarOverlayReveal {
                 display,
-                level: SurfaceLayer::Notch.macos_level(),
-                opacity: 1.0,
+                aside: false,
             });
         }
         self.cancel_poll_if_empty(&mut effects);
         effects
     }
 
-    /// Re-arms the 100ms poll timer while any display remains aside.
     pub fn on_poll_timer(&mut self, token: Token, tokens: &mut Tokens) -> Vec<Effect> {
         if self.poll_timer != Some(token) {
             return Vec::new();

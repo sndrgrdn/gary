@@ -1,4 +1,7 @@
-//! M0 `Shell`: root coordinator owning M1..M10 with one total `step(Input) -> Vec<Effect>`.
+//! M0 `Shell`: root coordinator owning every pure shell machine with one total `step(Input) -> Vec<Effect>`.
+//!
+//! Permissions are handled in their own dedicated flat layer (`PermissionsPort`), completely
+//! decoupled from `Shell` and plugin catalogs.
 
 use std::collections::BTreeMap;
 
@@ -15,7 +18,6 @@ use crate::diagnostics::Diagnostics;
 use crate::effect::Effect;
 use crate::event::{Event, Input};
 use crate::input_gates::InputGates;
-use crate::onboarding::Onboarding;
 use crate::plugin_slots::PluginSlots;
 use crate::state_hub::StateHub;
 use crate::surfaces::{MountKey, SurfaceManager};
@@ -29,7 +31,7 @@ pub enum ShellPhase {
     ShuttingDown,
 }
 
-/// M0 root pure shell state machine coordinating every subsystem (`M1..M10`).
+/// M0 root pure shell state machine (single source of truth for config, theme, catalog, and slots).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shell {
     phase: ShellPhase,
@@ -44,7 +46,6 @@ pub struct Shell {
     hub: StateHub,
     claims: SystemClaims,
     input_gates: InputGates,
-    onboarding: Onboarding,
     diagnostics: Diagnostics,
 }
 
@@ -72,7 +73,6 @@ impl Shell {
             hub: StateHub::new(),
             claims: SystemClaims::new(drives_system),
             input_gates: InputGates::new(),
-            onboarding: Onboarding::new(),
             diagnostics: Diagnostics::new(),
         }
     }
@@ -94,7 +94,6 @@ impl Shell {
                 theme,
                 catalog,
             } => {
-                // Ignore duplicate Started events once Running so existing surfaces/timers are not orphaned.
                 if self.phase != ShellPhase::Booting {
                     return effects;
                 }
@@ -258,19 +257,6 @@ impl Shell {
             Event::MediaKeyPressed { key, down } => {
                 effects.extend(self.input_gates.on_media_key(key, down));
             }
-            Event::PermissionsUpdated {
-                location_reported,
-                granted,
-            } => {
-                effects.extend(self.onboarding.update_permissions(
-                    location_reported,
-                    granted,
-                    &mut self.tokens,
-                ));
-            }
-            Event::OnboardingDismissed => {
-                effects.extend(self.onboarding.dismiss());
-            }
             Event::FrameRecorded {
                 duration_ns,
                 interval_ns,
@@ -312,11 +298,6 @@ impl Shell {
         }
 
         self.sync_input_gates();
-        effects.extend(self.onboarding.sync_catalog(
-            &self.config.enabled,
-            &self.catalog,
-            &mut self.tokens,
-        ));
         if !self.config.reveal_menu_bar {
             effects.extend(self.reveal.restore_all());
         }
@@ -445,9 +426,6 @@ impl Shell {
             TimerKind::MenuBarRevealPoll => {
                 effects.extend(self.reveal.on_poll_timer(timer.token, &mut self.tokens));
             }
-            TimerKind::OnboardingPoll => {
-                effects.extend(self.onboarding.on_poll_timer(timer.token, &mut self.tokens));
-            }
             TimerKind::PluginIdle(_)
             | TimerKind::DockReapply
             | TimerKind::ConfigDebounce
@@ -464,10 +442,10 @@ impl Shell {
         now: Instant,
         effects: &mut Vec<Effect>,
     ) {
-        // Avoid self-echo trace pollution when polling `Request::Trace`.
         if !matches!(request, Request::Trace { .. }) {
             self.diagnostics.record_trace(now, "ipc.request");
         }
+        // Exhaustive match over every Request variant — zero silent wildcard catch-alls.
         match request {
             Request::Ping => {
                 effects.push(Effect::IpcReply {
@@ -573,18 +551,6 @@ impl Shell {
                     response: Response::ok_json(serde_json::Value::Array(entries)),
                 });
             }
-            Request::Permissions => {
-                let missing: Vec<&str> = self
-                    .onboarding
-                    .missing_permissions()
-                    .into_iter()
-                    .map(gary_types::Permission::as_str)
-                    .collect();
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_json(serde_json::json!({ "missing": missing })),
-                });
-            }
             Request::Replay { jsonl, plugin, .. } => {
                 match gary_protocol::parse_replay_jsonl(&jsonl) {
                     Ok(records) => {
@@ -593,7 +559,6 @@ impl Shell {
                         for rec in records {
                             effects.extend(self.hub.publish_replay(rec.topic, rec.value));
                         }
-                        // Always conclude synchronous IPC replay so live feeds resume cleanly.
                         effects.extend(self.hub.end_replay());
                         effects.push(Effect::IpcReply {
                             id,
@@ -626,10 +591,23 @@ impl Shell {
                     }
                 }
             }
-            _ => {
+            Request::RescanPlugins
+            | Request::ReloadConfig
+            | Request::Doctor
+            | Request::Permissions
+            | Request::RequestPermission { .. }
+            | Request::Call { .. }
+            | Request::Frames { .. }
+            | Request::Action { .. }
+            | Request::Key { .. }
+            | Request::Scroll { .. }
+            | Request::Hover { .. }
+            | Request::Click { .. }
+            | Request::Tree { .. }
+            | Request::Capture { .. } => {
                 effects.push(Effect::IpcReply {
                     id,
-                    response: Response::ok_text("accepted"),
+                    response: Response::err("request must be handled by the host shell driver"),
                 });
             }
         }
@@ -640,7 +618,6 @@ impl Shell {
         effects.extend(self.reveal.restore_all());
         effects.extend(self.claims.release_all());
         effects.extend(self.bar.shutdown());
-        effects.extend(self.onboarding.shutdown());
         effects.extend(self.surfaces.unmount_all());
         let all_slots: Vec<SlotKey> = self.slots.slots().keys().cloned().collect();
         for slot in &all_slots {
@@ -654,6 +631,21 @@ impl Shell {
     #[must_use]
     pub const fn phase(&self) -> ShellPhase {
         self.phase
+    }
+
+    #[must_use]
+    pub const fn config(&self) -> &ShellConfig {
+        &self.config
+    }
+
+    #[must_use]
+    pub const fn theme(&self) -> &Theme {
+        &self.theme
+    }
+
+    #[must_use]
+    pub const fn catalog(&self) -> &BTreeMap<PluginId, PluginManifest> {
+        &self.catalog
     }
 
     #[must_use]
@@ -696,7 +688,6 @@ impl Shell {
         self.hub.check_invariants()?;
         self.claims.check_invariants()?;
         self.input_gates.check_invariants()?;
-        self.onboarding.check_invariants()?;
         self.diagnostics.check_invariants()?;
 
         if self.claims.menubar_hidden() {

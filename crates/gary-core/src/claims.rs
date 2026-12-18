@@ -2,14 +2,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use gary_types::{InvariantViolation, SlotKey, ensure};
+use gary_types::{DockEdge, InvariantViolation, SlotKey, ensure};
 
 use crate::effect::Effect;
 
 /// Active Dock reserve claim.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DockReserve {
-    pub edge: String,
+    pub edge: DockEdge,
     pub size: f64,
 }
 
@@ -50,7 +50,7 @@ impl SystemClaims {
         self.reconcile()
     }
 
-    pub fn claim_dock_reserve(&mut self, owner: SlotKey, edge: String, size: f64) -> Vec<Effect> {
+    pub fn claim_dock_reserve(&mut self, owner: SlotKey, edge: DockEdge, size: f64) -> Vec<Effect> {
         if !size.is_finite() || size <= 0.0 {
             return Vec::new();
         }
@@ -117,12 +117,12 @@ impl SystemClaims {
         }
 
         let want_dock = if self.drives_system {
-            self.dock_reserve_owners.values().next().cloned()
+            self.dock_reserve_owners.values().next().copied()
         } else {
             None
         };
         if want_dock != self.dock_applied {
-            self.dock_applied = want_dock.clone();
+            self.dock_applied = want_dock;
             effects.push(Effect::ApplyDockReserve(
                 want_dock.map(|d| (d.edge, d.size)),
             ));
@@ -143,7 +143,7 @@ impl SystemClaims {
             || "menubar_hidden_applied out of sync with owners".into(),
         )?;
         let want_dock = if self.drives_system {
-            self.dock_reserve_owners.values().next().cloned()
+            self.dock_reserve_owners.values().next().copied()
         } else {
             None
         };

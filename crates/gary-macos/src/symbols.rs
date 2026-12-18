@@ -1,7 +1,8 @@
 #![allow(unsafe_code)]
 
-//! SF Symbol rasterization to premultiplied RGBA8 pixels for Rune `ImageCache`.
+//! SF Symbol rasterization to premultiplied RGBA8 pixels (`gary_types::RasterImage`).
 
+use gary_types::RasterImage;
 use objc2_app_kit::{NSFontWeightRegular, NSImage, NSImageSymbolConfiguration};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -9,16 +10,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::NSString;
 
-/// Premultiplied RGBA8 bitmap returned by SF Symbol rasterization.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RasterImage {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
-/// Rasterizes a macOS SF Symbol at `point_size` and display `scale` (for example `2` for Retina)
-/// into premultiplied RGBA8 pixels without creating any windows.
+/// Rasterizes a macOS SF Symbol at `point_size` and display `scale` into premultiplied RGBA8.
 #[must_use]
 pub fn rasterize_sf_symbol(name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
     if name.is_empty() || !point_size.is_finite() || point_size <= 0.0 || scale == 0 {

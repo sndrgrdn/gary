@@ -93,7 +93,6 @@ pub enum TimerKind {
     MenuBarRevealPoll,
     DockReapply,
     ConfigDebounce,
-    OnboardingPoll,
     DragTileTimeout,
     TraceIdle,
     SupervisorPause,

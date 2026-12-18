@@ -1,6 +1,6 @@
 [package]
 name = "gary-types"
-description = "Core domain types, identifiers, geometry, color/contrast math, input types, time, restart budget, and invariant violations"
+description = "Core pure value types, validated IDs, permissions layer, Platform mapper trait, geometry, color/contrast, and time"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,8 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-hegel = ["dep:hegeltest"]
+test-support = []
+hegel = ["dep:hegeltest", "test-support"]
 
 [dependencies]
 hegeltest = { workspace = true, optional = true }

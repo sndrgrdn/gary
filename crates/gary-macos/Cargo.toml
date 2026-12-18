@@ -1,6 +1,6 @@
 [package]
 name = "gary-macos"
-description = "Safe macOS FFI/ObjC/SkyLight/IOKit/CoreGraphics/Vision wrappers and dynamic SPI table for Gary"
+description = "Single macOS 26 Apple Silicon translation layer (Platform + PermissionsPort) for Gary"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,10 +10,6 @@ publish.workspace = true
 [dependencies]
 gary-types = { workspace = true }
 libc = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { workspace = true }
 objc2-app-kit = { workspace = true, features = ["NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSScreen", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-core-foundation = { workspace = true, features = ["CFCGTypes", "CFString"] }

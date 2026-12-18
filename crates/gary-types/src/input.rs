@@ -339,24 +339,6 @@ impl MediaKey {
             _ => Err(InputError::UnknownMediaKey(raw.to_owned())),
         }
     }
-
-    /// Decodes a macOS `NX_KEYTYPE_*` code.
-    #[must_use]
-    pub const fn from_nx_code(code: u32) -> Option<Self> {
-        match code {
-            0 => Some(Self::VolumeUp),
-            1 => Some(Self::VolumeDown),
-            2 => Some(Self::BrightnessUp),
-            3 => Some(Self::BrightnessDown),
-            7 => Some(Self::Mute),
-            16 => Some(Self::Play),
-            17 | 19 => Some(Self::Next),
-            18 | 20 => Some(Self::Previous),
-            21 => Some(Self::IlluminationUp),
-            22 => Some(Self::IlluminationDown),
-            _ => None,
-        }
-    }
 }
 
 impl fmt::Display for MediaKey {

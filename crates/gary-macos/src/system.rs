@@ -1,21 +1,8 @@
 #![allow(unsafe_code)]
 
-//! Read-only macOS system telemetry (load average, uptime, CPU count, TCC permission snapshot).
+//! Read-only macOS 26 system telemetry (`gary_types::SystemSnapshot`).
 
-use std::collections::BTreeSet;
-
-use gary_types::Permission;
-
-use crate::spi;
-
-/// Read-only system health snapshot published on the `system` topic.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SystemSnapshot {
-    pub load_1m: f64,
-    pub load_5m: f64,
-    pub load_15m: f64,
-    pub cpu_count: usize,
-}
+use gary_types::SystemSnapshot;
 
 /// Samples POSIX load averages and logical CPU count (read-only, zero side effects).
 #[must_use]
@@ -37,27 +24,4 @@ pub fn system_snapshot() -> SystemSnapshot {
         load_15m: l15,
         cpu_count,
     }
-}
-
-/// Non-prompting read-only TCC preflight snapshot for permissions verifiable without prompts.
-#[must_use]
-pub fn preflight_permissions() -> BTreeSet<Permission> {
-    let mut granted = BTreeSet::new();
-    let checks = [
-        ("kTCCServiceAccessibility", Permission::Accessibility),
-        ("kTCCServiceAudioCapture", Permission::AudioCapture),
-        ("kTCCServiceScreenCapture", Permission::ScreenRecording),
-        (
-            "kTCCServiceSystemPolicyAllFiles",
-            Permission::FullDiskAccess,
-        ),
-        ("kTCCServiceCalendar", Permission::Calendars),
-        ("kTCCServiceBluetoothAlways", Permission::Bluetooth),
-    ];
-    for (service, perm) in checks {
-        if spi::tcc_preflight(service) == Some(0) {
-            granted.insert(perm);
-        }
-    }
-    granted
 }

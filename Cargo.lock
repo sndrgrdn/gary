@@ -202,7 +202,6 @@ name = "gary-caps"
 version = "0.10.0-alpha.1"
 dependencies = [
  "gary-config",
- "gary-macos",
  "gary-script",
  "gary-types",
  "rune-psychoscript",
@@ -246,8 +245,6 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-foundation",
  "objc2-vision",
- "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -290,7 +287,6 @@ dependencies = [
  "gary-caps",
  "gary-config",
  "gary-core",
- "gary-macos",
  "gary-pkg",
  "gary-protocol",
  "gary-script",

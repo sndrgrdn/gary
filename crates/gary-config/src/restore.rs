@@ -1,18 +1,13 @@
 //! Crash-safe system restoration marker (`system-restore.json`) for `gary restore-after`.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde::{Deserialize, Serialize};
+use gary_types::RestoreState;
 
-/// Persisted snapshot of macOS desktop state claimed by Gary (menu bar hidden / Dock auto-hide).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct RestoreState {
-    pub pid: i32,
-    pub menubar_hidden: bool,
-    pub dock_autohide_prior: Option<bool>,
-}
+static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
 
 /// Atomic file handle for reading, writing, and clearing `system-restore.json`.
 #[derive(Debug, Clone)]
@@ -30,16 +25,24 @@ impl SystemRestoreFile {
         Ok(Some(state))
     }
 
-    /// Writes the restore marker atomically via sibling temp file + rename.
+    /// Writes the restore marker atomically via PID-unique sibling temp file + `sync_all` + rename.
     pub fn write(path: &Path, state: &RestoreState) -> std::io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("tmp");
+        let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp.{}-{seq}", std::process::id()));
         let bytes = serde_json::to_vec_pretty(state)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        fs::write(&tmp, bytes)?;
-        fs::rename(&tmp, path)?;
+        {
+            let mut f = File::create(&tmp)?;
+            f.write_all(&bytes)?;
+            f.sync_all()?;
+        }
+        if let Err(e) = fs::rename(&tmp, path) {
+            drop(fs::remove_file(&tmp));
+            return Err(e);
+        }
         Ok(())
     }
 

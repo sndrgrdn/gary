@@ -6,7 +6,7 @@
 Input { now: Instant, wall: WallTime, event: Event } -> Vec<Effect>
 ```
 
-No I/O, no ambient clocks, no randomness, and no OS handles cross into `gary-core`.
+No I/O, no ambient clocks, no randomness, no permissions coupling, and no OS handles cross into `gary-core`.
 
 ## Input Events
 
@@ -20,20 +20,18 @@ No I/O, no ambient clocks, no randomness, and no OS handles cross into `gary-cor
 | Topics (`M5`) | `TopicPublished`, `BeginReplay`, `EndReplay` |
 | System Claims (`M6`) | `ClaimMenuBarHide`, `ReleaseMenuBarHide`, `ClaimDockReserve`, `ReleaseDockReserve` |
 | Input (`M7`) | `HotkeyPressed`, `MediaKeyPressed` |
-| Permissions (`M9`) | `PermissionsUpdated`, `OnboardingDismissed` |
 | Telemetry & IPC (`M10`) | `FrameRecorded`, `IpcRequest` |
 
 ## Emitted Effects
 
-Every external action is emitted as a plain data `Effect` value executed by `gary-shell` (in
-production) or `gary_core::sim::SimHost` (in hermetic tests):
+Every external action is emitted as a plain data `Effect` value executed by `gary-shell` (via
+`gary_types::Platform` in production) or `gary_core::sim::SimHost` (in hermetic tests):
 
 - Timers: `Effect::Timer(TimerCommand::Arm | Cancel)` carrying monotonic `Token`s.
 - VMs: `StartVm`, `StopVm`, `NotifyPluginDisabled`.
 - Surfaces & Bar: `MountSurface`, `ParkSurface`, `UnmountSurface`, `SetClickOutsideMonitor`,
   `RestoreAppFocus`, `SyncBuiltinBar`, `SampleWallpaperBand`, `SetBarContrastForeground`,
-  `SetBarOverlayReveal`.
+  `SetBarOverlayReveal { display, aside }`.
 - Topics: `StartTopicFeed`, `StopTopicFeed`, `DeliverTopic`.
-- System Claims: `ApplyMenuBarHidden`, `ApplyDockReserve`, `PersistSystemRestore`.
-- Input & Onboarding & IPC: `DispatchHotkey`, `DispatchMediaKey`, `SummonOnboarding`, `IpcReply`,
-  `Log`, `Exit`.
+- System Claims: `ApplyMenuBarHidden`, `ApplyDockReserve(Option<(DockEdge, f64)>)`, `PersistSystemRestore`.
+- Input & IPC: `DispatchHotkey`, `DispatchMediaKey`, `IpcReply`, `Log`, `Exit`.

@@ -1,20 +1,20 @@
-//! macOS platform wrappers for Gary.
+//! The single macOS 26 Apple Silicon translation layer ("the mapper") for Gary.
 //!
-//! This is the only crate in the workspace permitted to use `unsafe`, opted in per FFI module
-//! with `#![allow(unsafe_code)]` and `// SAFETY:` comments on every block.
+//! Only this crate speaks Apple frameworks, Objective-C, SkyLight, DisplayServices, IOKit, and
+//! TCC. Every crate above it depends strictly on `gary_types::Platform` and
+//! `gary_types::PermissionsPort`.
 
-#[cfg(target_os = "macos")]
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+compile_error!("gary-macos targets latest macOS on Apple Silicon (aarch64-apple-darwin) only");
+
 pub mod clipboard;
-#[cfg(target_os = "macos")]
 pub mod display;
-pub mod restore;
-#[cfg(target_os = "macos")]
+pub mod permissions;
+pub mod platform;
 pub mod spi;
-#[cfg(target_os = "macos")]
 pub mod symbols;
-#[cfg(target_os = "macos")]
 pub mod system;
-#[cfg(target_os = "macos")]
 pub mod vision;
 
-pub use restore::{RestoreState, SystemRestoreFile};
+pub use permissions::MacosPermissions;
+pub use platform::MacosPlatform;

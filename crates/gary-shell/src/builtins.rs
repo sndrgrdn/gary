@@ -1,4 +1,4 @@
-//! Bundled built-in schema-v2 Rune+PsychoScript plugins (`gary.clock`, `gary.battery`, `gary.onboarding`).
+//! Bundled built-in schema-v2 Rune+PsychoScript plugins (`gary.clock`, `gary.battery`).
 
 use gary_config::PluginManifest;
 use gary_types::PluginOrigin;
@@ -82,38 +82,12 @@ export function render(view: any) {
 }
 "#;
 
-const ONBOARDING_MANIFEST: &str = r#"{
-  "schemaVersion": 2,
-  "id": "gary.onboarding",
-  "name": "Permissions",
-  "kinds": ["panel"],
-  "entryPoints": { "panel": "onboarding.tsx" },
-  "uses": ["permissions"],
-  "subscribes": ["permissions"]
-}"#;
-
-const ONBOARDING_TSX: &str = r#"
-const perms = require("@gary/permissions");
-
-export function main(view: any) {
-  const st = perms.status();
-  const entries = Object.keys(st || {});
-  return (
-    <col gap={8} pad={14}>
-      <text>{"Gary Permissions"}</text>
-      <text>{`${entries.length} macOS permissions tracked`}</text>
-    </col>
-  );
-}
-"#;
-
 /// Returns all built-in plugins bundled with Gary.
 #[must_use]
 pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
     let raw = [
         (CLOCK_MANIFEST, "clock.tsx", CLOCK_TSX),
         (BATTERY_MANIFEST, "battery.tsx", BATTERY_TSX),
-        (ONBOARDING_MANIFEST, "onboarding.tsx", ONBOARDING_TSX),
     ];
     let mut out = Vec::with_capacity(raw.len());
     for (mf, entry_file, source) in raw {

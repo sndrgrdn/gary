@@ -1,5 +1,5 @@
-//! `ShellDriver`: single-threaded UI-thread driver wiring `gary-core::Shell`, `PluginVm`s,
-//! `CapabilityRegistry`, and channel-bridged `gary-socket` IPC.
+//! `ShellDriver`: single-threaded UI-thread host driver wiring `gary-core::Shell`, `PluginVm`s,
+//! `CapabilityRegistry`, `gary_types::Platform`, active timers, and channel-bridged `gary-socket` IPC.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
@@ -9,10 +9,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 
-use gary_caps::{CapCommand, CapabilityRegistry, CapabilityRuntimeMode};
-use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, Theme};
-use gary_core::{Effect, Event, Input, Shell, Tokens, VmId};
-use gary_macos::{RestoreState, SystemRestoreFile};
+use gary_caps::{CapCommand, CapabilityRegistry};
+use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, SystemRestoreFile, Theme};
+use gary_core::{Effect, Event, Input, Shell, TimerCommand, TimerId, Tokens, VmId};
 use gary_pkg::discover_plugins;
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_script::{
@@ -20,28 +19,21 @@ use gary_script::{
     precompile_sources,
 };
 use gary_types::{
-    BarBackground, BarSection, DisplayInfo, Instant, Pid, PluginId, PluginKind, PluginOrigin,
-    SlotKey, WallTime,
+    BarBackground, BarSection, DisplayInfo, Instant, Pid, Platform, PluginId, PluginKind,
+    PluginOrigin, RestoreState, SlotKey, SurfaceLayer, WallTime,
 };
 use rune::Tx;
-use rune_psychoscript::Sources;
+use rune_psychoscript::{Data, Sources};
 
 use crate::builtins::{BuiltinPlugin, builtin_plugins};
-use crate::symbols::MacSymbolProvider;
+use crate::symbols::PlatformSymbolProvider;
 
-/// Execution mode for [`ShellDriver`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriverMode {
-    /// Hermetic mode: no macOS desktop mutations, safe for tests and CI.
-    Hermetic,
-    /// Production macOS desktop mode.
-    LiveMacos,
-}
+const MAX_TOASTS: usize = 32;
 
 /// Configuration for booting [`ShellDriver`].
-#[derive(Debug, Clone)]
 pub struct ShellDriverConfig {
-    pub mode: DriverMode,
+    pub platform: Arc<dyn Platform>,
+    pub drives_system: bool,
     pub paths: GaryPaths,
     pub own_pid: Pid,
     pub displays: Vec<DisplayInfo>,
@@ -112,108 +104,68 @@ struct LoadedVm {
 }
 
 /// Single-threaded UI-thread host driver coordinating `gary-core::Shell`, live `PluginVm`s,
-/// capabilities, and Rune views.
+/// capabilities, timers, and Rune views strictly through `gary_types::Platform`.
 pub struct ShellDriver {
-    mode: DriverMode,
+    platform: Arc<dyn Platform>,
     paths: GaryPaths,
     own_pid: Pid,
     shell: Shell,
-    config: ShellConfig,
-    theme: Theme,
-    catalog: BTreeMap<PluginId, PluginManifest>,
     plugin_roots: BTreeMap<PluginId, PathBuf>,
     builtin_sources: BTreeMap<PluginId, BuiltinPlugin>,
     bridge: SharedHostBridge,
     capabilities: Arc<CapabilityRegistry>,
     symbols: Arc<dyn SymbolProvider>,
     vms: BTreeMap<SlotKey, LoadedVm>,
+    armed_timers: BTreeMap<TimerId, Instant>,
     req_tokens: Tokens,
-    pending_replies: BTreeMap<gary_core::RequestId, Response>,
-    toasts: Vec<(String, Option<String>)>,
+    last_ipc_reply: Option<Response>,
+    cmd_scratch: Vec<CapCommand>,
+    dock_autohide_prior: Option<bool>,
+    toasts: VecDeque<(String, Option<String>)>,
     exited: Option<ProcessExit>,
 }
 
 impl ShellDriver {
     /// Boots a [`ShellDriver`] from `cfg`, loading config, palette, theme, and built-in/user plugins.
     pub fn boot(cfg: ShellDriverConfig) -> Result<Self, ShellDriverError> {
-        let palette = match fs::read_to_string(cfg.paths.palette_config()) {
-            Ok(raw) => {
-                Palette::parse_toml(&raw).map_err(|e| ShellDriverError::Config(e.to_string()))?
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Palette::default(),
-            Err(e) => return Err(ShellDriverError::Io(e)),
-        };
+        let (config, theme, builtin_sources, plugin_roots, catalog_vec) =
+            load_disk_state(&cfg.paths)?;
 
-        let theme = match fs::read_to_string(cfg.paths.theme_config()) {
-            Ok(raw) => Theme::parse_json(&raw, &palette)
-                .map_err(|e| ShellDriverError::Config(e.to_string()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Theme::from_palette(&palette),
-            Err(e) => return Err(ShellDriverError::Io(e)),
-        };
-
-        let config = match fs::read_to_string(cfg.paths.shell_config()) {
-            Ok(raw) => ShellConfig::parse_json(&raw)
-                .map_err(|e| ShellDriverError::Config(e.to_string()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ShellConfig::default(),
-            Err(e) => return Err(ShellDriverError::Io(e)),
-        };
-
-        let cap_mode = match cfg.mode {
-            DriverMode::Hermetic => CapabilityRuntimeMode::Hermetic,
-            DriverMode::LiveMacos => CapabilityRuntimeMode::LiveMacos,
-        };
         let bridge = HostBinder::new_bridge(&theme, BTreeMap::new());
-        let capabilities = Arc::new(CapabilityRegistry::new(cap_mode, &cfg.paths.config_dir));
-        let symbols: Arc<dyn SymbolProvider> = Arc::new(MacSymbolProvider::new(2));
-
-        let mut catalog = BTreeMap::new();
-        let mut builtin_sources = BTreeMap::new();
-        for bp in builtin_plugins() {
-            catalog.insert(bp.manifest.id.clone(), bp.manifest.clone());
-            builtin_sources.insert(bp.manifest.id.clone(), bp);
-        }
-
-        let mut plugin_roots = BTreeMap::new();
-        if let Ok(user_plugins) =
-            discover_plugins(&cfg.paths.user_plugins_dir(), PluginOrigin::User)
-        {
-            for dp in user_plugins {
-                let id = dp.manifest.id.clone();
-                catalog.insert(id.clone(), dp.manifest);
-                plugin_roots.insert(id, dp.root);
-            }
-        }
-
-        let drives_system = cfg.mode == DriverMode::LiveMacos;
-        let shell = Shell::new(cfg.own_pid, drives_system);
+        let capabilities = Arc::new(CapabilityRegistry::new(
+            Arc::clone(&cfg.platform),
+            &cfg.paths.config_dir,
+        ));
+        let symbols: Arc<dyn SymbolProvider> =
+            Arc::new(PlatformSymbolProvider::new(Arc::clone(&cfg.platform), 2));
+        let shell = Shell::new(cfg.own_pid, cfg.drives_system);
 
         let mut driver = Self {
-            mode: cfg.mode,
+            platform: cfg.platform,
             paths: cfg.paths,
             own_pid: cfg.own_pid,
             shell,
-            config: config.clone(),
-            theme: theme.clone(),
-            catalog: catalog.clone(),
             plugin_roots,
             builtin_sources,
             bridge,
             capabilities,
             symbols,
             vms: BTreeMap::new(),
+            armed_timers: BTreeMap::new(),
             req_tokens: Tokens::new(),
-            pending_replies: BTreeMap::new(),
-            toasts: Vec::new(),
+            last_ipc_reply: None,
+            cmd_scratch: Vec::new(),
+            dock_autohide_prior: None,
+            toasts: VecDeque::new(),
             exited: None,
         };
 
-        let catalog_vec: Vec<PluginManifest> = catalog.into_values().collect();
         driver.dispatch(
             Instant::from_millis(1),
             WallTime::EPOCH,
             Event::Started {
                 own_pid: cfg.own_pid,
-                drives_system,
+                drives_system: cfg.drives_system,
                 displays: cfg.displays,
                 config,
                 theme,
@@ -229,48 +181,139 @@ impl ShellDriver {
         queue.push_back(event);
 
         while let Some(ev) = queue.pop_front() {
+            let mut preconverted_topic: Option<(gary_types::Topic, Arc<Data>)> = None;
+            if let Event::TopicPublished {
+                ref topic,
+                ref value,
+            } = ev
+            {
+                let data = Arc::new(Data::from_json(value));
+                self.bridge
+                    .set_latest_topic(topic.clone(), Arc::clone(&data));
+                preconverted_topic = Some((topic.clone(), data));
+            }
+
             let effects = self.shell.step(Input {
                 now,
                 wall,
                 event: ev,
             });
             for effect in effects {
-                self.execute_effect(effect, &mut queue);
+                self.execute_effect(now, effect, preconverted_topic.as_ref(), &mut queue);
             }
-            for cmd in self.capabilities.drain_commands() {
+
+            let mut cmds = std::mem::take(&mut self.cmd_scratch);
+            self.capabilities.drain_commands_into(&mut cmds);
+            for cmd in cmds.drain(..) {
                 self.handle_capability_command(cmd, &mut queue);
             }
+            self.cmd_scratch = cmds;
         }
+    }
+
+    /// Returns the earliest deadline among all armed `gary-core` timers.
+    #[must_use]
+    pub fn next_timer_deadline(&self) -> Option<Instant> {
+        self.armed_timers.values().copied().min()
+    }
+
+    /// Fires every armed timer whose deadline is `<= now`.
+    pub fn fire_due_timers(&mut self, now: Instant, wall: WallTime) -> usize {
+        let due: Vec<TimerId> = self
+            .armed_timers
+            .iter()
+            .filter(|(_, deadline)| **deadline <= now)
+            .map(|(id, _)| id.clone())
+            .collect();
+        let count = due.len();
+        for id in due {
+            self.armed_timers.remove(&id);
+            self.dispatch(now, wall, Event::Timer(id));
+        }
+        count
     }
 
     /// Handles one synchronous NDJSON IPC request line and returns the NDJSON response line.
     pub fn handle_ipc_line(&mut self, now: Instant, wall: WallTime, line: &str) -> String {
         let request = match Request::decode_line(line) {
             Ok(req) => req,
-            Err(e) => {
-                return Response::err(e.to_string())
-                    .encode_line()
-                    .unwrap_or_else(|_| {
-                        r#"{"status":"error","message":"encode failed"}"#.to_owned()
-                    });
+            Err(e) => return encode_response(&Response::err(e.to_string())),
+        };
+
+        // Host-driver handled requests (dedicated permissions layer, platform diagnostics, config reload, VM call).
+        let reply = match request {
+            Request::Permissions => {
+                let report = self.platform.permissions().check_all();
+                Response::ok_json(serde_json::to_value(report).unwrap_or(serde_json::Value::Null))
+            }
+            Request::RequestPermission { permission } => {
+                let state = self.platform.permissions().request(permission);
+                Response::ok_json(serde_json::json!({
+                    "permission": permission,
+                    "state": state,
+                }))
+            }
+            Request::Doctor => {
+                let diag = self.platform.diagnostics();
+                Response::ok_json(serde_json::to_value(diag).unwrap_or(serde_json::Value::Null))
+            }
+            Request::ReloadConfig | Request::RescanPlugins => match load_disk_state(&self.paths) {
+                Ok((config, theme, builtins, roots, catalog)) => {
+                    self.builtin_sources = builtins;
+                    self.plugin_roots = roots;
+                    self.bridge.set_theme(&theme);
+                    self.dispatch(
+                        now,
+                        wall,
+                        Event::ConfigReloaded {
+                            config,
+                            theme,
+                            catalog,
+                        },
+                    );
+                    Response::ok_text("reloaded")
+                }
+                Err(e) => Response::err(e.to_string()),
+            },
+            Request::Call {
+                plugin,
+                method,
+                args,
+            } => {
+                let json_args: Vec<serde_json::Value> =
+                    args.into_iter().map(serde_json::Value::String).collect();
+                let found = self
+                    .vms
+                    .iter()
+                    .find(|(k, _)| k.plugin == plugin)
+                    .map(|(_, loaded)| loaded.vm.call_json(&method, &json_args));
+                match found {
+                    Some(Ok(val)) => Response::ok_json(val),
+                    Some(Err(e)) => Response::err(e.message),
+                    None => Response::err(format!("no running VM for plugin {plugin}")),
+                }
+            }
+            other => {
+                let is_theme = matches!(other, Request::ApplyTheme { .. });
+                let req_id = self.req_tokens.issue_request();
+                self.last_ipc_reply = None;
+                self.dispatch(
+                    now,
+                    wall,
+                    Event::IpcRequest {
+                        id: req_id,
+                        request: other,
+                    },
+                );
+                if is_theme {
+                    self.bridge.set_theme(self.shell.theme());
+                }
+                self.last_ipc_reply
+                    .take()
+                    .unwrap_or_else(|| Response::err("no response produced"))
             }
         };
-        let req_id = self.req_tokens.issue_request();
-        self.dispatch(
-            now,
-            wall,
-            Event::IpcRequest {
-                id: req_id,
-                request,
-            },
-        );
-        let reply = self
-            .pending_replies
-            .remove(&req_id)
-            .unwrap_or_else(|| Response::err("no response produced"));
-        reply
-            .encode_line()
-            .unwrap_or_else(|_| r#"{"status":"error","message":"encode failed"}"#.to_owned())
+        encode_response(&reply)
     }
 
     /// Non-blocking drain of all IPC requests queued from `gary-socket`.
@@ -311,21 +354,24 @@ impl ShellDriver {
         dirty
     }
 
-    /// Renders the built-in 5-section bar for `display_index` into a Rune `El`.
+    /// Renders the built-in 5-section bar for `display_index` into a Rune `El`, reading directly
+    /// from `self.shell` as the single source of truth.
     pub fn render_bar<S: 'static>(&self, display_index: usize, cx: &rune::Cx<S>) -> rune::El {
         let Some(display) = self.shell.surfaces().displays().get(display_index) else {
             return rune::el();
         };
-        let height = self.theme.bar.height as f32;
-        let pad_x = self.theme.bar.padding_x as f32;
-        let gap = self.theme.spacing.section as f32;
+        let theme = self.shell.theme();
+        let config = self.shell.config();
+        let height = theme.bar.height as f32;
+        let pad_x = theme.bar.padding_x as f32;
+        let gap = theme.spacing.section as f32;
         let mut bar = rune::row().w_full().h(height).px(pad_x).gap(gap);
-        if matches!(self.theme.bar.background, BarBackground::Glassy) {
+        if matches!(theme.bar.background, BarBackground::Glassy) {
             bar = bar.system_material(rune::SystemMaterial::Glass);
         }
         for section in BarSection::ALL {
-            let mut group = rune::row().gap(self.theme.spacing.item as f32);
-            if let Some(plugins) = self.config.bar.get(&section) {
+            let mut group = rune::row().gap(theme.spacing.item as f32);
+            if let Some(plugins) = config.bar.get(&section) {
                 for plugin_id in plugins {
                     let key = SlotKey::new(plugin_id.clone(), PluginKind::BarWidget);
                     if let Some(loaded) = self.vms.get(&key) {
@@ -349,6 +395,11 @@ impl ShellDriver {
     }
 
     #[must_use]
+    pub fn platform(&self) -> &dyn Platform {
+        self.platform.as_ref()
+    }
+
+    #[must_use]
     pub fn loaded_vm_count(&self) -> usize {
         self.vms.len()
     }
@@ -366,7 +417,7 @@ impl ShellDriver {
     }
 
     #[must_use]
-    pub fn toasts(&self) -> &[(String, Option<String>)] {
+    pub fn toasts(&self) -> &VecDeque<(String, Option<String>)> {
         &self.toasts
     }
 
@@ -375,8 +426,20 @@ impl ShellDriver {
         self.exited
     }
 
-    fn execute_effect(&mut self, effect: Effect, next: &mut VecDeque<Event>) {
+    fn execute_effect(
+        &mut self,
+        now: Instant,
+        effect: Effect,
+        preconverted_topic: Option<&(gary_types::Topic, Arc<Data>)>,
+        next: &mut VecDeque<Event>,
+    ) {
         match effect {
+            Effect::Timer(TimerCommand::Arm { id, after }) => {
+                self.armed_timers.insert(id, now.saturating_add(after));
+            }
+            Effect::Timer(TimerCommand::Cancel(id)) => {
+                self.armed_timers.remove(&id);
+            }
             Effect::StartVm {
                 slot,
                 vm,
@@ -388,42 +451,51 @@ impl ShellDriver {
                 }
             }
             Effect::DeliverTopic { slot, topic, value } => {
-                if let Ok(mut guard) = self.bridge.write() {
-                    guard.latest_topics.insert(topic.clone(), value.clone());
-                }
+                let data = match preconverted_topic {
+                    Some((t, d)) if t == &topic => Arc::clone(d),
+                    _ => {
+                        let d = Arc::new(Data::from_json(&value));
+                        self.bridge.set_latest_topic(topic.clone(), Arc::clone(&d));
+                        d
+                    }
+                };
                 if let Some(loaded) = self.vms.get(&slot) {
-                    let _delivered = loaded.vm.deliver_topic(&topic, &value);
+                    let _delivered = loaded.vm.deliver_topic_data(&topic, &data);
                 }
             }
             Effect::ApplyMenuBarHidden(hidden) => {
-                if self.mode == DriverMode::LiveMacos {
-                    #[cfg(target_os = "macos")]
-                    {
-                        let _ok = gary_macos::spi::set_menubar_hidden(hidden);
-                    }
+                let _ok = self.platform.set_menubar_hidden(hidden);
+            }
+            Effect::ApplyDockReserve(reserve) => {
+                if reserve.is_some() && self.dock_autohide_prior.is_none() {
+                    self.dock_autohide_prior = self.platform.get_dock_autohide();
                 }
+                let _ok = self.platform.set_dock_reserve(reserve);
             }
             Effect::PersistSystemRestore(active) => {
                 let path = self.paths.system_restore_file();
                 if active {
+                    if self.dock_autohide_prior.is_none() {
+                        self.dock_autohide_prior = self.platform.get_dock_autohide();
+                    }
                     let state = RestoreState {
                         pid: self.own_pid.get(),
                         menubar_hidden: self.shell.claims().menubar_hidden(),
-                        dock_autohide_prior: None,
+                        dock_autohide_prior: self.dock_autohide_prior,
                     };
                     let _ignored = SystemRestoreFile::write(&path, &state);
                 } else {
+                    self.dock_autohide_prior = None;
                     let _ignored = SystemRestoreFile::clear(&path);
                 }
             }
-            Effect::IpcReply { id, response } => {
-                self.pending_replies.insert(id, response);
+            Effect::IpcReply { response, .. } => {
+                self.last_ipc_reply = Some(response);
             }
             Effect::Exit(code) => {
                 self.exited = Some(code);
             }
-            Effect::Timer(_)
-            | Effect::MountSurface { .. }
+            Effect::MountSurface { .. }
             | Effect::ParkSurface { .. }
             | Effect::UnmountSurface { .. }
             | Effect::SetClickOutsideMonitor(_)
@@ -434,10 +506,8 @@ impl ShellDriver {
             | Effect::SetBarOverlayReveal { .. }
             | Effect::StartTopicFeed(_)
             | Effect::StopTopicFeed(_)
-            | Effect::ApplyDockReserve(_)
             | Effect::DispatchHotkey { .. }
             | Effect::DispatchMediaKey { .. }
-            | Effect::SummonOnboarding { .. }
             | Effect::Log { .. }
             | Effect::NotifyPluginDisabled { .. } => {}
         }
@@ -450,7 +520,7 @@ impl ShellDriver {
         entry_point: &str,
         next: &mut VecDeque<Event>,
     ) {
-        let Some(manifest) = self.catalog.get(&slot.plugin) else {
+        let Some(manifest) = self.shell.catalog().get(&slot.plugin).cloned() else {
             next.push_back(Event::VmFailed {
                 slot,
                 vm: vm_id,
@@ -523,6 +593,7 @@ impl ShellDriver {
             });
             return;
         }
+        vm.prewarm();
         self.vms.insert(slot.clone(), LoadedVm { vm_id, vm });
         next.push_back(Event::VmLoaded { slot, vm: vm_id });
     }
@@ -542,41 +613,84 @@ impl ShellDriver {
                 next.push_back(Event::ReleaseDockReserve { owner });
             }
             CapCommand::ShowToast { title, body, .. } => {
-                self.toasts.push((title, body));
+                if self.toasts.len() == MAX_TOASTS {
+                    self.toasts.pop_front();
+                }
+                self.toasts.push_back((title, body));
             }
             CapCommand::SummonSurface { address, .. } => {
                 next.push_back(Event::ShowSurface {
                     address,
                     origin: None,
-                    layer: gary_types::SurfaceLayer::Overlay,
+                    layer: SurfaceLayer::Overlay,
                     focusable: true,
                 });
             }
             CapCommand::HideSurface { address, .. } => {
                 next.push_back(Event::HideSurface { address });
             }
-            CapCommand::SetBrightness {
-                display_id, level, ..
-            } => {
-                if self.mode == DriverMode::LiveMacos {
-                    #[cfg(target_os = "macos")]
-                    {
-                        let id = display_id.unwrap_or_else(gary_macos::display::main_display_cg_id);
-                        let _ok = gary_macos::spi::set_builtin_brightness(id, level);
-                    }
-                }
-            }
-            CapCommand::SetClipboardText { text, .. } => {
-                if self.mode == DriverMode::LiveMacos {
-                    #[cfg(target_os = "macos")]
-                    {
-                        let _ok = gary_macos::clipboard::write_text(&text);
-                    }
-                }
-            }
-            CapCommand::Notify { .. }
-            | CapCommand::RequestPermission { .. }
-            | CapCommand::Invoke { .. } => {}
         }
     }
+}
+
+type DiskState = (
+    ShellConfig,
+    Theme,
+    BTreeMap<PluginId, BuiltinPlugin>,
+    BTreeMap<PluginId, PathBuf>,
+    Vec<PluginManifest>,
+);
+
+fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDriverError> {
+    let palette = match fs::read_to_string(paths.palette_config()) {
+        Ok(raw) => {
+            Palette::parse_toml(&raw).map_err(|e| ShellDriverError::Config(e.to_string()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Palette::default(),
+        Err(e) => return Err(ShellDriverError::Io(e)),
+    };
+
+    let theme = match fs::read_to_string(paths.theme_config()) {
+        Ok(raw) => Theme::parse_json(&raw, &palette)
+            .map_err(|e| ShellDriverError::Config(e.to_string()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Theme::from_palette(&palette),
+        Err(e) => return Err(ShellDriverError::Io(e)),
+    };
+
+    let config = match fs::read_to_string(paths.shell_config()) {
+        Ok(raw) => {
+            ShellConfig::parse_json(&raw).map_err(|e| ShellDriverError::Config(e.to_string()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ShellConfig::default(),
+        Err(e) => return Err(ShellDriverError::Io(e)),
+    };
+
+    let mut catalog = BTreeMap::new();
+    let mut builtin_sources = BTreeMap::new();
+    for bp in builtin_plugins() {
+        catalog.insert(bp.manifest.id.clone(), bp.manifest.clone());
+        builtin_sources.insert(bp.manifest.id.clone(), bp);
+    }
+
+    let mut plugin_roots = BTreeMap::new();
+    if let Ok(user_plugins) = discover_plugins(&paths.user_plugins_dir(), PluginOrigin::User) {
+        for dp in user_plugins {
+            let id = dp.manifest.id.clone();
+            catalog.insert(id.clone(), dp.manifest);
+            plugin_roots.insert(id, dp.root);
+        }
+    }
+
+    Ok((
+        config,
+        theme,
+        builtin_sources,
+        plugin_roots,
+        catalog.into_values().collect(),
+    ))
+}
+
+fn encode_response(resp: &Response) -> String {
+    resp.encode_line()
+        .unwrap_or_else(|_| r#"{"status":"error","message":"encode failed"}"#.to_owned())
 }

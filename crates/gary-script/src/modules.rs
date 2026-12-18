@@ -1,12 +1,18 @@
 //! Standard `@gary/*` host modules (`@gary/theme`, `@gary/config`, `@gary/state`, `@gary/log`)
 //! and extensible capability module registration.
+//!
+//! Hot-path snapshots (`theme`, `plugin_settings`, `latest_topics`) store pre-converted
+//! `Arc<rune_psychoscript::Data>` values so plugin reads perform zero JSON re-parsing, and logs
+//! live in a separate bounded ring buffer so log writes never block hot-path reads.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, RwLock};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, Mutex, RwLock};
 
 use gary_config::Theme;
 use gary_types::{CapabilityName, SlotKey, Topic};
 use rune_psychoscript::{Data, Host, JsResult, Val};
+
+const MAX_LOG_RECORDS: usize = 512;
 
 /// One structured log line emitted by a plugin via `@gary/log`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,17 +22,78 @@ pub struct LogRecord {
     pub message: String,
 }
 
-/// Shared host state readable synchronously by plugin VMs via `@gary/*` modules.
-#[derive(Debug, Default)]
-pub struct HostBridgeState {
-    pub theme_json: serde_json::Value,
-    pub plugin_settings: BTreeMap<String, serde_json::Value>,
-    pub latest_topics: BTreeMap<Topic, serde_json::Value>,
-    pub logs: Vec<LogRecord>,
+/// Pre-converted read-heavy snapshots shared synchronously with plugin VMs.
+#[derive(Debug)]
+pub struct HostBridgeData {
+    pub theme_data: Arc<Data>,
+    pub plugin_settings: BTreeMap<String, Arc<Data>>,
+    pub latest_topics: BTreeMap<Topic, Arc<Data>>,
+}
+
+/// Shared host bridge splitting read-heavy data snapshots from the append-only bounded log ring.
+#[derive(Debug)]
+pub struct HostBridge {
+    pub data: RwLock<HostBridgeData>,
+    pub logs: Mutex<VecDeque<LogRecord>>,
+}
+
+impl HostBridge {
+    /// Creates a shared bridge initialized from a resolved [`Theme`] and plugin settings.
+    #[must_use]
+    pub fn new(theme: &Theme, settings: BTreeMap<String, serde_json::Value>) -> Arc<Self> {
+        let theme_val = serde_json::to_value(theme).unwrap_or(serde_json::Value::Null);
+        let plugin_settings = settings
+            .into_iter()
+            .map(|(k, v)| (k, Arc::new(Data::from_json(&v))))
+            .collect();
+        Arc::new(Self {
+            data: RwLock::new(HostBridgeData {
+                theme_data: Arc::new(Data::from_json(&theme_val)),
+                plugin_settings,
+                latest_topics: BTreeMap::new(),
+            }),
+            logs: Mutex::new(VecDeque::with_capacity(64)),
+        })
+    }
+
+    /// Replaces the live theme snapshot seen by `@gary/theme.get()`.
+    pub fn set_theme(&self, theme: &Theme) {
+        let val = serde_json::to_value(theme).unwrap_or(serde_json::Value::Null);
+        let data = Arc::new(Data::from_json(&val));
+        if let Ok(mut guard) = self.data.write() {
+            guard.theme_data = data;
+        }
+    }
+
+    /// Updates a topic's latest cached [`Data`] once per publication.
+    pub fn set_latest_topic(&self, topic: Topic, data: Arc<Data>) {
+        if let Ok(mut guard) = self.data.write() {
+            guard.latest_topics.insert(topic, data);
+        }
+    }
+
+    /// Appends a log line into the bounded log ring without touching the read lock.
+    pub fn push_log(&self, record: LogRecord) {
+        if let Ok(mut guard) = self.logs.lock() {
+            if guard.len() == MAX_LOG_RECORDS {
+                guard.pop_front();
+            }
+            guard.push_back(record);
+        }
+    }
+
+    /// Returns a snapshot of buffered log records.
+    #[must_use]
+    pub fn snapshot_logs(&self) -> Vec<LogRecord> {
+        self.logs
+            .lock()
+            .map(|g| g.iter().cloned().collect())
+            .unwrap_or_default()
+    }
 }
 
 /// Thread-safe handle shared between the host shell and plugin VMs.
-pub type SharedHostBridge = Arc<RwLock<HostBridgeState>>;
+pub type SharedHostBridge = Arc<HostBridge>;
 
 /// Extension hook allowing `gary-caps` to bind capability-gated `@gary/<cap>` host modules into a VM.
 pub trait CapabilityBinder: Send + Sync + 'static {
@@ -49,19 +116,13 @@ pub struct HostBinder {
 }
 
 impl HostBinder {
-    /// Creates a shared bridge initialized from a resolved [`Theme`].
+    /// Convenience constructor forwarding to [`HostBridge::new`].
     #[must_use]
     pub fn new_bridge(
         theme: &Theme,
         settings: BTreeMap<String, serde_json::Value>,
     ) -> SharedHostBridge {
-        let theme_json = serde_json::to_value(theme).unwrap_or(serde_json::Value::Null);
-        Arc::new(RwLock::new(HostBridgeState {
-            theme_json,
-            plugin_settings: settings,
-            latest_topics: BTreeMap::new(),
-            logs: Vec::new(),
-        }))
+        HostBridge::new(theme, settings)
     }
 
     /// Registers `@gary/theme`, `@gary/config`, `@gary/state`, `@gary/log`, and every allowed
@@ -82,13 +143,14 @@ impl HostBinder {
 
     fn register_theme_module(&self, host: &mut Host<'_>) -> JsResult<()> {
         let bridge = Arc::clone(&self.bridge);
-        let obj = host.ctx().new_object(2);
+        let obj = host.ctx().new_object(1);
         let get_fn = host.ctx().new_local_fn("get", move |ctx, _args| {
-            let val = bridge
+            let data = bridge
+                .data
                 .read()
-                .map(|s| s.theme_json.clone())
-                .unwrap_or(serde_json::Value::Null);
-            Ok(Data::from_json(&val).to_val(ctx))
+                .map(|s| Arc::clone(&s.theme_data))
+                .unwrap_or_else(|_| Arc::new(Data::from_json(&serde_json::Value::Null)));
+            Ok(data.to_val(ctx))
         });
         host.ctx().obj_set_str(obj, "get", get_fn);
         host.register_module("@gary/theme", obj);
@@ -99,31 +161,27 @@ impl HostBinder {
         let bridge = Arc::clone(&self.bridge);
         let obj = host.ctx().new_object(2);
         let get_all = host.ctx().new_local_fn("getAll", move |ctx, _args| {
-            let map = bridge
-                .read()
-                .map(|s| {
-                    let obj_map: serde_json::Map<String, serde_json::Value> = s
-                        .plugin_settings
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
-                    serde_json::Value::Object(obj_map)
-                })
-                .unwrap_or(serde_json::Value::Null);
-            Ok(Data::from_json(&map).to_val(ctx))
+            let out = ctx.new_object(4);
+            if let Ok(guard) = bridge.data.read() {
+                for (k, v) in &guard.plugin_settings {
+                    let jv = v.to_val(ctx);
+                    ctx.obj_set_str(out, k, jv);
+                }
+            }
+            Ok(out)
         });
         let bridge2 = Arc::clone(&self.bridge);
         let get_one = host.ctx().new_local_fn("get", move |ctx, args| {
-            let key = args.get(0);
-            let Some(name) = ctx.as_str(key) else {
+            let Some(name) = ctx.as_str(args.get(0)) else {
                 return Ok(Val::UNDEFINED);
             };
-            let val = bridge2
+            let found = bridge2
+                .data
                 .read()
                 .ok()
                 .and_then(|s| s.plugin_settings.get(&name).cloned());
-            match val {
-                Some(v) => Ok(Data::from_json(&v).to_val(ctx)),
+            match found {
+                Some(d) => Ok(d.to_val(ctx)),
                 None => Ok(Val::UNDEFINED),
             }
         });
@@ -134,7 +192,7 @@ impl HostBinder {
     }
 
     fn register_state_module(&self, host: &mut Host<'_>) -> JsResult<()> {
-        let obj = host.ctx().new_object(4);
+        let obj = host.ctx().new_object(2);
         let topics_obj = host.ctx().new_object(self.subscribed_topics.len());
         for topic in &self.subscribed_topics {
             let sig_name = topic_signal_name(topic);
@@ -153,12 +211,13 @@ impl HostBinder {
             if !allowed.contains(&topic) {
                 return Ok(Val::UNDEFINED);
             }
-            let val = bridge
+            let found = bridge
+                .data
                 .read()
                 .ok()
                 .and_then(|s| s.latest_topics.get(&topic).cloned());
-            match val {
-                Some(v) => Ok(Data::from_json(&v).to_val(ctx)),
+            match found {
+                Some(d) => Ok(d.to_val(ctx)),
                 None => Ok(Val::UNDEFINED),
             }
         });
@@ -177,13 +236,11 @@ impl HostBinder {
                 let msg = ctx
                     .as_str(args.get(0))
                     .unwrap_or_else(|| ctx.format_val(args.get(0)));
-                if let Ok(mut guard) = bridge.write() {
-                    guard.logs.push(LogRecord {
-                        slot: slot.clone(),
-                        level,
-                        message: msg,
-                    });
-                }
+                bridge.push_log(LogRecord {
+                    slot: slot.clone(),
+                    level,
+                    message: msg,
+                });
                 Ok(Val::UNDEFINED)
             });
             host.ctx().obj_set_str(obj, level, f);

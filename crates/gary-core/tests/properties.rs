@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
@@ -11,7 +10,7 @@ use gary_core::{
 };
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_types::{
-    BarBackground, CapabilityName, DisplayId, DisplayInfo, Instant, Permission, Pid, PluginKind,
+    BarBackground, CapabilityName, DisplayId, DisplayInfo, DockEdge, Instant, Pid, PluginKind,
     PluginOrigin, Rect, Rgba, SlotKey, SurfaceAddress, SurfaceLayer, Topic, TopicCapability,
     generators as tg,
 };
@@ -74,7 +73,6 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
         })
         .expect("vm1");
 
-    // Load VM and deliver duplicate VmLoaded -> must NOT kill vm1!
     let _ = sim.drive(
         &mut shell,
         Event::VmLoaded {
@@ -99,7 +97,6 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
             .is_some_and(|s| s.contains(&vm1))
     );
 
-    // Unenabled/unknown slot VmLoaded must NOT start feeds in StateHub.
     let bogus = SlotKey::new(
         gary_types::PluginId::parse("user.ghost").expect("id"),
         PluginKind::Service,
@@ -114,7 +111,6 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
     );
     shell.check_invariants().expect("ghost VmLoaded invariant");
 
-    // Mount focusable menu, then re-mount with focusable: false -> invariants MUST still hold!
     let addr = SurfaceAddress::main(clock.id.clone());
     let _ = sim.drive(
         &mut shell,
@@ -138,7 +134,6 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
         .check_invariants()
         .expect("focusable toggle invariant");
 
-    // IPC Request::Replay must conclude cleanly and leave StateHub in ReplayState::Idle with live feeds running.
     let req_id = toks.issue_request();
     let _ = sim.drive(
         &mut shell,
@@ -154,7 +149,6 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
     assert_eq!(shell.hub().replay_state(), &ReplayState::Idle);
     assert_eq!(&sim.running_feeds, shell.hub().running_feeds());
 
-    // Claim from running slot works; claim from non-running slot is ignored.
     let _ = sim.drive(
         &mut shell,
         Event::ClaimMenuBarHide {
@@ -171,7 +165,6 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
     );
     assert!(shell.reveal().is_empty());
 
-    // Repeated WallpaperChanged must NOT accumulate leaked armed timers.
     for _ in 0..5 {
         let _ = sim.drive(&mut shell, Event::WallpaperChanged);
     }
@@ -180,12 +173,8 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
         .keys()
         .filter(|t| matches!(t.kind, gary_core::TimerKind::BarContrastResample(_)))
         .count();
-    assert_eq!(
-        bar_timers, 1,
-        "must cancel previous resample timer before arming new one"
-    );
+    assert_eq!(bar_timers, 1);
 
-    // Shutdown cleans up EVERY VM, surface, feed, timer, and system claim!
     let _ = sim.drive(
         &mut shell,
         Event::ShutdownRequested {
@@ -193,19 +182,11 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
         },
     );
     assert_eq!(shell.phase(), ShellPhase::ShuttingDown);
-    assert!(
-        sim.running_vms.is_empty(),
-        "leaked VMs: {:?}",
-        sim.running_vms
-    );
+    assert!(sim.running_vms.is_empty());
     assert!(sim.mounted_surfaces.is_empty());
     assert!(sim.parked_surfaces.is_empty());
     assert!(sim.running_feeds.is_empty());
-    assert!(
-        sim.armed_timers.is_empty(),
-        "leaked timers: {:?}",
-        sim.armed_timers
-    );
+    assert!(sim.armed_timers.is_empty());
     assert!(!sim.menubar_hidden);
     assert!(sim.dock_reserve.is_none());
     assert!(!sim.restore_persisted);
@@ -232,7 +213,6 @@ fn supervisor_terminal_state_is_absorbing() {
         SupervisorAction::RestoreDesktopAndExit(ProcessExit::Error)
     );
     assert_eq!(sup.state(), SupervisorState::Terminated(ProcessExit::Error));
-    // Must NEVER resurrect on 76 or start!
     assert_eq!(
         sup.on_child_exit(76, Instant::from_millis(300)),
         SupervisorAction::Exit(ProcessExit::Error)
@@ -336,7 +316,7 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
                 },
                 10 => Event::ClaimDockReserve {
                     owner: slot_b.clone(),
-                    edge: "bottom".into(),
+                    edge: DockEdge::Bottom,
                     size: 48.0,
                 },
                 11 => Event::ReleaseDockReserve {
@@ -385,7 +365,7 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
 }
 
 #[test]
-fn clear_bar_contrast_clears_on_mode_change_and_onboarding_reprompts_new_permission() {
+fn clear_bar_contrast_clears_on_mode_change_and_reveal_uses_logical_aside_flag() {
     let pid = Pid::new(3000).expect("pid");
     let mut shell = Shell::new(pid, true);
     let mut sim = SimHost::new();
@@ -393,10 +373,6 @@ fn clear_bar_contrast_clears_on_mode_change_and_onboarding_reprompts_new_permiss
     let wifi = manifest(
         "user.wifi",
         r#""kinds":["bar-widget"],"entryPoints":{"bar-widget":"wifi.tsx"},"uses":["wifi"]"#,
-    );
-    let audio = manifest(
-        "user.audio",
-        r#""kinds":["service"],"entryPoints":{"service":"a.ts"},"uses":["audio"]"#,
     );
     let mut cfg = ShellConfig::default();
     cfg.enabled.insert(wifi.id.clone());
@@ -425,42 +401,35 @@ fn clear_bar_contrast_clears_on_mode_change_and_onboarding_reprompts_new_permiss
     );
     assert!(sim.bar_contrast.get(&d0.id).and_then(|c| *c).is_some());
 
-    // Switching bar background to Solid emits SetBarContrastForeground { color: None }.
+    let _ = sim.drive(
+        &mut shell,
+        Event::TopEdgeEntered {
+            display: d0.id.clone(),
+            native_menu_bar_shown: false,
+        },
+    );
+    assert_eq!(sim.bar_aside.get(&d0.id), Some(&true));
+    let _ = sim.drive(
+        &mut shell,
+        Event::MenuBarRevealSampled {
+            display: d0.id.clone(),
+            pointer_in_band: false,
+            native_menu_bar_revealed: false,
+        },
+    );
+    assert_eq!(sim.bar_aside.get(&d0.id), Some(&false));
+
     theme.bar.background = BarBackground::Solid;
     let _ = sim.drive(
         &mut shell,
         Event::ConfigReloaded {
-            config: cfg.clone(),
-            theme: theme.clone(),
-            catalog: vec![wifi.clone()],
+            config: cfg,
+            theme,
+            catalog: vec![wifi],
         },
     );
     assert_eq!(sim.bar_contrast.get(&d0.id), Some(&None));
 
-    // Dismissing Location onboarding does NOT suppress a newly added AudioCapture permission.
-    let _ = sim.drive(
-        &mut shell,
-        Event::PermissionsUpdated {
-            location_reported: true,
-            granted: BTreeSet::new(),
-        },
-    );
-    let _ = sim.drive(&mut shell, Event::OnboardingDismissed);
-    cfg.enabled.insert(audio.id.clone());
-    let effects = sim.drive(
-        &mut shell,
-        Event::ConfigReloaded {
-            config: cfg,
-            theme,
-            catalog: vec![wifi, audio],
-        },
-    );
-    assert!(effects.iter().any(|e| matches!(
-        e,
-        Effect::SummonOnboarding { missing } if missing.contains(&Permission::AudioCapture)
-    )));
-
-    // SimHost::advance near Instant::MAX with Duration::MAX must terminate cleanly without hanging.
     sim.now = Instant::from_nanos(u64::MAX - 500_000_000);
     let _ = sim.advance_bounded(&mut shell, Duration::MAX, 32);
     shell.check_invariants().expect("invariants");

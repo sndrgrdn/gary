@@ -2,7 +2,7 @@
 
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    BarBackground, DisplayId, Hotkey, MediaKey, Permission, Pid, PluginId, Rect, Rgba, SlotKey,
+    BarBackground, DisplayId, DockEdge, Hotkey, MediaKey, Pid, PluginId, Rect, Rgba, SlotKey,
     SurfaceLayer, SurfaceName, Topic,
 };
 
@@ -53,10 +53,10 @@ pub enum Effect {
     SampleWallpaperBand {
         display: DisplayId,
     },
+    /// Moves Gary's bar overlay aside (`aside = true`) to reveal the native menu bar, or restores it.
     SetBarOverlayReveal {
         display: DisplayId,
-        level: isize,
-        opacity: f64,
+        aside: bool,
     },
     StartTopicFeed(Topic),
     StopTopicFeed(Topic),
@@ -66,7 +66,7 @@ pub enum Effect {
         value: serde_json::Value,
     },
     ApplyMenuBarHidden(bool),
-    ApplyDockReserve(Option<(String, f64)>),
+    ApplyDockReserve(Option<(DockEdge, f64)>),
     PersistSystemRestore(bool),
     DispatchHotkey {
         slot: SlotKey,
@@ -76,9 +76,6 @@ pub enum Effect {
         slot: SlotKey,
         key: MediaKey,
         down: bool,
-    },
-    SummonOnboarding {
-        missing: Vec<Permission>,
     },
     IpcReply {
         id: RequestId,

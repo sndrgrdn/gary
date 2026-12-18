@@ -200,21 +200,6 @@ pub enum SurfaceLayer {
     Notch,
 }
 
-impl SurfaceLayer {
-    /// Maps each logical layer to its macOS `NSWindow.Level` integer.
-    #[must_use]
-    pub const fn macos_level(self) -> isize {
-        match self {
-            Self::Desktop => -2147483623,
-            Self::Below => -1,
-            Self::Normal => 0,
-            Self::Top => 24,
-            Self::Overlay => 25,
-            Self::Notch => 26,
-        }
-    }
-}
-
 /// Which display(s) a surface mounts onto.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

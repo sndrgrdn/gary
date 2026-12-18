@@ -26,11 +26,12 @@ fn tsx_widget_uses_gary_modules_renders_in_rune_and_preserves_hot_state_on_reloa
     let mut settings = BTreeMap::new();
     settings.insert("format".to_owned(), serde_json::json!("24h"));
     let bridge = HostBinder::new_bridge(&Theme::from_palette(&Palette::default()), settings);
-    if let Ok(mut guard) = bridge.write() {
-        guard
-            .latest_topics
-            .insert(clock_topic.clone(), serde_json::json!({ "text": "12:00" }));
-    }
+    bridge.set_latest_topic(
+        clock_topic.clone(),
+        std::sync::Arc::new(rune_psychoscript::Data::from_json(
+            &serde_json::json!({ "text": "12:00" }),
+        )),
+    );
 
     let mut subs = BTreeSet::new();
     subs.insert(clock_topic.clone());
@@ -88,7 +89,7 @@ export function render(view: any) {
     assert_eq!(st["format"], "24h");
     assert_eq!(st["barH"], 32.0);
 
-    let logs = bridge.read().expect("read").logs.clone();
+    let logs = bridge.snapshot_logs();
     assert_eq!(logs.len(), 1);
     assert_eq!(logs[0].level, "info");
     assert!(logs[0].message.contains("format=24h"));

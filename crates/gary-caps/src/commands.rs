@@ -1,6 +1,6 @@
 //! Pure capability command messages emitted by plugin host calls for `gary-shell` / `gary-core`.
 
-use gary_types::{Permission, SlotKey, SurfaceAddress};
+use gary_types::{DockEdge, SlotKey, SurfaceAddress};
 use serde::{Deserialize, Serialize};
 
 /// Severity level for `@gary/toast` notifications.
@@ -13,7 +13,7 @@ pub enum ToastLevel {
     Error,
 }
 
-/// Host command emitted by a plugin calling a `@gary/*` capability module.
+/// Shell-coordinated host command emitted by a plugin calling a `@gary/*` capability module.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CapCommand {
     ClaimMenuBarHide {
@@ -24,7 +24,7 @@ pub enum CapCommand {
     },
     ClaimDockReserve {
         owner: SlotKey,
-        edge: String,
+        edge: DockEdge,
         size: f64,
     },
     ReleaseDockReserve {
@@ -37,20 +37,6 @@ pub enum CapCommand {
         level: ToastLevel,
         duration_ms: u64,
     },
-    SetBrightness {
-        owner: SlotKey,
-        display_id: Option<u32>,
-        level: f32,
-    },
-    SetClipboardText {
-        owner: SlotKey,
-        text: String,
-    },
-    Notify {
-        owner: SlotKey,
-        title: String,
-        body: String,
-    },
     SummonSurface {
         owner: SlotKey,
         address: SurfaceAddress,
@@ -58,15 +44,5 @@ pub enum CapCommand {
     HideSurface {
         owner: SlotKey,
         address: SurfaceAddress,
-    },
-    RequestPermission {
-        owner: SlotKey,
-        permission: Permission,
-    },
-    Invoke {
-        owner: SlotKey,
-        capability: &'static str,
-        method: String,
-        args: Vec<serde_json::Value>,
     },
 }

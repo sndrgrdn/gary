@@ -5,8 +5,8 @@ use std::error::Error;
 use std::fmt;
 
 use gary_types::{
-    CapabilityName, Hotkey, InvariantViolation, MediaKey, Permission, PluginId, PluginKind,
-    PluginOrigin, SurfaceName, Topic, ensure,
+    CapabilityName, Hotkey, InvariantViolation, MediaKey, PluginId, PluginKind, PluginOrigin,
+    SurfaceName, Topic, ensure,
 };
 use serde::{Deserialize, Serialize};
 
@@ -292,32 +292,6 @@ impl PluginManifest {
             keep_loaded,
             default_settings: parsed.settings,
         })
-    }
-
-    /// Returns all macOS permissions required by this plugin's capabilities and media keys.
-    #[must_use]
-    pub fn required_permissions(&self) -> BTreeSet<Permission> {
-        let mut perms = BTreeSet::new();
-        for caps in self.uses.values() {
-            for cap in caps {
-                for &p in cap.permissions() {
-                    perms.insert(p);
-                }
-            }
-        }
-        for topics in self.subscribes.values() {
-            for topic in topics {
-                if let Topic::Capability(cap) = topic {
-                    for &p in cap.get().permissions() {
-                        perms.insert(p);
-                    }
-                }
-            }
-        }
-        if !self.mediakeys.is_empty() {
-            perms.insert(Permission::Accessibility);
-        }
-        perms
     }
 
     /// Verifies every manifest structural invariant.

@@ -1,4 +1,4 @@
-//! Built-in capabilities, topics, and macOS permissions.
+//! Built-in capabilities and `StateHub` topics.
 
 use std::fmt;
 
@@ -193,41 +193,6 @@ impl CapabilityName {
                 | Self::WiFi
         )
     }
-
-    /// Returns the macOS permissions this capability may require.
-    #[must_use]
-    pub const fn permissions(self) -> &'static [Permission] {
-        match self {
-            Self::Audio => &[Permission::AudioCapture, Permission::Accessibility],
-            Self::Bluetooth => &[Permission::Bluetooth],
-            Self::Calendar => &[Permission::Calendars],
-            Self::Focus | Self::Notifications => &[Permission::FullDiskAccess],
-            Self::HyperKey | Self::MediaKeys | Self::Paste => &[Permission::Accessibility],
-            Self::Notify => &[Permission::Notifications],
-            Self::Power => &[Permission::Accessibility, Permission::Automation],
-            Self::Screen | Self::Vision => &[Permission::ScreenRecording],
-            Self::Tray => &[Permission::Accessibility, Permission::ScreenRecording],
-            Self::WiFi => &[Permission::Location],
-            Self::Apps
-            | Self::Battery
-            | Self::Brightness
-            | Self::Clipboard
-            | Self::Clock
-            | Self::ColorPicker
-            | Self::Dock
-            | Self::Exec
-            | Self::Files
-            | Self::Hotkeys
-            | Self::MenuBar
-            | Self::Network
-            | Self::NowPlaying
-            | Self::Permissions
-            | Self::Session
-            | Self::System
-            | Self::Toast
-            | Self::Wallpaper => &[],
-        }
-    }
 }
 
 impl fmt::Display for CapabilityName {
@@ -311,89 +276,6 @@ impl Serialize for Topic {
 }
 
 impl<'de> Deserialize<'de> for Topic {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-/// macOS TCC or system permission managed by Gary onboarding.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Permission {
-    Accessibility,
-    AudioCapture,
-    Automation,
-    Bluetooth,
-    Calendars,
-    FullDiskAccess,
-    Location,
-    Notifications,
-    ScreenRecording,
-}
-
-impl Permission {
-    pub const ALL: [Self; 9] = [
-        Self::Accessibility,
-        Self::AudioCapture,
-        Self::Automation,
-        Self::Bluetooth,
-        Self::Calendars,
-        Self::FullDiskAccess,
-        Self::Location,
-        Self::Notifications,
-        Self::ScreenRecording,
-    ];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Accessibility => "accessibility",
-            Self::AudioCapture => "audio-capture",
-            Self::Automation => "automation",
-            Self::Bluetooth => "bluetooth",
-            Self::Calendars => "calendars",
-            Self::FullDiskAccess => "full-disk-access",
-            Self::Location => "location",
-            Self::Notifications => "notifications",
-            Self::ScreenRecording => "screen-recording",
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, IdError> {
-        match raw {
-            "accessibility" => Ok(Self::Accessibility),
-            "audio-capture" => Ok(Self::AudioCapture),
-            "automation" => Ok(Self::Automation),
-            "bluetooth" => Ok(Self::Bluetooth),
-            "calendars" => Ok(Self::Calendars),
-            "full-disk-access" => Ok(Self::FullDiskAccess),
-            "location" => Ok(Self::Location),
-            "notifications" => Ok(Self::Notifications),
-            "screen-recording" => Ok(Self::ScreenRecording),
-            _ => Err(IdError::UnknownPermission(raw.to_owned())),
-        }
-    }
-
-    /// Whether macOS typically requires restarting Gary after granting this permission.
-    #[must_use]
-    pub const fn needs_restart_after_grant(self) -> bool {
-        matches!(self, Self::ScreenRecording | Self::FullDiskAccess)
-    }
-}
-
-impl fmt::Display for Permission {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl Serialize for Permission {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for Permission {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let raw = String::deserialize(deserializer)?;
         Self::parse(&raw).map_err(serde::de::Error::custom)

@@ -8,5 +8,7 @@ pub mod modules;
 pub mod vm;
 
 pub use host_nodes::{SymbolProvider, build_host_nodes};
-pub use modules::{CapabilityBinder, HostBinder, HostBridgeState, LogRecord, SharedHostBridge};
+pub use modules::{
+    CapabilityBinder, HostBinder, HostBridge, HostBridgeData, LogRecord, SharedHostBridge,
+};
 pub use vm::{PluginVm, PluginVmConfig, ReloadOutcome, ScriptError, precompile_sources};

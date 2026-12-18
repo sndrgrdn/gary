@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
@@ -10,11 +11,12 @@ use gary_config::GaryPaths;
 use gary_core::Event;
 use gary_protocol::{MAX_MESSAGE_BYTES, ProcessExit, Request, Response};
 use gary_shell::driver::start_ipc_server;
-use gary_shell::{DriverMode, ShellDriver, ShellDriverConfig};
+use gary_shell::{ShellDriver, ShellDriverConfig};
 use gary_socket::request_line;
+use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    CapabilityName, DisplayId, DisplayInfo, Instant, Pid, PluginId, PluginKind, Rect, SlotKey,
-    Topic, TopicCapability, WallTime,
+    CapabilityName, DisplayId, DisplayInfo, Instant, Permission, Pid, Platform, PluginId,
+    PluginKind, Rect, SlotKey, Topic, TopicCapability, WallTime,
 };
 use rune::{Cx, El, Env, Runtime};
 
@@ -62,8 +64,13 @@ fn hermetic_shell_boots_builtins_renders_bar_in_rune_and_serves_ipc() {
         refresh_rate: 120,
     };
 
+    let fake = Arc::new(FakePlatform::new());
+    fake.set_displays(vec![display.clone()]);
+    let platform: Arc<dyn Platform> = fake.clone();
+
     let mut driver = ShellDriver::boot(ShellDriverConfig {
-        mode: DriverMode::Hermetic,
+        platform,
+        drives_system: false,
         paths: paths.clone(),
         own_pid: Pid::new(9999).expect("pid"),
         displays: vec![display],
@@ -73,7 +80,6 @@ fn hermetic_shell_boots_builtins_renders_bar_in_rune_and_serves_ipc() {
     assert_eq!(driver.loaded_vm_count(), 2);
     driver.shell().check_invariants().expect("invariants");
 
-    // Deliver a live clock topic update and verify gary.clock TSX VM received it!
     let clock_slot = SlotKey::new(
         PluginId::builtin("clock").expect("id"),
         PluginKind::BarWidget,
@@ -92,7 +98,6 @@ fn hermetic_shell_boots_builtins_renders_bar_in_rune_and_serves_ipc() {
         Some(serde_json::json!("18:45"))
     );
 
-    // Render the 5-section built-in bar (with notch + real TSX plugins + SF Symbols) in headless Rune!
     let mut rt = Runtime::new(
         BarViewState { driver },
         bar_view,
@@ -101,36 +106,34 @@ fn hermetic_shell_boots_builtins_renders_bar_in_rune_and_serves_ipc() {
     );
     let _rendered = rt.frame(0.0);
 
-    // Serve real NDJSON IPC over a temporary Unix socket while pumping inbox on the UI thread!
     let sock = root.join("gary.sock");
     let (server, inbox) = start_ipc_server(sock.clone()).expect("ipc server");
     let sock_client = sock.clone();
     let client_thread = thread::spawn(move || {
-        let ping_wire = Request::Ping.encode_line().expect("encode");
-        let ping_reply = request_line(
-            &sock_client,
-            &ping_wire,
-            MAX_MESSAGE_BYTES,
-            Duration::from_secs(2),
-        )
-        .expect("ping");
-        let list_wire = Request::ListPlugins.encode_line().expect("encode");
-        let list_reply = request_line(
-            &sock_client,
-            &list_wire,
-            MAX_MESSAGE_BYTES,
-            Duration::from_secs(2),
-        )
-        .expect("list");
-        let quit_wire = Request::Quit.encode_line().expect("encode");
-        let quit_reply = request_line(
-            &sock_client,
-            &quit_wire,
-            MAX_MESSAGE_BYTES,
-            Duration::from_secs(2),
-        )
-        .expect("quit");
-        (ping_reply, list_reply, quit_reply)
+        let send = |req: Request| -> Response {
+            let wire = req.encode_line().expect("encode");
+            let raw = request_line(
+                &sock_client,
+                &wire,
+                MAX_MESSAGE_BYTES,
+                Duration::from_secs(2),
+            )
+            .expect("ipc");
+            Response::decode_line(&raw).expect("decode")
+        };
+        let ping = send(Request::Ping);
+        let list = send(Request::ListPlugins);
+        let perms = send(Request::Permissions);
+        let req_perm = send(Request::RequestPermission {
+            permission: Permission::Accessibility,
+        });
+        let call = send(Request::Call {
+            plugin: PluginId::builtin("clock").expect("id"),
+            method: "currentText".to_owned(),
+            args: Vec::new(),
+        });
+        let quit = send(Request::Quit);
+        (ping, list, perms, req_perm, call, quit)
     });
 
     let mut now_ms = 3_000u64;
@@ -144,16 +147,13 @@ fn hermetic_shell_boots_builtins_renders_bar_in_rune_and_serves_ipc() {
         );
     }
 
-    let (ping_reply, list_reply, quit_reply) = client_thread.join().expect("client thread");
-    assert_eq!(
-        Response::decode_line(&ping_reply).expect("decode"),
-        Response::ok_text("pong")
-    );
-    assert!(Response::decode_line(&list_reply).expect("decode").is_ok());
-    assert_eq!(
-        Response::decode_line(&quit_reply).expect("decode"),
-        Response::ok_text("quitting")
-    );
+    let (ping, list, perms, req_perm, call, quit) = client_thread.join().expect("client thread");
+    assert_eq!(ping, Response::ok_text("pong"));
+    assert!(list.is_ok());
+    assert!(perms.is_ok());
+    assert!(req_perm.is_ok());
+    assert_eq!(call, Response::ok_text("18:45"));
+    assert_eq!(quit, Response::ok_text("quitting"));
     assert_eq!(rt.state.driver.exited(), Some(ProcessExit::Ok));
     assert_eq!(rt.state.driver.loaded_vm_count(), 0);
     rt.state

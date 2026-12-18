@@ -1,15 +1,22 @@
-//! Read-only `gary doctor` diagnostics: private SPI probe, Vision, SF Symbols, config & socket check.
+//! Read-only `gary doctor` diagnostics: config, socket, and pure [`Platform`] feature probes.
 
 use std::fs;
 use std::path::Path;
 
 use gary_caps::CapabilityRegistry;
 use gary_config::{GaryPaths, Palette, ShellConfig, Theme};
+use gary_types::Platform;
 use serde_json::json;
 
-/// Runs read-only diagnostics against `paths` and returns `(all_ok, report_json)`.
+/// Runs read-only diagnostics against `paths` and `platform`, returning `(all_ok, report_json)`.
+///
+/// Missing optional private OS features are reported as degraded warnings rather than failing exit status.
 #[must_use]
-pub fn run_doctor(paths: &GaryPaths, socket_path: &Path) -> (bool, serde_json::Value) {
+pub fn run_doctor(
+    paths: &GaryPaths,
+    socket_path: &Path,
+    platform: &dyn Platform,
+) -> (bool, serde_json::Value) {
     let mut all_ok = true;
 
     let palette_res = match fs::read_to_string(paths.palette_config()) {
@@ -37,22 +44,15 @@ pub fn run_doctor(paths: &GaryPaths, socket_path: &Path) -> (bool, serde_json::V
     let shell_ok = shell_res.is_ok();
     all_ok &= shell_ok;
 
-    #[cfg(target_os = "macos")]
-    let (spi_resolved, spi_total, vision_ok, sf_ok, displays_count) = {
-        let syms = gary_macos::spi::probe_private_symbols();
-        let resolved = syms.iter().filter(|s| s.resolved).count();
-        let vision = gary_macos::vision::vision_requests_available();
-        let sf = gary_macos::symbols::rasterize_sf_symbol("battery.100", 14.0, 2).is_some();
-        let displays = gary_macos::display::snapshot_displays().len();
-        (resolved, syms.len(), vision, sf, displays)
-    };
-    #[cfg(not(target_os = "macos"))]
-    let (spi_resolved, spi_total, vision_ok, sf_ok, displays_count) =
-        (0usize, 0usize, false, false, 0usize);
-
-    if spi_total > 0 && spi_resolved != spi_total {
-        all_ok = false;
-    }
+    let diag = platform.diagnostics();
+    let available = diag.features.iter().filter(|f| f.available).count();
+    let degraded: Vec<&str> = diag
+        .features
+        .iter()
+        .filter(|f| !f.available)
+        .map(|f| f.feature.as_str())
+        .collect();
+    let perm_report = platform.permissions().check_all();
 
     let report = json!({
         "ok": all_ok,
@@ -68,12 +68,18 @@ pub fn run_doctor(paths: &GaryPaths, socket_path: &Path) -> (bool, serde_json::V
             "path": socket_path.display().to_string(),
             "exists": socket_path.exists(),
         },
-        "macos": {
-            "privateSymbolsResolved": spi_resolved,
-            "privateSymbolsTotal": spi_total,
-            "visionAvailable": vision_ok,
-            "sfSymbolsAvailable": sf_ok,
-            "displays": displays_count,
+        "platform": {
+            "featuresAvailable": available,
+            "featuresTotal": diag.features.len(),
+            "degradedFeatures": degraded,
+            "visionAvailable": diag.vision_available,
+            "symbolsAvailable": diag.symbols_available,
+            "displays": diag.display_count,
+        },
+        "permissions": {
+            "allGranted": perm_report.all_granted(),
+            "granted": perm_report.granted(),
+            "missing": perm_report.missing(),
         },
     });
     (all_ok, report)
