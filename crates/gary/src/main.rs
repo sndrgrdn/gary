@@ -61,7 +61,7 @@ fn monotonic_since(origin: std::time::Instant) -> Instant {
 }
 
 fn usage() -> &'static str {
-    "gary — programmable macOS 26 desktop shell (Rune + PsychoScript)
+    "gary — programmable macOS 27 desktop shell (Rune + PsychoScript)
 
 Usage:
   gary [--config-dir <dir>] [--socket <path>] <command> [args...]

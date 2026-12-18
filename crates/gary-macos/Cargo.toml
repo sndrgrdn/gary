@@ -1,6 +1,6 @@
 [package]
 name = "gary-macos"
-description = "Single macOS 26 Apple Silicon translation layer (Platform + PermissionsPort) for Gary"
+description = "Single macOS 27.3 Apple Silicon translation layer (Platform + PermissionsPort) for Gary"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

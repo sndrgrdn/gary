@@ -15,5 +15,5 @@ on `gary-macos` (injecting `Arc<dyn Platform>` downward).
 | 7 | `gary-script` | Per-slot `rune-psychoscript` VM lifecycle, `.psbc` precompile, `PollBudget` + `time_limit`, `Arc<Data>` host bridge, custom `HostNode`s | pure Rust |
 | 8 | `gary-caps` | 32 capability controllers and `@gary/*` PsychoScript host module bindings against `Platform` + `PermissionsPort` | pure Rust |
 | 9 | `gary-shell` | Rune host driver (5-section notched bar, prewarmed VMs, zero-alloc symbol cache, timer scheduler, IPC bridge) against `Platform` | pure Rust |
-| 10 | `gary-macos` | The single macOS 26 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (AppKit/SkyLight/DisplayServices/TCC/Vision) | macOS 26 arm64 |
-| 11 | `gary` | Single executable composition root (`MacosPlatform` instantiation, CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app`) | macOS 26 arm64 |
+| 10 | `gary-macos` | The single macOS 27 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (AppKit/SkyLight/DisplayServices/TCC/Vision) | macOS 27 arm64 |
+| 11 | `gary` | Single executable composition root (`MacosPlatform` instantiation, CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app`) | macOS 27 arm64 |

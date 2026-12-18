@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-//! Cached `OnceLock<SpiTable>` dynamic `dlsym` private macOS 26 SPI table.
+//! Cached `OnceLock<SpiTable>` dynamic `dlsym` private macOS 27 SPI table.
 //!
 //! Resolves every private symbol at most once per process (zero per-call `CString` allocation,
 //! zero `dlopen` refcount leak, and graceful degradation if Apple renames an SPI).
@@ -121,7 +121,7 @@ fn table() -> &'static SpiTable {
             .collect();
 
         // SAFETY: Each `transmute` binds a verified system framework symbol pointer to its exact
-        // documented macOS 26 C ABI signature, called at most once during `OnceLock` init.
+        // documented macOS 27 C ABI signature, called at most once during `OnceLock` init.
         unsafe {
             SpiTable {
                 sls_main_conn: dlsym_once(SKYLIGHT, "SLSMainConnectionID")

@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-//! Read-only macOS 26 system telemetry (`gary_types::SystemSnapshot`).
+//! Read-only macOS 27 system telemetry (`gary_types::SystemSnapshot`).
 
 use gary_types::SystemSnapshot;
 

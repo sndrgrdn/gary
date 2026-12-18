@@ -1,4 +1,4 @@
-//! The single macOS 26 Apple Silicon translation layer ("the mapper") for Gary.
+//! The single macOS 27.3 Apple Silicon translation layer ("the mapper") for Gary.
 //!
 //! Only this crate speaks Apple frameworks, Objective-C, SkyLight, DisplayServices, IOKit, and
 //! TCC. Every crate above it depends strictly on `gary_types::Platform` and

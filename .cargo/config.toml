@@ -1,0 +1,9 @@
+[registries.crates-io]
+protocol = "sparse"
+
+[net]
+git-fetch-with-cli = true
+
+[alias]
+c = "check --locked --workspace --all-targets --all-features"
+t = "nextest run --locked --workspace --all-features"

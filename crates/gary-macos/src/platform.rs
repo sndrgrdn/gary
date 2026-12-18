@@ -1,4 +1,4 @@
-//! Single macOS 26 Apple Silicon implementation of [`gary_types::Platform`].
+//! Single macOS 27 Apple Silicon implementation of [`gary_types::Platform`].
 
 use gary_types::{
     DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, MediaKey, PermissionsPort, Platform,
@@ -8,7 +8,7 @@ use gary_types::{
 use crate::permissions::MacosPermissions;
 use crate::{clipboard, display, spi, symbols, system, vision};
 
-/// The single macOS 26 translation adapter ("the mapper") implementing [`Platform`].
+/// The single macOS 27 translation adapter ("the mapper") implementing [`Platform`].
 #[derive(Debug, Default)]
 pub struct MacosPlatform {
     permissions: MacosPermissions,

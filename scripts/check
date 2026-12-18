@@ -1,28 +1,72 @@
 #!/usr/bin/env bash
-# The one check: formatting, code shape, clippy and tests. Run it before merging.
+# The one check: formatting, code shape, clippy, and tests. Run it before merging.
 #   scripts/check            everything, against the committed Cargo.lock
 #   scripts/check -p <crate> the same steps for one crate only (what an agent working on one crate runs)
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Resolve tool paths once so we pay zero repeated `mise exec` startup cost across steps.
+MBX_BIN=""
+if [[ "${GARY_NO_MBX:-0}" != "1" ]]; then
+  if MBX_BIN="$(command -v mbx 2>/dev/null)" && "$MBX_BIN" --version >/dev/null 2>&1; then
+    :
+  elif command -v mise >/dev/null 2>&1 && MBX_BIN="$(mise which mbx 2>/dev/null)"; then
+    :
+  else
+    MBX_BIN=""
+  fi
+fi
+
+NEXTEST_BIN=""
+if [[ "${GARY_NO_NEXTEST:-0}" != "1" ]]; then
+  if NEXTEST_BIN="$(command -v cargo-nextest 2>/dev/null)" && "$NEXTEST_BIN" --version >/dev/null 2>&1; then
+    :
+  elif command -v mise >/dev/null 2>&1 && NEXTEST_BIN="$(mise which cargo-nextest 2>/dev/null)"; then
+    export PATH="$(dirname "$NEXTEST_BIN"):$PATH"
+  else
+    NEXTEST_BIN=""
+  fi
+fi
+
+run_cargo() {
+  if [ -n "$MBX_BIN" ]; then
+    "$MBX_BIN" "$@"
+  else
+    cargo "$@"
+  fi
+}
+
 step() { printf '\n== %s\n' "$*"; }
+
 if [ "${1:-}" = "-p" ]; then
   crate=${2:?usage: scripts/check -p <crate>}
   dir=$(cargo metadata --no-deps --format-version 1 \
     | python3 -c 'import json,sys,os; n=sys.argv[1]; print(next(os.path.dirname(p["manifest_path"]) for p in json.load(sys.stdin)["packages"] if p["name"]==n))' "$crate")
   step "fmt ($crate)"; cargo fmt -p "$crate" -- --check
   step "file size ($crate)"; scripts/file-size.sh "$dir"
-  step "clippy ($crate)"; cargo clippy -p "$crate" --all-targets --all-features -- -D warnings
-  step "clippy, as a dependency ($crate)"; cargo clippy -p "$crate" --lib --bins -- -D warnings
-  step "test ($crate)"; cargo test -p "$crate" --all-targets --all-features
-  step "doc tests ($crate)"; cargo test -p "$crate" --doc --all-features
   step "diff ($crate)"; git diff --check -- "$dir"
+  step "clippy ($crate)"; run_cargo clippy -p "$crate" --all-targets --all-features -- -D warnings
+  step "clippy, as a dependency ($crate)"; run_cargo clippy -p "$crate" --lib --bins -- -D warnings
+  step "test ($crate)"
+  if [ -n "$NEXTEST_BIN" ]; then
+    run_cargo nextest run -p "$crate" --all-features --no-tests=pass
+  else
+    run_cargo test -p "$crate" --all-targets --all-features
+  fi
+  step "doc tests ($crate)"; cargo test -p "$crate" --doc --all-features
   exit 0
 fi
+
 step fmt; cargo fmt --all -- --check
-step file size; scripts/file-size.sh
-step clippy; cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
-# Without test-only features, the way the binary builds its dependencies: dead code hides behind --all-features.
-step "clippy, shipped configuration"; cargo clippy --locked --workspace --lib --bins -- -D warnings
-step test; cargo test --locked --workspace --all-targets --all-features
-step doc tests; cargo test --locked --workspace --doc --all-features
+step "file size"; scripts/file-size.sh
 step diff; git diff --check
+step clippy; run_cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+# Without test-only features, the way the binary builds its dependencies: dead code hides behind --all-features.
+step "clippy, shipped configuration"; run_cargo clippy --locked --workspace --lib --bins -- -D warnings
+step test
+if [ -n "$NEXTEST_BIN" ]; then
+  run_cargo nextest run --locked --workspace --all-features
+else
+  run_cargo test --locked --workspace --all-targets --all-features
+fi
+step "doc tests"; cargo test --locked --workspace --doc --all-features

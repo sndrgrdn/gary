@@ -7,7 +7,7 @@ behaviour.
 
 ## Scope
 
-Gary runs on macOS 26 and later on Apple Silicon. Plugins are TypeScript/TSX/JS/JSX modules compiled
+Gary runs on macOS 27.3 and later on Apple Silicon. Plugins are TypeScript/TSX/JS/JSX modules compiled
 and executed in-process by `rune-psychoscript` against `@rune/ui`, `@rune/signal`, `task`, and
 capability-gated `@gary/*` host modules.
 
@@ -20,11 +20,11 @@ Layers run downward. A crate depends only on crates below it.
 
 | Crate | What it is | Platform |
 |---|---|---|
-| `crates/gary` | Single binary composition root (`MacosPlatform` -> `Arc<dyn Platform>`): CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 26 arm64 |
+| `crates/gary` | Single binary composition root (`MacosPlatform` -> `Arc<dyn Platform>`): CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
 | `crates/gary-shell` | Rune host driver: multi-display bar, prewarmed VMs, zero-alloc symbol cache, timer scheduler, IPC bridge against `Platform` (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-script` | Per-slot `rune-psychoscript` VM lifecycle, `.psbc` compile, `Arc<Data>` host bridge, custom `HostNode`s (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-caps` | 32 capability controllers and `@gary/*` host module bindings against `Platform` + `PermissionsPort` (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-macos` | Sole macOS 26 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 26 arm64 |
+| `crates/gary-macos` | Sole macOS 27.3 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 27 arm64 |
 | `crates/gary-core` | Pure shell coordinator, `StateHub`, and explicit state machines (`M0..M7, M10..M11`), plus `sim::SimHost` | pure Rust |
 | `crates/gary-socket` | The CLI Unix socket: `rustix` `poll` server and client | unix |
 | `crates/gary-pkg` | Managed plugin package store (git, npm, local folder, atomic staging) | any |

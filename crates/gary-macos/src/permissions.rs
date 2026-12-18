@@ -1,4 +1,4 @@
-//! Dedicated macOS 26 implementation of [`gary_types::PermissionsPort`].
+//! Dedicated macOS 27 implementation of [`gary_types::PermissionsPort`].
 //!
 //! Handles all 9 Gary app-level permissions cleanly in one place (`check`, `check_all`,
 //! `request`, `request_all`, `open_settings`).
@@ -9,7 +9,7 @@ use gary_types::{Permission, PermissionState, PermissionsPort};
 
 use crate::spi;
 
-/// macOS 26 permissions backend implementing [`PermissionsPort`].
+/// macOS 27 permissions backend implementing [`PermissionsPort`].
 #[derive(Debug, Default)]
 pub struct MacosPermissions;
 

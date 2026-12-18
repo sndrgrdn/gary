@@ -1,6 +1,6 @@
 # Ports, Single macOS Mapper, and Dedicated Permissions Layer
 
-## 1. Single macOS 26 Translation Layer (`Platform`)
+## 1. Single macOS 27 Translation Layer (`Platform`)
 
 All OS interactions cross a single pure-Rust trait defined in `crates/gary-types/src/platform.rs`:
 

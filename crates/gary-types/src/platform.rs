@@ -1,6 +1,6 @@
 //! Single pure-Rust platform translation boundary (`Platform`) between Gary and macOS.
 //!
-//! Only `crates/gary-macos` implements [`Platform`] against macOS 26 Apple Silicon APIs. Every
+//! Only `crates/gary-macos` implements [`Platform`] against macOS 27 Apple Silicon APIs. Every
 //! crate above it (`gary-core`, `gary-script`, `gary-caps`, `gary-shell`, `gary`) programs strictly
 //! against these pure-Rust types and traits, so OS breakage touches only one mapper crate.
 
@@ -93,7 +93,7 @@ pub struct DiagnosticsSnapshot {
     pub display_count: usize,
 }
 
-/// Single translation trait ("the mapper") between macOS 26 and Gary's pure-Rust stack.
+/// Single translation trait ("the mapper") between macOS 27 and Gary's pure-Rust stack.
 pub trait Platform: Send + Sync + 'static {
     /// Returns Gary's dedicated flat permissions layer.
     fn permissions(&self) -> &dyn PermissionsPort;
