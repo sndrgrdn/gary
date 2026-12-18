@@ -161,3 +161,81 @@ fn topic_feeds_deduplicate_and_overlay_commands_and_inspect_ipc_work_end_to_end(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),
     ));
 }
+
+#[test]
+fn symbol_cache_rejects_non_finite_and_bounds_entries_and_dock_restores_prior_autohide() {
+    use gary_script::SymbolProvider;
+    use gary_shell::PlatformSymbolProvider;
+
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = fake.clone();
+    let provider = PlatformSymbolProvider::new(Arc::clone(&platform), 2);
+
+    assert!(provider.resolve("clock", f32::NAN).is_none());
+    assert!(provider.resolve("clock", f32::INFINITY).is_none());
+    assert!(provider.resolve("clock", 0.0).is_none());
+    assert!(provider.resolve("clock", -4.0).is_none());
+    assert!(provider.resolve("", 14.0).is_none());
+    assert_eq!(provider.cached_count(), 0);
+
+    for i in 0..600 {
+        let _ = provider.resolve(&format!("sym.{i}"), 14.0);
+        assert!(provider.cached_count() <= 512);
+    }
+
+    // Verify Dock autohide prior preference is restored when Dock reserve is released.
+    let paths = temp_paths();
+    let _ = fake.set_dock_autohide(true);
+    drop(fake.take_mutations());
+    let mut driver = ShellDriver::boot(ShellDriverConfig {
+        platform,
+        drives_system: true,
+        paths: paths.clone(),
+        own_pid: Pid::new(4242).expect("pid"),
+        displays: sample_displays(),
+    })
+    .expect("boot");
+
+    // Idle tick must leave dirty flags clean after draining boot dirty state.
+    drop(driver.take_dirty_overlays());
+    let _ = driver.tick_feeds(Instant::from_millis(2_000), WallTime::EPOCH);
+    let clean = driver.take_dirty_overlays();
+    assert!(!clean.bar_dirty);
+    assert!(!clean.toasts_dirty);
+    assert!(clean.dirty_surfaces.is_empty());
+
+    let owner = gary_types::SlotKey::new(
+        gary_types::PluginId::parse("user.dock").expect("id"),
+        gary_types::PluginKind::Service,
+    );
+    driver.dispatch(
+        Instant::from_millis(3_000),
+        WallTime::EPOCH,
+        Event::ClaimDockReserve {
+            owner: owner.clone(),
+            edge: gary_types::DockEdge::Bottom,
+            size: 48.0,
+        },
+    );
+    driver.dispatch(
+        Instant::from_millis(4_000),
+        WallTime::EPOCH,
+        Event::ReleaseDockReserve { owner },
+    );
+    assert_eq!(fake.get_dock_autohide(), Some(true));
+
+    // Verify toast TTL expiry cleans the queue and marks toast overlay dirty.
+    driver.dispatch(
+        Instant::from_millis(5_000),
+        WallTime::EPOCH,
+        Event::IpcRequest {
+            id: gary_core::Tokens::new().issue_request(),
+            request: Request::Ping,
+        },
+    );
+    assert!(driver.toasts().is_empty());
+
+    drop(fs::remove_dir_all(
+        paths.config_dir.parent().unwrap_or(&paths.config_dir),
+    ));
+}

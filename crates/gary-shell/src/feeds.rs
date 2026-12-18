@@ -1,7 +1,8 @@
 //! Ref-counted live topic feed scheduler pulling from [`gary_types::Platform`] only for active
-//! subscribers, with per-topic cadence and deduplication (zero wasted JS wakes on unchanged state).
+//! subscribers, with per-topic cadence, local-time wall-aligned `clock`, and zero-copy `Arc` dedup.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gary_types::{CapabilityName, Instant, Platform, Topic, WallTime};
@@ -9,7 +10,7 @@ use gary_types::{CapabilityName, Instant, Platform, Topic, WallTime};
 struct FeedEntry {
     cadence: Duration,
     next_due: Instant,
-    last_value: Option<serde_json::Value>,
+    last_value: Option<Arc<serde_json::Value>>,
 }
 
 /// Manages active live topic feeds driven by `Effect::StartTopicFeed` / `Effect::StopTopicFeed`.
@@ -59,19 +60,27 @@ impl TopicFeedScheduler {
         platform: &dyn Platform,
         now: Instant,
         wall: WallTime,
-    ) -> Vec<(Topic, serde_json::Value)> {
+    ) -> Vec<(Topic, Arc<serde_json::Value>)> {
         let mut updates = Vec::new();
         for (topic, entry) in &mut self.active {
             if entry.next_due > now {
                 continue;
             }
-            entry.next_due = now.saturating_add(entry.cadence);
+            if matches!(topic, Topic::Capability(tc) if tc.get() == CapabilityName::Clock) {
+                // Align next clock tick to the exact next wall-clock second boundary.
+                let subsec_us = wall.as_micros().rem_euclid(1_000_000) as u64;
+                let rem_us = 1_000_000u64.saturating_sub(subsec_us).max(1_000);
+                entry.next_due = now.saturating_add(Duration::from_micros(rem_us));
+            } else {
+                entry.next_due = now.saturating_add(entry.cadence);
+            }
             let Some(value) = sample_topic(platform, topic, wall) else {
                 continue;
             };
-            if entry.last_value.as_ref() != Some(&value) {
-                entry.last_value = Some(value.clone());
-                updates.push((topic.clone(), value));
+            if entry.last_value.as_deref() != Some(&value) {
+                let shared = Arc::new(value);
+                entry.last_value = Some(Arc::clone(&shared));
+                updates.push((topic.clone(), shared));
             }
         }
         updates
@@ -122,14 +131,16 @@ fn sample_topic(
             CapabilityName::Clipboard => serde_json::to_value(platform.clipboard_snapshot())
                 .unwrap_or(serde_json::Value::Null),
             CapabilityName::Clock => {
-                let secs = wall.as_micros().div_euclid(1_000_000);
-                let day_secs = secs.rem_euclid(86_400);
+                let utc_secs = wall.as_micros().div_euclid(1_000_000);
+                let local_secs =
+                    utc_secs.saturating_add(i64::from(platform.local_utc_offset_secs()));
+                let day_secs = local_secs.rem_euclid(86_400);
                 let hour = day_secs / 3_600;
                 let minute = (day_secs % 3_600) / 60;
                 let second = day_secs % 60;
                 let formatted = format!("{hour:02}:{minute:02}");
                 serde_json::json!({
-                    "unix": secs,
+                    "unix": utc_secs,
                     "hour": hour,
                     "minute": minute,
                     "second": second,

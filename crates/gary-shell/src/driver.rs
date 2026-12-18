@@ -1,36 +1,33 @@
 //! `ShellDriver`: single-threaded UI-thread host driver wiring `gary-core::Shell`, `PluginVm`s,
-//! `CapabilityRegistry`, `gary_types::Platform`, active timers, and channel-bridged `gary-socket` IPC.
+//! `CapabilityRegistry`, `gary_types::Platform`, active timers, ref-counted topic feeds, and
+//! channel-bridged `gary-socket` IPC.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::Duration;
 
 use gary_caps::{CapCommand, CapabilityRegistry};
-use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, SystemRestoreFile, Theme};
-use gary_core::{Effect, Event, Input, Shell, TimerCommand, TimerId, Tokens, VmId};
-use gary_pkg::discover_plugins;
+use gary_config::GaryPaths;
+use gary_core::{Event, Input, Shell, TimerId, Tokens, VmId};
 use gary_protocol::{ProcessExit, Request, Response};
-use gary_script::{
-    CapabilityBinder, HostBinder, PluginVm, PluginVmConfig, SharedHostBridge, SymbolProvider,
-    precompile_sources,
-};
+use gary_script::{HostBinder, PluginVm, SharedHostBridge, SymbolProvider};
 use gary_types::{
     BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId,
-    PluginKind, PluginOrigin, Rect, RestoreState, SlotKey, SurfaceLayer, SurfaceName, WallTime,
+    PluginKind, Rgba, SlotKey, WallTime,
 };
 use rune::Tx;
-use rune_psychoscript::{Data, Sources};
+use rune_psychoscript::Data;
 
-use crate::builtins::{BuiltinPlugin, builtin_plugins};
+use crate::builtins::BuiltinPlugin;
+use crate::disk::load_disk_state;
 use crate::feeds::TopicFeedScheduler;
 use crate::inspect;
 use crate::symbols::PlatformSymbolProvider;
 
-const MAX_TOASTS: usize = 32;
+const FRAME_POLL_BUDGET: Duration = Duration::from_millis(4);
 
 /// Configuration for booting [`ShellDriver`].
 pub struct ShellDriverConfig {
@@ -46,6 +43,7 @@ pub struct ShellDriverConfig {
 pub enum ShellDriverError {
     Io(std::io::Error),
     Config(String),
+    AlreadyRunning(PathBuf),
 }
 
 impl fmt::Display for ShellDriverError {
@@ -53,130 +51,57 @@ impl fmt::Display for ShellDriverError {
         match self {
             Self::Io(e) => write!(f, "shell driver I/O error: {e}"),
             Self::Config(msg) => write!(f, "shell driver config error: {msg}"),
+            Self::AlreadyRunning(p) => write!(f, "gary is already running on {}", p.display()),
         }
     }
 }
 
 impl Error for ShellDriverError {}
 
-/// Pending IPC line received on the background `gary-socket` thread awaiting UI-thread dispatch.
-pub struct IpcEnvelope {
-    line: String,
-    reply_tx: SyncSender<String>,
-}
+pub use crate::ipc::{
+    DirtyOverlays, IpcEnvelope, IpcInbox, OverlayCommand, ToastItem, start_ipc_server,
+    start_ipc_server_with_wake,
+};
 
-/// Receiving end of the `gary-socket` -> UI-thread IPC bridge.
-pub struct IpcInbox {
-    rx: Receiver<IpcEnvelope>,
-}
-
-/// Overlay lifecycle command queued by [`ShellDriver`] for [`crate::live`] (or headless tests).
-#[derive(Debug, Clone, PartialEq)]
-pub enum OverlayCommand {
-    SyncBuiltinBar {
-        enabled: bool,
-        displays: Vec<DisplayId>,
-        background: BarBackground,
-    },
-    SetBarOverlayReveal {
-        display: DisplayId,
-        aside: bool,
-    },
-    MountSurface {
-        slot: SlotKey,
-        surface: SurfaceName,
-        display: DisplayId,
-        layer: SurfaceLayer,
-        focusable: bool,
-        rect: Rect,
-    },
-    ParkSurface {
-        slot: SlotKey,
-        surface: SurfaceName,
-        display: DisplayId,
-    },
-    UnmountSurface {
-        slot: SlotKey,
-        surface: SurfaceName,
-        display: DisplayId,
-    },
-}
-
-/// Starts an exclusive `gary-socket` server forwarding NDJSON lines over an `mpsc` channel to the UI thread.
-pub fn start_ipc_server(
-    socket_path: PathBuf,
-) -> Result<(gary_socket::Server, IpcInbox), gary_socket::SocketError> {
-    start_ipc_server_with_wake(socket_path, || {})
-}
-
-/// Starts an exclusive `gary-socket` server that invokes `on_wake` whenever a request arrives.
-pub fn start_ipc_server_with_wake(
-    socket_path: PathBuf,
-    on_wake: impl Fn() + Send + Sync + 'static,
-) -> Result<(gary_socket::Server, IpcInbox), gary_socket::SocketError> {
-    let (tx, rx) = mpsc::channel::<IpcEnvelope>();
-    let server = gary_socket::Server::start_exclusive(
-        gary_socket::ServerConfig::new(socket_path),
-        move |line: &str| {
-            let (reply_tx, reply_rx) = mpsc::sync_channel::<String>(1);
-            if tx
-                .send(IpcEnvelope {
-                    line: line.to_owned(),
-                    reply_tx,
-                })
-                .is_err()
-            {
-                return Response::err("shell shutting down")
-                    .encode_line()
-                    .unwrap_or_default();
-            }
-            on_wake();
-            reply_rx.recv().unwrap_or_else(|_| {
-                Response::err("shell closed before replying")
-                    .encode_line()
-                    .unwrap_or_default()
-            })
-        },
-    )?;
-    Ok((server, IpcInbox { rx }))
-}
-
-struct LoadedVm {
-    vm_id: VmId,
-    vm: PluginVm,
+pub(crate) struct LoadedVm {
+    pub(crate) vm_id: VmId,
+    pub(crate) vm: PluginVm,
 }
 
 /// Single-threaded UI-thread host driver coordinating `gary-core::Shell`, live `PluginVm`s,
-/// capabilities, timers, and Rune views strictly through `gary_types::Platform`.
+/// capabilities, timers, ref-counted topic feeds, and Rune views strictly through `gary_types::Platform`.
 pub struct ShellDriver {
-    platform: Arc<dyn Platform>,
-    paths: GaryPaths,
-    own_pid: Pid,
-    shell: Shell,
-    plugin_roots: BTreeMap<PluginId, PathBuf>,
-    builtin_sources: BTreeMap<PluginId, BuiltinPlugin>,
-    bridge: SharedHostBridge,
-    capabilities: Arc<CapabilityRegistry>,
-    symbols: Arc<dyn SymbolProvider>,
-    vms: BTreeMap<SlotKey, LoadedVm>,
-    armed_timers: BTreeMap<TimerId, Instant>,
-    feeds: TopicFeedScheduler,
-    overlay_commands: VecDeque<OverlayCommand>,
-    req_tokens: Tokens,
-    last_ipc_reply: Option<Response>,
-    cmd_scratch: Vec<CapCommand>,
-    dock_autohide_prior: Option<bool>,
-    toasts: VecDeque<(String, Option<String>)>,
-    exited: Option<ProcessExit>,
+    pub(crate) platform: Arc<dyn Platform>,
+    pub(crate) paths: GaryPaths,
+    pub(crate) own_pid: Pid,
+    pub(crate) shell: Shell,
+    pub(crate) plugin_roots: BTreeMap<PluginId, PathBuf>,
+    pub(crate) builtin_sources: BTreeMap<PluginId, BuiltinPlugin>,
+    pub(crate) bar_slots: BTreeMap<BarSection, Vec<SlotKey>>,
+    pub(crate) bar_contrast_fg: BTreeMap<DisplayId, Rgba>,
+    pub(crate) bridge: SharedHostBridge,
+    pub(crate) capabilities: Arc<CapabilityRegistry>,
+    pub(crate) symbols: Arc<dyn SymbolProvider>,
+    pub(crate) vms: BTreeMap<SlotKey, LoadedVm>,
+    pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
+    pub(crate) feeds: TopicFeedScheduler,
+    pub(crate) overlay_commands: VecDeque<OverlayCommand>,
+    pub(crate) dirty: DirtyOverlays,
+    pub(crate) poll_cursor: usize,
+    pub(crate) req_tokens: Tokens,
+    pub(crate) last_ipc_reply: Option<Response>,
+    pub(crate) cmd_scratch: Vec<CapCommand>,
+    pub(crate) dock_autohide_prior: Option<bool>,
+    pub(crate) toasts: VecDeque<ToastItem>,
+    pub(crate) exited: Option<ProcessExit>,
 }
 
 impl ShellDriver {
-    /// Boots a [`ShellDriver`] from `cfg`, loading config, palette, theme, and built-in/user plugins.
+    /// Boots a [`ShellDriver`] from `cfg`, loading config, palette, theme, and built-in/package/user plugins.
     pub fn boot(cfg: ShellDriverConfig) -> Result<Self, ShellDriverError> {
-        let (config, theme, builtin_sources, plugin_roots, catalog_vec) =
-            load_disk_state(&cfg.paths)?;
-
-        let bridge = HostBinder::new_bridge(&theme, BTreeMap::new());
+        let disk = load_disk_state(&cfg.paths)?;
+        let bar_slots = build_bar_slots(&disk.config);
+        let bridge = HostBinder::new_bridge(&disk.theme, BTreeMap::new());
         let capabilities = Arc::new(CapabilityRegistry::new(
             Arc::clone(&cfg.platform),
             &cfg.paths.config_dir,
@@ -190,8 +115,10 @@ impl ShellDriver {
             paths: cfg.paths,
             own_pid: cfg.own_pid,
             shell,
-            plugin_roots,
-            builtin_sources,
+            plugin_roots: disk.plugin_roots,
+            builtin_sources: disk.builtin_sources,
+            bar_slots,
+            bar_contrast_fg: BTreeMap::new(),
             bridge,
             capabilities,
             symbols,
@@ -199,6 +126,12 @@ impl ShellDriver {
             armed_timers: BTreeMap::new(),
             feeds: TopicFeedScheduler::new(),
             overlay_commands: VecDeque::new(),
+            dirty: DirtyOverlays {
+                bar_dirty: true,
+                toasts_dirty: false,
+                dirty_surfaces: BTreeSet::new(),
+            },
+            poll_cursor: 0,
             req_tokens: Tokens::new(),
             last_ipc_reply: None,
             cmd_scratch: Vec::new(),
@@ -214,9 +147,9 @@ impl ShellDriver {
                 own_pid: cfg.own_pid,
                 drives_system: cfg.drives_system,
                 displays: cfg.displays,
-                config,
-                theme,
-                catalog: catalog_vec,
+                config: disk.config,
+                theme: disk.theme,
+                catalog: disk.catalog,
             },
         );
         Ok(driver)
@@ -252,7 +185,7 @@ impl ShellDriver {
             let mut cmds = std::mem::take(&mut self.cmd_scratch);
             self.capabilities.drain_commands_into(&mut cmds);
             for cmd in cmds.drain(..) {
-                self.handle_capability_command(cmd, &mut queue);
+                self.handle_capability_command(now, cmd, &mut queue);
             }
             self.cmd_scratch = cmds;
         }
@@ -264,25 +197,39 @@ impl ShellDriver {
         self.armed_timers.values().copied().min()
     }
 
-    /// Returns the earliest deadline across both armed `gary-core` timers and active topic feeds.
+    /// Returns the earliest deadline across armed timers, active topic feeds, and toast expiry.
     #[must_use]
     pub fn next_wake_deadline(&self) -> Option<Instant> {
-        match (self.next_timer_deadline(), self.feeds.next_deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (Some(a), None) => Some(a),
-            (None, Some(b)) => Some(b),
-            (None, None) => None,
-        }
+        let toast_exp = self.toasts.iter().map(|t| t.expires_at).min();
+        [
+            self.next_timer_deadline(),
+            self.feeds.next_deadline(),
+            toast_exp,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
-    /// Samples every due active topic feed from `Platform` and dispatches changed values into `Shell`.
+    /// Samples due active topic feeds from `Platform` and expires due toasts.
     pub fn tick_feeds(&mut self, now: Instant, wall: WallTime) -> usize {
+        let mut count = self.expire_toasts(now);
         let updates = self.feeds.sample_due(self.platform.as_ref(), now, wall);
-        let count = updates.len();
+        count += updates.len();
         for (topic, value) in updates {
             self.dispatch(now, wall, Event::TopicPublished { topic, value });
         }
         count
+    }
+
+    fn expire_toasts(&mut self, now: Instant) -> usize {
+        let before = self.toasts.len();
+        self.toasts.retain(|t| t.expires_at > now);
+        let removed = before.saturating_sub(self.toasts.len());
+        if removed > 0 {
+            self.dirty.toasts_dirty = true;
+        }
+        removed
     }
 
     /// Reloads config, theme, palette, and discovered plugins from disk into `Shell`.
@@ -291,17 +238,19 @@ impl ShellDriver {
         now: Instant,
         wall: WallTime,
     ) -> Result<(), ShellDriverError> {
-        let (config, theme, builtins, roots, catalog) = load_disk_state(&self.paths)?;
-        self.builtin_sources = builtins;
-        self.plugin_roots = roots;
-        self.bridge.set_theme(&theme);
+        let disk = load_disk_state(&self.paths)?;
+        self.builtin_sources = disk.builtin_sources;
+        self.plugin_roots = disk.plugin_roots;
+        self.bar_slots = build_bar_slots(&disk.config);
+        self.bridge.set_theme(&disk.theme);
+        self.dirty.bar_dirty = true;
         self.dispatch(
             now,
             wall,
             Event::ConfigReloaded {
-                config,
-                theme,
-                catalog,
+                config: disk.config,
+                theme: disk.theme,
+                catalog: disk.catalog,
             },
         );
         Ok(())
@@ -311,6 +260,12 @@ impl ShellDriver {
     #[must_use]
     pub fn drain_overlay_commands(&mut self) -> Vec<OverlayCommand> {
         self.overlay_commands.drain(..).collect()
+    }
+
+    /// Takes and resets per-overlay dirty flags for targeted redraws.
+    #[must_use]
+    pub fn take_dirty_overlays(&mut self) -> DirtyOverlays {
+        std::mem::take(&mut self.dirty)
     }
 
     /// Number of currently running ref-counted topic feeds.
@@ -352,7 +307,6 @@ impl ShellDriver {
             return encode_response(&resp);
         }
 
-        // Host-driver handled requests (dedicated permissions layer, platform diagnostics, config reload, VM call).
         let reply = match request {
             Request::Permissions => {
                 let report = self.platform.permissions().check_all();
@@ -369,24 +323,12 @@ impl ShellDriver {
                 let diag = self.platform.diagnostics();
                 Response::ok_json(serde_json::to_value(diag).unwrap_or(serde_json::Value::Null))
             }
-            Request::ReloadConfig | Request::RescanPlugins => match load_disk_state(&self.paths) {
-                Ok((config, theme, builtins, roots, catalog)) => {
-                    self.builtin_sources = builtins;
-                    self.plugin_roots = roots;
-                    self.bridge.set_theme(&theme);
-                    self.dispatch(
-                        now,
-                        wall,
-                        Event::ConfigReloaded {
-                            config,
-                            theme,
-                            catalog,
-                        },
-                    );
-                    Response::ok_text("reloaded")
+            Request::ReloadConfig | Request::RescanPlugins => {
+                match self.reload_from_disk(now, wall) {
+                    Ok(()) => Response::ok_text("reloaded"),
+                    Err(e) => Response::err(e.to_string()),
                 }
-                Err(e) => Response::err(e.to_string()),
-            },
+            }
             Request::Call {
                 plugin,
                 method,
@@ -419,6 +361,7 @@ impl ShellDriver {
                 );
                 if is_theme {
                     self.bridge.set_theme(self.shell.theme());
+                    self.dirty.bar_dirty = true;
                 }
                 self.last_ipc_reply
                     .take()
@@ -443,7 +386,7 @@ impl ShellDriver {
     pub fn wait_and_drain_ipc(
         &mut self,
         inbox: &IpcInbox,
-        timeout: std::time::Duration,
+        timeout: Duration,
         now: Instant,
         wall: WallTime,
     ) -> usize {
@@ -457,23 +400,60 @@ impl ShellDriver {
         handled
     }
 
-    /// Polls all loaded plugin VMs under `PollBudget` (cooperative 120 Hz pacing).
-    pub fn poll_vms(&self, now_secs: f64, tx: &mut Tx) -> bool {
-        let mut dirty = false;
-        for loaded in self.vms.values() {
-            dirty |= loaded.vm.poll(now_secs, tx);
+    /// Polls loaded plugin VMs under a cooperative 4 ms aggregate frame budget with fair
+    /// round-robin rotation so many active plugins never blow a 120 Hz frame.
+    pub fn poll_vms(&mut self, now_secs: f64, tx: &mut Tx) -> bool {
+        let total = self.vms.len();
+        if total == 0 {
+            return false;
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "UI driver enforces cooperative 4ms per-frame VM poll budget"
+        )]
+        let frame_start = std::time::Instant::now();
+        let start = self.poll_cursor % total;
+        let mut dirty = false;
+        let mut polled = 0usize;
+
+        for (idx, (slot, loaded)) in self
+            .vms
+            .iter()
+            .skip(start)
+            .chain(self.vms.iter().take(start))
+            .enumerate()
+        {
+            if idx > 0 && frame_start.elapsed() >= FRAME_POLL_BUDGET {
+                break;
+            }
+            if loaded.vm.poll(now_secs, tx) {
+                dirty = true;
+                if slot.kind == PluginKind::BarWidget || slot.kind == PluginKind::Bar {
+                    self.dirty.bar_dirty = true;
+                } else {
+                    self.dirty.dirty_surfaces.insert(slot.clone());
+                }
+            }
+            polled += 1;
+        }
+        self.poll_cursor = (start + polled) % total;
         dirty
     }
 
-    /// Renders the built-in 5-section bar for `display_index` into a Rune `El`, reading directly
-    /// from `self.shell` as the single source of truth.
+    pub(crate) fn mark_slot_dirty(&mut self, slot: &SlotKey) {
+        if slot.kind == PluginKind::BarWidget || slot.kind == PluginKind::Bar {
+            self.dirty.bar_dirty = true;
+        } else {
+            self.dirty.dirty_surfaces.insert(slot.clone());
+        }
+    }
+
+    /// Renders the built-in 5-section bar for `display_index` into a Rune `El` (0 `SlotKey` clones).
     pub fn render_bar<S: 'static>(&self, display_index: usize, cx: &rune::Cx<S>) -> rune::El {
         let Some(display) = self.shell.surfaces().displays().get(display_index) else {
             return rune::el();
         };
         let theme = self.shell.theme();
-        let config = self.shell.config();
         let height = theme.bar.height as f32;
         let pad_x = theme.bar.padding_x as f32;
         let gap = theme.spacing.section as f32;
@@ -483,10 +463,9 @@ impl ShellDriver {
         }
         for section in BarSection::ALL {
             let mut group = rune::row().gap(theme.spacing.item as f32);
-            if let Some(plugins) = config.bar.get(&section) {
-                for plugin_id in plugins {
-                    let key = SlotKey::new(plugin_id.clone(), PluginKind::BarWidget);
-                    if let Some(loaded) = self.vms.get(&key) {
+            if let Some(slots) = self.bar_slots.get(&section) {
+                for key in slots {
+                    if let Some(loaded) = self.vms.get(key) {
                         group = group.child(loaded.vm.view(cx));
                     }
                 }
@@ -516,9 +495,9 @@ impl ShellDriver {
     /// Renders currently queued toasts into a Rune `El`.
     pub fn render_toasts<S: 'static>(&self, _cx: &rune::Cx<S>) -> rune::El {
         let mut stack = rune::col().gap(6.0);
-        for (title, body) in &self.toasts {
-            let mut card = rune::col().gap(2.0).child(rune::text(title));
-            if let Some(detail) = body {
+        for item in &self.toasts {
+            let mut card = rune::col().gap(2.0).child(rune::text(&item.title));
+            if let Some(ref detail) = item.body {
                 card = card.child(rune::text(detail));
             }
             stack = stack.child(card);
@@ -554,340 +533,36 @@ impl ShellDriver {
     }
 
     #[must_use]
-    pub fn toasts(&self) -> &VecDeque<(String, Option<String>)> {
+    pub fn toasts(&self) -> &VecDeque<ToastItem> {
         &self.toasts
+    }
+
+    #[must_use]
+    pub fn bar_contrast_foreground(&self, display: &DisplayId) -> Option<Rgba> {
+        self.bar_contrast_fg.get(display).copied()
     }
 
     #[must_use]
     pub const fn exited(&self) -> Option<ProcessExit> {
         self.exited
     }
-
-    fn execute_effect(
-        &mut self,
-        now: Instant,
-        effect: Effect,
-        preconverted_topic: Option<&(gary_types::Topic, Arc<Data>)>,
-        next: &mut VecDeque<Event>,
-    ) {
-        match effect {
-            Effect::Timer(TimerCommand::Arm { id, after }) => {
-                self.armed_timers.insert(id, now.saturating_add(after));
-            }
-            Effect::Timer(TimerCommand::Cancel(id)) => {
-                self.armed_timers.remove(&id);
-            }
-            Effect::StartVm {
-                slot,
-                vm,
-                entry_point,
-            } => self.start_vm(slot, vm, &entry_point, next),
-            Effect::StopVm { slot, vm } => {
-                if self.vms.get(&slot).is_some_and(|l| l.vm_id == vm) {
-                    self.vms.remove(&slot);
-                }
-            }
-            Effect::DeliverTopic { slot, topic, value } => {
-                let data = match preconverted_topic {
-                    Some((t, d)) if t == &topic => Arc::clone(d),
-                    _ => {
-                        let d = Arc::new(Data::from_json(&value));
-                        self.bridge.set_latest_topic(topic.clone(), Arc::clone(&d));
-                        d
-                    }
-                };
-                if let Some(loaded) = self.vms.get(&slot) {
-                    let _delivered = loaded.vm.deliver_topic_data(&topic, &data);
-                }
-            }
-            Effect::ApplyMenuBarHidden(hidden) => {
-                let _ok = self.platform.set_menubar_hidden(hidden);
-            }
-            Effect::ApplyDockReserve(reserve) => {
-                if reserve.is_some() && self.dock_autohide_prior.is_none() {
-                    self.dock_autohide_prior = self.platform.get_dock_autohide();
-                }
-                let _ok = self.platform.set_dock_reserve(reserve);
-            }
-            Effect::PersistSystemRestore(active) => {
-                let path = self.paths.system_restore_file();
-                if active {
-                    if self.dock_autohide_prior.is_none() {
-                        self.dock_autohide_prior = self.platform.get_dock_autohide();
-                    }
-                    let state = RestoreState {
-                        pid: self.own_pid.get(),
-                        menubar_hidden: self.shell.claims().menubar_hidden(),
-                        dock_autohide_prior: self.dock_autohide_prior,
-                    };
-                    let _ignored = SystemRestoreFile::write(&path, &state);
-                } else {
-                    self.dock_autohide_prior = None;
-                    let _ignored = SystemRestoreFile::clear(&path);
-                }
-            }
-            Effect::IpcReply { response, .. } => {
-                self.last_ipc_reply = Some(response);
-            }
-            Effect::Exit(code) => {
-                self.exited = Some(code);
-            }
-            Effect::StartTopicFeed(topic) => {
-                self.feeds.start(topic, now);
-            }
-            Effect::StopTopicFeed(topic) => {
-                self.feeds.stop(&topic);
-            }
-            Effect::SampleWallpaperBand { display } => {
-                if let Some(average) = self.platform.sample_wallpaper_band(&display) {
-                    next.push_back(Event::WallpaperBandSampled { display, average });
-                }
-            }
-            Effect::RestoreAppFocus(pid) => {
-                let _ok = self.platform.restore_app_focus(pid);
-            }
-            Effect::SyncBuiltinBar {
-                enabled,
-                displays,
-                background,
-            } => {
-                self.overlay_commands
-                    .push_back(OverlayCommand::SyncBuiltinBar {
-                        enabled,
-                        displays,
-                        background,
-                    });
-            }
-            Effect::SetBarOverlayReveal { display, aside } => {
-                self.overlay_commands
-                    .push_back(OverlayCommand::SetBarOverlayReveal { display, aside });
-            }
-            Effect::MountSurface {
-                slot,
-                surface,
-                display,
-                layer,
-                focusable,
-                rect,
-            } => {
-                self.overlay_commands
-                    .push_back(OverlayCommand::MountSurface {
-                        slot,
-                        surface,
-                        display,
-                        layer,
-                        focusable,
-                        rect,
-                    });
-            }
-            Effect::ParkSurface {
-                slot,
-                surface,
-                display,
-            } => {
-                self.overlay_commands
-                    .push_back(OverlayCommand::ParkSurface {
-                        slot,
-                        surface,
-                        display,
-                    });
-            }
-            Effect::UnmountSurface {
-                slot,
-                surface,
-                display,
-            } => {
-                self.overlay_commands
-                    .push_back(OverlayCommand::UnmountSurface {
-                        slot,
-                        surface,
-                        display,
-                    });
-            }
-            Effect::SetClickOutsideMonitor(_)
-            | Effect::SetBarContrastForeground { .. }
-            | Effect::DispatchHotkey { .. }
-            | Effect::DispatchMediaKey { .. }
-            | Effect::Log { .. }
-            | Effect::NotifyPluginDisabled { .. } => {}
-        }
-    }
-
-    fn start_vm(
-        &mut self,
-        slot: SlotKey,
-        vm_id: VmId,
-        entry_point: &str,
-        next: &mut VecDeque<Event>,
-    ) {
-        let Some(manifest) = self.shell.catalog().get(&slot.plugin).cloned() else {
-            next.push_back(Event::VmFailed {
-                slot,
-                vm: vm_id,
-                reason: "manifest missing".to_owned(),
-            });
-            return;
-        };
-
-        let sources = if let Some(bp) = self.builtin_sources.get(&slot.plugin) {
-            match precompile_sources(bp.entry_file, &[(bp.entry_file, bp.source)]) {
-                Ok(s) => s,
-                Err(e) => {
-                    next.push_back(Event::VmFailed {
-                        slot,
-                        vm: vm_id,
-                        reason: e.message,
-                    });
-                    return;
-                }
-            }
-        } else if let Some(root) = self.plugin_roots.get(&slot.plugin) {
-            match Sources::from_dir(root) {
-                Ok(s) => s.entry(entry_point),
-                Err(e) => {
-                    next.push_back(Event::VmFailed {
-                        slot,
-                        vm: vm_id,
-                        reason: e.to_string(),
-                    });
-                    return;
-                }
-            }
-        } else {
-            next.push_back(Event::VmFailed {
-                slot,
-                vm: vm_id,
-                reason: "plugin source directory not found".to_owned(),
-            });
-            return;
-        };
-
-        let allowed_uses = manifest.uses.get(&slot.kind).cloned().unwrap_or_default();
-        let subscribed_topics = manifest
-            .subscribes
-            .get(&slot.kind)
-            .cloned()
-            .unwrap_or_default();
-        let caps_dyn: Arc<dyn CapabilityBinder> =
-            Arc::clone(&self.capabilities) as Arc<dyn CapabilityBinder>;
-        let binder = HostBinder {
-            slot: slot.clone(),
-            allowed_uses,
-            subscribed_topics,
-            bridge: Arc::clone(&self.bridge),
-            capabilities: Some(caps_dyn),
-        };
-
-        let vm = PluginVm::start(
-            slot.clone(),
-            sources,
-            binder,
-            Some(Arc::clone(&self.symbols)),
-            PluginVmConfig::default(),
-        );
-        if let Some(err) = vm.error() {
-            next.push_back(Event::VmFailed {
-                slot,
-                vm: vm_id,
-                reason: err.message,
-            });
-            return;
-        }
-        vm.prewarm();
-        self.vms.insert(slot.clone(), LoadedVm { vm_id, vm });
-        next.push_back(Event::VmLoaded { slot, vm: vm_id });
-    }
-
-    fn handle_capability_command(&mut self, cmd: CapCommand, next: &mut VecDeque<Event>) {
-        match cmd {
-            CapCommand::ClaimMenuBarHide { owner } => {
-                next.push_back(Event::ClaimMenuBarHide { owner });
-            }
-            CapCommand::ReleaseMenuBarHide { owner } => {
-                next.push_back(Event::ReleaseMenuBarHide { owner });
-            }
-            CapCommand::ClaimDockReserve { owner, edge, size } => {
-                next.push_back(Event::ClaimDockReserve { owner, edge, size });
-            }
-            CapCommand::ReleaseDockReserve { owner } => {
-                next.push_back(Event::ReleaseDockReserve { owner });
-            }
-            CapCommand::ShowToast { title, body, .. } => {
-                if self.toasts.len() == MAX_TOASTS {
-                    self.toasts.pop_front();
-                }
-                self.toasts.push_back((title, body));
-            }
-            CapCommand::SummonSurface { address, .. } => {
-                next.push_back(Event::ShowSurface {
-                    address,
-                    origin: None,
-                    layer: SurfaceLayer::Overlay,
-                    focusable: true,
-                });
-            }
-            CapCommand::HideSurface { address, .. } => {
-                next.push_back(Event::HideSurface { address });
-            }
-        }
-    }
 }
 
-type DiskState = (
-    ShellConfig,
-    Theme,
-    BTreeMap<PluginId, BuiltinPlugin>,
-    BTreeMap<PluginId, PathBuf>,
-    Vec<PluginManifest>,
-);
-
-fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDriverError> {
-    let palette = match fs::read_to_string(paths.palette_config()) {
-        Ok(raw) => {
-            Palette::parse_toml(&raw).map_err(|e| ShellDriverError::Config(e.to_string()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Palette::default(),
-        Err(e) => return Err(ShellDriverError::Io(e)),
-    };
-
-    let theme = match fs::read_to_string(paths.theme_config()) {
-        Ok(raw) => Theme::parse_json(&raw, &palette)
-            .map_err(|e| ShellDriverError::Config(e.to_string()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Theme::from_palette(&palette),
-        Err(e) => return Err(ShellDriverError::Io(e)),
-    };
-
-    let config = match fs::read_to_string(paths.shell_config()) {
-        Ok(raw) => {
-            ShellConfig::parse_json(&raw).map_err(|e| ShellDriverError::Config(e.to_string()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => ShellConfig::default(),
-        Err(e) => return Err(ShellDriverError::Io(e)),
-    };
-
-    let mut catalog = BTreeMap::new();
-    let mut builtin_sources = BTreeMap::new();
-    for bp in builtin_plugins() {
-        catalog.insert(bp.manifest.id.clone(), bp.manifest.clone());
-        builtin_sources.insert(bp.manifest.id.clone(), bp);
+fn build_bar_slots(config: &gary_config::ShellConfig) -> BTreeMap<BarSection, Vec<SlotKey>> {
+    let mut out = BTreeMap::new();
+    for section in BarSection::ALL {
+        let slots = config
+            .bar
+            .get(&section)
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| SlotKey::new(id.clone(), PluginKind::BarWidget))
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.insert(section, slots);
     }
-
-    let mut plugin_roots = BTreeMap::new();
-    if let Ok(user_plugins) = discover_plugins(&paths.user_plugins_dir(), PluginOrigin::User) {
-        for dp in user_plugins {
-            let id = dp.manifest.id.clone();
-            catalog.insert(id.clone(), dp.manifest);
-            plugin_roots.insert(id, dp.root);
-        }
-    }
-
-    Ok((
-        config,
-        theme,
-        builtin_sources,
-        plugin_roots,
-        catalog.into_values().collect(),
-    ))
+    out
 }
 
 fn encode_response(resp: &Response) -> String {

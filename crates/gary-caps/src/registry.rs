@@ -494,18 +494,31 @@ const fn permission_state_str(state: PermissionState) -> &'static str {
     }
 }
 
-/// Joins a relative path under `root`, rejecting absolute paths and `..` traversal.
+/// Joins a relative path under `root`, rejecting absolute paths, `..` traversal, and any
+/// symlink segment that could escape `root`.
 fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
     if rel.is_empty() || rel.contains('\0') {
         return None;
     }
-    let mut out = root.to_path_buf();
+    let canon_root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut cur = canon_root.clone();
     for comp in Path::new(rel).components() {
         match comp {
-            Component::Normal(part) => out.push(part),
+            Component::Normal(part) => {
+                cur.push(part);
+                if let Ok(meta) = fs::symlink_metadata(&cur) {
+                    if meta.file_type().is_symlink() {
+                        return None;
+                    }
+                    let resolved = fs::canonicalize(&cur).ok()?;
+                    if !resolved.starts_with(&canon_root) {
+                        return None;
+                    }
+                }
+            }
             Component::CurDir => {}
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
         }
     }
-    Some(out)
+    Some(cur)
 }

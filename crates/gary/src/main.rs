@@ -11,16 +11,16 @@ mod plugin_cli;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use gary_config::{GaryPaths, SystemRestoreFile};
 use gary_core::{Supervisor, SupervisorAction};
 use gary_macos::MacosPlatform;
 use gary_protocol::{MAX_MESSAGE_BYTES, ProcessExit, Request, Response};
 use gary_shell::driver::start_ipc_server;
-use gary_shell::{ShellDriver, ShellDriverConfig};
+use gary_shell::{ShellDriver, ShellDriverConfig, ShellDriverError, monotonic_since, now_wall};
 use gary_socket::{SocketError, request_line};
-use gary_types::{Instant, Permission, Pid, Platform, PluginId, SurfaceAddress, WallTime};
+use gary_types::{Permission, Pid, Platform, PluginId, SurfaceAddress};
 
 fn default_socket_path() -> PathBuf {
     std::env::temp_dir().join("gary.sock")
@@ -44,28 +44,11 @@ fn default_config_paths() -> GaryPaths {
     )
 }
 
-fn now_wall() -> WallTime {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "process event loop samples wall clock at the OS boundary"
-    )]
-    let micros = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros().min(i64::MAX as u128) as i64)
-        .unwrap_or(0);
-    WallTime::from_micros(micros)
-}
-
-fn monotonic_since(origin: std::time::Instant) -> Instant {
-    let ns = origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-    Instant::from_nanos(ns)
-}
-
 fn usage() -> &'static str {
     "gary — programmable macOS 27 desktop shell (Rune + PsychoScript)
 
 Usage:
-  gary [--config-dir <dir>] [--socket <path>] <command> [args...]
+  gary [--config-dir <dir>] [--root <dir>] [--socket <path>] <command> [args...]
 
 Commands:
   doctor                        Run read-only environment, platform, and config checks
@@ -113,6 +96,20 @@ fn main() -> ExitCode {
                 let _ = args.next();
                 let Some(dir) = args.next() else {
                     eprintln!("--config-dir requires a path");
+                    return exit_with(ProcessExit::Usage);
+                };
+                let dir_path = PathBuf::from(dir);
+                paths = GaryPaths::new(
+                    dir_path.clone(),
+                    dir_path.join("support"),
+                    socket_path.clone(),
+                    dir_path.join("gary.log"),
+                );
+            }
+            "--root" => {
+                let _ = args.next();
+                let Some(dir) = args.next() else {
+                    eprintln!("--root requires a path");
                     return exit_with(ProcessExit::Usage);
                 };
                 paths = GaryPaths::under_root(&PathBuf::from(dir));
@@ -320,12 +317,22 @@ fn run_app(
             displays,
         }) {
             Ok(code) => exit_with(code),
+            Err(ShellDriverError::AlreadyRunning(_)) => exit_with(ProcessExit::AlreadyRunning),
             Err(e) => {
                 eprintln!("gary live shell failed: {e}");
                 exit_with(ProcessExit::Error)
             }
         };
     }
+
+    let (_server, inbox) = match start_ipc_server(socket_path.to_path_buf()) {
+        Ok(pair) => pair,
+        Err(SocketError::AlreadyRunning(_)) => return exit_with(ProcessExit::AlreadyRunning),
+        Err(e) => {
+            eprintln!("failed to start IPC server: {e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
 
     let mut driver = match ShellDriver::boot(ShellDriverConfig {
         platform,
@@ -341,15 +348,6 @@ fn run_app(
         }
     };
 
-    let (_server, inbox) = match start_ipc_server(socket_path.to_path_buf()) {
-        Ok(pair) => pair,
-        Err(SocketError::AlreadyRunning(_)) => return exit_with(ProcessExit::AlreadyRunning),
-        Err(e) => {
-            eprintln!("failed to start IPC server: {e}");
-            return exit_with(ProcessExit::Error);
-        }
-    };
-
     #[expect(
         clippy::disallowed_methods,
         reason = "daemon event loop samples real monotonic clock at the OS boundary"
@@ -359,11 +357,12 @@ fn run_app(
         let now = monotonic_since(origin);
         let wall = now_wall();
         let _fired = driver.fire_due_timers(now, wall);
+        let _sampled = driver.tick_feeds(now, wall);
         if let Some(code) = driver.exited() {
             return exit_with(code);
         }
         let wait = driver
-            .next_timer_deadline()
+            .next_wake_deadline()
             .map(|deadline| deadline.saturating_since(now))
             .unwrap_or(Duration::from_secs(60));
         let _handled = driver.wait_and_drain_ipc(&inbox, wait, monotonic_since(origin), now_wall());
@@ -583,6 +582,34 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
                 .map_err(|_| "frames seconds must be an integer".to_owned())?
                 .unwrap_or(1);
             Ok(Request::Frames { seconds })
+        }
+        "apply-theme" => {
+            let path_or_json = args
+                .first()
+                .ok_or_else(|| "apply-theme requires <theme.json-path | json>".to_owned())?;
+            let theme_json = if path_or_json.trim_start().starts_with('{') {
+                path_or_json.clone()
+            } else {
+                std::fs::read_to_string(path_or_json)
+                    .map_err(|e| format!("failed to read theme file {path_or_json}: {e}"))?
+            };
+            Ok(Request::ApplyTheme { theme_json })
+        }
+        "replay" => {
+            let file = args
+                .first()
+                .ok_or_else(|| "replay requires <jsonl-path> [plugin]".to_owned())?;
+            let jsonl = std::fs::read_to_string(file)
+                .map_err(|e| format!("failed to read replay file {file}: {e}"))?;
+            let plugin = match args.get(1) {
+                Some(raw) => Some(PluginId::parse(raw).map_err(|e| e.to_string())?),
+                None => None,
+            };
+            Ok(Request::Replay {
+                jsonl,
+                plugin,
+                span_ms: 0,
+            })
         }
         other => Err(format!("unknown command \"{other}\" (run `gary --help`)")),
     }

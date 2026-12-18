@@ -90,7 +90,7 @@ fn hermetic_shell_boots_builtins_renders_bar_in_rune_and_serves_ipc() {
         WallTime::EPOCH,
         Event::TopicPublished {
             topic: clock_topic,
-            value: serde_json::json!({ "text": "18:45" }),
+            value: Arc::new(serde_json::json!({ "text": "18:45" })),
         },
     );
     assert_eq!(

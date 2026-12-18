@@ -177,3 +177,62 @@ export function run() {
 
     drop(fs::remove_dir_all(sandbox));
 }
+
+#[test]
+fn files_rejects_symlink_escape_and_exec_handles_large_stdin_and_timeout() {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let sandbox = std::env::temp_dir().join(format!("gary-caps-sec-{}-{id}", std::process::id()));
+    assert!(fs::create_dir_all(&sandbox).is_ok());
+
+    // Place a hostile symlink inside the sandbox pointing outside it.
+    let outside =
+        std::env::temp_dir().join(format!("gary-outside-{}-{id}.txt", std::process::id()));
+    fs::write(&outside, "top-secret").expect("write outside");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&outside, sandbox.join("escape.txt")).expect("symlink");
+
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = fake;
+    let reg = Arc::new(CapabilityRegistry::new(platform, &sandbox));
+    let slot = SlotKey::new(
+        PluginId::parse("user.sec").expect("id"),
+        PluginKind::Service,
+    );
+    let allowed: BTreeSet<CapabilityName> = [CapabilityName::Files, CapabilityName::Exec]
+        .into_iter()
+        .collect();
+    let bridge = HostBinder::new_bridge(&Theme::from_palette(&Palette::default()), BTreeMap::new());
+    let binder = HostBinder {
+        slot: slot.clone(),
+        allowed_uses: allowed,
+        subscribed_topics: BTreeSet::new(),
+        bridge,
+        capabilities: Some(reg),
+    };
+
+    let code = r#"
+const files = require("@gary/files");
+const exec = require("@gary/exec");
+
+export function run() {
+  let symBlocked = false;
+  try { files.readText("escape.txt"); } catch (e) { symBlocked = true; }
+  const big = "x".repeat(200000);
+  const res = exec.exec(["/usr/bin/true"], { stdin: big });
+  let timedOut = false;
+  try { exec.exec(["/bin/sleep", "5"], { timeoutMs: 80 }); } catch (e) { timedOut = true; }
+  return { symBlocked, bigStatus: res.status, timedOut };
+}
+"#;
+
+    let sources = precompile_sources("sec.ts", &[("sec.ts", code)]).expect("precompile");
+    let vm = PluginVm::start(slot, sources, binder, None, PluginVmConfig::default());
+    assert!(vm.error().is_none(), "boot error: {:?}", vm.error());
+    let out = vm.call_json("run", &[]).expect("run");
+    assert_eq!(out["symBlocked"], true);
+    assert_eq!(out["bigStatus"], 0);
+    assert_eq!(out["timedOut"], true);
+
+    drop(fs::remove_file(outside));
+    drop(fs::remove_dir_all(sandbox));
+}

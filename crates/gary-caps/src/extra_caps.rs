@@ -1,8 +1,10 @@
 //! Host module bindings for desktop, hardware, media, vision, network, and subprocess capabilities.
 
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gary_types::{
     AudioScope, AwakeMode, DisplayId, MediaCommand, NotificationPost, Platform, PowerAction,
@@ -90,10 +92,7 @@ pub(crate) fn bind_audio(platform: &Arc<dyn Platform>, host: &mut Host<'_>) -> J
 
     let p3 = Arc::clone(platform);
     let set_muted = host.ctx().new_local_fn("setMuted", move |ctx, args| {
-        let muted = Data::from_val(ctx, args.get(0))
-            .to_json()
-            .as_bool()
-            .unwrap_or(false);
+        let muted = matches!(Data::from_val(ctx, args.get(0)), Data::Bool(true));
         let scope = ctx
             .as_str(args.get(1))
             .and_then(|s| AudioScope::parse(&s))
@@ -131,10 +130,7 @@ pub(crate) fn bind_bluetooth(platform: &Arc<dyn Platform>, host: &mut Host<'_>) 
     });
     let p2 = Arc::clone(platform);
     let set_power = host.ctx().new_local_fn("setPower", move |ctx, args| {
-        let on = Data::from_val(ctx, args.get(0))
-            .to_json()
-            .as_bool()
-            .unwrap_or(false);
+        let on = matches!(Data::from_val(ctx, args.get(0)), Data::Bool(true));
         Ok(Val::from(p2.set_bluetooth_power(on)))
     });
     host.ctx().obj_set_str(obj, "snapshot", snapshot);
@@ -345,16 +341,22 @@ pub(crate) fn bind_exec(host: &mut Host<'_>) -> JsResult<()> {
             return Err(ctx.error("exec.exec argv must not be empty"));
         };
         let opts = Data::from_val(ctx, args.get(1)).to_json();
-        let stdin_str = opts
+        let stdin_bytes = opts
             .get("stdin")
             .and_then(serde_json::Value::as_str)
-            .map(ToOwned::to_owned);
+            .map(|s| s.as_bytes().to_vec());
+        let timeout_ms = opts
+            .get("timeoutMs")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(30_000)
+            .clamp(50, 60_000);
 
         let mut cmd = Command::new(prog);
         cmd.args(rest)
+            .process_group(0)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .stdin(if stdin_str.is_some() {
+            .stdin(if stdin_bytes.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
@@ -362,20 +364,87 @@ pub(crate) fn bind_exec(host: &mut Host<'_>) -> JsResult<()> {
         let mut child = cmd
             .spawn()
             .map_err(|e| ctx.error(&format!("exec failed: {e}")))?;
-        if let Some(input) = stdin_str
-            && let Some(mut stdin) = child.stdin.take()
-        {
-            drop(stdin.write_all(input.as_bytes()));
-        }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| ctx.error(&format!("exec wait failed: {e}")))?;
-        let res = serde_json::json!({
-            "status": out.status.code().unwrap_or(-1),
-            "stdout": String::from_utf8_lossy(&out.stdout),
-            "stderr": String::from_utf8_lossy(&out.stderr),
+
+        // Drain stdout/stderr and feed stdin concurrently so large inputs (>64 KB) never deadlock.
+        let stdin_handle = stdin_bytes.and_then(|bytes| {
+            child.stdin.take().map(|mut stdin| {
+                std::thread::spawn(move || {
+                    drop(stdin.write_all(&bytes));
+                })
+            })
         });
-        Ok(Data::from_json(&res).to_val(ctx))
+        let stdout_handle = child.stdout.take().map(|mut r| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                drop(r.read_to_end(&mut buf));
+                buf
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut r| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                drop(r.read_to_end(&mut buf));
+                buf
+            })
+        });
+
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "exec capability enforces bounded subprocess timeout against monotonic clock"
+        )]
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break Ok(st),
+                Ok(None) => {
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "exec capability checks subprocess deadline"
+                    )]
+                    let now = Instant::now();
+                    if now >= deadline {
+                        // Terminate entire process group (-pgid) so grandchildren never orphan.
+                        let pgid = child.id();
+                        drop(
+                            Command::new("/bin/kill")
+                                .args(["-9", &format!("-{pgid}")])
+                                .status(),
+                        );
+                        drop(child.kill());
+                        drop(child.wait());
+                        break Err(format!("exec timed out after {timeout_ms}ms"));
+                    }
+                    #[expect(
+                        clippy::disallowed_methods,
+                        reason = "exec capability polls subprocess exit without busy spinning"
+                    )]
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => break Err(format!("exec wait failed: {e}")),
+            }
+        };
+
+        if let Some(h) = stdin_handle {
+            drop(h.join());
+        }
+        let stdout = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+
+        match status {
+            Ok(st) => {
+                let res = serde_json::json!({
+                    "status": st.code().unwrap_or(-1),
+                    "stdout": String::from_utf8_lossy(&stdout),
+                    "stderr": String::from_utf8_lossy(&stderr),
+                });
+                Ok(Data::from_json(&res).to_val(ctx))
+            }
+            Err(msg) => Err(ctx.error(&msg)),
+        }
     });
     host.ctx().obj_set_str(obj, "exec", exec);
     host.register_module("@gary/exec", obj);
