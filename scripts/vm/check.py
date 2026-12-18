@@ -120,10 +120,10 @@ class GaryChecker:
             time.sleep(0.05)
         return None
 
-    def screencapture(self, name: str) -> str | None:
+    def capture_surface(self, target: str, name: str) -> str | None:
         dest = os.path.join(self.out, name)
-        rc, _ = sh("/usr/sbin/screencapture", "-x", dest, timeout=10)
-        if rc == 0 and os.path.exists(dest) and os.path.getsize(dest) > 1000:
+        rc, res = self.cli_json("capture", target, dest, timeout=10)
+        if rc == 0 and isinstance(res, dict) and os.path.exists(dest) and os.path.getsize(dest) > 100:
             return dest
         return None
 
@@ -295,20 +295,27 @@ export function main(view: any) {
             if 4 in steps:
                 rc_t, tree = self.cli_json("tree", "builtin.bar")
                 rc_f, frames = self.cli_json("frames", "1")
-                shot = self.screencapture("bar_glassy.png")
+                shot = self.capture_surface("builtin.bar", "bar_glassy.png")
                 png_info = png_top_band_hash(shot) if shot else None
+                bar_elements = (
+                    len(tree["displays"][0].get("elements", []))
+                    if isinstance(tree, dict) and tree.get("displays")
+                    else 0
+                )
                 ok = (
                     rc_t == 0
                     and isinstance(tree, dict)
                     and tree.get("kind") == "bar"
+                    and bar_elements > 0
                     and rc_f == 0
                     and isinstance(frames, dict)
                     and frames.get("totalPresents", 0) > 0
                     and shot is not None
                 )
-                self.record(4, "rune_bar_and_screenshot", ok, {
+                self.record(4, "rune_bar_and_capture", ok, {
                     "presents": frames.get("totalPresents") if isinstance(frames, dict) else None,
-                    "screenshot": os.path.basename(shot) if shot else None,
+                    "bar_elements": bar_elements,
+                    "capture": os.path.basename(shot) if shot else None,
                     "png": png_info,
                 })
 
@@ -318,8 +325,7 @@ export function main(view: any) {
                     "bar": {"height": 32, "paddingX": 10, "background": "solid", "glassyAlpha": 0.28},
                 })
                 rc_a, out_a = self.cli("apply-theme", solid_theme)
-                time.sleep(0.8)
-                shot_solid = self.screencapture("bar_solid.png")
+                shot_solid = self.capture_surface("builtin.bar", "bar_solid.png")
                 shot_glassy = os.path.join(self.out, "bar_glassy.png")
                 changed = False
                 if shot_solid and os.path.exists(shot_glassy):
@@ -330,7 +336,6 @@ export function main(view: any) {
                     "bar": {"height": 32, "paddingX": 10, "background": "glassy", "glassyAlpha": 0.28},
                 })
                 self.cli("apply-theme", glassy_theme)
-                time.sleep(0.5)
                 ok = rc_a == 0 and "applied" in out_a and shot_solid is not None and changed
                 self.record(5, "apply_theme_solid_palette_visual", ok, {
                     "reply": out_a,
@@ -344,9 +349,9 @@ export function main(view: any) {
                 time.sleep(0.6)
                 rc_p, probe = self.cli_json("call", "vm.smoke", "probeCapabilities")
                 rc_s, out_s = self.cli("summon", "vm.smoke:main")
-                time.sleep(0.8)
+                time.sleep(0.4)
                 rc_t, tree_open = self.cli_json("tree", "vm.smoke:main")
-                shot_ov = self.screencapture("overlay.png")
+                shot_ov = self.capture_surface("vm.smoke:main", "overlay.png")
                 # Click outside to dismiss overlay
                 sh(os.path.join(BIN_DIR, "click"), "10", "700", "click")
                 time.sleep(0.6)

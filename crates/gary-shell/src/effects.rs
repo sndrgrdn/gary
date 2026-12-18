@@ -307,7 +307,13 @@ impl ShellDriver {
             });
             return;
         }
-        self.vms.insert(slot.clone(), LoadedVm { vm_id, vm });
+        self.vms.insert(
+            slot.clone(),
+            LoadedVm {
+                vm_id,
+                vm: std::rc::Rc::new(vm),
+            },
+        );
         self.mark_slot_dirty(&slot);
         next.push_back(Event::VmLoaded { slot, vm: vm_id });
     }

@@ -9,7 +9,11 @@ use gary_caps::api::render_api_doc;
 use gary_config::{GaryPaths, PackageSource, ShellConfig};
 use gary_pkg::{PackageStore, discover_plugins, plan_sync};
 use gary_protocol::ProcessExit;
-use gary_shell::{PluginCheckOptions, builtin_plugins, check_plugin_dir};
+use std::sync::Arc;
+
+use gary_macos::MacosPlatform;
+use gary_shell::{PlatformSymbolProvider, PluginCheckOptions, builtin_plugins, check_plugin_dir};
+use gary_types::Platform;
 use gary_types::{PluginId, PluginOrigin};
 
 fn exit_with(code: ProcessExit) -> ExitCode {
@@ -354,21 +358,65 @@ fn cmd_sync(paths: &GaryPaths) -> ExitCode {
     exit_with(ProcessExit::Ok)
 }
 
+fn parse_size_arg(raw: &str) -> Result<(f32, f32), String> {
+    let (w_str, h_str) = raw
+        .split_once('x')
+        .or_else(|| raw.split_once('X'))
+        .ok_or_else(|| format!("invalid --size \"{raw}\" (expected WxH, e.g. 520x420)"))?;
+    let w = w_str
+        .parse::<f32>()
+        .map_err(|_| format!("invalid width in --size \"{raw}\""))?;
+    let h = h_str
+        .parse::<f32>()
+        .map_err(|_| format!("invalid height in --size \"{raw}\""))?;
+    if !w.is_finite() || !h.is_finite() || w < 1.0 || h < 1.0 {
+        return Err(format!("--size dimensions must be >= 1: \"{raw}\""));
+    }
+    Ok((w, h))
+}
+
 fn cmd_check(args: &[String], paths: &GaryPaths) -> ExitCode {
     let mut target: Option<&str> = None;
     let mut opts = PluginCheckOptions::default();
-    for arg in args {
-        match arg.as_str() {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
             "--no-typecheck" => opts.typecheck = false,
-            other if target.is_none() => target = Some(other),
+            "--tree" => opts.tree = true,
+            "--png" => {
+                i += 1;
+                let Some(path) = args.get(i) else {
+                    eprintln!("--png requires an output file or directory path");
+                    return exit_with(ProcessExit::Usage);
+                };
+                opts.png = Some(std::path::PathBuf::from(path));
+            }
+            "--size" => {
+                i += 1;
+                let Some(raw) = args.get(i) else {
+                    eprintln!("--size requires <WxH> (for example 520x420)");
+                    return exit_with(ProcessExit::Usage);
+                };
+                match parse_size_arg(raw) {
+                    Ok(sz) => opts.size = Some(sz),
+                    Err(msg) => {
+                        eprintln!("{msg}");
+                        return exit_with(ProcessExit::Usage);
+                    }
+                }
+            }
+            other if !other.starts_with('-') && target.is_none() => target = Some(other),
             other => {
                 eprintln!("unexpected argument \"{other}\" for plugin check");
                 return exit_with(ProcessExit::Usage);
             }
         }
+        i += 1;
     }
     let Some(raw) = target else {
-        eprintln!("plugin check requires <plugin-dir|plugin-id> [--no-typecheck]");
+        eprintln!(
+            "plugin check requires <plugin-dir|plugin-id> [--no-typecheck] [--tree] [--png <path>] [--size <WxH>]"
+        );
         return exit_with(ProcessExit::Usage);
     };
     let candidate = Path::new(raw);
@@ -382,6 +430,10 @@ fn cmd_check(args: &[String], paths: &GaryPaths) -> ExitCode {
             candidate.to_path_buf()
         }
     };
+    if opts.png.is_some() {
+        let platform: Arc<dyn Platform> = Arc::new(MacosPlatform::new());
+        opts.symbols = Some(Arc::new(PlatformSymbolProvider::new(platform, 2)));
+    }
     let report = check_plugin_dir(&dir, &opts);
     println!(
         "{}",

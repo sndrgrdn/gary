@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,12 +16,13 @@ use gary_core::{Event, Input, Shell, TimerId, Tokens, VmId};
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_script::{PluginVm, SharedHostBridge, SymbolProvider};
 use gary_types::{
-    BarBackground, BarSection, DisplayId, DisplayInfo, HyperKeySpec, Instant, Pid, Platform,
-    PluginId, PluginKind, Rgba, SlotKey, WallTime,
+    BarSection, DisplayId, DisplayInfo, HyperKeySpec, Instant, Pid, Platform, PluginId, PluginKind,
+    Rgba, SlotKey, WallTime,
 };
 use rune::Tx;
 use rune_psychoscript::Data;
 
+use crate::bar_layout::{BarSnapshot, bar_section_key, build_bar_el, default_size_for_kind};
 use crate::disk::load_disk_state;
 use crate::feeds::TopicFeedScheduler;
 use crate::inspect;
@@ -64,7 +66,7 @@ pub use crate::ipc::{
 
 pub(crate) struct LoadedVm {
     pub(crate) vm_id: VmId,
-    pub(crate) vm: PluginVm,
+    pub(crate) vm: Rc<PluginVm>,
 }
 
 /// Single-threaded UI-thread host driver coordinating `gary-core::Shell`, live `PluginVm`s,
@@ -500,27 +502,74 @@ impl ShellDriver {
         }
     }
 
-    fn render_bar_section<S: 'static>(
-        &self,
-        section: BarSection,
-        item_gap: f32,
-        cx: &rune::Cx<S>,
-    ) -> rune::El {
-        let mut group = rune::row().h_full().center_y().gap(item_gap);
-        if let Some(slots) = self.bar_slots.get(&section) {
-            for key in slots {
-                if let Some(loaded) = self.vms.get(key) {
-                    group = group.child(loaded.vm.view(cx));
-                }
-            }
+    /// Builds an owned snapshot of display `display_index`'s bar layout and live widget VMs for
+    /// headless Rune tree inspection and PNG capture.
+    pub(crate) fn bar_snapshot(&self, display_index: usize) -> Option<BarSnapshot> {
+        let display = self.shell.surfaces().displays().get(display_index)?.clone();
+        let height = self.bar_height_for(&display);
+        let theme = self.shell.theme().clone();
+        let mut sections: BTreeMap<BarSection, Vec<Rc<PluginVm>>> = BTreeMap::new();
+        for section in BarSection::ALL {
+            let vms: Vec<Rc<PluginVm>> = self
+                .bar_slots
+                .get(&section)
+                .map(|slots| {
+                    slots
+                        .iter()
+                        .filter_map(|k| self.vms.get(k).map(|loaded| Rc::clone(&loaded.vm)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            sections.insert(section, vms);
         }
-        group
+        Some(BarSnapshot {
+            display,
+            height,
+            theme,
+            sections,
+        })
     }
 
-    fn section_has_vms(&self, section: BarSection) -> bool {
-        self.bar_slots
-            .get(&section)
-            .is_some_and(|slots| slots.iter().any(|k| self.vms.contains_key(k)))
+    /// Resolves the live VM and logical capture dimensions for `plugin` + `surface`.
+    pub(crate) fn resolve_surface_vm(
+        &self,
+        plugin: &PluginId,
+        surface: &str,
+    ) -> Option<(SlotKey, Rc<PluginVm>, (f32, f32))> {
+        // Prefer an actively mounted surface matching `plugin:surface`.
+        for (key, state) in self.shell.surfaces().mounts() {
+            if &key.slot.plugin == plugin
+                && key.surface.as_str() == surface
+                && let Some(loaded) = self.vms.get(&key.slot)
+            {
+                let size = match state {
+                    gary_core::MountState::Mounted { rect, .. } => (
+                        (rect.size.width as f32).max(1.0),
+                        (rect.size.height as f32).max(1.0),
+                    ),
+                    gary_core::MountState::Parked { .. } => {
+                        default_size_for_kind(key.slot.kind, self.shell.theme().bar.height as f32)
+                    }
+                };
+                return Some((key.slot.clone(), Rc::clone(&loaded.vm), size));
+            }
+        }
+        // Fallback: any loaded UI VM belonging to `plugin` (prefer surface kinds over bar widgets).
+        const PREFERRED_ORDER: [PluginKind; 5] = [
+            PluginKind::Panel,
+            PluginKind::Overlay,
+            PluginKind::Menu,
+            PluginKind::Bar,
+            PluginKind::BarWidget,
+        ];
+        for kind in PREFERRED_ORDER {
+            let slot = SlotKey::new(plugin.clone(), kind);
+            if let Some(loaded) = self.vms.get(&slot) {
+                let size = default_size_for_kind(kind, self.shell.theme().bar.height as f32);
+                return Some((slot, Rc::clone(&loaded.vm), size));
+            }
+        }
+        None
     }
 
     /// Renders the built-in 5-section bar for `display_index` into a Rune `El` (0 `SlotKey` clones).
@@ -530,97 +579,27 @@ impl ShellDriver {
         };
         let theme = self.shell.theme();
         let height = self.bar_height_for(display);
-        let pad_x = theme.bar.padding_x as f32;
-        let section_gap = theme.spacing.section as f32;
-        let item_gap = theme.spacing.item as f32;
-        let mut bar = rune::row().w_full().h(height).center_y();
-        let bg_rgba = theme
-            .colors
-            .get("background")
-            .copied()
-            .unwrap_or(Rgba::from_u8(20, 20, 24, 255));
-        let bg_color = rune::Color::srgba_u8(
-            (bg_rgba.r().clamp(0.0, 1.0) * 255.0).round() as u8,
-            (bg_rgba.g().clamp(0.0, 1.0) * 255.0).round() as u8,
-            (bg_rgba.b().clamp(0.0, 1.0) * 255.0).round() as u8,
-            (bg_rgba.a().clamp(0.0, 1.0) * 255.0).round() as u8,
-        );
-        match theme.bar.background {
-            BarBackground::Glassy => {
-                let tint_alpha = (theme.bar.glassy_alpha as f32).clamp(0.0, 0.35);
-                bar = bar
-                    .fill(bg_color.alpha(tint_alpha))
-                    .system_material(rune::SystemMaterial::Glass);
-            }
-            BarBackground::Solid => {
-                bar = bar.fill(bg_color);
-            }
-            BarBackground::None => {}
-        }
-
-        let left = self.render_bar_section(BarSection::Left, item_gap, cx);
-        let center_begin = self.render_bar_section(BarSection::CenterBegin, item_gap, cx);
-        let center = self.render_bar_section(BarSection::Center, item_gap, cx);
-        let center_end = self.render_bar_section(BarSection::CenterEnd, item_gap, cx);
-        let right = self.render_bar_section(BarSection::Right, item_gap, cx);
-
-        if let Some(notch) = display.notch {
-            let left_w = (notch.left as f32).max(0.0);
-            let notch_w = (notch.width() as f32).max(0.0);
-            let left_wing = rune::row()
-                .w(left_w)
+        let render_sec = |section: BarSection, item_gap: f32| {
+            let mut group = rune::row()
+                .key(bar_section_key(section))
                 .h_full()
-                .pl(pad_x)
-                .pr(item_gap)
                 .center_y()
-                .child(left)
-                .child(rune::spacer())
-                .child(center_begin);
-
-            let mut after_notch = rune::row().h_full().center_y().gap(section_gap);
-            if self.section_has_vms(BarSection::Center) {
-                after_notch = after_notch.child(center);
+                .gap(item_gap);
+            if let Some(slots) = self.bar_slots.get(&section) {
+                for key in slots {
+                    if let Some(loaded) = self.vms.get(key) {
+                        group = group.child(loaded.vm.view(cx));
+                    }
+                }
             }
-            if self.section_has_vms(BarSection::CenterEnd) {
-                after_notch = after_notch.child(center_end);
-            }
-            let right_wing = rune::row()
-                .grow(1.0)
-                .h_full()
-                .pl(item_gap)
-                .pr(pad_x)
-                .center_y()
-                .child(after_notch)
-                .child(rune::spacer())
-                .child(right);
-
-            bar = bar
-                .child(left_wing)
-                .child(rune::el().w(notch_w).h_full())
-                .child(right_wing);
-        } else {
-            let left_wing = rune::row()
-                .grow(1.0)
-                .h_full()
-                .pl(pad_x)
-                .pr(section_gap)
-                .center_y()
-                .child(left)
-                .child(rune::spacer())
-                .child(center_begin);
-            let right_wing = rune::row()
-                .grow(1.0)
-                .h_full()
-                .pl(section_gap)
-                .pr(pad_x)
-                .center_y()
-                .child(center_end)
-                .child(rune::spacer())
-                .child(right);
-
-            bar = bar.child(left_wing).child(center).child(right_wing);
-        }
-        bar
+            group
+        };
+        let has_vms = |section: BarSection| {
+            self.bar_slots
+                .get(&section)
+                .is_some_and(|slots| slots.iter().any(|k| self.vms.contains_key(k)))
+        };
+        build_bar_el(display, theme, height, render_sec, has_vms)
     }
 
     /// Renders a named plugin surface into a Rune `El` (`"main"` maps to `render(view)`).
