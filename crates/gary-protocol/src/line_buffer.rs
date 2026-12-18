@@ -127,9 +127,6 @@ impl LineBuffer {
         if self.buf.is_empty() {
             return None;
         }
-        if self.buf.last() == Some(&b'\r') {
-            self.buf.pop();
-        }
         if self.buf.len() > self.limit {
             self.buf.clear();
             return Some(Err(LineError::TooLarge { limit: self.limit }));

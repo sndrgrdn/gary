@@ -83,10 +83,7 @@ impl Platform for MacosPlatform {
     }
 
     fn clipboard_snapshot(&self) -> ClipboardSnapshot {
-        ClipboardSnapshot {
-            count: clipboard::change_count(),
-            has_text: clipboard::read_text().is_some(),
-        }
+        clipboard::clipboard_snapshot()
     }
 
     fn get_brightness(&self, display: Option<&DisplayId>) -> Option<f32> {
@@ -126,6 +123,10 @@ impl Platform for MacosPlatform {
 
     fn system_snapshot(&self) -> SystemSnapshot {
         system::system_snapshot()
+    }
+
+    fn local_utc_offset_secs(&self) -> i32 {
+        telemetry::local_utc_offset_secs()
     }
 
     fn diagnostics(&self) -> DiagnosticsSnapshot {
@@ -182,9 +183,10 @@ impl Platform for MacosPlatform {
     }
 
     fn bluetooth_snapshot(&self) -> BluetoothSnapshot {
+        let power = spi::get_bluetooth_power();
         BluetoothSnapshot {
-            available: true,
-            power: None,
+            available: power.is_some(),
+            power,
         }
     }
 

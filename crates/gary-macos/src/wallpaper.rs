@@ -2,7 +2,15 @@
 
 //! Wallpaper lookup, setting, and 48×6 top-band luminance sampling for clear-bar AAA contrast.
 
+use std::collections::HashMap;
+use std::fs;
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+
+type BandCacheMap = HashMap<(String, u128, u64), Rgba>;
+
+static BAND_CACHE: Mutex<Option<BandCacheMap>> = Mutex::new(None);
 
 use gary_types::{DisplayId, Rgba, WallpaperInfo};
 use objc2::AnyThread;
@@ -62,8 +70,25 @@ pub fn set_wallpaper(path: &str, _display: Option<&DisplayId>) -> Result<(), Str
 /// Samples the top menu-bar band of `image_path` downscaled to 48×6 RGBA pixels.
 #[must_use]
 pub fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
-    if image_path.is_empty() || !Path::new(image_path).is_file() {
+    if image_path.is_empty() {
         return None;
+    }
+    let meta = fs::metadata(image_path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let len = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    let cache_key = (image_path.to_owned(), mtime, len);
+    if let Ok(guard) = BAND_CACHE.lock()
+        && let Some(ref map) = *guard
+        && let Some(&cached) = map.get(&cache_key)
+    {
+        return Some(cached);
     }
     let ns_path = NSString::from_str(image_path);
     let img = NSImage::initWithContentsOfFile(NSImage::alloc(), &ns_path)?;
@@ -103,12 +128,20 @@ pub fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
         sum_g += u64::from(chunk[1]);
         sum_b += u64::from(chunk[2]);
     }
-    Some(Rgba::from_u8(
+    let avg = Rgba::from_u8(
         (sum_r / pixels) as u8,
         (sum_g / pixels) as u8,
         (sum_b / pixels) as u8,
         255,
-    ))
+    );
+    if let Ok(mut guard) = BAND_CACHE.lock() {
+        let map = guard.get_or_insert_with(HashMap::new);
+        if map.len() >= 16 {
+            map.clear();
+        }
+        map.insert(cache_key, avg);
+    }
+    Some(avg)
 }
 
 /// Samples the top band of the current wallpaper for `display`.

@@ -69,6 +69,8 @@ impl Rect {
             && self.size.height.is_finite()
             && self.size.width >= 0.0
             && self.size.height >= 0.0
+            && (self.origin.x + self.size.width).is_finite()
+            && (self.origin.y + self.size.height).is_finite()
     }
 
     #[must_use]

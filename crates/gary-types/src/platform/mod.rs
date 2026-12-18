@@ -97,6 +97,11 @@ pub trait Platform: Send + Sync + 'static {
     /// Samples read-only CPU load averages and logical core count.
     fn system_snapshot(&self) -> SystemSnapshot;
 
+    /// Local timezone offset from UTC in seconds (0 in pure deterministic tests).
+    fn local_utc_offset_secs(&self) -> i32 {
+        0
+    }
+
     /// Runs read-only diagnostics without mutating host state.
     fn diagnostics(&self) -> DiagnosticsSnapshot;
 

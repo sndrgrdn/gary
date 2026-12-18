@@ -1,6 +1,7 @@
 //! M5 `StateHub`: ref-counted topic feeds, deduplication, and global/scoped replay sessions.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use gary_types::{InvariantViolation, PluginId, SlotKey, Topic, ensure};
 
@@ -25,7 +26,7 @@ pub struct StateHub {
     subscribers: BTreeMap<Topic, BTreeSet<SlotKey>>,
     running_feeds: BTreeSet<Topic>,
     /// Latest live (non-replay) values per subscribed topic; never poisoned by replay data.
-    live_latest: BTreeMap<Topic, serde_json::Value>,
+    live_latest: BTreeMap<Topic, Arc<serde_json::Value>>,
     replay: ReplayState,
 }
 
@@ -71,7 +72,7 @@ impl StateHub {
     }
 
     /// Publishes a live topic update (deduplicated against `live_latest`, suppressed if globally replayed).
-    pub fn publish_live(&mut self, topic: Topic, value: serde_json::Value) -> Vec<Effect> {
+    pub fn publish_live(&mut self, topic: Topic, value: Arc<serde_json::Value>) -> Vec<Effect> {
         if let ReplayState::Global { topics } = &self.replay
             && topics.contains(&topic)
         {
@@ -80,10 +81,14 @@ impl StateHub {
         if !self.subscribers.contains_key(&topic) {
             return Vec::new();
         }
-        if self.live_latest.get(&topic) == Some(&value) {
+        if self
+            .live_latest
+            .get(&topic)
+            .is_some_and(|prev| Arc::ptr_eq(prev, &value) || prev == &value)
+        {
             return Vec::new();
         }
-        self.live_latest.insert(topic.clone(), value.clone());
+        self.live_latest.insert(topic.clone(), Arc::clone(&value));
         let mut effects = Vec::new();
         if let Some(subs) = self.subscribers.get(&topic) {
             for slot in subs {
@@ -96,7 +101,7 @@ impl StateHub {
                 effects.push(Effect::DeliverTopic {
                     slot: slot.clone(),
                     topic: topic.clone(),
-                    value: value.clone(),
+                    value: Arc::clone(&value),
                 });
             }
         }
@@ -130,7 +135,7 @@ impl StateHub {
     }
 
     /// Delivers a replay event inside the active replay session without poisoning `live_latest`.
-    pub fn publish_replay(&mut self, topic: Topic, value: serde_json::Value) -> Vec<Effect> {
+    pub fn publish_replay(&mut self, topic: Topic, value: Arc<serde_json::Value>) -> Vec<Effect> {
         let mut effects = Vec::new();
         match &self.replay {
             ReplayState::Idle => {}

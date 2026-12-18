@@ -226,7 +226,10 @@ impl Shell {
                 let topics = records.iter().map(|r| r.topic.clone()).collect();
                 effects.extend(self.hub.begin_replay(topics, scoped_plugin));
                 for rec in records {
-                    effects.extend(self.hub.publish_replay(rec.topic, rec.value));
+                    effects.extend(
+                        self.hub
+                            .publish_replay(rec.topic, std::sync::Arc::new(rec.value)),
+                    );
                 }
             }
             Event::EndReplay => {
@@ -461,26 +464,54 @@ impl Shell {
                 self.shutdown(ProcessExit::Ok, effects);
             }
             Request::Summon { target } => {
-                self.show_surface(&target, None, SurfaceLayer::Overlay, true, effects);
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_text("ok"),
-                });
+                if self.find_surface_slot(&target).is_none() {
+                    effects.push(Effect::IpcReply {
+                        id,
+                        response: Response::err(format!(
+                            "unknown surface {}:{}",
+                            target.plugin, target.surface
+                        )),
+                    });
+                } else {
+                    self.show_surface(&target, None, SurfaceLayer::Overlay, true, effects);
+                    effects.push(Effect::IpcReply {
+                        id,
+                        response: Response::ok_text("ok"),
+                    });
+                }
             }
             Request::Hide { target } => {
-                self.hide_surface(&target, effects);
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_text("ok"),
-                });
+                if self.find_surface_slot(&target).is_none() {
+                    effects.push(Effect::IpcReply {
+                        id,
+                        response: Response::err(format!(
+                            "unknown surface {}:{}",
+                            target.plugin, target.surface
+                        )),
+                    });
+                } else {
+                    self.hide_surface(&target, effects);
+                    effects.push(Effect::IpcReply {
+                        id,
+                        response: Response::ok_text("ok"),
+                    });
+                }
             }
             Request::Toggle { target } => {
-                let is_mounted = self.find_surface_slot(&target).is_some_and(|slot| {
-                    self.surfaces.mounts().iter().any(|(k, v)| {
-                        k.slot == slot
-                            && k.surface == target.surface
-                            && matches!(v, crate::surfaces::MountState::Mounted { .. })
-                    })
+                let Some(slot) = self.find_surface_slot(&target) else {
+                    effects.push(Effect::IpcReply {
+                        id,
+                        response: Response::err(format!(
+                            "unknown surface {}:{}",
+                            target.plugin, target.surface
+                        )),
+                    });
+                    return;
+                };
+                let is_mounted = self.surfaces.mounts().iter().any(|(k, v)| {
+                    k.slot == slot
+                        && k.surface == target.surface
+                        && matches!(v, crate::surfaces::MountState::Mounted { .. })
                 });
                 if is_mounted {
                     self.hide_surface(&target, effects);
@@ -557,7 +588,10 @@ impl Shell {
                         let topics = records.iter().map(|r| r.topic.clone()).collect();
                         effects.extend(self.hub.begin_replay(topics, plugin));
                         for rec in records {
-                            effects.extend(self.hub.publish_replay(rec.topic, rec.value));
+                            effects.extend(
+                                self.hub
+                                    .publish_replay(rec.topic, std::sync::Arc::new(rec.value)),
+                            );
                         }
                         effects.extend(self.hub.end_replay());
                         effects.push(Effect::IpcReply {

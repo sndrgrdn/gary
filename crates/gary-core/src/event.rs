@@ -1,5 +1,7 @@
 //! Pure inputs delivered to `Shell::step`.
 
+use std::sync::Arc;
+
 use gary_config::{PluginManifest, ShellConfig, Theme};
 use gary_protocol::{ProcessExit, Request, TopicRecord};
 use gary_types::{
@@ -85,7 +87,7 @@ pub enum Event {
     },
     TopicPublished {
         topic: Topic,
-        value: serde_json::Value,
+        value: Arc<serde_json::Value>,
     },
     BeginReplay {
         records: Vec<TopicRecord>,

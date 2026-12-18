@@ -9,7 +9,7 @@ publish.workspace = true
 
 [dependencies]
 gary-protocol = { workspace = true }
-rustix = { workspace = true, features = ["std", "event", "net"] }
+rustix = { workspace = true, features = ["std", "event", "fs", "net"] }
 
 [lints]
 workspace = true

@@ -296,3 +296,29 @@ fn budget_future_timestamps_and_display_id_and_rect_validation() {
     };
     assert_eq!(Size::ZERO.width, 0.0);
 }
+
+#[hegel::test]
+fn rect_valid_guarantees_finite_max_bounds_and_contains_origin(tc: hegel::TestCase) {
+    let x = tc.draw(hegel::generators::floats::<f64>());
+    let y = tc.draw(hegel::generators::floats::<f64>());
+    let w = tc.draw(hegel::generators::floats::<f64>());
+    let h = tc.draw(hegel::generators::floats::<f64>());
+    let r = gary_types::Rect::new(x, y, w, h);
+    if r.is_valid() {
+        assert!(
+            r.max_x().is_finite(),
+            "valid rect must have finite max_x: {r:?}"
+        );
+        assert!(
+            r.max_y().is_finite(),
+            "valid rect must have finite max_y: {r:?}"
+        );
+        assert!(
+            r.contains(r.origin),
+            "valid rect must contain its origin: {r:?}"
+        );
+    }
+    // Explicit regression pin for the 1e308 overflow counterexample.
+    assert!(!gary_types::Rect::new(1e308, 0.0, 1e308, 10.0).is_valid());
+    assert!(!gary_types::Rect::new(0.0, 1e308, 10.0, 1e308).is_valid());
+}

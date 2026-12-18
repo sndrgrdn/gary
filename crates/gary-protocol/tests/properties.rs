@@ -136,3 +136,15 @@ fn hostile_framing_scroll_nan_newlines_and_crlf_limit() {
     assert_eq!(ProcessExit::from_code(76), Some(ProcessExit::Restart));
     const { assert!(MAX_MESSAGE_BYTES == 1 << 20) };
 }
+
+#[test]
+fn line_buffer_finish_preserves_lone_cr_without_newline() {
+    let mut lb = gary_protocol::LineBuffer::new(16);
+    assert!(lb.push(b"\r").is_empty());
+    assert!(lb.check_invariants().is_ok());
+    assert_eq!(lb.finish(), Some(Ok("\r".to_owned())));
+
+    let mut lb2 = gary_protocol::LineBuffer::new(16);
+    assert_eq!(lb2.push(b"abc\r\n"), vec![Ok("abc".to_owned())]);
+    assert_eq!(lb2.finish(), None);
+}

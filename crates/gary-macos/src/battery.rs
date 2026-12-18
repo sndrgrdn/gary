@@ -3,6 +3,10 @@
 //! Read-only IOKit power-source battery reader (`IOPSCopyPowerSourcesInfo`).
 
 use std::ptr::NonNull;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+static BATTERY_CACHE: Mutex<Option<(Instant, BatterySnapshot)>> = Mutex::new(None);
 
 use gary_types::BatterySnapshot;
 use objc2_core_foundation::{
@@ -14,6 +18,25 @@ use crate::spi;
 /// Reads internal battery percentage, charging state, and power source via IOKit.
 #[must_use]
 pub fn battery_snapshot() -> BatterySnapshot {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "macOS battery adapter caches slow IOKit power-source reads"
+    )]
+    let now = Instant::now();
+    if let Ok(guard) = BATTERY_CACHE.lock()
+        && let Some((at, ref snap)) = *guard
+        && now.duration_since(at) < Duration::from_secs(2)
+    {
+        return snap.clone();
+    }
+    let snap = read_battery_native();
+    if let Ok(mut guard) = BATTERY_CACHE.lock() {
+        *guard = Some((now, snap.clone()));
+    }
+    snap
+}
+
+fn read_battery_native() -> BatterySnapshot {
     let t = spi::table();
     let (Some(copy_info), Some(copy_list), Some(get_desc), Some(get_source)) = (
         t.iops_copy_info,

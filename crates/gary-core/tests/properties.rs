@@ -312,7 +312,7 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
                 },
                 9 => Event::TopicPublished {
                     topic: clock_topic.clone(),
-                    value: serde_json::json!({ "tick": dt_ms }),
+                    value: std::sync::Arc::new(serde_json::json!({ "tick": dt_ms })),
                 },
                 10 => Event::ClaimDockReserve {
                     owner: slot_b.clone(),
@@ -454,4 +454,294 @@ fn trace_request_does_not_self_echo() {
         sim.ipc_replies.get(&id1),
         Some(&Response::ok_json(serde_json::json!([])))
     );
+}
+
+#[hegel::test]
+fn unknown_surface_summon_hide_toggle_always_return_error(tc: hegel::TestCase) {
+    use gary_config::{Palette, ShellConfig, Theme};
+    use gary_core::{Effect, Event, Input, Shell};
+    use gary_protocol::{Request, Response};
+    use gary_types::{Instant, Pid, SurfaceAddress, WallTime};
+    let mut shell = Shell::new(Pid::new(1).expect("pid"), false);
+    let theme = Theme::from_palette(&Palette::default());
+    drop(shell.step(Input {
+        now: Instant::from_millis(1),
+        wall: WallTime::EPOCH,
+        event: Event::Started {
+            own_pid: Pid::new(1).expect("pid"),
+            drives_system: false,
+            displays: vec![],
+            config: ShellConfig::default(),
+            theme,
+            catalog: vec![],
+        },
+    }));
+
+    let op = tc.draw(
+        hegel::generators::integers::<u8>()
+            .min_value(0)
+            .max_value(2),
+    );
+    let target = SurfaceAddress::parse("ghost.plugin:missing").expect("addr");
+    let request = match op {
+        0 => Request::Summon { target },
+        1 => Request::Hide { target },
+        _ => Request::Toggle { target },
+    };
+    let effects = shell.step(Input {
+        now: Instant::from_millis(10),
+        wall: WallTime::EPOCH,
+        event: Event::IpcRequest {
+            id: gary_core::Tokens::new().issue_request(),
+            request,
+        },
+    });
+    assert!(effects.iter().any(|e| matches!(
+        e,
+        Effect::IpcReply {
+            response: Response::Error { .. },
+            ..
+        }
+    )));
+    assert!(!effects.iter().any(|e| matches!(
+        e,
+        Effect::MountSurface { .. } | Effect::ParkSurface { .. } | Effect::UnmountSurface { .. }
+    )));
+    assert!(shell.check_invariants().is_ok());
+}
+
+#[hegel::test]
+fn state_hub_refcount_replay_isolation_and_dedup_invariants(tc: hegel::TestCase) {
+    use gary_core::StateHub;
+    use gary_types::{CapabilityName, PluginId, PluginKind, SlotKey, Topic, TopicCapability};
+    use std::collections::BTreeSet;
+    let mut hub = StateHub::new();
+    let slots = [
+        SlotKey::new(PluginId::parse("user.a").expect("a"), PluginKind::Service),
+        SlotKey::new(PluginId::parse("user.b").expect("b"), PluginKind::BarWidget),
+    ];
+    let topics = [
+        Topic::Capability(TopicCapability::new(CapabilityName::Clock).expect("clock")),
+        Topic::Capability(TopicCapability::new(CapabilityName::Battery).expect("bat")),
+    ];
+
+    let steps = tc.draw(
+        hegel::generators::integers::<usize>()
+            .min_value(1)
+            .max_value(40),
+    );
+    for step in 0..steps {
+        let action = tc.draw(
+            hegel::generators::integers::<u8>()
+                .min_value(0)
+                .max_value(5),
+        );
+        let s_idx = tc.draw(
+            hegel::generators::integers::<usize>()
+                .min_value(0)
+                .max_value(1),
+        );
+        let t_idx = tc.draw(
+            hegel::generators::integers::<usize>()
+                .min_value(0)
+                .max_value(1),
+        );
+        let val_num = tc.draw(
+            hegel::generators::integers::<i64>()
+                .min_value(0)
+                .max_value(3),
+        );
+        match action {
+            0 => {
+                let wanted: BTreeSet<Topic> = [topics[t_idx].clone()].into_iter().collect();
+                drop(hub.set_subscriptions(&slots[s_idx], &wanted));
+            }
+            1 => {
+                drop(hub.unsubscribe_all(&slots[s_idx]));
+            }
+            2 => {
+                let payload = std::sync::Arc::new(serde_json::json!({ "v": val_num }));
+                let eff1 = hub.publish_live(topics[t_idx].clone(), std::sync::Arc::clone(&payload));
+                // Immediate duplicate publish must emit 0 DeliverTopic effects!
+                let eff2 = hub.publish_live(topics[t_idx].clone(), payload);
+                assert!(
+                    eff2.is_empty(),
+                    "step {step}: duplicate publish must deduplicate"
+                );
+                drop(eff1);
+            }
+            3 => {
+                let replay_topics: BTreeSet<Topic> = [topics[t_idx].clone()].into_iter().collect();
+                let scoped = if s_idx == 0 {
+                    None
+                } else {
+                    Some(slots[1].plugin.clone())
+                };
+                drop(hub.begin_replay(replay_topics, scoped));
+            }
+            4 => {
+                let payload = std::sync::Arc::new(serde_json::json!({ "replay": val_num }));
+                drop(hub.publish_replay(topics[t_idx].clone(), payload));
+            }
+            _ => {
+                drop(hub.end_replay());
+            }
+        }
+        assert!(
+            hub.check_invariants().is_ok(),
+            "StateHub invariant failed at step {step}"
+        );
+    }
+}
+
+#[derive(Default)]
+struct ShellModel {
+    shell: Option<gary_core::Shell>,
+    now_ms: u64,
+    tokens: gary_core::Tokens,
+}
+
+#[allow(clippy::expect_used)]
+#[hegel::state_machine]
+impl ShellModel {
+    fn ensure_started(&mut self) -> &mut gary_core::Shell {
+        self.shell.get_or_insert_with(|| {
+            use gary_config::{Palette, ShellConfig, Theme};
+            use gary_core::{Event, Input, Shell};
+            use gary_types::{DisplayId, DisplayInfo, Instant, Pid, Rect, WallTime};
+
+            let mut sh = Shell::new(Pid::new(100).expect("pid"), true);
+            let display = DisplayInfo {
+                id: DisplayId::parse("cg-1").expect("disp"),
+                index: 0,
+                frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+                band: 38.0,
+                notch: None,
+                refresh_rate: 120,
+            };
+            drop(sh.step(Input {
+                now: Instant::from_millis(1),
+                wall: WallTime::EPOCH,
+                event: Event::Started {
+                    own_pid: Pid::new(100).expect("pid"),
+                    drives_system: true,
+                    displays: vec![display],
+                    config: ShellConfig::default(),
+                    theme: Theme::from_palette(&Palette::default()),
+                    catalog: vec![],
+                },
+            }));
+            self.now_ms = 10;
+            sh
+        })
+    }
+
+    #[rule]
+    fn ping(&mut self, _tc: hegel::TestCase) {
+        let id = self.tokens.issue_request();
+        self.now_ms += 5;
+        let now = gary_types::Instant::from_millis(self.now_ms);
+        let sh = self.ensure_started();
+        let effects = sh.step(gary_core::Input {
+            now,
+            wall: gary_types::WallTime::EPOCH,
+            event: gary_core::Event::IpcRequest {
+                id,
+                request: gary_protocol::Request::Ping,
+            },
+        });
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            gary_core::Effect::IpcReply {
+                response: gary_protocol::Response::Ok { .. },
+                ..
+            }
+        )));
+    }
+
+    #[rule]
+    fn claim_and_release_menubar(&mut self, tc: hegel::TestCase) {
+        let claim = tc.draw(hegel::generators::booleans());
+        let owner = gary_types::SlotKey::new(
+            gary_types::PluginId::parse("user.bar").expect("id"),
+            gary_types::PluginKind::Service,
+        );
+        self.now_ms += 5;
+        let now = gary_types::Instant::from_millis(self.now_ms);
+        let sh = self.ensure_started();
+        let ev = if claim {
+            gary_core::Event::ClaimMenuBarHide { owner }
+        } else {
+            gary_core::Event::ReleaseMenuBarHide { owner }
+        };
+        drop(sh.step(gary_core::Input {
+            now,
+            wall: gary_types::WallTime::EPOCH,
+            event: ev,
+        }));
+    }
+
+    #[rule]
+    fn claim_and_release_dock(&mut self, tc: hegel::TestCase) {
+        let claim = tc.draw(hegel::generators::booleans());
+        let owner = gary_types::SlotKey::new(
+            gary_types::PluginId::parse("user.dock").expect("id"),
+            gary_types::PluginKind::Service,
+        );
+        self.now_ms += 5;
+        let now = gary_types::Instant::from_millis(self.now_ms);
+        let sh = self.ensure_started();
+        let ev = if claim {
+            gary_core::Event::ClaimDockReserve {
+                owner,
+                edge: gary_types::DockEdge::Bottom,
+                size: 48.0,
+            }
+        } else {
+            gary_core::Event::ReleaseDockReserve { owner }
+        };
+        drop(sh.step(gary_core::Input {
+            now,
+            wall: gary_types::WallTime::EPOCH,
+            event: ev,
+        }));
+    }
+
+    #[rule]
+    fn top_edge_reveal_cycle(&mut self, tc: hegel::TestCase) {
+        let enter = tc.draw(hegel::generators::booleans());
+        let display = gary_types::DisplayId::parse("cg-1").expect("disp");
+        self.now_ms += 50;
+        let now = gary_types::Instant::from_millis(self.now_ms);
+        let sh = self.ensure_started();
+        let ev = if enter {
+            gary_core::Event::TopEdgeEntered {
+                display,
+                native_menu_bar_shown: true,
+            }
+        } else {
+            gary_core::Event::MenuBarRevealSampled {
+                display,
+                pointer_in_band: false,
+                native_menu_bar_revealed: false,
+            }
+        };
+        drop(sh.step(gary_core::Input {
+            now,
+            wall: gary_types::WallTime::EPOCH,
+            event: ev,
+        }));
+    }
+
+    #[invariant(always_run)]
+    fn shell_invariants_hold(&self, _tc: hegel::TestCase) {
+        if let Some(ref sh) = self.shell {
+            assert!(sh.check_invariants().is_ok());
+        }
+    }
+}
+
+#[hegel::test]
+fn shell_state_machine_preserves_invariants(tc: hegel::TestCase) {
+    hegel::stateful::machine(ShellModel::default()).run(tc);
 }

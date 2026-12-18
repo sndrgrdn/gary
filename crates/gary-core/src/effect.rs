@@ -1,5 +1,7 @@
 //! Pure effect values returned from `Shell::step` for the host shell or simulator to execute.
 
+use std::sync::Arc;
+
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
     BarBackground, DisplayId, DockEdge, Hotkey, MediaKey, Pid, PluginId, Rect, Rgba, SlotKey,
@@ -63,7 +65,7 @@ pub enum Effect {
     DeliverTopic {
         slot: SlotKey,
         topic: Topic,
-        value: serde_json::Value,
+        value: Arc<serde_json::Value>,
     },
     ApplyMenuBarHidden(bool),
     ApplyDockReserve(Option<(DockEdge, f64)>),

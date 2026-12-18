@@ -23,7 +23,7 @@ pub struct SimHost {
     pub mounted_surfaces: BTreeMap<(SlotKey, SurfaceName, DisplayId), (SurfaceLayer, bool, Rect)>,
     pub parked_surfaces: BTreeSet<(SlotKey, SurfaceName, DisplayId)>,
     pub running_feeds: BTreeSet<Topic>,
-    pub delivered_topics: Vec<(SlotKey, Topic, serde_json::Value)>,
+    pub delivered_topics: Vec<(SlotKey, Topic, std::sync::Arc<serde_json::Value>)>,
     pub menubar_hidden: bool,
     pub dock_reserve: Option<(DockEdge, f64)>,
     pub restore_persisted: bool,
