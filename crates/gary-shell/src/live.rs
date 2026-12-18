@@ -309,18 +309,27 @@ fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayCommand) {
                 }
                 return;
             }
-            let (bar_height, notch_level, display_widths): (f32, isize, BTreeMap<DisplayId, f32>) = {
+            let (default_height, notch_level, display_sizes): (
+                f32,
+                isize,
+                BTreeMap<DisplayId, (f32, f32)>,
+            ) = {
                 let drv = state.driver.borrow();
                 let h = drv.shell().theme().bar.height as f32;
                 let lvl = drv.platform().window_level(SurfaceLayer::Notch);
-                let widths = drv
+                let sizes = drv
                     .shell()
                     .surfaces()
                     .displays()
                     .iter()
-                    .map(|d| (d.id.clone(), d.frame.size.width as f32))
+                    .map(|d| {
+                        (
+                            d.id.clone(),
+                            (d.frame.size.width as f32, drv.bar_height_for(d)),
+                        )
+                    })
                     .collect();
-                (h, lvl, widths)
+                (h, lvl, sizes)
             };
 
             let backdrop = match background {
@@ -342,11 +351,11 @@ fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayCommand) {
             }
 
             for (idx, disp_id) in displays.iter().enumerate() {
-                let width = display_widths
+                let (raw_w, bar_height) = display_sizes
                     .get(disp_id)
                     .copied()
-                    .unwrap_or(1440.0)
-                    .max(320.0);
+                    .unwrap_or((1440.0, default_height));
+                let width = raw_w.max(320.0);
                 if let Some(existing) = state.bar_overlays.get(disp_id) {
                     existing.resize((width, bar_height));
                     existing.set_window_backdrop(backdrop);

@@ -489,16 +489,51 @@ impl ShellDriver {
         }
     }
 
+    /// Returns the bar height in points for `display` (matches `display.band` on notched panels).
+    #[must_use]
+    pub fn bar_height_for(&self, display: &DisplayInfo) -> f32 {
+        let theme_h = self.shell.theme().bar.height as f32;
+        if display.notch.is_some() {
+            (display.band as f32).max(theme_h)
+        } else {
+            theme_h
+        }
+    }
+
+    fn render_bar_section<S: 'static>(
+        &self,
+        section: BarSection,
+        item_gap: f32,
+        cx: &rune::Cx<S>,
+    ) -> rune::El {
+        let mut group = rune::row().h_full().center_y().gap(item_gap);
+        if let Some(slots) = self.bar_slots.get(&section) {
+            for key in slots {
+                if let Some(loaded) = self.vms.get(key) {
+                    group = group.child(loaded.vm.view(cx));
+                }
+            }
+        }
+        group
+    }
+
+    fn section_has_vms(&self, section: BarSection) -> bool {
+        self.bar_slots
+            .get(&section)
+            .is_some_and(|slots| slots.iter().any(|k| self.vms.contains_key(k)))
+    }
+
     /// Renders the built-in 5-section bar for `display_index` into a Rune `El` (0 `SlotKey` clones).
     pub fn render_bar<S: 'static>(&self, display_index: usize, cx: &rune::Cx<S>) -> rune::El {
         let Some(display) = self.shell.surfaces().displays().get(display_index) else {
             return rune::el();
         };
         let theme = self.shell.theme();
-        let height = theme.bar.height as f32;
+        let height = self.bar_height_for(display);
         let pad_x = theme.bar.padding_x as f32;
-        let gap = theme.spacing.section as f32;
-        let mut bar = rune::row().w_full().h(height).px(pad_x).gap(gap);
+        let section_gap = theme.spacing.section as f32;
+        let item_gap = theme.spacing.item as f32;
+        let mut bar = rune::row().w_full().h(height).center_y();
         let bg_rgba = theme
             .colors
             .get("background")
@@ -522,35 +557,86 @@ impl ShellDriver {
             }
             BarBackground::None => {}
         }
-        for section in BarSection::ALL {
-            let mut group = rune::row().gap(theme.spacing.item as f32);
-            if let Some(slots) = self.bar_slots.get(&section) {
-                for key in slots {
-                    if let Some(loaded) = self.vms.get(key) {
-                        group = group.child(loaded.vm.view(cx));
-                    }
-                }
+
+        let left = self.render_bar_section(BarSection::Left, item_gap, cx);
+        let center_begin = self.render_bar_section(BarSection::CenterBegin, item_gap, cx);
+        let center = self.render_bar_section(BarSection::Center, item_gap, cx);
+        let center_end = self.render_bar_section(BarSection::CenterEnd, item_gap, cx);
+        let right = self.render_bar_section(BarSection::Right, item_gap, cx);
+
+        if let Some(notch) = display.notch {
+            let left_w = (notch.left as f32).max(0.0);
+            let notch_w = (notch.width() as f32).max(0.0);
+            let left_wing = rune::row()
+                .w(left_w)
+                .h_full()
+                .pl(pad_x)
+                .pr(item_gap)
+                .center_y()
+                .child(left)
+                .child(rune::spacer())
+                .child(center_begin);
+
+            let mut after_notch = rune::row().h_full().center_y().gap(section_gap);
+            if self.section_has_vms(BarSection::Center) {
+                after_notch = after_notch.child(center);
             }
-            bar = bar.child(group);
-            if section == BarSection::CenterBegin
-                && let Some(notch) = display.notch
-            {
-                bar = bar.child(rune::el().w(notch.width() as f32).h(height));
+            if self.section_has_vms(BarSection::CenterEnd) {
+                after_notch = after_notch.child(center_end);
             }
+            let right_wing = rune::row()
+                .grow(1.0)
+                .h_full()
+                .pl(item_gap)
+                .pr(pad_x)
+                .center_y()
+                .child(after_notch)
+                .child(rune::spacer())
+                .child(right);
+
+            bar = bar
+                .child(left_wing)
+                .child(rune::el().w(notch_w).h_full())
+                .child(right_wing);
+        } else {
+            let left_wing = rune::row()
+                .grow(1.0)
+                .h_full()
+                .pl(pad_x)
+                .pr(section_gap)
+                .center_y()
+                .child(left)
+                .child(rune::spacer())
+                .child(center_begin);
+            let right_wing = rune::row()
+                .grow(1.0)
+                .h_full()
+                .pl(section_gap)
+                .pr(pad_x)
+                .center_y()
+                .child(center_end)
+                .child(rune::spacer())
+                .child(right);
+
+            bar = bar.child(left_wing).child(center).child(right_wing);
         }
         bar
     }
 
-    /// Renders a named plugin surface into a Rune `El`.
+    /// Renders a named plugin surface into a Rune `El` (`"main"` maps to `render(view)`).
     pub fn render_surface<S: 'static>(
         &self,
         slot: &SlotKey,
         surface: &str,
         cx: &rune::Cx<S>,
     ) -> rune::El {
-        self.vms
-            .get(slot)
-            .map_or_else(rune::el, |loaded| loaded.vm.surface(cx, surface))
+        self.vms.get(slot).map_or_else(rune::el, |loaded| {
+            if surface == "main" {
+                loaded.vm.view(cx)
+            } else {
+                loaded.vm.surface(cx, surface)
+            }
+        })
     }
 
     /// Renders currently queued toasts into a Rune `El`.

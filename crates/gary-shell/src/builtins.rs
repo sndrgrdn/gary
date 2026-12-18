@@ -38,7 +38,7 @@ export function loadHotState(s: any) {
 export function currentText() { return label; }
 export function render(view: any) {
   return (
-    <row gap={4} px={6} py={2}>
+    <row gap={4} px={6} py={2} align="center">
       <sf-symbol name="clock" size={13} />
       <text>{label}</text>
     </row>
@@ -74,7 +74,7 @@ export function loadHotState(s: any) {
 export function render(view: any) {
   const icon = charging ? "battery.100.bolt" : "battery.100";
   return (
-    <row gap={4} px={6} py={2}>
+    <row gap={4} px={6} py={2} align="center">
       <sf-symbol name={icon} size={14} />
       <text>{`${Math.round(percent)}%`}</text>
     </row>

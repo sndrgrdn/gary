@@ -148,7 +148,7 @@ fn cmd_new(id_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
 export function render() {
   const now = state.latest("clock")?.text ?? "--:--";
   return (
-    <row gap={4} px={6} py={2}>
+    <row gap={4} px={6} py={2} align="center">
       <text>{`Hello ${now}`}</text>
     </row>
   );

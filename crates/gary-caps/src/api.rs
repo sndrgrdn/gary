@@ -535,6 +535,7 @@ declare namespace JSX {
   interface SfSymbolProps extends BaseProps {
     name: string;
     size?: number;
+    color?: string;
   }
 
   interface MaterialProps extends BaseProps {

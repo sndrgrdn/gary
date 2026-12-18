@@ -2,7 +2,8 @@
 
 use std::sync::Arc;
 
-use rune::{Image, SurfaceFit, SystemMaterial, el};
+use gary_types::Rgba;
+use rune::{Color, Image, SurfaceFit, SystemMaterial, el};
 use rune_psychoscript::HostNode;
 
 /// Platform-provided rasterizer/cache for SF Symbols (supplied by `gary-macos` in production,
@@ -17,12 +18,24 @@ pub fn build_host_nodes(symbols: Option<Arc<dyn SymbolProvider>>) -> Vec<HostNod
     let sf_symbol = HostNode::new("sf-symbol", move |args| {
         let name = args.string("name").unwrap_or("questionmark.circle");
         let size = args.number("size").unwrap_or(14.0).clamp(4.0, 256.0) as f32;
+        let tint = args
+            .string("color")
+            .and_then(|raw| Rgba::parse_hex(raw).ok())
+            .map_or(Color::WHITE, |c| {
+                Color::srgba_u8(
+                    (c.r().clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c.g().clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c.b().clamp(0.0, 1.0) * 255.0).round() as u8,
+                    (c.a().clamp(0.0, 1.0) * 255.0).round() as u8,
+                )
+            });
         if let Some(ref provider) = symbols
             && let Some(img) = provider.resolve(name, size)
         {
             return Ok(el()
                 .size(size, size)
-                .pixels_fit(img.pixels(), SurfaceFit::Fit));
+                .pixels_fit(img.pixels(), SurfaceFit::Fit)
+                .pixels_tint(tint));
         }
         Ok(el().size(size, size))
     });

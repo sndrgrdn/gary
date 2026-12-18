@@ -405,9 +405,13 @@ impl Shell {
         let Some(display) = targets.first() else {
             return Ok(());
         };
-        let rect = origin
-            .map(|r| display.attachment(r))
-            .unwrap_or_else(|| Rect::new(0.0, 0.0, 320.0, 240.0));
+        let rect = origin.map(|r| display.attachment(r)).unwrap_or_else(|| {
+            let w = 420.0_f64.min((display.frame.size.width - 32.0).max(160.0));
+            let h = 240.0_f64.min((display.frame.size.height - display.band - 32.0).max(100.0));
+            let x = display.frame.origin.x + ((display.frame.size.width - w) * 0.5).max(0.0);
+            let y = display.frame.origin.y + display.band + 16.0;
+            Rect::new(x, y, w, h)
+        });
         let key = MountKey {
             slot,
             surface: addr.surface.clone(),
