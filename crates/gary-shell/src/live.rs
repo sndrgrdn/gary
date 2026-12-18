@@ -23,8 +23,8 @@ use rune::{
 };
 
 use crate::driver::{
-    IpcInbox, OverlayCommand, ShellDriver, ShellDriverConfig, ShellDriverError,
-    start_ipc_server_with_wake,
+    IpcInbox, OverlayCommand, OverlaySurfaceMetrics, ShellDriver, ShellDriverConfig,
+    ShellDriverError, start_ipc_server_with_wake,
 };
 
 const NO_WAKE_DEADLINE: u64 = u64::MAX;
@@ -225,6 +225,31 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
             }
         }
     }
+
+    let mut metrics = Vec::with_capacity(state.bar_overlays.len() + state.surface_overlays.len());
+    for handle in state.bar_overlays.values() {
+        let st = handle.surface_stats();
+        metrics.push(OverlaySurfaceMetrics {
+            name: st.name,
+            redraws: st.totals.redraws,
+            presents: st.totals.presents,
+            presents_per_sec: st.per_second.presents,
+            skipped: st.totals.skipped,
+            occluded: st.totals.occluded,
+        });
+    }
+    for handle in state.surface_overlays.values() {
+        let st = handle.surface_stats();
+        metrics.push(OverlaySurfaceMetrics {
+            name: st.name,
+            redraws: st.totals.redraws,
+            presents: st.totals.presents,
+            presents_per_sec: st.per_second.presents,
+            skipped: st.totals.skipped,
+            occluded: st.totals.occluded,
+        });
+    }
+    state.driver.borrow_mut().set_overlay_metrics(metrics);
 
     let (overlay_cmds, dirty_flags, has_toasts, exited, next_wake) = {
         let mut drv = state.driver.borrow_mut();

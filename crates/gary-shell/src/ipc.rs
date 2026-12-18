@@ -27,6 +27,17 @@ pub struct ToastItem {
     pub expires_at: Instant,
 }
 
+/// Live Rune compositor present/redraw metrics sampled from `OverlayHandle::surface_stats()`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OverlaySurfaceMetrics {
+    pub name: String,
+    pub redraws: u64,
+    pub presents: u64,
+    pub presents_per_sec: u64,
+    pub skipped: u64,
+    pub occluded: u64,
+}
+
 /// Per-turn dirty overlay tracking so `live.rs` redraws ONLY overlays whose state changed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DirtyOverlays {

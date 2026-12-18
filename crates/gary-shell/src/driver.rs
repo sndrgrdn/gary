@@ -59,8 +59,8 @@ impl fmt::Display for ShellDriverError {
 impl Error for ShellDriverError {}
 
 pub use crate::ipc::{
-    DirtyOverlays, IpcEnvelope, IpcInbox, OverlayCommand, ToastItem, start_ipc_server,
-    start_ipc_server_with_wake,
+    DirtyOverlays, IpcEnvelope, IpcInbox, OverlayCommand, OverlaySurfaceMetrics, ToastItem,
+    start_ipc_server, start_ipc_server_with_wake,
 };
 
 pub(crate) struct LoadedVm {
@@ -93,6 +93,7 @@ pub struct ShellDriver {
     pub(crate) cmd_scratch: Vec<CapCommand>,
     pub(crate) dock_autohide_prior: Option<bool>,
     pub(crate) toasts: VecDeque<ToastItem>,
+    pub(crate) overlay_metrics: Vec<OverlaySurfaceMetrics>,
     pub(crate) exited: Option<ProcessExit>,
 }
 
@@ -108,7 +109,8 @@ impl ShellDriver {
         ));
         let symbols: Arc<dyn SymbolProvider> =
             Arc::new(PlatformSymbolProvider::new(Arc::clone(&cfg.platform), 2));
-        let shell = Shell::new(cfg.own_pid, cfg.drives_system);
+        let mut shell = Shell::new(cfg.own_pid, cfg.drives_system);
+        shell.set_palette(disk.palette);
 
         let mut driver = Self {
             platform: cfg.platform,
@@ -137,6 +139,7 @@ impl ShellDriver {
             cmd_scratch: Vec::new(),
             dock_autohide_prior: None,
             toasts: VecDeque::new(),
+            overlay_metrics: Vec::new(),
             exited: None,
         };
 
@@ -242,6 +245,7 @@ impl ShellDriver {
         self.builtin_sources = disk.builtin_sources;
         self.plugin_roots = disk.plugin_roots;
         self.bar_slots = build_bar_slots(&disk.config);
+        self.shell.set_palette(disk.palette);
         self.bridge.set_theme(&disk.theme);
         self.dirty.bar_dirty = true;
         self.dispatch(
@@ -458,8 +462,28 @@ impl ShellDriver {
         let pad_x = theme.bar.padding_x as f32;
         let gap = theme.spacing.section as f32;
         let mut bar = rune::row().w_full().h(height).px(pad_x).gap(gap);
-        if matches!(theme.bar.background, BarBackground::Glassy) {
-            bar = bar.system_material(rune::SystemMaterial::Glass);
+        let bg_rgba = theme
+            .colors
+            .get("background")
+            .copied()
+            .unwrap_or(Rgba::from_u8(20, 20, 24, 255));
+        let bg_color = rune::Color::srgba_u8(
+            (bg_rgba.r().clamp(0.0, 1.0) * 255.0).round() as u8,
+            (bg_rgba.g().clamp(0.0, 1.0) * 255.0).round() as u8,
+            (bg_rgba.b().clamp(0.0, 1.0) * 255.0).round() as u8,
+            (bg_rgba.a().clamp(0.0, 1.0) * 255.0).round() as u8,
+        );
+        match theme.bar.background {
+            BarBackground::Glassy => {
+                let tint_alpha = (theme.bar.glassy_alpha as f32).clamp(0.0, 0.35);
+                bar = bar
+                    .fill(bg_color.alpha(tint_alpha))
+                    .system_material(rune::SystemMaterial::Glass);
+            }
+            BarBackground::Solid => {
+                bar = bar.fill(bg_color);
+            }
+            BarBackground::None => {}
         }
         for section in BarSection::ALL {
             let mut group = rune::row().gap(theme.spacing.item as f32);
@@ -540,6 +564,16 @@ impl ShellDriver {
     #[must_use]
     pub fn bar_contrast_foreground(&self, display: &DisplayId) -> Option<Rgba> {
         self.bar_contrast_fg.get(display).copied()
+    }
+
+    /// Stores live compositor frame/present counters sampled from active Rune overlays.
+    pub fn set_overlay_metrics(&mut self, metrics: Vec<OverlaySurfaceMetrics>) {
+        self.overlay_metrics = metrics;
+    }
+
+    #[must_use]
+    pub fn overlay_metrics(&self) -> &[OverlaySurfaceMetrics] {
+        &self.overlay_metrics
     }
 
     #[must_use]

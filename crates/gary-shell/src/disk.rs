@@ -17,6 +17,7 @@ use crate::driver::ShellDriverError;
 
 pub(crate) struct DiskState {
     pub config: ShellConfig,
+    pub palette: Palette,
     pub theme: Theme,
     pub builtin_sources: BTreeMap<PluginId, BuiltinPlugin>,
     pub plugin_roots: BTreeMap<PluginId, PathBuf>,
@@ -91,6 +92,7 @@ pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDrive
 
     Ok(DiskState {
         config,
+        palette,
         theme,
         builtin_sources,
         plugin_roots,

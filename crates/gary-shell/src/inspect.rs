@@ -176,6 +176,10 @@ fn handle_capture(driver: &ShellDriver, target: &SurfaceAddress, output_path: &s
 }
 
 fn handle_frames(driver: &ShellDriver, seconds: u32) -> Response {
+    let surfaces = driver.overlay_metrics();
+    let total_presents: u64 = surfaces.iter().map(|s| s.presents).sum();
+    let total_redraws: u64 = surfaces.iter().map(|s| s.redraws).sum();
+    let presents_per_sec: u64 = surfaces.iter().map(|s| s.presents_per_sec).sum();
     Response::ok_json(serde_json::json!({
         "windowSeconds": seconds,
         "loadedVms": driver.loaded_vm_count(),
@@ -183,5 +187,21 @@ fn handle_frames(driver: &ShellDriver, seconds: u32) -> Response {
         "mountedSurfaces": driver.shell().surfaces().mounts().len(),
         "displays": driver.shell().surfaces().displays().len(),
         "toasts": driver.toasts().len(),
+        "totalRedraws": total_redraws,
+        "totalPresents": total_presents,
+        "presentsPerSec": presents_per_sec,
+        "surfaces": surfaces
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "name": s.name,
+                    "redraws": s.redraws,
+                    "presents": s.presents,
+                    "presentsPerSec": s.presents_per_sec,
+                    "skipped": s.skipped,
+                    "occluded": s.occluded,
+                })
+            })
+            .collect::<Vec<_>>(),
     }))
 }

@@ -37,6 +37,7 @@ pub struct Shell {
     phase: ShellPhase,
     tokens: Tokens,
     config: ShellConfig,
+    palette: Palette,
     theme: Theme,
     catalog: BTreeMap<PluginId, PluginManifest>,
     slots: PluginSlots,
@@ -64,6 +65,7 @@ impl Shell {
             phase: ShellPhase::Booting,
             tokens: Tokens::new(),
             config: ShellConfig::default(),
+            palette,
             theme,
             catalog: BTreeMap::new(),
             slots: PluginSlots::new(),
@@ -608,7 +610,7 @@ impl Shell {
                 }
             }
             Request::ApplyTheme { theme_json } => {
-                match Theme::parse_json(&theme_json, &Palette::default()) {
+                match Theme::parse_json(&theme_json, &self.palette) {
                     Ok(theme) => {
                         self.theme = theme;
                         self.sync_bar(effects);
@@ -670,6 +672,11 @@ impl Shell {
     #[must_use]
     pub const fn config(&self) -> &ShellConfig {
         &self.config
+    }
+
+    /// Updates the active palette used to resolve `Request::ApplyTheme` overrides.
+    pub fn set_palette(&mut self, palette: Palette) {
+        self.palette = palette;
     }
 
     #[must_use]

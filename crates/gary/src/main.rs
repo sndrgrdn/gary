@@ -143,6 +143,9 @@ fn main() -> ExitCode {
 
     match cmd.as_str() {
         "doctor" => {
+            if let Some(code) = try_live_ipc_request(&Request::Doctor, &socket_path) {
+                return code;
+            }
             let (ok, report) = doctor::run_doctor(&paths, &socket_path, platform.as_ref());
             println!(
                 "{}",
@@ -154,7 +157,7 @@ fn main() -> ExitCode {
                 exit_with(ProcessExit::Error)
             }
         }
-        "permissions" | "grant-probe" => run_permissions(&rest, platform.as_ref()),
+        "permissions" | "grant-probe" => run_permissions(&rest, &socket_path, platform.as_ref()),
         "plugin" => plugin_cli::run_plugin_cli(&rest, &paths),
         "restore-after" => run_restore_after(&paths, platform.as_ref()),
         "supervise" => run_supervisor(&paths, &socket_path, platform.as_ref()),
@@ -163,10 +166,36 @@ fn main() -> ExitCode {
     }
 }
 
-fn run_permissions(args: &[String], platform: &dyn Platform) -> ExitCode {
+fn try_live_ipc_request(req: &Request, socket_path: &Path) -> Option<ExitCode> {
+    let wire = req.encode_line().ok()?;
+    let raw = request_line(socket_path, &wire, MAX_MESSAGE_BYTES, req.timeout()).ok()?;
+    match Response::decode_line(&raw) {
+        Ok(Response::Ok { value }) => {
+            if let Some(s) = value.as_str() {
+                println!("{s}");
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&value).unwrap_or_default()
+                );
+            }
+            Some(exit_with(ProcessExit::Ok))
+        }
+        Ok(Response::Error { message }) => {
+            eprintln!("error: {message}");
+            Some(exit_with(ProcessExit::Error))
+        }
+        Err(_) => None,
+    }
+}
+
+fn run_permissions(args: &[String], socket_path: &Path, platform: &dyn Platform) -> ExitCode {
     let perms = platform.permissions();
     match args.first().map(String::as_str) {
         None | Some("check") => {
+            if let Some(code) = try_live_ipc_request(&Request::Permissions, socket_path) {
+                return code;
+            }
             let report = perms.check_all();
             println!(
                 "{}",
