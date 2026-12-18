@@ -259,6 +259,27 @@ impl ShellDriver {
             return;
         };
 
+        // Fast-path keep-last-good in-place reload when this slot already has a live VM:
+        // preserves saveHotState/loadHotState and avoids allocating a fresh Script runtime.
+        if let Some(existing) = self.vms.get_mut(&slot) {
+            match existing.vm.reload(sources) {
+                Ok(_outcome) => {
+                    existing.vm_id = vm_id;
+                    existing.vm.trim_idle();
+                    self.mark_slot_dirty(&slot);
+                    next.push_back(Event::VmLoaded { slot, vm: vm_id });
+                }
+                Err(err) => {
+                    next.push_back(Event::VmFailed {
+                        slot,
+                        vm: vm_id,
+                        reason: err.message,
+                    });
+                }
+            }
+            return;
+        }
+
         let allowed_uses = manifest.uses.get(&slot.kind).cloned().unwrap_or_default();
         let subscribed_topics = manifest
             .subscribes
