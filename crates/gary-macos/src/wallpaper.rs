@@ -8,10 +8,6 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-type BandCacheMap = HashMap<(String, u128, u64), Rgba>;
-
-static BAND_CACHE: Mutex<Option<BandCacheMap>> = Mutex::new(None);
-
 use gary_types::{DisplayId, Rgba, WallpaperInfo};
 use objc2::AnyThread;
 use objc2_app_kit::{NSImage, NSScreen, NSWorkspace};
@@ -20,6 +16,10 @@ use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
 use objc2_foundation::{NSDictionary, NSString, NSURL};
+
+type BandCacheMap = HashMap<(String, u128, u64), Rgba>;
+
+static BAND_CACHE: Mutex<Option<BandCacheMap>> = Mutex::new(None);
 
 /// Reads the current desktop wallpaper path for every connected macOS screen.
 #[must_use]

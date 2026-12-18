@@ -156,7 +156,7 @@ impl Server {
                     }
 
                     let listen_ready = !fds[0].revents().is_empty();
-                    let client_revents: Vec<PollFlags> =
+                    let mut client_revents: Vec<PollFlags> =
                         fds.iter().skip(2).map(PollFd::revents).collect();
 
                     #[expect(
@@ -234,6 +234,9 @@ impl Server {
 
                         if remove {
                             let dead = clients.swap_remove(idx);
+                            if idx < client_revents.len() {
+                                client_revents.swap_remove(idx);
+                            }
                             drop(dead.stream.shutdown(Shutdown::Both));
                         } else {
                             idx += 1;

@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gary_types::{Hotkey, Instant, Modifiers, WallTime};
+use gary_types::{Hotkey, Instant, WallTime};
 
 pub(crate) const NO_WAKE_DEADLINE: u64 = u64::MAX;
 
@@ -92,20 +92,31 @@ pub(crate) fn config_dir_fingerprint(dir: &Path) -> u64 {
 pub(crate) fn hotkey_to_rune_shortcut(
     hotkey: Hotkey,
 ) -> Result<rune::Shortcut, rune::ShortcutError> {
-    let mut parts: Vec<&str> = Vec::with_capacity(5);
-    let mods = hotkey.modifiers();
-    if mods.contains(Modifiers::CTRL) {
-        parts.push("ctrl");
+    rune::Shortcut::parse_on(&hotkey.to_string(), rune::KeyPlatform::Mac)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hotkey_to_rune_shortcut;
+    use gary_types::Hotkey;
+
+    #[test]
+    fn hotkey_to_rune_shortcut_accepts_hyper_and_standard_mac_chords() {
+        for raw in [
+            "hyper+m",
+            "hyper+shift+space",
+            "cmd+k",
+            "ctrl+alt+return",
+            "cmd+escape",
+            "cmd+backspace",
+            "cmd+left",
+            "cmd+f1",
+        ] {
+            let hk = Hotkey::parse(raw).expect("valid hotkey");
+            assert!(
+                hotkey_to_rune_shortcut(hk).is_ok(),
+                "Rune should parse translated hotkey {raw} -> {hk}"
+            );
+        }
     }
-    if mods.contains(Modifiers::ALT) {
-        parts.push("alt");
-    }
-    if mods.contains(Modifiers::SHIFT) {
-        parts.push("shift");
-    }
-    if mods.contains(Modifiers::CMD) {
-        parts.push("cmd");
-    }
-    parts.push(hotkey.key().as_str());
-    rune::Shortcut::parse_on(&parts.join("+"), rune::KeyPlatform::Mac)
 }

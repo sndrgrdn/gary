@@ -151,11 +151,6 @@ fn topic_feeds_deduplicate_and_overlay_commands_and_inspect_ipc_work_end_to_end(
             focusable: true,
         },
     );
-    drop(fake.take_mutations());
-    assert_ne!(
-        FakeMutation::Paste,
-        FakeMutation::RestoreAppFocus(Pid::new(1).expect("p"))
-    );
 
     drop(fs::remove_dir_all(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),
@@ -224,16 +219,103 @@ fn symbol_cache_rejects_non_finite_and_bounds_entries_and_dock_restores_prior_au
     );
     assert_eq!(fake.get_dock_autohide(), Some(true));
 
-    // Verify toast TTL expiry cleans the queue and marks toast overlay dirty.
-    driver.dispatch(
-        Instant::from_millis(5_000),
-        WallTime::EPOCH,
-        Event::IpcRequest {
-            id: gary_core::Tokens::new().issue_request(),
-            request: Request::Ping,
-        },
+    drop(fs::remove_dir_all(
+        paths.config_dir.parent().unwrap_or(&paths.config_dir),
+    ));
+}
+
+#[test]
+fn toast_expires_on_ttl_and_stopping_plugin_releases_hotkeys_and_hyperkey() {
+    let paths = temp_paths();
+    let plugin_dir = paths.user_plugins_dir().join("user.inputs");
+    fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
+    fs::write(
+        plugin_dir.join("manifest.json"),
+        r#"{
+  "schemaVersion": 2,
+  "id": "user.inputs",
+  "name": "Inputs",
+  "kinds": ["service"],
+  "entryPoints": { "service": "svc.ts" },
+  "uses": { "service": ["toast", "hotkeys", "hyperkey"] }
+}"#,
+    )
+    .expect("write manifest");
+    fs::write(
+        plugin_dir.join("svc.ts"),
+        r#"
+const toast = require("@gary/toast");
+const hk = require("@gary/hotkeys");
+const hyper = require("@gary/hyperkey");
+export function activate() {
+  toast.show("Ready", "Loaded", "info", 500);
+  hk.register("open", "hyper+m");
+  hyper.start({ shift: false, tap: "escape" });
+  return true;
+}
+"#,
+    )
+    .expect("write svc.ts");
+    fs::write(paths.shell_config(), r#"{ "enabled": ["user.inputs"] }"#).expect("write shell.json");
+
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = fake.clone();
+    let mut driver = ShellDriver::boot(ShellDriverConfig {
+        platform,
+        drives_system: true,
+        paths: paths.clone(),
+        own_pid: Pid::new(4242).expect("pid"),
+        displays: sample_displays(),
+    })
+    .expect("boot");
+
+    let call_req = Request::Call {
+        plugin: gary_types::PluginId::parse("user.inputs").expect("id"),
+        method: "activate".to_owned(),
+        args: Vec::new(),
+    }
+    .encode_line()
+    .expect("enc");
+    let t0 = Instant::from_millis(1_000);
+    let _ = driver.handle_ipc_line(t0, WallTime::EPOCH, &call_req);
+
+    // Capability commands emitted during Request::Call must flush immediately without an extra dispatch.
+    assert_eq!(driver.toasts().len(), 1);
+    let reg_cmds = driver.drain_overlay_commands();
+    assert!(
+        reg_cmds
+            .iter()
+            .any(|c| matches!(c, OverlayCommand::RegisterHotkey { id, .. } if id == "open"))
     );
+    assert!(
+        fake.take_mutations()
+            .iter()
+            .any(|m| matches!(m, FakeMutation::SetHyperKey(Some(_))))
+    );
+
+    // Advance past the 500ms toast TTL and verify expiry + dirty flag.
+    drop(driver.take_dirty_overlays());
+    let expired = driver.tick_feeds(Instant::from_millis(2_000), WallTime::EPOCH);
+    assert_eq!(expired, 1);
     assert!(driver.toasts().is_empty());
+    assert!(driver.take_dirty_overlays().toasts_dirty);
+
+    // Disable the plugin and verify StopVm releases both the hotkey and HyperKey hold.
+    fs::write(paths.shell_config(), r#"{ "enabled": [] }"#).expect("disable plugin");
+    driver
+        .reload_from_disk(Instant::from_millis(3_000), WallTime::EPOCH)
+        .expect("reload");
+    let unreg_cmds = driver.drain_overlay_commands();
+    assert!(
+        unreg_cmds
+            .iter()
+            .any(|c| matches!(c, OverlayCommand::UnregisterHotkey { id, .. } if id == "open"))
+    );
+    assert!(
+        fake.take_mutations()
+            .iter()
+            .any(|m| matches!(m, FakeMutation::SetHyperKey(None)))
+    );
 
     drop(fs::remove_dir_all(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),

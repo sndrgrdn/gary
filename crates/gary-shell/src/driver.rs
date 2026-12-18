@@ -21,7 +21,6 @@ use gary_types::{
 use rune::Tx;
 use rune_psychoscript::Data;
 
-use crate::builtins::BuiltinPlugin;
 use crate::disk::load_disk_state;
 use crate::feeds::TopicFeedScheduler;
 use crate::inspect;
@@ -76,7 +75,6 @@ pub struct ShellDriver {
     pub(crate) own_pid: Pid,
     pub(crate) shell: Shell,
     pub(crate) plugin_roots: BTreeMap<PluginId, PathBuf>,
-    pub(crate) builtin_sources: BTreeMap<PluginId, BuiltinPlugin>,
     pub(crate) bar_slots: BTreeMap<BarSection, Vec<SlotKey>>,
     pub(crate) bar_contrast_fg: BTreeMap<DisplayId, Rgba>,
     pub(crate) bridge: SharedHostBridge,
@@ -120,7 +118,6 @@ impl ShellDriver {
             own_pid: cfg.own_pid,
             shell,
             plugin_roots: disk.plugin_roots,
-            builtin_sources: disk.builtin_sources,
             bar_slots,
             bar_contrast_fg: BTreeMap::new(),
             bridge,
@@ -162,11 +159,33 @@ impl ShellDriver {
         Ok(driver)
     }
 
+    /// Drains any capability commands queued by plugin VM calls outside `dispatch` (such as
+    /// `Request::Call`, UI inspection handlers, `onHotkey`, or `poll_vms`).
+    pub fn flush_capability_commands(&mut self, now: Instant, wall: WallTime) {
+        let mut queue = VecDeque::new();
+        self.drain_capability_commands_into(now, &mut queue);
+        if !queue.is_empty() {
+            self.drain_event_queue(now, wall, &mut queue);
+        }
+    }
+
+    fn drain_capability_commands_into(&mut self, now: Instant, queue: &mut VecDeque<Event>) {
+        let mut cmds = std::mem::take(&mut self.cmd_scratch);
+        self.capabilities.drain_commands_into(&mut cmds);
+        for cmd in cmds.drain(..) {
+            self.handle_capability_command(now, cmd, queue);
+        }
+        self.cmd_scratch = cmds;
+    }
+
     /// Steps `Shell` with `event`, executes every emitted [`Effect`], and drains queued capability commands.
     pub fn dispatch(&mut self, now: Instant, wall: WallTime, event: Event) {
         let mut queue = VecDeque::new();
         queue.push_back(event);
+        self.drain_event_queue(now, wall, &mut queue);
+    }
 
+    fn drain_event_queue(&mut self, now: Instant, wall: WallTime, queue: &mut VecDeque<Event>) {
         while let Some(ev) = queue.pop_front() {
             let mut preconverted_topic: Option<(gary_types::Topic, Arc<Data>)> = None;
             if let Event::TopicPublished {
@@ -186,15 +205,9 @@ impl ShellDriver {
                 event: ev,
             });
             for effect in effects {
-                self.execute_effect(now, effect, preconverted_topic.as_ref(), &mut queue);
+                self.execute_effect(now, effect, preconverted_topic.as_ref(), queue);
             }
-
-            let mut cmds = std::mem::take(&mut self.cmd_scratch);
-            self.capabilities.drain_commands_into(&mut cmds);
-            for cmd in cmds.drain(..) {
-                self.handle_capability_command(now, cmd, &mut queue);
-            }
-            self.cmd_scratch = cmds;
+            self.drain_capability_commands_into(now, queue);
         }
     }
 
@@ -246,7 +259,6 @@ impl ShellDriver {
         wall: WallTime,
     ) -> Result<(), ShellDriverError> {
         let disk = load_disk_state(&self.paths)?;
-        self.builtin_sources = disk.builtin_sources;
         self.plugin_roots = disk.plugin_roots;
         self.bar_slots = build_bar_slots(&disk.config);
         self.shell.set_palette(disk.palette);
@@ -312,6 +324,7 @@ impl ShellDriver {
         };
 
         if let Some(resp) = inspect::try_handle(self, &request) {
+            self.flush_capability_commands(now, wall);
             return encode_response(&resp);
         }
 
@@ -349,6 +362,7 @@ impl ShellDriver {
                     .iter()
                     .find(|(k, _)| k.plugin == plugin)
                     .map(|(_, loaded)| loaded.vm.call_json(&method, &json_args));
+                self.flush_capability_commands(now, wall);
                 match found {
                     Some(Ok(val)) => Response::ok_json(val),
                     Some(Err(e)) => Response::err(e.message),

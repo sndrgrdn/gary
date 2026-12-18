@@ -8,11 +8,12 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::ptr::NonNull;
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gary_types::{FocusSnapshot, NotificationPost, SessionSnapshot, WifiSnapshot};
 use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
 
+use crate::cache::TtlCache;
 use crate::spi;
 
 struct FocusCache {
@@ -22,8 +23,8 @@ struct FocusCache {
 }
 
 static FOCUS_CACHE: Mutex<Option<FocusCache>> = Mutex::new(None);
-static SESSION_CACHE: Mutex<Option<(Instant, SessionSnapshot)>> = Mutex::new(None);
-static WIFI_CACHE: Mutex<Option<(Instant, WifiSnapshot)>> = Mutex::new(None);
+static SESSION_CACHE: TtlCache<SessionSnapshot> = TtlCache::new(Duration::from_millis(250));
+static WIFI_CACHE: TtlCache<WifiSnapshot> = TtlCache::new(Duration::from_secs(1));
 static FOCUS_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 fn focus_assertions_path() -> Option<&'static PathBuf> {
@@ -118,59 +119,29 @@ pub fn focus_snapshot() -> FocusSnapshot {
 /// Checks whether the macOS screen is locked (`CGSessionCopyCurrentDictionary`) with RAII + 250ms cache.
 #[must_use]
 pub fn session_snapshot() -> SessionSnapshot {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "macOS adapter caches short-lived session dictionary reads"
-    )]
-    let now = Instant::now();
-    if let Ok(guard) = SESSION_CACHE.lock()
-        && let Some((at, ref snap)) = *guard
-        && now.duration_since(at) < Duration::from_millis(250)
-    {
-        return snap.clone();
-    }
-
-    let Some(dict) = spi::cg_session_copy_dict() else {
-        return SessionSnapshot::default();
-    };
-    let k_locked = CFString::from_str("CGSSessionScreenIsLocked");
-    let k_on_console = CFString::from_str("kCGSSessionOnConsoleKey");
-    let locked = dict
-        .get(&k_locked)
-        .and_then(|v| v.downcast::<CFBoolean>().ok())
-        .is_some_and(|b| b.value());
-    let active = dict
-        .get(&k_on_console)
-        .and_then(|v| v.downcast::<CFBoolean>().ok())
-        .is_none_or(|b| b.value());
-    let snap = SessionSnapshot { locked, active };
-    if let Ok(mut guard) = SESSION_CACHE.lock() {
-        *guard = Some((now, snap.clone()));
-    }
-    snap
+    SESSION_CACHE.get_or_refresh(|| {
+        let Some(dict) = spi::cg_session_copy_dict() else {
+            return SessionSnapshot::default();
+        };
+        let k_locked = CFString::from_str("CGSSessionScreenIsLocked");
+        let k_on_console = CFString::from_str("kCGSSessionOnConsoleKey");
+        let locked = dict
+            .get(&k_locked)
+            .and_then(|v| v.downcast::<CFBoolean>().ok())
+            .is_some_and(|b| b.value());
+        let active = dict
+            .get(&k_on_console)
+            .and_then(|v| v.downcast::<CFBoolean>().ok())
+            .is_none_or(|b| b.value());
+        SessionSnapshot { locked, active }
+    })
 }
 
 /// Native zero-subprocess Wi-Fi state read via `SystemConfiguration` `SCDynamicStoreCopyValue`
 /// (`State:/Network/Interface/en0/AirPort` + `State:/Network/Global/IPv4`), cached for 1s.
 #[must_use]
 pub fn wifi_snapshot() -> WifiSnapshot {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "macOS adapter caches short-lived SCDynamicStore reads"
-    )]
-    let now = Instant::now();
-    if let Ok(guard) = WIFI_CACHE.lock()
-        && let Some((at, ref snap)) = *guard
-        && now.duration_since(at) < Duration::from_secs(1)
-    {
-        return snap.clone();
-    }
-
-    let snap = read_wifi_native();
-    if let Ok(mut guard) = WIFI_CACHE.lock() {
-        *guard = Some((now, snap.clone()));
-    }
-    snap
+    WIFI_CACHE.get_or_refresh(read_wifi_native)
 }
 
 fn read_wifi_native() -> WifiSnapshot {

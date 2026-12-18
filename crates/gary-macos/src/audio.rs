@@ -3,21 +3,15 @@
 //! CoreAudio default output/input device volume, mute, and device switching via `OnceLock<SpiTable>`.
 
 use std::ffi::c_void;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
-
-static AUDIO_CACHE: Mutex<Option<(Instant, AudioSnapshot)>> = Mutex::new(None);
-
-fn invalidate_audio_cache() {
-    if let Ok(mut guard) = AUDIO_CACHE.lock() {
-        *guard = None;
-    }
-}
+use std::time::Duration;
 
 use gary_types::{AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot};
 use objc2_core_foundation::{CFString, CFType};
 
+use crate::cache::TtlCache;
 use crate::spi::{self, AudioObjectPropertyAddress};
+
+static AUDIO_CACHE: TtlCache<AudioSnapshot> = TtlCache::new(Duration::from_millis(500));
 
 const K_AUDIO_OBJECT_SYSTEM: u32 = 1;
 const K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL: u32 = u32::from_be_bytes(*b"glob");
@@ -165,17 +159,10 @@ fn get_muted(id: u32, scope: AudioScope) -> Option<bool> {
 /// Samples all CoreAudio devices and default output/input state (read-only).
 #[must_use]
 pub fn audio_snapshot() -> AudioSnapshot {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "macOS audio adapter caches CoreAudio HAL enumeration"
-    )]
-    let now = Instant::now();
-    if let Ok(guard) = AUDIO_CACHE.lock()
-        && let Some((at, ref snap)) = *guard
-        && now.duration_since(at) < Duration::from_millis(500)
-    {
-        return snap.clone();
-    }
+    AUDIO_CACHE.get_or_refresh(read_audio_native)
+}
+
+fn read_audio_native() -> AudioSnapshot {
     let mut devices = Vec::new();
     if let (Some(get_size), Some(get_data)) =
         (spi::table().audio_get_size, spi::table().audio_get_data)
@@ -238,22 +225,18 @@ pub fn audio_snapshot() -> AudioSnapshot {
         muted: get_muted(id, AudioScope::Input),
     });
 
-    let snap = AudioSnapshot {
+    AudioSnapshot {
         devices,
         output,
         input,
-    };
-    if let Ok(mut guard) = AUDIO_CACHE.lock() {
-        *guard = Some((now, snap.clone()));
     }
-    snap
 }
 
 pub fn set_volume(scope: AudioScope, volume: f32) -> bool {
     if !volume.is_finite() {
         return false;
     }
-    invalidate_audio_cache();
+    AUDIO_CACHE.invalidate();
     let (Some(id), Some(set)) = (default_device_id(scope), spi::table().audio_set_data) else {
         return false;
     };
@@ -277,7 +260,7 @@ pub fn set_volume(scope: AudioScope, volume: f32) -> bool {
 }
 
 pub fn set_muted(scope: AudioScope, muted: bool) -> bool {
-    invalidate_audio_cache();
+    AUDIO_CACHE.invalidate();
     let (Some(id), Some(set)) = (default_device_id(scope), spi::table().audio_set_data) else {
         return false;
     };
@@ -301,7 +284,7 @@ pub fn set_muted(scope: AudioScope, muted: bool) -> bool {
 }
 
 pub fn set_default_device(scope: AudioScope, device_id: &str) -> bool {
-    invalidate_audio_cache();
+    AUDIO_CACHE.invalidate();
     let (Ok(id), Some(set)) = (device_id.parse::<u32>(), spi::table().audio_set_data) else {
         return false;
     };

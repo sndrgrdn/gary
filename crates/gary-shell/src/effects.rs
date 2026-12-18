@@ -7,7 +7,7 @@ use std::time::Duration;
 use gary_caps::CapCommand;
 use gary_config::SystemRestoreFile;
 use gary_core::{Effect, Event, TimerCommand, VmId};
-use gary_script::{CapabilityBinder, HostBinder, PluginVm, PluginVmConfig, precompile_sources};
+use gary_script::{CapabilityBinder, HostBinder, PluginVm, PluginVmConfig};
 use gary_types::{Instant, RestoreState, SlotKey, SurfaceLayer};
 use rune_psychoscript::{Data, Sources};
 
@@ -232,18 +232,6 @@ impl ShellDriver {
 
         let sources = if let Some(cached) = cached_builtin_sources(&slot.plugin) {
             cached
-        } else if let Some(bp) = self.builtin_sources.get(&slot.plugin) {
-            match precompile_sources(bp.entry_file, &[(bp.entry_file, bp.source)]) {
-                Ok(s) => s,
-                Err(e) => {
-                    next.push_back(Event::VmFailed {
-                        slot,
-                        vm: vm_id,
-                        reason: e.message,
-                    });
-                    return;
-                }
-            }
         } else if let Some(root) = self.plugin_roots.get(&slot.plugin) {
             match Sources::from_dir(root) {
                 Ok(s) => s.entry(entry_point),

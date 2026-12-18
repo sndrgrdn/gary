@@ -4,8 +4,7 @@
 //! at `CGStatusWindowLevel == 25`) + `CGEvent` click activation with 2s TTL cache.
 
 use std::ptr::NonNull;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use gary_types::{TrayItem, TrayPressButton, TrayPressOptions, TraySnapshot};
 use objc2_core_foundation::{
@@ -16,7 +15,9 @@ use objc2_core_graphics::{
     CGMouseButton, CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID,
 };
 
-static TRAY_CACHE: Mutex<Option<(Instant, TraySnapshot)>> = Mutex::new(None);
+use crate::cache::TtlCache;
+
+static TRAY_CACHE: TtlCache<TraySnapshot> = TtlCache::new(Duration::from_secs(2));
 
 const STATUS_WINDOW_LAYER: i64 = 25;
 
@@ -56,23 +57,7 @@ fn dict_bounds(dict: &CFDictionary<CFString, CFType>) -> Option<CGRect> {
 /// Enumerates visible menu-bar tray status items (2s cache, zero blocking AX IPC).
 #[must_use]
 pub fn tray_snapshot() -> TraySnapshot {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "macOS tray adapter caches WindowServer status-item enumeration"
-    )]
-    let now = Instant::now();
-    if let Ok(g) = TRAY_CACHE.lock()
-        && let Some((at, ref snap)) = *g
-        && now.duration_since(at) < Duration::from_secs(2)
-    {
-        return snap.clone();
-    }
-
-    let snap = read_tray_native();
-    if let Ok(mut g) = TRAY_CACHE.lock() {
-        *g = Some((now, snap.clone()));
-    }
-    snap
+    TRAY_CACHE.get_or_refresh(read_tray_native)
 }
 
 fn read_tray_native() -> TraySnapshot {

@@ -12,14 +12,13 @@ use gary_script::precompile_sources;
 use gary_types::{PluginId, PluginOrigin};
 use rune_psychoscript::Sources;
 
-use crate::builtins::{BuiltinPlugin, builtin_plugins};
+use crate::builtins::builtin_plugins;
 use crate::driver::ShellDriverError;
 
 pub(crate) struct DiskState {
     pub config: ShellConfig,
     pub palette: Palette,
     pub theme: Theme,
-    pub builtin_sources: BTreeMap<PluginId, BuiltinPlugin>,
     pub plugin_roots: BTreeMap<PluginId, PathBuf>,
     pub catalog: Vec<PluginManifest>,
 }
@@ -66,10 +65,8 @@ pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDrive
     };
 
     let mut catalog = BTreeMap::new();
-    let mut builtin_sources = BTreeMap::new();
     for bp in builtin_plugins() {
-        catalog.insert(bp.manifest.id.clone(), bp.manifest.clone());
-        builtin_sources.insert(bp.manifest.id.clone(), bp);
+        catalog.insert(bp.manifest.id.clone(), bp.manifest);
     }
 
     let mut plugin_roots = BTreeMap::new();
@@ -94,7 +91,6 @@ pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDrive
         config,
         palette,
         theme,
-        builtin_sources,
         plugin_roots,
         catalog: catalog.into_values().collect(),
     })

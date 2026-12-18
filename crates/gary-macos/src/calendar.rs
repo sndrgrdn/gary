@@ -84,7 +84,12 @@ pub fn calendar_snapshot() -> CalendarSnapshot {
             count: 0,
         };
     }
-    let count = calendar_list().map_or(0, |v| v.len() as u64);
+    let count = new_event_store().map_or(0, |store| {
+        // SAFETY: `calendarsForEntityType:0` returns `NSArray<EKCalendar *> *`.
+        let arr: Retained<NSArray<AnyObject>> =
+            unsafe { msg_send![&*store, calendarsForEntityType: 0usize] };
+        arr.count() as u64
+    });
     CalendarSnapshot {
         available: true,
         reason: None,

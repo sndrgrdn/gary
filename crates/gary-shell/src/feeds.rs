@@ -105,6 +105,12 @@ impl TopicFeedScheduler {
     }
 }
 
+macro_rules! json_of {
+    ($v:expr) => {
+        serde_json::to_value($v).unwrap_or(serde_json::Value::Null)
+    };
+}
+
 fn sample_topic(
     platform: &dyn Platform,
     topic: &Topic,
@@ -113,81 +119,55 @@ fn sample_topic(
     let Topic::Capability(tc) = topic else {
         return None;
     };
-    let val =
-        match tc.get() {
-            CapabilityName::Apps => {
-                serde_json::to_value(platform.apps_snapshot()).unwrap_or(serde_json::Value::Null)
-            }
-            CapabilityName::Audio => {
-                serde_json::to_value(platform.audio_snapshot()).unwrap_or(serde_json::Value::Null)
-            }
-            CapabilityName::Battery => {
-                serde_json::to_value(platform.battery_snapshot()).unwrap_or(serde_json::Value::Null)
-            }
-            CapabilityName::Bluetooth => serde_json::to_value(platform.bluetooth_snapshot())
-                .unwrap_or(serde_json::Value::Null),
-            CapabilityName::Brightness => serde_json::to_value(platform.brightness_snapshot())
-                .unwrap_or(serde_json::Value::Null),
-            CapabilityName::Clipboard => serde_json::to_value(platform.clipboard_snapshot())
-                .unwrap_or(serde_json::Value::Null),
-            CapabilityName::Clock => {
-                let utc_secs = wall.as_micros().div_euclid(1_000_000);
-                let local_secs =
-                    utc_secs.saturating_add(i64::from(platform.local_utc_offset_secs()));
-                let day_secs = local_secs.rem_euclid(86_400);
-                let hour = day_secs / 3_600;
-                let minute = (day_secs % 3_600) / 60;
-                let second = day_secs % 60;
-                let formatted = format!("{hour:02}:{minute:02}");
-                serde_json::json!({
-                    "unix": utc_secs,
-                    "hour": hour,
-                    "minute": minute,
-                    "second": second,
-                    "text": formatted,
-                    "formatted": formatted,
-                })
-            }
-            CapabilityName::Dock => {
-                serde_json::to_value(platform.dock_snapshot()).unwrap_or(serde_json::Value::Null)
-            }
-            CapabilityName::Focus => {
-                serde_json::to_value(platform.focus_snapshot()).unwrap_or(serde_json::Value::Null)
-            }
-            CapabilityName::NowPlaying => serde_json::to_value(platform.now_playing_snapshot())
-                .unwrap_or(serde_json::Value::Null),
-            CapabilityName::Screen => serde_json::to_value(platform.snapshot_displays())
-                .unwrap_or(serde_json::Value::Null),
-            CapabilityName::Session => {
-                serde_json::to_value(platform.session_snapshot()).unwrap_or(serde_json::Value::Null)
-            }
-            CapabilityName::System => {
-                serde_json::to_value(platform.system_snapshot()).unwrap_or(serde_json::Value::Null)
-            }
-            CapabilityName::WiFi => {
-                serde_json::to_value(platform.wifi_snapshot()).unwrap_or(serde_json::Value::Null)
-            }
-            CapabilityName::Calendar => serde_json::to_value(platform.calendar_snapshot())
-                .unwrap_or(serde_json::Value::Null),
-            CapabilityName::Tray => {
-                serde_json::to_value(platform.tray_snapshot()).unwrap_or(serde_json::Value::Null)
-            }
-            CapabilityName::Notifications => serde_json::json!({ "items": [] }),
-            CapabilityName::ColorPicker
-            | CapabilityName::Exec
-            | CapabilityName::Files
-            | CapabilityName::Hotkeys
-            | CapabilityName::HyperKey
-            | CapabilityName::MediaKeys
-            | CapabilityName::MenuBar
-            | CapabilityName::Network
-            | CapabilityName::Notify
-            | CapabilityName::Paste
-            | CapabilityName::Permissions
-            | CapabilityName::Power
-            | CapabilityName::Toast
-            | CapabilityName::Vision
-            | CapabilityName::Wallpaper => return None,
-        };
+    let val = match tc.get() {
+        CapabilityName::Apps => json_of!(platform.apps_snapshot()),
+        CapabilityName::Audio => json_of!(platform.audio_snapshot()),
+        CapabilityName::Battery => json_of!(platform.battery_snapshot()),
+        CapabilityName::Bluetooth => json_of!(platform.bluetooth_snapshot()),
+        CapabilityName::Brightness => json_of!(platform.brightness_snapshot()),
+        CapabilityName::Clipboard => json_of!(platform.clipboard_snapshot()),
+        CapabilityName::Clock => {
+            let utc_secs = wall.as_micros().div_euclid(1_000_000);
+            let local_secs = utc_secs.saturating_add(i64::from(platform.local_utc_offset_secs()));
+            let day_secs = local_secs.rem_euclid(86_400);
+            let hour = day_secs / 3_600;
+            let minute = (day_secs % 3_600) / 60;
+            let second = day_secs % 60;
+            let formatted = format!("{hour:02}:{minute:02}");
+            serde_json::json!({
+                "unix": utc_secs,
+                "hour": hour,
+                "minute": minute,
+                "second": second,
+                "text": formatted,
+                "formatted": formatted,
+            })
+        }
+        CapabilityName::Dock => json_of!(platform.dock_snapshot()),
+        CapabilityName::Focus => json_of!(platform.focus_snapshot()),
+        CapabilityName::NowPlaying => json_of!(platform.now_playing_snapshot()),
+        CapabilityName::Screen => json_of!(platform.snapshot_displays()),
+        CapabilityName::Session => json_of!(platform.session_snapshot()),
+        CapabilityName::System => json_of!(platform.system_snapshot()),
+        CapabilityName::WiFi => json_of!(platform.wifi_snapshot()),
+        CapabilityName::Calendar => json_of!(platform.calendar_snapshot()),
+        CapabilityName::Tray => json_of!(platform.tray_snapshot()),
+        CapabilityName::Notifications => serde_json::json!({ "items": [] }),
+        CapabilityName::ColorPicker
+        | CapabilityName::Exec
+        | CapabilityName::Files
+        | CapabilityName::Hotkeys
+        | CapabilityName::HyperKey
+        | CapabilityName::MediaKeys
+        | CapabilityName::MenuBar
+        | CapabilityName::Network
+        | CapabilityName::Notify
+        | CapabilityName::Paste
+        | CapabilityName::Permissions
+        | CapabilityName::Power
+        | CapabilityName::Toast
+        | CapabilityName::Vision
+        | CapabilityName::Wallpaper => return None,
+    };
     Some(val)
 }

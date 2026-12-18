@@ -5,18 +5,20 @@
 //! that injects `HyperKeySpec::modifiers` on chords and emits `tap_key` on clean taps.
 
 use std::ffi::c_void;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use gary_types::{HyperKeySpec, KeyName, Modifiers};
+use gary_types::{HyperKeySpec, Modifiers};
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
     CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
+
+const F18_KEYCODE: u16 = 0x4f;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TapPhase {
@@ -28,29 +30,25 @@ enum TapPhase {
 struct TapState {
     spec: HyperKeySpec,
     phase: TapPhase,
+    tap_port: Option<NonNull<CFMachPort>>,
 }
+
+// SAFETY: `tap_port` is only dereferenced on the event tap thread while `CFRunLoop::run()` is active.
+unsafe impl Send for TapState {}
+
+struct SendRunLoop(CFRetained<CFRunLoop>);
+
+// SAFETY: Apple documents `CFRunLoopStop` as thread-safe on a retained `CFRunLoopRef`.
+unsafe impl Send for SendRunLoop {}
 
 struct ActiveHyperKey {
     state: Arc<Mutex<TapState>>,
-    runloop_raw: usize,
+    runloop: SendRunLoop,
     thread: Option<JoinHandle<()>>,
     mapped_capslock: bool,
 }
 
 static HYPER_INSTANCE: OnceLock<Mutex<Option<ActiveHyperKey>>> = OnceLock::new();
-
-fn keyname_to_macos_keycode(key: KeyName) -> Option<u16> {
-    match key.as_str() {
-        "escape" => Some(53),
-        "return" | "enter" => Some(36),
-        "tab" => Some(48),
-        "space" => Some(49),
-        "delete" | "backspace" => Some(51),
-        "f18" => Some(0x4f),
-        "f19" => Some(0x50),
-        _ => None,
-    }
-}
 
 fn modifiers_to_cgflags(mods: Modifiers) -> CGEventFlags {
     let mut flags = CGEventFlags::empty();
@@ -77,6 +75,9 @@ fn set_capslock_to_f18(enabled: bool) -> bool {
     };
     Command::new("/usr/bin/hidutil")
         .args(["property", "--set", payload])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success())
 }
@@ -107,6 +108,20 @@ unsafe extern "C-unwind" fn tap_callback(
     let Ok(mut st) = state_mutex.lock() else {
         return event_ptr.as_ptr();
     };
+
+    if matches!(
+        event_type,
+        CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+    ) {
+        if let Some(port_ptr) = st.tap_port {
+            // SAFETY: `tap_port` is kept alive on this thread until after `CFRunLoop::run()` returns.
+            let port = unsafe { port_ptr.as_ref() };
+            CGEvent::tap_enable(port, true);
+        }
+        st.phase = TapPhase::Idle;
+        return event_ptr.as_ptr();
+    }
+
     // SAFETY: `event_ptr` is a valid `CGEventRef` owned by the event tap callback.
     let event = unsafe { event_ptr.as_ref() };
     let keycode =
@@ -135,11 +150,8 @@ unsafe extern "C-unwind" fn tap_callback(
                 st.phase = TapPhase::Idle;
                 let tap_key = st.spec.tap_key;
                 drop(st);
-                if emit_tap
-                    && let Some(kn) = tap_key
-                    && let Some(kc) = keyname_to_macos_keycode(kn)
-                {
-                    post_tap_key(kc);
+                if emit_tap && let Some(kn) = tap_key {
+                    post_tap_key(kn.keycode());
                 }
                 return std::ptr::null_mut();
             }
@@ -158,14 +170,7 @@ unsafe extern "C-unwind" fn tap_callback(
 }
 
 fn stop_active(mut active: ActiveHyperKey) {
-    if active.runloop_raw != 0 {
-        let ptr = active.runloop_raw as *mut CFRunLoop;
-        if let Some(nn) = NonNull::new(ptr) {
-            // SAFETY: `CFRunLoopStop` is thread-safe for the active tap thread's `CFRunLoop`.
-            let rl = unsafe { nn.as_ref() };
-            rl.stop();
-        }
-    }
+    active.runloop.0.stop();
     if let Some(th) = active.thread.take() {
         drop(th.join());
     }
@@ -188,14 +193,23 @@ pub fn set_hyperkey(spec: Option<HyperKeySpec>) -> Result<(), String> {
         return Ok(());
     };
 
-    if let Some(ref active) = *guard {
+    if let Some(ref mut active) = *guard {
+        let want_capslock = new_spec.trigger_keycode == F18_KEYCODE;
+        if want_capslock != active.mapped_capslock {
+            active.mapped_capslock = if want_capslock {
+                set_capslock_to_f18(true)
+            } else {
+                let _restored = set_capslock_to_f18(false);
+                false
+            };
+        }
         if let Ok(mut st) = active.state.lock() {
             st.spec = new_spec;
         }
         return Ok(());
     }
 
-    let mapped_capslock = if new_spec.trigger_keycode == 0x4f {
+    let mapped_capslock = if new_spec.trigger_keycode == F18_KEYCODE {
         set_capslock_to_f18(true)
     } else {
         false
@@ -204,9 +218,10 @@ pub fn set_hyperkey(spec: Option<HyperKeySpec>) -> Result<(), String> {
     let state = Arc::new(Mutex::new(TapState {
         spec: new_spec,
         phase: TapPhase::Idle,
+        tap_port: None,
     }));
     let state_thread = Arc::clone(&state);
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<usize, String>>(1);
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<SendRunLoop, String>>(1);
 
     let thread = std::thread::Builder::new()
         .name("gary-hyperkey".to_owned())
@@ -230,6 +245,9 @@ pub fn set_hyperkey(spec: Option<HyperKeySpec>) -> Result<(), String> {
                 )));
                 return;
             };
+            if let Ok(mut st) = state_thread.lock() {
+                st.tap_port = NonNull::new((&*port as *const CFMachPort).cast_mut());
+            }
             let Some(source) = CFMachPort::new_run_loop_source(None, Some(&port), 0) else {
                 drop(ready_tx.send(Err("CFMachPortCreateRunLoopSource failed".to_owned())));
                 return;
@@ -241,20 +259,22 @@ pub fn set_hyperkey(spec: Option<HyperKeySpec>) -> Result<(), String> {
             // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
             unsafe { rl.add_source(Some(&source), kCFRunLoopCommonModes) };
             CGEvent::tap_enable(&port, true);
-            let rl_raw = (&*rl as *const CFRunLoop) as usize;
-            drop(ready_tx.send(Ok(rl_raw)));
+            drop(ready_tx.send(Ok(SendRunLoop(rl))));
             CFRunLoop::run();
             CGEvent::tap_enable(&port, false);
+            if let Ok(mut st) = state_thread.lock() {
+                st.tap_port = None;
+            }
             let _keep_port: CFRetained<CFMachPort> = port;
             let _keep_state = state_thread;
         })
         .map_err(|e| format!("failed to spawn hyperkey thread: {e}"))?;
 
     match ready_rx.recv() {
-        Ok(Ok(runloop_raw)) => {
+        Ok(Ok(runloop)) => {
             *guard = Some(ActiveHyperKey {
                 state,
-                runloop_raw,
+                runloop,
                 thread: Some(thread),
                 mapped_capslock,
             });

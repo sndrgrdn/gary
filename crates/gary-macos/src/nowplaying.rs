@@ -7,13 +7,15 @@ use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use gary_types::{MediaCommand, NowPlayingSnapshot};
 
+use crate::cache::TtlCache;
+
 static ADAPTER_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
-static NP_CACHE: Mutex<Option<(Instant, NowPlayingSnapshot)>> = Mutex::new(None);
+static NP_CACHE: TtlCache<NowPlayingSnapshot> = TtlCache::new(Duration::from_secs(2));
 
 fn adapter_script() -> Option<&'static PathBuf> {
     ADAPTER_PATH
@@ -81,12 +83,11 @@ fn run_adapter(args: &[&str], timeout: Duration) -> Option<String> {
                 )]
                 let now = Instant::now();
                 if now >= deadline {
-                    let pgid = child.id();
-                    drop(
-                        Command::new("/bin/kill")
-                            .args(["-9", &format!("-{pgid}")])
-                            .status(),
-                    );
+                    let pgid = child.id() as libc::pid_t;
+                    // SAFETY: `child` was spawned in its own process group (`process_group(0)`).
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGKILL);
+                    }
                     drop(child.kill());
                     drop(child.wait());
                     if let Some(h) = stdout_handle {
@@ -105,65 +106,44 @@ fn run_adapter(args: &[&str], timeout: Duration) -> Option<String> {
     }
 }
 
-fn invalidate_cache() {
-    if let Ok(mut g) = NP_CACHE.lock() {
-        *g = None;
-    }
-}
-
 /// Samples current NowPlaying metadata via `mediaremote-adapter.pl get` (2s cache).
 #[must_use]
 pub fn now_playing_snapshot() -> NowPlayingSnapshot {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "macOS adapter caches short-lived NowPlaying reads"
-    )]
-    let now = Instant::now();
-    if let Ok(g) = NP_CACHE.lock()
-        && let Some((at, ref snap)) = *g
-        && now.duration_since(at) < Duration::from_secs(2)
-    {
-        return snap.clone();
-    }
-
-    let snap = run_adapter(&["get"], Duration::from_millis(1500))
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .map(|v| NowPlayingSnapshot {
-            title: v
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned),
-            artist: v
-                .get("artist")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned),
-            album: v
-                .get("album")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned),
-            is_playing: v
-                .get("playing")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
-            duration: v
-                .get("duration")
-                .and_then(serde_json::Value::as_f64)
-                .filter(|d| d.is_finite() && *d >= 0.0),
-        })
-        .unwrap_or_default();
-
-    if let Ok(mut g) = NP_CACHE.lock() {
-        *g = Some((now, snap.clone()));
-    }
-    snap
+    NP_CACHE.get_or_refresh(|| {
+        run_adapter(&["get"], Duration::from_millis(1500))
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .map(|v| NowPlayingSnapshot {
+                title: v
+                    .get("title")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
+                artist: v
+                    .get("artist")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
+                album: v
+                    .get("album")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned),
+                is_playing: v
+                    .get("playing")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                duration: v
+                    .get("duration")
+                    .and_then(serde_json::Value::as_f64)
+                    .filter(|d| d.is_finite() && *d >= 0.0),
+            })
+            .unwrap_or_default()
+    })
 }
 
 /// Sends a media playback command via `mediaremote-adapter.pl send <code>`.
 pub fn send_media_command(cmd: MediaCommand) -> bool {
-    invalidate_cache();
+    NP_CACHE.invalidate();
     let code = match cmd {
         MediaCommand::Play => "0",
         MediaCommand::Pause => "1",
@@ -179,7 +159,7 @@ pub fn seek_media(seconds: f64) -> bool {
     if !seconds.is_finite() || seconds < 0.0 {
         return false;
     }
-    invalidate_cache();
+    NP_CACHE.invalidate();
     let us = (seconds * 1_000_000.0).round() as i64;
     let arg = us.to_string();
     run_adapter(&["seek", &arg], Duration::from_millis(1500)).is_some()

@@ -11,7 +11,7 @@ use gary_types::{
 };
 use rune_psychoscript::{Data, Host, JsResult, Val};
 
-fn to_data(value: &impl serde::Serialize) -> Data {
+pub(crate) fn to_data(value: &impl serde::Serialize) -> Data {
     let json = serde_json::to_value(value).unwrap_or(serde_json::Value::Null);
     Data::from_json(&json)
 }
@@ -194,7 +194,7 @@ pub(crate) fn bind_notify(
     platform: &Arc<dyn Platform>,
     host: &mut Host<'_>,
 ) -> JsResult<()> {
-    let obj = host.ctx().new_object(2);
+    let obj = host.ctx().new_object(1);
     let p1 = Arc::clone(platform);
     let post = host.ctx().new_local_fn("post", move |ctx, args| {
         let raw = Data::from_val(ctx, args.get(0)).to_json();
@@ -238,7 +238,7 @@ pub(crate) fn bind_notify(
 }
 
 pub(crate) fn bind_nowplaying(platform: &Arc<dyn Platform>, host: &mut Host<'_>) -> JsResult<()> {
-    let obj = host.ctx().new_object(2);
+    let obj = host.ctx().new_object(8);
     let p1 = Arc::clone(platform);
     let get = host.ctx().new_local_fn("get", move |ctx, _args| {
         Ok(to_data(&p1.now_playing_snapshot()).to_val(ctx))
@@ -266,17 +266,16 @@ pub(crate) fn bind_nowplaying(platform: &Arc<dyn Platform>, host: &mut Host<'_>)
     ] {
         let p = Arc::clone(platform);
         let f = host.ctx().new_local_fn(name, move |_ctx, _args| {
-            Ok(Val::bool(p.send_media_command(action)))
+            Ok(Val::from(p.send_media_command(action)))
         });
         host.ctx().obj_set_str(obj, name, f);
     }
     let p_seek = Arc::clone(platform);
     let seek = host.ctx().new_local_fn("seek", move |ctx, args| {
         let secs = Data::from_val(ctx, args.get(0))
-            .to_json()
             .as_f64()
             .ok_or_else(|| ctx.type_error("nowplaying.seek expects seconds number"))?;
-        Ok(Val::bool(p_seek.seek_media(secs)))
+        Ok(Val::from(p_seek.seek_media(secs)))
     });
     host.ctx().obj_set_str(obj, "seek", seek);
     host.register_module("@gary/nowplaying", obj);
@@ -354,11 +353,13 @@ pub(crate) fn bind_exec(host: &mut Host<'_>) -> JsResult<()> {
         let Some(arr) = argv_json.as_array() else {
             return Err(ctx.type_error("exec.exec expects a non-empty string[] argv"));
         };
-        let argv: Vec<String> = arr
-            .iter()
-            .filter_map(serde_json::Value::as_str)
-            .map(ToOwned::to_owned)
-            .collect();
+        let mut argv = Vec::with_capacity(arr.len());
+        for item in arr {
+            let Some(s) = item.as_str() else {
+                return Err(ctx.type_error("exec.exec argv elements must be strings"));
+            };
+            argv.push(s.to_owned());
+        }
         let Some((prog, rest)) = argv.split_first() else {
             return Err(ctx.error("exec.exec argv must not be empty"));
         };
@@ -544,11 +545,9 @@ pub(crate) fn bind_calendar(platform: &Arc<dyn Platform>, host: &mut Host<'_>) -
     let p3 = Arc::clone(platform);
     let events = host.ctx().new_local_fn("events", move |ctx, args| {
         let start = Data::from_val(ctx, args.get(0))
-            .to_json()
             .as_f64()
             .ok_or_else(|| ctx.type_error("calendar.events expects (startMs, endMs) numbers"))?;
         let end = Data::from_val(ctx, args.get(1))
-            .to_json()
             .as_f64()
             .ok_or_else(|| ctx.type_error("calendar.events expects (startMs, endMs) numbers"))?;
         if !start.is_finite() || !end.is_finite() {

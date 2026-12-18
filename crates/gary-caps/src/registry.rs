@@ -150,9 +150,7 @@ impl CapabilityRegistry {
         });
         let p_state = Arc::clone(&self.platform);
         let state = host.ctx().new_local_fn("state", move |ctx, _args| {
-            let val =
-                serde_json::to_value(p_state.dock_snapshot()).unwrap_or(serde_json::Value::Null);
-            Ok(Data::from_json(&val).to_val(ctx))
+            Ok(extra_caps::to_data(&p_state.dock_snapshot()).to_val(ctx))
         });
         host.ctx().obj_set_str(obj, "reserve", reserve);
         host.ctx().obj_set_str(obj, "release", release);
@@ -211,9 +209,7 @@ impl CapabilityRegistry {
         });
         let p_snap = Arc::clone(&self.platform);
         let snap = host.ctx().new_local_fn("snapshot", move |ctx, _args| {
-            let val = serde_json::to_value(p_snap.clipboard_snapshot())
-                .unwrap_or(serde_json::Value::Null);
-            Ok(Data::from_json(&val).to_val(ctx))
+            Ok(extra_caps::to_data(&p_snap.clipboard_snapshot()).to_val(ctx))
         });
         host.ctx().obj_set_str(obj, "readText", read);
         host.ctx().obj_set_str(obj, "writeText", write);
@@ -333,9 +329,7 @@ impl CapabilityRegistry {
 
         let p1 = Arc::clone(&self.platform);
         let status = host.ctx().new_local_fn("status", move |ctx, _args| {
-            let report = p1.permissions().check_all();
-            let val = serde_json::to_value(report).unwrap_or(serde_json::Value::Null);
-            Ok(Data::from_json(&val).to_val(ctx))
+            Ok(extra_caps::to_data(&p1.permissions().check_all()).to_val(ctx))
         });
 
         let p2 = Arc::clone(&self.platform);
@@ -362,9 +356,7 @@ impl CapabilityRegistry {
 
         let p4 = Arc::clone(&self.platform);
         let request_all = host.ctx().new_local_fn("requestAll", move |ctx, _args| {
-            let report = p4.permissions().request_all();
-            let val = serde_json::to_value(report).unwrap_or(serde_json::Value::Null);
-            Ok(Data::from_json(&val).to_val(ctx))
+            Ok(extra_caps::to_data(&p4.permissions().request_all()).to_val(ctx))
         });
 
         let p5 = Arc::clone(&self.platform);
@@ -389,8 +381,7 @@ impl CapabilityRegistry {
     }
 
     fn bind_screen(&self, slot: &SlotKey, host: &mut Host<'_>) -> JsResult<()> {
-        let obj = host.ctx().new_object(4);
-        let name_val = host.ctx().new_str("screen");
+        let obj = host.ctx().new_object(3);
         let q1 = Arc::clone(&self.commands);
         let s1 = slot.clone();
         let summon = host.ctx().new_local_fn("summon", move |ctx, args| {
@@ -423,11 +414,8 @@ impl CapabilityRegistry {
         });
         let p_disp = Arc::clone(&self.platform);
         let displays = host.ctx().new_local_fn("displays", move |ctx, _args| {
-            let val =
-                serde_json::to_value(p_disp.snapshot_displays()).unwrap_or(serde_json::Value::Null);
-            Ok(Data::from_json(&val).to_val(ctx))
+            Ok(extra_caps::to_data(&p_disp.snapshot_displays()).to_val(ctx))
         });
-        host.ctx().obj_set_str(obj, "name", name_val);
         host.ctx().obj_set_str(obj, "summon", summon);
         host.ctx().obj_set_str(obj, "hide", hide);
         host.ctx().obj_set_str(obj, "displays", displays);

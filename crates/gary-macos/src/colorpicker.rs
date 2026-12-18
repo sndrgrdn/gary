@@ -2,7 +2,7 @@
 
 //! Native AppKit `NSColorSampler` screen eyedropper returning sRGB `#rrggbb` or `None` on Escape.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -16,9 +16,8 @@ pub fn pick_color() -> Result<Option<String>, String> {
         return Err("colorpicker.pick must run on the main UI thread".to_owned());
     }
 
-    let state: Arc<(Mutex<Option<Option<String>>>, Condvar)> =
-        Arc::new((Mutex::new(None), Condvar::new()));
-    let state_cb = Arc::clone(&state);
+    let result_slot: Arc<Mutex<Option<Option<String>>>> = Arc::new(Mutex::new(None));
+    let slot_cb = Arc::clone(&result_slot);
 
     let block = RcBlock::new(move |color_ptr: *mut NSColor| {
         let hex = if color_ptr.is_null() {
@@ -37,9 +36,11 @@ pub fn pick_color() -> Result<Option<String>, String> {
                 )
             })
         };
-        if let Ok(mut g) = state_cb.0.lock() {
+        if let Ok(mut g) = slot_cb.lock() {
             *g = Some(hex);
-            state_cb.1.notify_all();
+        }
+        if let Some(rl) = CFRunLoop::current() {
+            rl.stop();
         }
     });
 
@@ -47,17 +48,19 @@ pub fn pick_color() -> Result<Option<String>, String> {
     // SAFETY: Valid `NSColorSampler` on main thread with heap-retained `RcBlock`.
     unsafe { sampler.showSamplerWithSelectionHandler(&block) };
 
-    // Pump the main run loop cooperatively until the user picks a color or presses Escape.
     for _ in 0..3000 {
-        if let Ok(g) = state.0.lock()
+        if let Ok(g) = result_slot.lock()
             && let Some(ref result) = *g
         {
             return Ok(result.clone());
         }
         // SAFETY: `kCFRunLoopDefaultMode` is a constant system CFString; pumps for 20 ms max.
         unsafe {
-            let mode = kCFRunLoopDefaultMode;
-            CFRunLoop::run_in_mode(mode, Duration::from_millis(20).as_secs_f64(), true);
+            CFRunLoop::run_in_mode(
+                kCFRunLoopDefaultMode,
+                Duration::from_millis(20).as_secs_f64(),
+                true,
+            );
         }
     }
     Ok(None)

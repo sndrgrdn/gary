@@ -125,6 +125,18 @@ fn toast_view(_state: &ToastOverlayState, cx: &mut Cx<ToastOverlayState>) -> El 
     with_ui_driver(|drv| drv.render_toasts(cx)).unwrap_or_else(rune::el)
 }
 
+fn sample_surface_metrics<S: 'static>(handle: &OverlayHandle<S>) -> OverlaySurfaceMetrics {
+    let st = handle.surface_stats();
+    OverlaySurfaceMetrics {
+        name: st.name,
+        redraws: st.totals.redraws,
+        presents: st.totals.presents,
+        presents_per_sec: st.per_second.presents,
+        skipped: st.totals.skipped,
+        occluded: st.totals.occluded,
+    }
+}
+
 fn live_root_view(_state: &LiveAppState, _cx: &mut Cx<LiveAppState>) -> El {
     rune::el()
 }
@@ -179,35 +191,15 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
                         serde_json::Value::String(hotkey.to_string()),
                     ],
                 );
-                drv.dispatch(now, wall, Event::HotkeyPressed { hotkey });
+                drv.flush_capability_commands(now, wall);
                 dirty = true;
             }
         }
     }
 
     let mut metrics = Vec::with_capacity(state.bar_overlays.len() + state.surface_overlays.len());
-    for handle in state.bar_overlays.values() {
-        let st = handle.surface_stats();
-        metrics.push(OverlaySurfaceMetrics {
-            name: st.name,
-            redraws: st.totals.redraws,
-            presents: st.totals.presents,
-            presents_per_sec: st.per_second.presents,
-            skipped: st.totals.skipped,
-            occluded: st.totals.occluded,
-        });
-    }
-    for handle in state.surface_overlays.values() {
-        let st = handle.surface_stats();
-        metrics.push(OverlaySurfaceMetrics {
-            name: st.name,
-            redraws: st.totals.redraws,
-            presents: st.totals.presents,
-            presents_per_sec: st.per_second.presents,
-            skipped: st.totals.skipped,
-            occluded: st.totals.occluded,
-        });
-    }
+    metrics.extend(state.bar_overlays.values().map(sample_surface_metrics));
+    metrics.extend(state.surface_overlays.values().map(sample_surface_metrics));
     state.driver.borrow_mut().set_overlay_metrics(metrics);
 
     let (overlay_cmds, dirty_flags, has_toasts, exited, next_wake) = {
@@ -216,6 +208,7 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
         let timer_count = drv.fire_due_timers(now, wall);
         let feed_count = drv.tick_feeds(now, wall);
         let vm_dirty = drv.poll_vms(now_secs, tx);
+        drv.flush_capability_commands(now, wall);
         dirty |= ipc_count > 0 || timer_count > 0 || feed_count > 0 || vm_dirty;
         let cmds = drv.drain_overlay_commands();
         let flags = drv.take_dirty_overlays();
