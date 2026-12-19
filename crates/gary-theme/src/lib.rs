@@ -96,10 +96,10 @@ pub fn handle_bus_message(
             theme,
             preview: false,
         } => {
-            let mut effects = Vec::new();
-            if let Some(matched_id) = match_palette_id(&theme, catalog) {
-                effects = state.step(ThemePickerEvent::Committed(matched_id.to_owned()), catalog);
-            }
+            let matched_id = match_palette_id(&theme, catalog)
+                .unwrap_or_default()
+                .to_owned();
+            let effects = state.step(ThemePickerEvent::Committed(matched_id), catalog);
             if !state.is_previewing() {
                 *tokens = ThemeTokens::from_theme(&theme);
             }

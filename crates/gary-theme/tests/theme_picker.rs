@@ -101,7 +101,6 @@ fn load_catalog_merges_flat_and_subdir_colors_with_user_precedence() {
     )
     .expect("write pristine amber");
 
-    // User dir overrides both pristine subdirectory and built-in nord, plus invalid/non-toml files
     fs::write(
         user.join("zebra-mist.toml"),
         "background = \"#f4f4f8\"\nforeground = \"#1d1e26\"\naccent = \"#3b6ea5\"\n",
@@ -153,7 +152,6 @@ fn load_catalog_merges_flat_and_subdir_colors_with_user_precedence() {
         ]
     );
 
-    // Single-dir helper delegates identically
     let single = load_catalog(Some(&user));
     assert_eq!(single.len(), builtin_len + 2);
 
@@ -167,14 +165,12 @@ fn match_palette_id_handles_exact_core_and_unknown_themes() {
     let nord = catalog.iter().find(|p| p.id == "nord").expect("nord");
     assert_eq!(match_palette_id(&nord.to_theme(), &catalog), Some("nord"));
 
-    // Extra non-core token falls back to unique core match
     let mut extended = nord.to_theme();
     extended
         .colors
         .insert("extra".to_owned(), Rgba::from_u8(0x12, 0x34, 0x56, 0xff));
     assert_eq!(match_palette_id(&extended, &catalog), Some("nord"));
 
-    // Unknown theme returns None
     let custom = Theme::from_palette(&Palette::parse_toml("background = \"#010203\"\n").unwrap());
     assert_eq!(match_palette_id(&custom, &catalog), None);
 }
@@ -248,7 +244,6 @@ fn external_target_renderers_and_background_worker_apply_latest_write() {
     write_file_atomic(&neovim_path, &nvim).expect("atomic replace");
     assert_eq!(fs::read_to_string(&neovim_path).unwrap(), nvim);
 
-    // Background worker drains and writes without blocking the caller
     let worker = TargetSyncWorker::spawn(paths, false).expect("spawn worker");
     assert!(worker.submit(dark.clone()));
     assert!(worker.submit(light.clone()));
@@ -288,11 +283,9 @@ fn state_machine_explicit_states_revert_on_active_and_click_routing() {
         }
     );
 
-    // Cancel from Open emits no revert
     assert!(state.step(ThemePickerEvent::Cancel, &catalog).is_empty());
     assert_eq!(state, ThemePickerState::new("tokyo-night"));
 
-    // ArrowDown enters Previewing; ArrowUp back onto active_id reverts to Open (not Previewing)
     assert!(state.step(ThemePickerEvent::Toggle, &catalog).is_empty());
     assert_eq!(
         state.step(ThemePickerEvent::ArrowDown, &catalog),
@@ -317,7 +310,6 @@ fn state_machine_explicit_states_revert_on_active_and_click_routing() {
         }
     );
 
-    // Click another row previews it; clicking the same selected row confirms & syncs
     assert_eq!(
         state.step(ThemePickerEvent::Click(2), &catalog),
         vec![ThemePickerEffect::SendPreview(catalog[2].to_theme())]
@@ -338,7 +330,6 @@ fn state_machine_explicit_states_revert_on_active_and_click_routing() {
     );
     assert_eq!(state, ThemePickerState::new(catalog[2].id.clone()));
 
-    // Disconnect while Previewing hides without emitting SendRevert
     assert!(state.step(ThemePickerEvent::Open, &catalog).is_empty());
     assert!(!state.step(ThemePickerEvent::ArrowDown, &catalog).is_empty());
     assert!(state.is_previewing());
@@ -454,7 +445,6 @@ fn headless_rune_layout_scrolls_many_themes_and_wires_press_handlers() {
         );
     }
 
-    // 50 themes render cleanly inside the bounded vertical scroll viewport
     let mut many = Vec::with_capacity(50);
     for i in 0..50 {
         let mut entry = base[i % base.len()].clone();
@@ -514,7 +504,6 @@ fn headless_rune_layout_scrolls_many_themes_and_wires_press_handlers() {
     rt.click(&row_key("theme-02"));
     assert_eq!(*clicked.lock().unwrap(), vec![2]);
 
-    // Empty catalog renders empty_state without overflow
     let tokens = ThemeTokens::from_theme(&many[0].to_theme());
     let empty_open = ThemePickerState::Open {
         active_id: String::new(),
@@ -537,7 +526,6 @@ fn bus_message_syncs_active_id_and_guards_preview_tokens() {
     let mut state = ThemePickerState::new("tokyo-night");
     let mut tokens = ThemeTokens::from_theme(&catalog[0].to_theme());
 
-    // Committed theme from garyd updates active_id to Paper Light
     let light = catalog
         .iter()
         .find(|p| p.id == "paper-light")
@@ -557,7 +545,6 @@ fn bus_message_syncs_active_id_and_guards_preview_tokens() {
     assert_eq!(state.active_id(), "paper-light");
     assert!(!tokens.is_dark);
 
-    // Action toggles picker open right on paper-light
     assert!(
         handle_bus_message(
             &mut state,
@@ -578,7 +565,6 @@ fn bus_message_syncs_active_id_and_guards_preview_tokens() {
         }
     );
 
-    // ArrowDown enters Previewing (wrapping to dark tokyo-night)
     let preview_fx = handle_overlay_key(&mut state, OverlayKey::Down, &catalog);
     let next_idx = (light_idx + 1) % catalog.len();
     assert_eq!(
@@ -588,7 +574,6 @@ fn bus_message_syncs_active_id_and_guards_preview_tokens() {
     tokens = ThemeTokens::from_theme(&catalog[next_idx].to_theme());
     assert!(!tokens.is_dark);
 
-    // Stale preview echo while locally Previewing must NOT overwrite tokens
     assert!(
         handle_bus_message(
             &mut state,
@@ -606,7 +591,6 @@ fn bus_message_syncs_active_id_and_guards_preview_tokens() {
         "preview echo must not clobber local preview tokens"
     );
 
-    // External commit of the currently previewed theme clears Previewing without reverting
     assert!(
         handle_bus_message(
             &mut state,
@@ -627,7 +611,6 @@ fn bus_message_syncs_active_id_and_guards_preview_tokens() {
         }
     );
 
-    // BusMessage::Error is handled without panic or state corruption
     assert!(
         handle_bus_message(
             &mut state,
@@ -639,6 +622,56 @@ fn bus_message_syncs_active_id_and_guards_preview_tokens() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn unmatched_committed_theme_clears_active_id_and_allows_previewing_first_entry() {
+    let catalog = builtin_palettes();
+    let mut state = ThemePickerState::new(&catalog[0].id);
+    let mut tokens = ThemeTokens::from_theme(&catalog[0].to_theme());
+    let custom = Theme::from_palette(&Palette::parse_toml("background = \"#010203\"\n").unwrap());
+
+    assert!(
+        handle_bus_message(
+            &mut state,
+            &mut tokens,
+            BusMessage::Theme {
+                theme: custom,
+                preview: false,
+            },
+            &catalog,
+        )
+        .is_empty()
+    );
+    assert_eq!(state.active_id(), "");
+    assert!(state.check_invariants(&catalog).is_ok());
+
+    assert!(state.step(ThemePickerEvent::Open, &catalog).is_empty());
+    assert_eq!(
+        state,
+        ThemePickerState::Open {
+            active_id: String::new(),
+            selected: 0,
+        }
+    );
+    let last_idx = catalog.len() - 1;
+    assert_eq!(
+        state.step(ThemePickerEvent::ArrowUp, &catalog),
+        vec![ThemePickerEffect::SendPreview(catalog[last_idx].to_theme())]
+    );
+    assert!(state.check_invariants(&catalog).is_ok());
+    assert_eq!(
+        state.step(ThemePickerEvent::ArrowDown, &catalog),
+        vec![ThemePickerEffect::SendPreview(catalog[0].to_theme())]
+    );
+    assert_eq!(
+        state,
+        ThemePickerState::Previewing {
+            active_id: String::new(),
+            selected: 0,
+        }
+    );
+    assert!(state.check_invariants(&catalog).is_ok());
 }
 
 fn assert_theme_colors_eq(actual: &Theme, expected: &Theme) {
@@ -669,13 +702,11 @@ fn supervisor_stays_alive_across_garyd_disconnect_and_reconnect() {
     let (ev_tx, ev_rx) = mpsc::channel::<SupervisorEvent>();
     let cfg = SupervisorConfig::new(sock.clone(), "gary-theme")
         .with_subscriptions(vec![BusTopic::Theme, BusTopic::Actions]);
-    // Start supervisor BEFORE garyd is running (must not exit or fail)
     let mut supervisor = ClientSupervisor::connect_or_start(cfg, move |ev| {
         drop(ev_tx.send(ev));
     });
     assert!(!supervisor.is_connected());
 
-    // Start garyd #1
     let handle1 = start_daemon(
         sock.clone(),
         initial.clone(),
@@ -696,7 +727,6 @@ fn supervisor_stays_alive_across_garyd_disconnect_and_reconnect() {
         false
     };
 
-    // Supervisor connects automatically and receives initial theme
     let mut saw_connected = false;
     let mut saw_initial_theme = false;
     assert!(wait_until(&mut |ev| {
@@ -710,7 +740,6 @@ fn supervisor_stays_alive_across_garyd_disconnect_and_reconnect() {
         saw_connected && saw_initial_theme
     }));
 
-    // Route preview and revert through ClientSender
     let sender = supervisor.sender();
     send_theme_effect(
         &ThemePickerEffect::SendPreview(catalog[1].to_theme()),
@@ -719,14 +748,12 @@ fn supervisor_stays_alive_across_garyd_disconnect_and_reconnect() {
     .expect("send preview");
     send_theme_effect(&ThemePickerEffect::SendRevert, &sender).expect("send revert");
 
-    // Shut down garyd #1 -> supervisor emits Disconnected
     handle1.shutdown();
     assert!(wait_until(&mut |ev| matches!(
         ev,
         SupervisorEvent::Disconnected
     )));
 
-    // Restart garyd #2 -> supervisor reconnects automatically
     let handle2 = start_daemon(
         sock.clone(),
         catalog[2].to_theme(),
@@ -744,9 +771,23 @@ fn supervisor_stays_alive_across_garyd_disconnect_and_reconnect() {
         &sender,
     )
     .expect("commit after reconnect");
+    assert!(wait_until(&mut |ev| match ev {
+        SupervisorEvent::Message(BusMessage::Theme {
+            theme,
+            preview: false,
+        }) => match_palette_id(theme, &catalog) == Some(catalog[3].id.as_str()),
+        _ => false,
+    }));
 
     supervisor.stop();
     handle2.shutdown();
+    assert!(
+        sink.persisted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|t| match_palette_id(t, &catalog) == Some(catalog[3].id.as_str()))
+    );
     drop(fs::remove_dir_all(&dir));
 }
 

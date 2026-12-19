@@ -329,7 +329,7 @@ pub fn apply_target_writes(writes: &[TargetWrite]) -> Result<(), TargetSyncError
 #[cfg(target_os = "macos")]
 fn signal_ghostty_reload() {
     let status = Command::new("pkill")
-        .args(["-USR2", "ghostty"])
+        .args(["-USR2", "-x", "ghostty"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -396,7 +396,7 @@ pub struct TargetSyncWorker {
 impl TargetSyncWorker {
     /// Spawns the background sync thread for `paths`.
     ///
-    /// When `run_system_hooks` is `true`, writing a Ghostty target signals `pkill -USR2 ghostty`
+    /// When `run_system_hooks` is `true`, writing a Ghostty target signals `pkill -USR2 -x ghostty`
     /// and committing a palette synchronizes macOS Light/Dark appearance via [`macos_dark_mode`].
     pub fn spawn(
         paths: ExternalTargetPaths,
@@ -411,12 +411,21 @@ impl TargetSyncWorker {
                         palette = newer;
                     }
                     let writes = render_target_writes(&palette, &paths);
-                    if let Err(err) = apply_target_writes(&writes) {
-                        eprintln!("gary-theme: external target sync error: {err}");
-                        continue;
+                    let mut ghostty_written = false;
+                    for write in &writes {
+                        match write_file_atomic(&write.path, &write.content) {
+                            Ok(()) => {
+                                if paths.ghostty.as_ref() == Some(&write.path) {
+                                    ghostty_written = true;
+                                }
+                            }
+                            Err(err) => {
+                                eprintln!("gary-theme: external target sync error: {err}");
+                            }
+                        }
                     }
                     if run_system_hooks {
-                        if paths.ghostty.is_some() {
+                        if ghostty_written {
                             signal_ghostty_reload();
                         }
                         set_macos_dark_mode(macos_dark_mode(&palette));

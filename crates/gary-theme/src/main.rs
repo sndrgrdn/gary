@@ -348,7 +348,6 @@ fn main() -> ExitCode {
     let startup_theme = initial_theme(&config.palette_path, &catalog);
     let initial_id = match_palette_id(&startup_theme, &catalog)
         .map(str::to_owned)
-        .or_else(|| catalog.first().map(|entry| entry.id.clone()))
         .unwrap_or_default();
     let startup_tokens = ThemeTokens::from_theme(&startup_theme);
     let target_worker = match TargetSyncWorker::spawn(config.targets.clone(), true) {
