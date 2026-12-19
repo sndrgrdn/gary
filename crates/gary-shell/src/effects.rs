@@ -230,7 +230,11 @@ impl ShellDriver {
                 if let Some(loaded) = self.vms.get(&slot) {
                     let args = vec![Data::String(id), Data::String(hotkey.to_string())];
                     match loaded.vm.call_data("onHotkey", args) {
-                        Ok(_) => self.mark_slot_dirty(&slot),
+                        Ok(_) => {
+                            if slot.kind != PluginKind::Service {
+                                self.mark_slot_dirty(&slot);
+                            }
+                        }
                         Err(err) => eprintln!("gary: onHotkey ({slot}): {}", err.message),
                     }
                 }

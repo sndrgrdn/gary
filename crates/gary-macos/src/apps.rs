@@ -9,6 +9,8 @@ use std::process::{Command, Stdio};
 
 use gary_types::{AppInfo, AppsSnapshot, InstalledApp, Pid};
 use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
+use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID};
 use objc2_foundation::NSString;
 
 fn expand_tilde(raw: &str) -> PathBuf {
@@ -57,20 +59,18 @@ fn to_app_info(app: &NSRunningApplication) -> AppInfo {
     }
 }
 
-fn matches_running(info: &AppInfo, target: &str, canonical_target: Option<&Path>) -> bool {
+fn matches_app(app: &NSRunningApplication, needle: &str, canonical_target: Option<&Path>) -> bool {
     if let Some(target_path) = canonical_target {
-        return info
-            .path
-            .as_deref()
-            .is_some_and(|p| canonical_path(Path::new(p)) == target_path);
+        return app
+            .bundleURL()
+            .and_then(|u| u.path())
+            .is_some_and(|p| canonical_path(Path::new(&p.to_string())) == target_path);
     }
-    let needle = target.to_ascii_lowercase();
-    let matches_bundle = info
-        .app
-        .as_deref()
-        .is_some_and(|b| b.eq_ignore_ascii_case(&needle));
-    let matches_name = info.name.eq_ignore_ascii_case(&needle);
-    matches_bundle || matches_name
+    app.bundleIdentifier()
+        .is_some_and(|b| b.to_string().eq_ignore_ascii_case(needle))
+        || app
+            .localizedName()
+            .is_some_and(|n| n.to_string().eq_ignore_ascii_case(needle))
 }
 
 fn bundle_id_for_app_path(app_path: &Path) -> Option<String> {
@@ -218,12 +218,16 @@ fn open_app_dock_style(target: &str) -> Result<AppInfo, String> {
         cmd.arg("-a").arg(target);
     }
 
-    let status = cmd
-        .status()
+    let mut child = cmd
+        .spawn()
         .map_err(|e| format!("failed to open {target}: {e}"))?;
-    if !status.success() {
-        return Err(format!("open exited with {status} for {target}"));
-    }
+    drop(
+        std::thread::Builder::new()
+            .name("gary-open-reap".to_owned())
+            .spawn(move || {
+                drop(child.wait());
+            }),
+    );
 
     Ok(AppInfo {
         app: resolved_bundle,
@@ -235,21 +239,101 @@ fn open_app_dock_style(target: &str) -> Result<AppInfo, String> {
     })
 }
 
+fn find_running_app(target: &str) -> Option<objc2::rc::Retained<NSRunningApplication>> {
+    if is_bundle_id_target(target) {
+        let ns_id = NSString::from_str(target);
+        let matches = NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns_id);
+        let mut fallback = None;
+        for app in matches.iter() {
+            if app.isTerminated() {
+                continue;
+            }
+            if app.isActive() {
+                return Some(app);
+            }
+            if fallback.is_none() {
+                fallback = Some(app);
+            }
+        }
+        return fallback;
+    }
+
+    let ws = NSWorkspace::sharedWorkspace();
+    let canonical_target = is_path_target(target).then(|| canonical_path(&expand_tilde(target)));
+    let mut fallback = None;
+    for app in ws.runningApplications().iter() {
+        if app.isTerminated() || !matches_app(&app, target, canonical_target.as_deref()) {
+            continue;
+        }
+        if app.isActive() {
+            return Some(app);
+        }
+        if fallback.is_none() {
+            fallback = Some(app);
+        }
+    }
+    fallback
+}
+
 /// Launches an application by bundle ID, `.app` path (expanding `~/`), or display name.
 pub fn launch_app(target: &str) -> Result<AppInfo, String> {
     open_app_dock_style(target)
 }
 
-/// Activates an application the way the Dock does:
-/// - If already frontmost, leaves it alone and returns its info.
-/// - If running behind other windows, brings it to the front (even from a background hotkey).
-/// - If not running, launches it.
+fn has_onscreen_window(pid: i32) -> bool {
+    let opts = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    let Some(list_raw) = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) else {
+        return false;
+    };
+    let pid_key = CFString::from_str("kCGWindowOwnerPID");
+    let layer_key = CFString::from_str("kCGWindowLayer");
+    let count = list_raw.count();
+    for i in 0..count {
+        // SAFETY: `i < count` within valid `CFArray` returned by `CGWindowListCopyWindowInfo`.
+        let elem = unsafe { list_raw.value_at_index(i) };
+        let Some(nn) = std::ptr::NonNull::new(elem.cast_mut()) else {
+            continue;
+        };
+        // SAFETY: Borrowed element from `CFArray` while `list_raw` is alive.
+        let etype: &CFType = unsafe { nn.cast().as_ref() };
+        let Some(raw_dict) = etype.downcast_ref::<CFDictionary>() else {
+            continue;
+        };
+        // SAFETY: Window list entries are `CFDictionary<CFString, CFType>`.
+        let dict: &CFDictionary<CFString, CFType> =
+            unsafe { &*(raw_dict as *const CFDictionary as *const CFDictionary<CFString, CFType>) };
+        let cf_i64 = |k: &CFString| {
+            dict.get(k)
+                .and_then(|v| v.downcast::<CFNumber>().ok())
+                .and_then(|n| n.as_i64())
+        };
+        if cf_i64(&pid_key) == Some(i64::from(pid)) && cf_i64(&layer_key) == Some(0) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Activates an application with minimal latency and Dock-click reopen semantics:
+/// - If already frontmost with a visible window, leaves it alone and returns its info.
+/// - If running and hidden or has an on-screen window, unhides and activates in-process via AppKit.
+/// - If running with all windows closed/minimized, or not running, opens via Dock reopen
+///   without blocking the event loop.
 pub fn activate_app(target: &str) -> Result<AppInfo, String> {
-    let ws = NSWorkspace::sharedWorkspace();
-    let canonical_target = is_path_target(target).then(|| canonical_path(&expand_tilde(target)));
-    for app in ws.runningApplications().iter() {
-        let info = to_app_info(&app);
-        if info.active && matches_running(&info, target, canonical_target.as_deref()) {
+    if let Some(app) = find_running_app(target) {
+        let pid = app.processIdentifier();
+        if app.isHidden() || has_onscreen_window(pid) {
+            if !app.isActive() {
+                if app.isHidden() {
+                    let _ = app.unhide();
+                }
+                #[allow(deprecated)]
+                let _ = app
+                    .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+            }
+            let mut info = to_app_info(&app);
+            info.active = true;
+            info.hidden = false;
             return Ok(info);
         }
     }
@@ -263,8 +347,10 @@ pub fn quit_app(target: &str) -> usize {
     let canonical_target = is_path_target(target).then(|| canonical_path(&expand_tilde(target)));
     let mut count = 0usize;
     for app in ws.runningApplications().iter() {
-        let info = to_app_info(&app);
-        if matches_running(&info, target, canonical_target.as_deref()) && app.terminate() {
+        if !app.isTerminated()
+            && matches_app(&app, target, canonical_target.as_deref())
+            && app.terminate()
+        {
             count += 1;
         }
     }

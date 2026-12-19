@@ -556,7 +556,11 @@ unsafe extern "C-unwind" fn tap_callback(
         let Ok(mut st) = state_mutex.lock() else {
             return event_ptr.as_ptr();
         };
-        let at_ns = st.origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
+        let at_ns = if st.gate.spec().tap.is_some() {
+            st.origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
+        } else {
+            0
+        };
         st.gate.decide(input, flags, at_ns)
     };
 
