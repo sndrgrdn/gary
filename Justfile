@@ -9,15 +9,11 @@ check *args:
 test *args:
     mise exec -- mbx nextest run --locked --workspace --all-features {{args}}
 
-# Nightly Tear property soak (1,000 cases/property) + 500-run Tear model suite.
-soak *args:
-    PBT_PROFILE=nightly mise exec -- mbx nextest run --locked --workspace --all-features --profile soak {{args}}
-    just tear --masks run --runs 500
-
-# Run Tear model-based tests (pass --masks run to fail on known bugs).
+# Run Tear property tests (nightly profile) and 500-run Tear model suite.
 tear *args:
+    PBT_PROFILE=nightly mise exec -- mbx nextest run --locked --workspace --all-features --profile soak
     mise exec -- mbx build -p gary-tear
-    bunx --bun @anomaly/tear test --host target/debug/gary-tear {{args}}
+    bunx --bun @anomaly/tear test --host target/debug/gary-tear --masks run --runs 500 {{args}}
 
 # Inspect Mr. Boxington cache savings and last build critical path.
 build-stats:

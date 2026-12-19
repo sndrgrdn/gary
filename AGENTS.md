@@ -114,4 +114,4 @@ A real `Gary.app` may be running on the machine you work on.
 
 - `scripts/check` is the single gate: fmt, file size, clippy (`--all-features` and shipped config),
   tests, doc tests, and `git diff --check`. Run `scripts/check -p <crate>` while owning one crate.
-- `just tear` runs all Tear models (`crates/gary-tear`); `just soak` runs `PBT_PROFILE=nightly` properties and 500-run Tear models.
+- `just tear` runs `PBT_PROFILE=nightly` Tear properties and the 500-run Tear model suite (`crates/gary-tear`).
