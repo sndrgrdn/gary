@@ -100,15 +100,11 @@ Simulated platform support sits behind `sim` / `test-support` features and never
 
 ## Live-system safety
 
-A real `Gary.app` may be running on the machine you work on.
-
-- Never launch `Gary.app`, run `gary app`, or run anything that modifies the desk Mac's menu bar, Dock,
-  brightness, audio devices/taps, wallpaper, windows, or sends input events. Never kill or reconfigure a
-  running Gary instance.
-- Never read or write the real `$TMPDIR/gary.sock`, `~/.config/gary`, or `~/Library/Logs/gary.log`.
-  Every test takes paths as parameters and uses a temporary directory.
-- The default test suite is 100% hermetic. Live macOS tests are `#[ignore]`d and gated on `GARY_LIVE=1`.
-- Live verification happens in a disposable macOS VM, never on a desk Mac.
+- The default test suite is 100% hermetic: every test takes paths as parameters and uses a temporary
+  directory, never touching `$TMPDIR/gary.sock`, `$TMPDIR/garyd.sock`, `~/.config/gary`, or
+  `~/Library/Logs/gary.log`. Live macOS tests are `#[ignore]`d and gated on `GARY_LIVE=1`.
+- Do not modify the running desktop session during unattended tests or background work; live runs and
+  verification on this Mac are fine when explicitly requested.
 
 ## Verification
 
