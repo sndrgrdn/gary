@@ -86,6 +86,14 @@ impl ProcessPhase {
     }
 }
 
+/// Authoritative source for the currently applied shell theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ThemeSource {
+    #[default]
+    Disk,
+    Daemon,
+}
+
 /// Bar-widget toggle guard armed by a click inside the bar band.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) enum BarDismiss {

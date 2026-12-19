@@ -16,32 +16,66 @@ use crate::driver::ShellDriver;
 
 impl ShellDriver {
     /// Applies a live theme update (e.g. from `garyd` preview/commit/revert) in memory with zero
-    /// disk writes, repainting the bar and all mounted plugin surfaces.
+    /// disk writes, repainting the bar and all running plugin views and open surfaces.
     pub fn apply_live_theme(
         &mut self,
         theme: gary_config::Theme,
         now: gary_types::Instant,
         wall: gary_types::WallTime,
     ) {
-        self.bridge.set_theme(&theme);
-        let config = self.shell.config().clone();
-        let catalog = self.shell.catalog().values().cloned().collect();
-        self.dispatch(
-            now,
-            wall,
-            gary_core::Event::ConfigReloaded {
-                config,
-                theme,
-                catalog,
-            },
-        );
+        self.theme_source = crate::driver::state::ThemeSource::Daemon;
+        self.dispatch(now, wall, gary_core::Event::ThemeApplied { theme });
+        self.invalidate_theme_views();
+    }
+
+    /// Updates `@gary/theme` snapshot, invalidates every running plugin VM's memoized view and
+    /// surface caches, and marks the bar and all non-bar UI plugin slots dirty for immediate repaint.
+    pub(crate) fn invalidate_theme_views(&mut self) {
+        self.bridge.set_theme(self.shell.theme());
+        for loaded in self.vms.values() {
+            loaded.vm.invalidate_views();
+        }
         self.dirty.bar_dirty = true;
         self.dirty.dirty_surfaces.extend(
             self.vms
                 .keys()
-                .filter(|slot| slot.kind != PluginKind::Bar)
+                .filter(|slot| {
+                    !matches!(
+                        slot.kind,
+                        PluginKind::BarWidget | PluginKind::Bar | PluginKind::Service
+                    )
+                })
                 .cloned(),
         );
+    }
+
+    /// Drains buffered plugin console and `@gary/log` records and appends them to
+    /// `self.paths.log_path`, returning the number of records drained.
+    pub fn drain_plugin_logs(&mut self) -> usize {
+        use std::io::Write;
+
+        let records = self.bridge.drain_logs();
+        if records.is_empty() {
+            return 0;
+        }
+        let count = records.len();
+        if let Some(parent) = self.paths.log_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            drop(std::fs::create_dir_all(parent));
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.paths.log_path)
+        {
+            for record in records {
+                let message = record.message.trim_end_matches('\n');
+                let line = format!("[plugin:{}] [{}] {message}\n", record.slot, record.level);
+                drop(file.write_all(line.as_bytes()));
+            }
+        }
+        count
     }
 
     /// Returns the bar height in points for `display` (matches `display.band` on notched panels).

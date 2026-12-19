@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use gary_types::{BarBackground, DisplayId, MediaKeyEvent, Rect, SurfaceLayer};
+use gary_types::{BarBackground, DisplayId, MediaKeyEvent, PluginKind, Rect, SurfaceLayer};
 use rune::{
     Align, KeyPolicy, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge,
     WindowBackdrop,
 };
 
-use crate::driver::{OverlayCommand, SyncState};
+use crate::driver::{DirtyOverlays, OverlayCommand, SyncState};
 use crate::scheduler::hotkey_to_rune_shortcut;
 
 use super::{
@@ -352,6 +352,36 @@ pub(super) fn retry_media_keys(state: &mut LiveAppState) {
     if let SyncState::Failed { desired, .. } = &state.media_keys {
         let keys = desired.clone();
         install_media_keys(state, keys);
+    }
+}
+
+pub(super) fn repaint_dirty_overlays(state: &LiveAppState, dirty_flags: &DirtyOverlays) {
+    if dirty_flags.bar_dirty {
+        if let BuiltinBar::Enabled { overlays } = &state.builtin_bar {
+            for overlay in overlays.values() {
+                overlay.handle.update(|_, tx| {
+                    tx.instant();
+                });
+            }
+        }
+        for (key, overlay) in &state.surface_overlays {
+            if key.slot.kind == PluginKind::Bar && overlay.is_mounted() {
+                overlay.handle().update(|_, tx| {
+                    tx.instant();
+                });
+            }
+        }
+    }
+    if !dirty_flags.dirty_surfaces.is_empty() {
+        for (key, overlay) in &state.surface_overlays {
+            if dirty_flags.dirty_surfaces.contains(&key.slot) && overlay.is_mounted() {
+                if let Some((placement, width, height)) = remeasure_surface(state, key) {
+                    overlay.handle().set_placement(Some(placement));
+                    overlay.handle().resize((width, height));
+                }
+                overlay.handle().update(|_, _| {});
+            }
+        }
     }
 }
 

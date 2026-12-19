@@ -148,7 +148,8 @@ impl ShellDriver {
                 displays,
                 background,
             } => {
-                let signature = (enabled, displays.clone(), background);
+                let height_bits = self.shell.theme().bar.height.to_bits();
+                let signature = (enabled, displays.clone(), background, height_bits);
                 if self.bar_sync.as_ref() != Some(&signature) {
                     self.bar_sync = Some(signature);
                     self.dirty.bar_dirty = true;

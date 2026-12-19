@@ -477,27 +477,7 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
     }
 
     update_toast_overlay(state, has_toasts, dirty_flags.toasts_dirty);
-
-    if dirty_flags.bar_dirty
-        && let BuiltinBar::Enabled { overlays } = &state.builtin_bar
-    {
-        for overlay in overlays.values() {
-            overlay.handle.update(|_, tx| {
-                tx.instant();
-            });
-        }
-    }
-    if !dirty_flags.dirty_surfaces.is_empty() {
-        for (key, overlay) in &state.surface_overlays {
-            if dirty_flags.dirty_surfaces.contains(&key.slot) && overlay.is_mounted() {
-                if let Some((placement, width, height)) = overlays::remeasure_surface(state, key) {
-                    overlay.handle().set_placement(Some(placement));
-                    overlay.handle().resize((width, height));
-                }
-                overlay.handle().update(|_, _| {});
-            }
-        }
-    }
+    overlays::repaint_dirty_overlays(state, &dirty_flags);
 
     if let Some(code) = exited {
         state.insets_pub.clear();

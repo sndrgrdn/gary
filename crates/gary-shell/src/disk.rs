@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, Theme};
@@ -55,7 +55,10 @@ pub(crate) fn cached_builtin(id: &PluginId) -> Option<CachedBuiltin> {
 }
 
 pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDriverError> {
-    let palette = match fs::read_to_string(paths.palette_config()) {
+    let palette_path = paths.palette_config();
+    let theme_path = paths.theme_config();
+
+    let palette = match fs::read_to_string(&palette_path) {
         Ok(raw) => {
             Palette::parse_toml(&raw).map_err(|e| ShellDriverError::Config(e.to_string()))?
         }
@@ -63,12 +66,16 @@ pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDrive
         Err(e) => return Err(ShellDriverError::Io(e)),
     };
 
-    let theme = match fs::read_to_string(paths.theme_config()) {
+    let mut theme = match fs::read_to_string(&theme_path) {
         Ok(raw) => Theme::parse_json(&raw, &palette)
             .map_err(|e| ShellDriverError::Config(e.to_string()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Theme::from_palette(&palette),
         Err(e) => return Err(ShellDriverError::Io(e)),
     };
+
+    if palette_is_newer_than_theme(&palette_path, &theme_path) {
+        theme.colors = palette.colors().clone();
+    }
 
     let config = match fs::read_to_string(paths.shell_config()) {
         Ok(raw) => {
@@ -108,4 +115,14 @@ pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDrive
         plugin_roots,
         catalog: catalog.into_values().collect(),
     })
+}
+
+fn palette_is_newer_than_theme(palette_path: &Path, theme_path: &Path) -> bool {
+    let Ok(palette_mtime) = fs::metadata(palette_path).and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    let Ok(theme_mtime) = fs::metadata(theme_path).and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    palette_mtime > theme_mtime
 }
