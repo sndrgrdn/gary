@@ -1,12 +1,12 @@
 //! Deterministic in-memory [`Platform`] + [`PermissionsPort`] for hermetic tests.
 
-use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
 use crate::id::{DisplayId, Pid};
-use crate::input::HyperKeySpec;
+use crate::input::{Hotkey, HyperKeySpec};
 use crate::invariant::{InvariantViolation, ensure};
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
@@ -37,6 +37,8 @@ struct Inner {
     battery: BatterySnapshot,
     permissions: BTreeMap<Permission, PermissionState>,
     auto_grant_on_request: bool,
+    global_hotkeys: BTreeSet<Hotkey>,
+    global_hotkey_callback: Option<Arc<dyn Fn(Hotkey) + Send + Sync>>,
     mutations: Vec<FakeMutation>,
 }
 
@@ -80,6 +82,8 @@ impl FakePlatform {
                 },
                 permissions,
                 auto_grant_on_request: true,
+                global_hotkeys: BTreeSet::new(),
+                global_hotkey_callback: None,
                 mutations: Vec::new(),
             }),
         }
@@ -88,6 +92,30 @@ impl FakePlatform {
     pub fn set_displays(&self, displays: Vec<DisplayInfo>) {
         if let Ok(mut g) = self.inner.lock() {
             g.displays = displays;
+        }
+    }
+
+    #[must_use]
+    pub fn global_hotkeys(&self) -> BTreeSet<Hotkey> {
+        self.inner
+            .lock()
+            .map(|g| g.global_hotkeys.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn trigger_global_hotkey(&self, hotkey: Hotkey) -> bool {
+        let cb = self.inner.lock().ok().and_then(|g| {
+            if g.global_hotkeys.contains(&hotkey) {
+                g.global_hotkey_callback.clone()
+            } else {
+                None
+            }
+        });
+        if let Some(cb) = cb {
+            cb(hotkey);
+            true
+        } else {
+            false
         }
     }
 
@@ -617,6 +645,20 @@ impl Platform for FakePlatform {
 
     fn set_hyperkey(&self, spec: Option<HyperKeySpec>) -> Result<(), String> {
         self.record(FakeMutation::SetHyperKey(spec));
+        Ok(())
+    }
+
+    fn set_global_hotkeys(
+        &self,
+        hotkeys: BTreeSet<Hotkey>,
+        on_press: Option<Arc<dyn Fn(Hotkey) + Send + Sync>>,
+    ) -> Result<(), String> {
+        let Ok(mut g) = self.inner.lock() else {
+            return Err("lock poisoned".to_owned());
+        };
+        g.global_hotkeys = hotkeys.clone();
+        g.global_hotkey_callback = if hotkeys.is_empty() { None } else { on_press };
+        g.mutations.push(FakeMutation::SetGlobalHotkeys(hotkeys));
         Ok(())
     }
 

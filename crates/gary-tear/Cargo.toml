@@ -16,6 +16,7 @@ gary-script.workspace = true
 gary-shell.workspace = true
 gary-socket.workspace = true
 gary-types = { workspace = true, features = ["test-support"] }
+garyd-core.workspace = true
 rune-psychoscript.workspace = true
 serde.workspace = true
 serde_json.workspace = true

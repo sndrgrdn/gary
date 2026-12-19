@@ -1,7 +1,9 @@
 //! Recorded host mutations observed on [`super::FakePlatform`].
 
+use std::collections::BTreeSet;
+
 use crate::id::{DisplayId, Pid};
-use crate::input::HyperKeySpec;
+use crate::input::{Hotkey, HyperKeySpec};
 use crate::permissions::Permission;
 use crate::platform::{
     AudioScope, AwakeMode, DockEdge, Equalizer, MediaCommand, NotificationPost, PowerAction,
@@ -36,6 +38,7 @@ pub enum FakeMutation {
     PickColor,
     TrayPress(String, TrayPressOptions),
     SetHyperKey(Option<HyperKeySpec>),
+    SetGlobalHotkeys(BTreeSet<Hotkey>),
     SetAppVolume(i32, f32),
     SetEqualizer(Option<Equalizer>),
     SelectAirPlay(String),

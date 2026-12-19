@@ -11,8 +11,8 @@ use gary_types::{
 use crate::permissions::MacosPermissions;
 use crate::{
     apps, audio, audio_taps, battery, bluetooth, calendar, clipboard, colorpicker, display,
-    hyperkey, mediakeys, nowplaying, power, screen_capture, spi, symbols, system, telemetry, tray,
-    vision, wallpaper, wifi,
+    hotkeys, hyperkey, mediakeys, nowplaying, power, screen_capture, spi, symbols, system,
+    telemetry, tray, vision, wallpaper, wifi,
 };
 
 /// The single macOS 27.3 translation adapter ("the mapper") implementing [`Platform`].
@@ -227,6 +227,14 @@ impl Platform for MacosPlatform {
 
     fn set_hyperkey(&self, spec: Option<gary_types::HyperKeySpec>) -> Result<(), String> {
         hyperkey::set_hyperkey(spec)
+    }
+
+    fn set_global_hotkeys(
+        &self,
+        keys: std::collections::BTreeSet<gary_types::Hotkey>,
+        on_press: Option<std::sync::Arc<dyn Fn(gary_types::Hotkey) + Send + Sync>>,
+    ) -> Result<(), String> {
+        hotkeys::set_global_hotkeys(keys, on_press)
     }
 
     fn set_media_key_claims(

@@ -12,15 +12,15 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
-use gary_types::{MediaKey, MediaKeyEvent, MediaKeyGate, Modifiers};
+use gary_types::{MediaKey, MediaKeyEvent, MediaKeyGate};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSEvent;
 use objc2_core_graphics::{
-    CGEvent, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
-    CGEventTapProxy, CGEventType,
+    CGEvent, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy,
+    CGEventType,
 };
 
-use crate::event_tap::{self, SendRunLoop, TapPort};
+use crate::event_tap::{self, SendRunLoop, TapPort, cgflags_to_modifiers};
 
 const NX_SYSDEFINED_EVENT_TYPE: u32 = 14;
 const NX_SUBTYPE_AUX_CONTROL_BUTTONS: i16 = 8;
@@ -41,23 +41,6 @@ struct ActiveMediaTap {
 }
 
 static MEDIA_TAP: OnceLock<Mutex<Option<ActiveMediaTap>>> = OnceLock::new();
-
-fn cgflags_to_modifiers(flags: CGEventFlags) -> Modifiers {
-    let mut mods = Modifiers::NONE;
-    if flags.contains(CGEventFlags::MaskShift) {
-        mods = mods.union(Modifiers::SHIFT);
-    }
-    if flags.contains(CGEventFlags::MaskControl) {
-        mods = mods.union(Modifiers::CTRL);
-    }
-    if flags.contains(CGEventFlags::MaskAlternate) {
-        mods = mods.union(Modifiers::ALT);
-    }
-    if flags.contains(CGEventFlags::MaskCommand) {
-        mods = mods.union(Modifiers::CMD);
-    }
-    mods
-}
 
 unsafe extern "C-unwind" fn tap_callback(
     _proxy: CGEventTapProxy,

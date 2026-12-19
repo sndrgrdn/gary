@@ -156,3 +156,105 @@ fn hotkeys_route_to_client_and_builtin_apps_under_150us() {
     drop(launcher);
     handle.shutdown();
 }
+
+#[test]
+fn platform_sink_wires_global_hotkey_tap_and_persists_palette_atomically() {
+    use gary_types::platform::fake::{FakeMutation, FakePlatform};
+    use gary_types::{Platform, Rgba};
+    use garyd::PlatformEffectsSink;
+
+    let sock = temp_socket("platform-sink");
+    #[allow(clippy::disallowed_methods)]
+    let palette_dir =
+        std::env::temp_dir().join(format!("garyd-palette-test-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&palette_dir));
+    let palette_path = palette_dir.join("palette.toml");
+
+    let platform = Arc::new(FakePlatform::new());
+    let sink = Arc::new(PlatformEffectsSink::new(
+        Arc::clone(&platform) as Arc<dyn Platform>,
+        Some(palette_path.clone()),
+    ));
+    let keys = KeysConfig::parse_toml(
+        r#"
+[shortcuts]
+"hyper+return" = { activate = "com.superlogical.rex" }
+"#,
+    )
+    .expect("keys");
+
+    let initial = Theme::from_palette(&Palette::default());
+    let handle = start_daemon(sock.clone(), initial.clone(), keys, sink).expect("start daemon");
+
+    let mut launcher = GaryClient::connect(&sock, "gary-launcher").expect("connect launcher");
+    launcher
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    let cmd_space = Hotkey::parse("cmd+space").expect("cmd+space");
+    let hyper_ret = Hotkey::parse("hyper+return").expect("hyper+return");
+    launcher
+        .set_hotkeys(vec![HotkeyBinding::new("open", cmd_space)])
+        .expect("set_hotkeys");
+    launcher.ping().expect("ping");
+    assert_eq!(
+        launcher.read_message().expect("pong"),
+        Some(BusMessage::Pong)
+    );
+
+    let synced = platform.global_hotkeys();
+    assert!(synced.contains(&cmd_space));
+    assert!(synced.contains(&hyper_ret));
+
+    // Triggering via the Platform tap callback injects HotkeyPressed into DaemonCore.
+    assert!(platform.trigger_global_hotkey(cmd_space));
+    assert_eq!(
+        launcher.read_message().expect("read hk"),
+        Some(BusMessage::Hotkey {
+            id: "open".into(),
+            hotkey: cmd_space,
+        })
+    );
+
+    assert!(platform.trigger_global_hotkey(hyper_ret));
+    launcher.ping().expect("sync barrier");
+    assert_eq!(
+        launcher.read_message().expect("pong"),
+        Some(BusMessage::Pong)
+    );
+    assert!(platform.take_mutations().iter().any(|m| matches!(
+        m,
+        FakeMutation::ActivateApp(target) if target == "com.superlogical.rex"
+    )));
+
+    // ThemeCommit atomically writes palette.toml and leaves no stray temp files.
+    let mut committed = initial;
+    committed
+        .colors
+        .insert("accent".to_owned(), Rgba::from_u8(0x11, 0x22, 0x33, 0xff));
+    launcher.theme_commit(committed).expect("commit");
+    launcher.ping().expect("sync commit");
+    assert_eq!(
+        launcher.read_message().expect("pong"),
+        Some(BusMessage::Pong)
+    );
+
+    let raw = std::fs::read_to_string(&palette_path).expect("palette.toml written");
+    let parsed = Palette::parse_toml(&raw).expect("palette.toml parses cleanly");
+    assert_eq!(
+        parsed.get("accent"),
+        Some(Rgba::from_u8(0x11, 0x22, 0x33, 0xff))
+    );
+    let entries: Vec<_> = std::fs::read_dir(&palette_dir)
+        .expect("read_dir")
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, vec!["palette.toml".to_owned()]);
+
+    // Disconnecting launcher releases cmd+space; shutdown clears all global hotkeys.
+    drop(launcher);
+    handle.shutdown();
+    assert!(platform.global_hotkeys().is_empty());
+
+    drop(std::fs::remove_dir_all(&palette_dir));
+}

@@ -7,11 +7,29 @@ use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
+use gary_types::Modifiers;
 use objc2_core_foundation::{CFMachPort, CFRetained, CFRunLoop, kCFRunLoopCommonModes};
 use objc2_core_graphics::{
-    CGEvent, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy,
-    CGEventType,
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
+    CGEventTapProxy, CGEventType,
 };
+
+pub(crate) fn cgflags_to_modifiers(flags: CGEventFlags) -> Modifiers {
+    let mut mods = Modifiers::NONE;
+    if flags.contains(CGEventFlags::MaskControl) {
+        mods = mods.union(Modifiers::CTRL);
+    }
+    if flags.contains(CGEventFlags::MaskAlternate) {
+        mods = mods.union(Modifiers::ALT);
+    }
+    if flags.contains(CGEventFlags::MaskShift) {
+        mods = mods.union(Modifiers::SHIFT);
+    }
+    if flags.contains(CGEventFlags::MaskCommand) {
+        mods = mods.union(Modifiers::CMD);
+    }
+    mods
+}
 
 pub(crate) struct SendRunLoop(CFRetained<CFRunLoop>);
 

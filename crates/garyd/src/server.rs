@@ -6,7 +6,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -18,18 +18,23 @@ use garyd_core::{
 
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 
-/// Runtime hooks implemented by the OS adapter (or a test double) for [`DaemonServer`].
+/// Runtime hooks implemented by the OS adapter (or a test double) for [`DaemonHandle`].
 pub trait DaemonEffectsSink: Send + Sync + 'static {
+    fn attach_event_sender(&self, _sender: Arc<dyn Fn(DaemonEvent) + Send + Sync>) {}
     fn sync_hyperkey(&self, spec: Option<HyperKeySpec>);
     fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>);
     fn activate_app(&self, target: &str);
     fn persist_theme(&self, theme: &Theme);
 }
 
+type EventSender = Arc<dyn Fn(DaemonEvent) + Send + Sync>;
+
 /// Default sink backed by `Arc<dyn Platform>`.
 pub struct PlatformEffectsSink {
     platform: Arc<dyn Platform>,
     palette_path: Option<PathBuf>,
+    event_sender: Mutex<Option<EventSender>>,
+    tmp_seq: AtomicU64,
 }
 
 impl PlatformEffectsSink {
@@ -39,18 +44,77 @@ impl PlatformEffectsSink {
         Self {
             platform,
             palette_path,
+            event_sender: Mutex::new(None),
+            tmp_seq: AtomicU64::new(0),
         }
     }
 }
 
+fn format_palette_toml(theme: &Theme) -> String {
+    let mut out = String::new();
+    for (name, color) in &theme.colors {
+        out.push_str(name);
+        out.push_str(" = \"");
+        out.push_str(&color.to_hex());
+        out.push_str("\"\n");
+    }
+    out
+}
+
+fn write_palette_atomic(path: &Path, theme: &Theme, seq: &AtomicU64) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("palette.toml");
+    let n = seq.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{n}", std::process::id()));
+    let content = format_palette_toml(theme);
+    if let Err(err) = std::fs::write(&tmp_path, content) {
+        drop(std::fs::remove_file(&tmp_path));
+        return Err(err);
+    }
+    if let Err(err) = std::fs::rename(&tmp_path, path) {
+        drop(std::fs::remove_file(&tmp_path));
+        return Err(err);
+    }
+    Ok(())
+}
+
 impl DaemonEffectsSink for PlatformEffectsSink {
+    fn attach_event_sender(&self, sender: Arc<dyn Fn(DaemonEvent) + Send + Sync>) {
+        if let Ok(mut guard) = self.event_sender.lock() {
+            *guard = Some(sender);
+        }
+    }
+
     fn sync_hyperkey(&self, spec: Option<HyperKeySpec>) {
         if let Err(err) = self.platform.set_hyperkey(spec) {
             eprintln!("garyd: set_hyperkey failed: {err}");
         }
     }
 
-    fn sync_hotkeys(&self, _hotkeys: &BTreeSet<Hotkey>) {}
+    fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>) {
+        let on_press = if hotkeys.is_empty() {
+            None
+        } else {
+            self.event_sender
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .map(|send| {
+                    Arc::new(move |hotkey: Hotkey| {
+                        send(DaemonEvent::HotkeyPressed { hotkey });
+                    }) as Arc<dyn Fn(Hotkey) + Send + Sync>
+                })
+        };
+        if let Err(err) = self.platform.set_global_hotkeys(hotkeys.clone(), on_press) {
+            eprintln!("garyd: set_global_hotkeys failed: {err}");
+        }
+    }
 
     fn activate_app(&self, target: &str) {
         if let Err(err) = self.platform.activate_app(target) {
@@ -58,8 +122,13 @@ impl DaemonEffectsSink for PlatformEffectsSink {
         }
     }
 
-    fn persist_theme(&self, _theme: &Theme) {
-        let _ = &self.palette_path;
+    fn persist_theme(&self, theme: &Theme) {
+        let Some(ref path) = self.palette_path else {
+            return;
+        };
+        if let Err(err) = write_palette_atomic(path, theme, &self.tmp_seq) {
+            eprintln!("garyd: persist_theme({}) failed: {err}", path.display());
+        }
     }
 }
 
@@ -162,6 +231,11 @@ pub fn start_daemon(
     let (tx, rx) = mpsc::channel::<LoopCommand>();
     let stop = Arc::new(AtomicBool::new(false));
     let next_id = Arc::new(AtomicU64::new(1));
+
+    let inject_tx = tx.clone();
+    sink.attach_event_sender(Arc::new(move |event| {
+        drop(inject_tx.send(LoopCommand::InjectEvent(event)));
+    }));
 
     let loop_sink = Arc::clone(&sink);
     let loop_thread = thread::Builder::new()
@@ -381,6 +455,7 @@ fn run_event_loop(
             }
             LoopCommand::Shutdown => {
                 sink.sync_hyperkey(None);
+                sink.sync_hotkeys(&BTreeSet::new());
                 break;
             }
         }

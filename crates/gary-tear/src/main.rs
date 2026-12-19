@@ -4,6 +4,7 @@
 
 mod caps_files;
 mod caps_spawn;
+mod daemon_core;
 mod pkg_store;
 mod script_storage;
 mod script_vm;
@@ -27,6 +28,7 @@ fn main() {
         Box::new(caps_spawn::CapsSpawnTest),
         Box::new(script_storage::ScriptStorageTest),
         Box::new(shell_boot::ShellBootTest),
+        Box::new(daemon_core::DaemonCoreTest),
     ]) {
         eprintln!("gary-tear: {err}");
         std::process::exit(1);

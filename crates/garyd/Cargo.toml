@@ -20,6 +20,7 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 gary-client = { workspace = true }
+gary-types = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

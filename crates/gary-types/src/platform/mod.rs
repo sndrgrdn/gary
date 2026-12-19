@@ -28,7 +28,7 @@ use crate::id::{DisplayId, Pid};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use crate::input::{HyperKeySpec, MediaKey, MediaKeyEvent};
+use crate::input::{Hotkey, HyperKeySpec, MediaKey, MediaKeyEvent};
 use crate::permissions::PermissionsPort;
 
 /// Single translation trait ("the mapper") between macOS 27.3 and Gary's pure-Rust stack.
@@ -242,6 +242,16 @@ pub trait Platform: Send + Sync + 'static {
 
     /// Activates, updates, or releases the native Hyper key event tap and Caps Lock remapping.
     fn set_hyperkey(&self, _spec: Option<HyperKeySpec>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Intercepts and swallows global hotkeys at the OS level, invoking `on_press` on each match.
+    /// Passing an empty set tears down the tap.
+    fn set_global_hotkeys(
+        &self,
+        _hotkeys: BTreeSet<Hotkey>,
+        _on_press: Option<Arc<dyn Fn(Hotkey) + Send + Sync>>,
+    ) -> Result<(), String> {
         Ok(())
     }
 

@@ -315,6 +315,7 @@ dependencies = [
  "gary-shell",
  "gary-socket",
  "gary-types",
+ "garyd-core",
  "rune-psychoscript",
  "serde",
  "serde_json",
