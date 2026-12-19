@@ -1,10 +1,14 @@
-//! Pure subsequence fuzzy scorer and exponential-decay frecency store.
+//! Pure subsequence fuzzy scorer and persistent exponential-decay frecency store.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use gary_types::{InvariantViolation, ensure};
 
 use crate::catalog::AppEntry;
+use crate::frecency_io;
+
+pub use crate::frecency_io::FrecencyIoError;
 
 /// Default exponential half-life for frecency decay (7 days in seconds).
 pub const DEFAULT_HALF_LIFE_SECS: u64 = 7 * 24 * 60 * 60;
@@ -18,6 +22,9 @@ const SCORE_CONSECUTIVE: i64 = 16;
 const SCORE_EXACT_CASE: i64 = 2;
 const SCORE_GAP_PENALTY: i64 = 1;
 const SCORE_KEYWORD_DISCOUNT: i64 = 20;
+
+const STACK_DP_CAP: usize = 128;
+const NEG_INF: i64 = i64::MIN / 4;
 
 /// Per-item launch statistics tracked by [`FrecencyStore`].
 #[derive(Debug, Clone, PartialEq)]
@@ -33,7 +40,7 @@ pub struct FrecencyRecord {
 /// Deterministic frecency store using exponential half-life decay with explicit timestamps.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrecencyStore {
-    half_life_secs: f64,
+    half_life_secs: u64,
     records: BTreeMap<String, FrecencyRecord>,
 }
 
@@ -48,14 +55,26 @@ impl FrecencyStore {
     #[must_use]
     pub fn new(half_life_secs: u64) -> Self {
         Self {
-            half_life_secs: half_life_secs.max(1) as f64,
+            half_life_secs: half_life_secs.max(1),
             records: BTreeMap::new(),
         }
     }
 
+    /// Returns the configured exponential half-life in seconds.
+    #[must_use]
+    pub const fn half_life_secs(&self) -> u64 {
+        self.half_life_secs
+    }
+
+    /// Returns all stored frecency records in deterministic key order.
+    #[must_use]
+    pub const fn records(&self) -> &BTreeMap<String, FrecencyRecord> {
+        &self.records
+    }
+
     /// Records a launch of `id` at `now_secs`, decaying any prior weight before adding `1.0`.
     pub fn record_launch(&mut self, id: &str, now_secs: u64) {
-        let half_life = self.half_life_secs;
+        let half_life = self.half_life_secs as f64;
         match self.records.get_mut(id) {
             Some(rec) => {
                 let decayed = decay_weight(rec.weight, rec.last_used_secs, now_secs, half_life);
@@ -84,7 +103,7 @@ impl FrecencyStore {
                 rec.weight,
                 rec.last_used_secs,
                 now_secs,
-                self.half_life_secs,
+                self.half_life_secs as f64,
             )
         })
     }
@@ -95,18 +114,41 @@ impl FrecencyStore {
         self.records.get(id)
     }
 
+    /// Serializes this store to deterministic JSON.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        frecency_io::encode_store(self.half_life_secs, &self.records)
+    }
+
+    /// Deserializes a store from JSON and validates all invariants.
+    pub fn from_json(raw: &str) -> Result<Self, FrecencyIoError> {
+        let (half_life_secs, records) = frecency_io::decode_store(raw)?;
+        let store = Self {
+            half_life_secs,
+            records,
+        };
+        store.check_invariants()?;
+        Ok(store)
+    }
+
+    /// Atomically writes this store as JSON to `path` (temp file + `sync_all` + rename).
+    pub fn save_atomic(&self, path: &Path) -> Result<(), FrecencyIoError> {
+        self.check_invariants()?;
+        let json = self.to_json();
+        frecency_io::write_atomic(path, &json)
+    }
+
+    /// Loads and validates a store from a JSON file at `path`.
+    pub fn load(path: &Path) -> Result<Self, FrecencyIoError> {
+        let raw = frecency_io::read_file(path)?;
+        Self::from_json(&raw)
+    }
+
     /// Verifies that all stored weights and configuration values are finite and non-negative.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        ensure(
-            self.half_life_secs.is_finite() && self.half_life_secs >= 1.0,
-            "FrecencyStore",
-            || {
-                format!(
-                    "half_life_secs must be finite and >= 1.0, got {}",
-                    self.half_life_secs
-                )
-            },
-        )?;
+        ensure(self.half_life_secs >= 1, "FrecencyStore", || {
+            format!("half_life_secs must be >= 1, got {}", self.half_life_secs)
+        })?;
         for (id, rec) in &self.records {
             ensure(
                 rec.weight.is_finite() && rec.weight >= 0.0,
@@ -146,6 +188,16 @@ pub struct RankedApp {
     pub frecency: f64,
 }
 
+#[derive(Default)]
+struct FuzzyScratch {
+    q_orig: Vec<char>,
+    q_lower: Vec<char>,
+    c_orig: Vec<char>,
+    c_lower: Vec<char>,
+    prev_row: Vec<i64>,
+    curr_row: Vec<i64>,
+}
+
 /// Scores `query` against `candidate` as a case-insensitive subsequence.
 ///
 /// Rewards prefix matches, exact matches, word boundaries, camelCase boundaries,
@@ -158,74 +210,29 @@ pub fn fuzzy_score(query: &str, candidate: &str) -> Option<i64> {
         return Some(0);
     }
 
-    let q_orig: Vec<char> = trimmed.chars().collect();
-    let q_lower: Vec<char> = q_orig
-        .iter()
-        .map(|&ch| ch.to_lowercase().next().unwrap_or(ch))
-        .collect();
-    let c_orig: Vec<char> = candidate.chars().collect();
-    let c_lower: Vec<char> = c_orig
-        .iter()
-        .map(|&ch| ch.to_lowercase().next().unwrap_or(ch))
-        .collect();
-
-    if q_lower.len() > c_lower.len() || !is_subsequence(&q_lower, &c_lower) {
-        return None;
-    }
-
-    let bonuses = compute_boundary_bonuses(&c_orig);
-    let c_len = c_orig.len();
-    let mut prev_row: Vec<Option<i64>> = vec![None; c_len];
-    let mut curr_row: Vec<Option<i64>> = vec![None; c_len];
-
-    for (qi, (&ql, &qo)) in q_lower.iter().zip(q_orig.iter()).enumerate() {
-        curr_row.fill(None);
-        let mut best_gap: Option<i64> = None;
-
-        for (ci, ((&cl, &co), &boundary)) in c_lower
-            .iter()
-            .zip(c_orig.iter())
-            .zip(bonuses.iter())
-            .enumerate()
-        {
-            if cl == ql {
-                let case_bonus = if co == qo { SCORE_EXACT_CASE } else { 0 };
-                let score = if qi == 0 {
-                    let prefix_bonus = if ci == 0 { SCORE_PREFIX_BONUS } else { 0 };
-                    Some(
-                        SCORE_BASE_MATCH + prefix_bonus + boundary + case_bonus
-                            - (ci as i64) * SCORE_GAP_PENALTY,
-                    )
-                } else {
-                    let consec = ci
-                        .checked_sub(1)
-                        .and_then(|prev_ci| prev_row.get(prev_ci).copied().flatten())
-                        .map(|s| s + SCORE_BASE_MATCH + SCORE_CONSECUTIVE + boundary + case_bonus);
-                    let gapped = best_gap.map(|s| s + SCORE_BASE_MATCH + boundary + case_bonus);
-                    max_opt(consec, gapped)
-                };
-                if let Some(slot) = curr_row.get_mut(ci) {
-                    *slot = score;
-                }
+    if trimmed.is_ascii() && candidate.is_ascii() {
+        let mut q_lower_buf = [0_u8; STACK_DP_CAP];
+        let mut c_lower_buf = [0_u8; STACK_DP_CAP];
+        if trimmed.len() <= STACK_DP_CAP && candidate.len() <= STACK_DP_CAP {
+            for (dst, &b) in q_lower_buf.iter_mut().zip(trimmed.as_bytes()) {
+                *dst = b.to_ascii_lowercase();
             }
-
-            if qi > 0 {
-                let decayed = best_gap.map(|s| s - SCORE_GAP_PENALTY);
-                let from_prev = prev_row.get(ci).copied().flatten();
-                best_gap = max_opt(decayed, from_prev);
+            for (dst, &b) in c_lower_buf.iter_mut().zip(candidate.as_bytes()) {
+                *dst = b.to_ascii_lowercase();
             }
+            return fuzzy_score_ascii_stack(
+                trimmed.as_bytes(),
+                &q_lower_buf[..trimmed.len()],
+                candidate.as_bytes(),
+                &c_lower_buf[..candidate.len()],
+            );
         }
-
-        std::mem::swap(&mut prev_row, &mut curr_row);
     }
 
-    let best = prev_row.into_iter().flatten().max()?;
-    let exact_bonus = if q_lower.len() == c_lower.len() {
-        SCORE_EXACT_MATCH_BONUS
-    } else {
-        0
-    };
-    Some(best + exact_bonus - (c_len as i64))
+    let q_lower = trimmed.to_lowercase();
+    let c_lower = candidate.to_lowercase();
+    let mut scratch = FuzzyScratch::default();
+    fuzzy_score_unicode(trimmed, &q_lower, candidate, &c_lower, &mut scratch)
 }
 
 /// Ranks `apps` against `query` using [`fuzzy_score`] and `frecency` at `now_secs`,
@@ -237,49 +244,303 @@ pub fn rank_apps(
     frecency: &FrecencyStore,
     now_secs: u64,
 ) -> Vec<RankedApp> {
-    let mut ranked: Vec<RankedApp> = apps
-        .iter()
-        .filter_map(|app| {
-            let name_score = fuzzy_score(query, &app.name);
-            let keyword_score = app
-                .keywords
-                .iter()
-                .filter_map(|kw| fuzzy_score(query, kw))
-                .max()
-                .map(|s| s - SCORE_KEYWORD_DISCOUNT);
-            let best_score = max_opt(name_score, keyword_score)?;
-            Some(RankedApp {
-                entry: app.clone(),
-                fuzzy_score: best_score,
-                frecency: frecency.score(&app.id, now_secs),
-            })
-        })
-        .collect();
-
-    ranked.sort_by(|a, b| {
-        b.fuzzy_score
-            .cmp(&a.fuzzy_score)
-            .then_with(|| b.frecency.total_cmp(&a.frecency))
-            .then_with(|| {
-                a.entry
-                    .name
-                    .to_ascii_lowercase()
-                    .cmp(&b.entry.name.to_ascii_lowercase())
-            })
-            .then_with(|| a.entry.name.cmp(&b.entry.name))
-            .then_with(|| a.entry.id.cmp(&b.entry.id))
-    });
-
-    ranked
+    rank_apps_top(query, apps, frecency, now_secs, apps.len())
 }
 
-fn is_subsequence(needle: &[char], haystack: &[char]) -> bool {
+pub(crate) fn rank_apps_top(
+    query: &str,
+    apps: &[AppEntry],
+    frecency: &FrecencyStore,
+    now_secs: u64,
+    limit: usize,
+) -> Vec<RankedApp> {
+    if limit == 0 || apps.is_empty() {
+        return Vec::new();
+    }
+
+    let trimmed = query.trim();
+    let empty_query = trimmed.is_empty();
+    let q_ascii = trimmed.is_ascii();
+    let q_lower = if empty_query {
+        String::new()
+    } else if q_ascii {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed.to_lowercase()
+    };
+
+    let mut scratch = FuzzyScratch::default();
+    let mut scored: Vec<(&AppEntry, i64, f64)> =
+        Vec::with_capacity(apps.len().min(limit.saturating_mul(4)));
+
+    for app in apps {
+        let best_score = if empty_query {
+            0
+        } else {
+            let name_score = score_prelowered(
+                trimmed,
+                &q_lower,
+                q_ascii,
+                &app.name,
+                &app.name_lower,
+                &mut scratch,
+            );
+            let mut keyword_best: Option<i64> = None;
+            for kw in &app.keywords_lower {
+                if let Some(s) = score_prelowered(trimmed, &q_lower, q_ascii, kw, kw, &mut scratch)
+                {
+                    let discounted = s - SCORE_KEYWORD_DISCOUNT;
+                    keyword_best =
+                        Some(keyword_best.map_or(discounted, |prev| prev.max(discounted)));
+                }
+            }
+            let Some(score) = max_opt(name_score, keyword_best) else {
+                continue;
+            };
+            score
+        };
+
+        scored.push((app, best_score, frecency.score(&app.id, now_secs)));
+    }
+
+    scored.sort_by(|&(a, ascore, afrec), &(b, bscore, bfrec)| {
+        bscore
+            .cmp(&ascore)
+            .then_with(|| bfrec.total_cmp(&afrec))
+            .then_with(|| a.name_lower.cmp(&b.name_lower))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(app, fuzzy_score, frecency)| RankedApp {
+            entry: app.clone(),
+            fuzzy_score,
+            frecency,
+        })
+        .collect()
+}
+
+fn score_prelowered(
+    q_orig: &str,
+    q_lower: &str,
+    q_ascii: bool,
+    c_orig: &str,
+    c_lower: &str,
+    scratch: &mut FuzzyScratch,
+) -> Option<i64> {
+    if q_ascii && c_orig.is_ascii() && c_lower.is_ascii() {
+        let qo = q_orig.as_bytes();
+        let ql = q_lower.as_bytes();
+        let co = c_orig.as_bytes();
+        let cl = c_lower.as_bytes();
+        if ql.len() > cl.len() || !is_subsequence(ql, cl) {
+            return None;
+        }
+        if co.len() == cl.len() && co.len() <= STACK_DP_CAP {
+            return fuzzy_score_ascii_stack(qo, ql, co, cl);
+        }
+    }
+    fuzzy_score_unicode(q_orig, q_lower, c_orig, c_lower, scratch)
+}
+
+fn fuzzy_score_ascii_stack(
+    q_orig: &[u8],
+    q_lower: &[u8],
+    c_orig: &[u8],
+    c_lower: &[u8],
+) -> Option<i64> {
+    let c_len = c_lower.len();
+    if c_len > STACK_DP_CAP || q_lower.len() > c_len || !is_subsequence(q_lower, c_lower) {
+        return None;
+    }
+
+    let mut prev_row = [NEG_INF; STACK_DP_CAP];
+    let mut curr_row = [NEG_INF; STACK_DP_CAP];
+
+    for (qi, (&ql, &qo)) in q_lower.iter().zip(q_orig.iter()).enumerate() {
+        let row = curr_row.get_mut(..c_len)?;
+        row.fill(NEG_INF);
+        let mut best_gap = NEG_INF;
+
+        for (ci, ((&cl, &co), slot)) in c_lower
+            .iter()
+            .zip(c_orig.iter())
+            .zip(row.iter_mut())
+            .enumerate()
+        {
+            if cl == ql {
+                let boundary = ascii_boundary_bonus(c_orig, ci);
+                let case_bonus = if co == qo { SCORE_EXACT_CASE } else { 0 };
+                let score = if qi == 0 {
+                    let prefix_bonus = if ci == 0 { SCORE_PREFIX_BONUS } else { 0 };
+                    SCORE_BASE_MATCH + prefix_bonus + boundary + case_bonus
+                        - (ci as i64) * SCORE_GAP_PENALTY
+                } else {
+                    let consec = ci
+                        .checked_sub(1)
+                        .and_then(|prev_ci| prev_row.get(prev_ci).copied())
+                        .filter(|&v| v != NEG_INF)
+                        .map(|s| s + SCORE_BASE_MATCH + SCORE_CONSECUTIVE + boundary + case_bonus);
+                    let gapped = (best_gap != NEG_INF)
+                        .then_some(best_gap + SCORE_BASE_MATCH + boundary + case_bonus);
+                    max_opt(consec, gapped).unwrap_or(NEG_INF)
+                };
+                *slot = score;
+            }
+
+            if qi > 0 {
+                let decayed = if best_gap != NEG_INF {
+                    best_gap - SCORE_GAP_PENALTY
+                } else {
+                    NEG_INF
+                };
+                let from_prev = prev_row.get(ci).copied().unwrap_or(NEG_INF);
+                best_gap = decayed.max(from_prev);
+            }
+        }
+
+        std::mem::swap(&mut prev_row, &mut curr_row);
+    }
+
+    let best = prev_row
+        .get(..c_len)?
+        .iter()
+        .copied()
+        .filter(|&v| v != NEG_INF)
+        .max()?;
+    let exact_bonus = if q_lower.len() == c_len {
+        SCORE_EXACT_MATCH_BONUS
+    } else {
+        0
+    };
+    Some(best + exact_bonus - (c_len as i64))
+}
+
+fn fuzzy_score_unicode(
+    q_orig: &str,
+    q_lower: &str,
+    c_orig: &str,
+    c_lower: &str,
+    scratch: &mut FuzzyScratch,
+) -> Option<i64> {
+    scratch.q_orig.clear();
+    scratch.q_orig.extend(q_orig.chars());
+    scratch.q_lower.clear();
+    scratch.q_lower.extend(q_lower.chars());
+    scratch.c_orig.clear();
+    scratch.c_orig.extend(c_orig.chars());
+    scratch.c_lower.clear();
+    scratch.c_lower.extend(c_lower.chars());
+
+    if scratch.q_lower.len() != scratch.q_orig.len()
+        || scratch.c_lower.len() != scratch.c_orig.len()
+    {
+        scratch.q_lower.clear();
+        scratch.q_lower.extend(
+            scratch
+                .q_orig
+                .iter()
+                .map(|&ch| ch.to_lowercase().next().unwrap_or(ch)),
+        );
+        scratch.c_lower.clear();
+        scratch.c_lower.extend(
+            scratch
+                .c_orig
+                .iter()
+                .map(|&ch| ch.to_lowercase().next().unwrap_or(ch)),
+        );
+    }
+
+    let c_len = scratch.c_lower.len();
+    if scratch.q_lower.len() > c_len || !is_subsequence(&scratch.q_lower, &scratch.c_lower) {
+        return None;
+    }
+
+    scratch.prev_row.clear();
+    scratch.prev_row.resize(c_len, NEG_INF);
+    scratch.curr_row.clear();
+    scratch.curr_row.resize(c_len, NEG_INF);
+
+    for (qi, (&ql, &qo)) in scratch
+        .q_lower
+        .iter()
+        .zip(scratch.q_orig.iter())
+        .enumerate()
+    {
+        scratch.curr_row.fill(NEG_INF);
+        let mut best_gap = NEG_INF;
+
+        for (ci, (&cl, &co)) in scratch
+            .c_lower
+            .iter()
+            .zip(scratch.c_orig.iter())
+            .enumerate()
+        {
+            if cl == ql {
+                let boundary = char_boundary_bonus(&scratch.c_orig, ci);
+                let case_bonus = if co == qo { SCORE_EXACT_CASE } else { 0 };
+                let score = if qi == 0 {
+                    let prefix_bonus = if ci == 0 { SCORE_PREFIX_BONUS } else { 0 };
+                    SCORE_BASE_MATCH + prefix_bonus + boundary + case_bonus
+                        - (ci as i64) * SCORE_GAP_PENALTY
+                } else {
+                    let consec = ci
+                        .checked_sub(1)
+                        .and_then(|prev_ci| {
+                            scratch
+                                .prev_row
+                                .get(prev_ci)
+                                .copied()
+                                .filter(|&v| v != NEG_INF)
+                        })
+                        .map(|s| s + SCORE_BASE_MATCH + SCORE_CONSECUTIVE + boundary + case_bonus);
+                    let gapped = (best_gap != NEG_INF)
+                        .then_some(best_gap + SCORE_BASE_MATCH + boundary + case_bonus);
+                    max_opt(consec, gapped).unwrap_or(NEG_INF)
+                };
+                if let Some(slot) = scratch.curr_row.get_mut(ci) {
+                    *slot = score;
+                }
+            }
+
+            if qi > 0 {
+                let decayed = if best_gap != NEG_INF {
+                    best_gap - SCORE_GAP_PENALTY
+                } else {
+                    NEG_INF
+                };
+                let from_prev = scratch.prev_row.get(ci).copied().unwrap_or(NEG_INF);
+                best_gap = decayed.max(from_prev);
+            }
+        }
+
+        std::mem::swap(&mut scratch.prev_row, &mut scratch.curr_row);
+    }
+
+    let best = scratch
+        .prev_row
+        .iter()
+        .copied()
+        .filter(|&v| v != NEG_INF)
+        .max()?;
+    let exact_bonus = if scratch.q_lower.len() == c_len {
+        SCORE_EXACT_MATCH_BONUS
+    } else {
+        0
+    };
+    Some(best + exact_bonus - (c_len as i64))
+}
+
+fn is_subsequence<T: PartialEq>(needle: &[T], haystack: &[T]) -> bool {
     let mut needle_iter = needle.iter();
     let Some(mut target) = needle_iter.next() else {
         return true;
     };
-    for ch in haystack {
-        if ch == target {
+    for item in haystack {
+        if item == target {
             match needle_iter.next() {
                 Some(next) => target = next,
                 None => return true,
@@ -289,20 +550,30 @@ fn is_subsequence(needle: &[char], haystack: &[char]) -> bool {
     false
 }
 
-fn compute_boundary_bonuses(chars: &[char]) -> Vec<i64> {
-    let mut bonuses = Vec::with_capacity(chars.len());
-    let mut prev: Option<char> = None;
-    for &ch in chars {
-        let bonus = match prev {
-            None => SCORE_WORD_BOUNDARY,
-            Some(p) if is_word_separator(p) => SCORE_WORD_BOUNDARY,
-            Some(p) if p.is_lowercase() && ch.is_uppercase() => SCORE_CAMEL_BOUNDARY,
-            Some(_) => 0,
-        };
-        bonuses.push(bonus);
-        prev = Some(ch);
+fn ascii_boundary_bonus(bytes: &[u8], idx: usize) -> i64 {
+    let Some(prev) = idx.checked_sub(1).and_then(|p| bytes.get(p).copied()) else {
+        return SCORE_WORD_BOUNDARY;
+    };
+    if is_word_separator(prev as char) {
+        SCORE_WORD_BOUNDARY
+    } else if prev.is_ascii_lowercase() && bytes.get(idx).is_some_and(u8::is_ascii_uppercase) {
+        SCORE_CAMEL_BOUNDARY
+    } else {
+        0
     }
-    bonuses
+}
+
+fn char_boundary_bonus(chars: &[char], idx: usize) -> i64 {
+    let Some(prev) = idx.checked_sub(1).and_then(|p| chars.get(p).copied()) else {
+        return SCORE_WORD_BOUNDARY;
+    };
+    if is_word_separator(prev) {
+        SCORE_WORD_BOUNDARY
+    } else if prev.is_lowercase() && chars.get(idx).is_some_and(|ch| ch.is_uppercase()) {
+        SCORE_CAMEL_BOUNDARY
+    } else {
+        0
+    }
 }
 
 fn max_opt(a: Option<i64>, b: Option<i64>) -> Option<i64> {

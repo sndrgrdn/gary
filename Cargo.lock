@@ -240,6 +240,8 @@ dependencies = [
  "gary-ui",
  "garyd-core",
  "rune",
+ "serde",
+ "serde_json",
  "tear-pbt",
 ]
 
