@@ -110,7 +110,20 @@ pub fn handle_overlay_key(
         OverlayKey::Down => state.step(ThemePickerEvent::ArrowDown, catalog),
         OverlayKey::Enter => state.step(ThemePickerEvent::Confirm, catalog),
         OverlayKey::Escape => state.step(ThemePickerEvent::Cancel, catalog),
-        OverlayKey::Backspace | OverlayKey::Char(_) | OverlayKey::Copy => Vec::new(),
+        OverlayKey::Left
+        | OverlayKey::Right
+        | OverlayKey::Home
+        | OverlayKey::End
+        | OverlayKey::Backspace
+        | OverlayKey::BackspaceWord
+        | OverlayKey::BackspaceLine
+        | OverlayKey::Delete
+        | OverlayKey::Char(_)
+        | OverlayKey::Text(_)
+        | OverlayKey::SelectAll
+        | OverlayKey::Copy
+        | OverlayKey::Cut
+        | OverlayKey::Paste => Vec::new(),
     }
 }
 

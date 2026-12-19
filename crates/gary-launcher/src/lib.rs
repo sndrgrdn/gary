@@ -88,6 +88,24 @@ pub fn handle_overlay_key(
             next.push(ch);
             state.step(LauncherEvent::QueryChanged(next), now_secs)
         }
+        OverlayKey::Text(text) => {
+            let LauncherPhase::Open { query, .. } = state.phase() else {
+                return Vec::new();
+            };
+            let mut next = query.clone();
+            next.push_str(&text);
+            state.step(LauncherEvent::QueryChanged(next), now_secs)
+        }
+        OverlayKey::Left
+        | OverlayKey::Right
+        | OverlayKey::Home
+        | OverlayKey::End
+        | OverlayKey::BackspaceWord
+        | OverlayKey::BackspaceLine
+        | OverlayKey::Delete
+        | OverlayKey::SelectAll
+        | OverlayKey::Cut
+        | OverlayKey::Paste => Vec::new(),
         OverlayKey::Copy => {
             let LauncherPhase::Open {
                 query,

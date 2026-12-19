@@ -116,17 +116,44 @@ pub fn anchor_top_margin(
 }
 
 /// Normalized keyboard event routed from a focused floating overlay panel.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OverlayKey {
     Up,
     Down,
+    Left,
+    Right,
+    Home,
+    End,
     Enter,
     Escape,
     Backspace,
-    /// Printable character typed without Command or Control modifiers.
+    /// Word-delete chord (`Option+Backspace` on macOS).
+    BackspaceWord,
+    /// Line-delete chord (`Cmd+Backspace` on macOS).
+    BackspaceLine,
+    Delete,
+    /// Single printable character typed without Command or Control modifiers.
     Char(char),
-    /// Primary-modifier copy chord (`Cmd+C` on macOS, `Ctrl+C` elsewhere).
+    /// Multi-character text insertion (such as IME commit or paste text).
+    Text(String),
+    /// Primary-modifier select-all chord (`Cmd+A`).
+    SelectAll,
+    /// Primary-modifier copy chord (`Cmd+C`).
     Copy,
+    /// Primary-modifier cut chord (`Cmd+X`).
+    Cut,
+    /// Primary-modifier paste chord (`Cmd+V`).
+    Paste,
+}
+
+fn map_command_char(ch: char) -> Option<OverlayKey> {
+    match ch.to_ascii_lowercase() {
+        'a' => Some(OverlayKey::SelectAll),
+        'c' => Some(OverlayKey::Copy),
+        'x' => Some(OverlayKey::Cut),
+        'v' => Some(OverlayKey::Paste),
+        _ => None,
+    }
 }
 
 /// Maps a Rune [`KeyEvent`] into an [`OverlayKey`], returning `None` for unhandled chords or
@@ -136,19 +163,37 @@ pub fn map_key_event(ev: &KeyEvent) -> Option<OverlayKey> {
     match &ev.key {
         Key::Up => Some(OverlayKey::Up),
         Key::Down => Some(OverlayKey::Down),
+        Key::Left if ev.mods.cmd => Some(OverlayKey::Home),
+        Key::Right if ev.mods.cmd => Some(OverlayKey::End),
+        Key::Left => Some(OverlayKey::Left),
+        Key::Right => Some(OverlayKey::Right),
+        Key::Home => Some(OverlayKey::Home),
+        Key::End => Some(OverlayKey::End),
         Key::Enter => Some(OverlayKey::Enter),
         Key::Escape => Some(OverlayKey::Escape),
+        Key::Backspace if ev.mods.cmd => Some(OverlayKey::BackspaceLine),
+        Key::Backspace if ev.mods.alt => Some(OverlayKey::BackspaceWord),
         Key::Backspace => Some(OverlayKey::Backspace),
-        Key::Command(ch) if ch.eq_ignore_ascii_case(&'c') && !ev.mods.shift && !ev.mods.alt => {
-            Some(OverlayKey::Copy)
-        }
-        Key::Text(text)
-            if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && text.eq_ignore_ascii_case("c") =>
-        {
-            Some(OverlayKey::Copy)
+        Key::Delete => Some(OverlayKey::Delete),
+        Key::Command(ch) if !ev.mods.shift && !ev.mods.alt => map_command_char(*ch),
+        Key::Text(text) if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt => {
+            let mut chars = text.chars();
+            let ch = chars.next()?;
+            if chars.next().is_none() {
+                map_command_char(ch)
+            } else {
+                None
+            }
         }
         Key::Text(text) if !ev.mods.cmd && !ev.mods.ctrl => {
-            text.chars().find(|c| !c.is_control()).map(OverlayKey::Char)
+            let cleaned: String = text.chars().filter(|c| !c.is_control()).collect();
+            let mut chars = cleaned.chars();
+            let first = chars.next()?;
+            if chars.next().is_none() {
+                Some(OverlayKey::Char(first))
+            } else {
+                Some(OverlayKey::Text(cleaned))
+            }
         }
         _ => None,
     }
@@ -321,6 +366,11 @@ pub trait OverlayDelegate: Send + 'static {
 
     /// Renders the current Rune element tree for the panel.
     fn view(&self) -> El;
+
+    /// Optional element key to scroll into view after a keyboard event while visible.
+    fn scroll_into_view_key(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Thread-safe background wake bridge for pushing messages into an [`OverlayApp`] and waking
@@ -381,7 +431,7 @@ enum PanelRunState {
     Quitting,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum PanelEvent<M> {
     Message(M),
     Key(OverlayKey),
@@ -556,7 +606,7 @@ fn panel_view<D: OverlayDelegate>(state: &PanelHost<D>, _cx: &mut Cx<PanelHost<D
     state.controller.delegate.view()
 }
 
-fn panel_on_key<D: OverlayDelegate>(state: &mut PanelHost<D>, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+fn panel_on_key<D: OverlayDelegate>(state: &mut PanelHost<D>, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if !state.controller.is_shown() {
         return false;
     }
@@ -564,6 +614,11 @@ fn panel_on_key<D: OverlayDelegate>(state: &mut PanelHost<D>, ev: &KeyEvent, _tx
         return false;
     };
     state.dispatch(PanelEvent::Key(key));
+    if state.controller.is_shown()
+        && let Some(scroll_key) = state.controller.delegate.scroll_into_view_key()
+    {
+        tx.scroll_into_view(scroll_key);
+    }
     true
 }
 
@@ -757,7 +812,36 @@ mod tests {
             ..Mods::NONE
         };
 
-        assert_eq!(map_key_event(&key_ev(Key::Command('v'), cmd_mods)), None);
+        let alt_mods = Mods {
+            alt: true,
+            ..Mods::NONE
+        };
+
+        assert_eq!(
+            map_key_event(&key_ev(Key::Command('a'), cmd_mods)),
+            Some(OverlayKey::SelectAll)
+        );
+        assert_eq!(
+            map_key_event(&key_ev(Key::Command('x'), cmd_mods)),
+            Some(OverlayKey::Cut)
+        );
+        assert_eq!(
+            map_key_event(&key_ev(Key::Command('v'), cmd_mods)),
+            Some(OverlayKey::Paste)
+        );
+        assert_eq!(
+            map_key_event(&key_ev(Key::Backspace, alt_mods)),
+            Some(OverlayKey::BackspaceWord)
+        );
+        assert_eq!(
+            map_key_event(&key_ev(Key::Backspace, cmd_mods)),
+            Some(OverlayKey::BackspaceLine)
+        );
+        assert_eq!(
+            map_key_event(&key_ev(Key::Text("hello".to_owned()), Mods::NONE)),
+            Some(OverlayKey::Text("hello".to_owned()))
+        );
+        assert_eq!(map_key_event(&key_ev(Key::Command('q'), cmd_mods)), None);
         assert_eq!(
             map_key_event(&key_ev(Key::Command('c'), cmd_shift_mods)),
             None
