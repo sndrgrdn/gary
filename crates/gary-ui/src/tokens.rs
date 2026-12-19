@@ -102,28 +102,28 @@ fn ensure_alpha_contrast(
     surface_bottom: Rgba,
     target: f64,
 ) -> (Rgba, f64) {
-    let worst = if fg.contrast_ratio(surface_top) <= fg.contrast_ratio(surface_bottom) {
-        surface_top
-    } else {
-        surface_bottom
+    let worst_contrast = |color: Rgba, a: f64| {
+        effective_alpha_contrast(color, surface_top, a).min(effective_alpha_contrast(
+            color,
+            surface_bottom,
+            a,
+        ))
     };
-    if effective_alpha_contrast(fg, worst, alpha) >= target {
+    if worst_contrast(fg, alpha) >= target {
         return (fg, alpha);
     }
-    let toward_white = Rgba::WHITE.contrast_ratio(worst);
-    let toward_black = Rgba::BLACK.contrast_ratio(worst);
-    let goal = if toward_white >= toward_black {
+    let goal = if worst_contrast(Rgba::WHITE, 1.0) >= worst_contrast(Rgba::BLACK, 1.0) {
         Rgba::WHITE
     } else {
         Rgba::BLACK
     };
-    if effective_alpha_contrast(goal, worst, alpha) >= target {
+    if worst_contrast(goal, alpha) >= target {
         let mut lo = 0.0_f64;
         let mut hi = 1.0_f64;
         for _ in 0..24 {
             let mid = 0.5 * (lo + hi);
             let candidate = mix_rgba(fg, goal, mid);
-            if effective_alpha_contrast(candidate, worst, alpha) >= target {
+            if worst_contrast(candidate, alpha) >= target {
                 hi = mid;
             } else {
                 lo = mid;
@@ -135,7 +135,7 @@ fn ensure_alpha_contrast(
     let mut hi = 1.0_f64;
     for _ in 0..24 {
         let mid = 0.5 * (lo + hi);
-        if effective_alpha_contrast(goal, worst, mid) >= target {
+        if worst_contrast(goal, mid) >= target {
             hi = mid;
         } else {
             lo = mid;
@@ -494,6 +494,10 @@ mod tests {
                     ("red", "#f7768e"),
                 ]),
             ),
+            (
+                "mid-tone",
+                theme_with_colors(&[("background", "#989898"), ("foreground", "#c8c8c8")]),
+            ),
         ];
 
         for (name, theme) in palettes {
@@ -532,14 +536,27 @@ mod tests {
                     }
                 }
             }
-            assert!(
-                tokens.fg.a > tokens.fg_secondary.a,
-                "{name}: fg.a must exceed fg_secondary.a"
-            );
-            assert!(
-                tokens.fg_secondary.a > tokens.fg_muted.a,
-                "{name}: fg_secondary.a must exceed fg_muted.a"
-            );
+            if name == "mid-tone" {
+                // On a mid-tone surface where both secondary and muted must raise alpha to the
+                // pure-black contrast floor (~0.94), equality is forced to preserve WCAG AA.
+                assert!(
+                    tokens.fg.a >= tokens.fg_secondary.a,
+                    "{name}: fg.a must be at least fg_secondary.a"
+                );
+                assert!(
+                    tokens.fg_secondary.a >= tokens.fg_muted.a,
+                    "{name}: fg_secondary.a must be at least fg_muted.a"
+                );
+            } else {
+                assert!(
+                    tokens.fg.a > tokens.fg_secondary.a,
+                    "{name}: fg.a must exceed fg_secondary.a"
+                );
+                assert!(
+                    tokens.fg_secondary.a > tokens.fg_muted.a,
+                    "{name}: fg_secondary.a must exceed fg_muted.a"
+                );
+            }
             assert!(
                 tokens.fg_muted.a > tokens.fg_faint.a,
                 "{name}: fg_muted.a must exceed fg_faint.a"
