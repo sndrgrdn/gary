@@ -3,14 +3,15 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gary_client::{BusMode, GaryClient};
 use gary_config::{Palette, Theme};
 use gary_types::{Hotkey, HyperKeySpec};
-use garyd::{DaemonEffectsSink, start_daemon};
-use garyd_core::{BusMessage, BusTopic, DaemonEvent, HotkeyBinding, KeysConfig};
+use garyd::{DaemonEffectsSink, start_daemon, start_daemon_with_keys_path};
+use garyd_core::{BusMessage, BusRequest, BusTopic, DaemonEvent, HotkeyBinding, KeysConfig};
 
 #[derive(Default)]
 struct RecordingSink {
@@ -19,11 +20,14 @@ struct RecordingSink {
 }
 
 impl DaemonEffectsSink for RecordingSink {
-    fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) {}
-    fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>) {
+    fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) -> Result<(), String> {
+        Ok(())
+    }
+    fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>) -> Result<(), String> {
         if let Ok(mut g) = self.hotkeys.lock() {
             *g = hotkeys.clone();
         }
+        Ok(())
     }
     fn activate_app(&self, target: &str) {
         if let Ok(mut g) = self.activated.lock() {
@@ -31,6 +35,18 @@ impl DaemonEffectsSink for RecordingSink {
         }
     }
     fn persist_theme(&self, _theme: &Theme) {}
+}
+
+#[allow(clippy::disallowed_methods, clippy::panic)]
+fn wait_until(desc: &str, mut cond: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if cond() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("timed out waiting for {desc}");
 }
 
 #[allow(clippy::disallowed_methods)]
@@ -143,8 +159,9 @@ fn hotkeys_route_to_client_and_builtin_apps_under_150us() {
     let p95 = samples_us[(samples_us.len() * 95) / 100];
     println!("garyd hotkey->socket->client latency: p50={p50:.1}us p95={p95:.1}us");
 
-    let activated = sink.activated.lock().expect("lock").clone();
-    assert_eq!(activated, vec!["com.superlogical.rex".to_owned()]);
+    wait_until("builtin ActivateApp effect", || {
+        sink.activated.lock().expect("lock").as_slice() == ["com.superlogical.rex"]
+    });
 
     // Standalone fallback when socket does not exist
     let missing = temp_socket("does-not-exist");
@@ -201,9 +218,10 @@ fn platform_sink_wires_global_hotkey_tap_and_persists_palette_atomically() {
         Some(BusMessage::Pong)
     );
 
-    let synced = platform.global_hotkeys();
-    assert!(synced.contains(&cmd_space));
-    assert!(synced.contains(&hyper_ret));
+    wait_until("global hotkeys synced on worker", || {
+        let synced = platform.global_hotkeys();
+        synced.contains(&cmd_space) && synced.contains(&hyper_ret)
+    });
 
     // Triggering via the Platform tap callback injects HotkeyPressed into DaemonCore.
     assert!(platform.trigger_global_hotkey(cmd_space));
@@ -216,15 +234,14 @@ fn platform_sink_wires_global_hotkey_tap_and_persists_palette_atomically() {
     );
 
     assert!(platform.trigger_global_hotkey(hyper_ret));
-    launcher.ping().expect("sync barrier");
-    assert_eq!(
-        launcher.read_message().expect("pong"),
-        Some(BusMessage::Pong)
-    );
-    assert!(platform.take_mutations().iter().any(|m| matches!(
-        m,
-        FakeMutation::ActivateApp(target) if target == "com.superlogical.rex"
-    )));
+    wait_until("ActivateApp mutation on FakePlatform", || {
+        platform.take_mutations().iter().any(|m| {
+            matches!(
+                m,
+                FakeMutation::ActivateApp(target) if target == "com.superlogical.rex"
+            )
+        })
+    });
 
     // ThemeCommit atomically writes palette.toml and leaves no stray temp files.
     let mut committed = initial;
@@ -232,11 +249,9 @@ fn platform_sink_wires_global_hotkey_tap_and_persists_palette_atomically() {
         .colors
         .insert("accent".to_owned(), Rgba::from_u8(0x11, 0x22, 0x33, 0xff));
     launcher.theme_commit(committed).expect("commit");
-    launcher.ping().expect("sync commit");
-    assert_eq!(
-        launcher.read_message().expect("pong"),
-        Some(BusMessage::Pong)
-    );
+    wait_until("palette.toml persisted atomically", || {
+        palette_path.exists()
+    });
 
     let raw = std::fs::read_to_string(&palette_path).expect("palette.toml written");
     let parsed = Palette::parse_toml(&raw).expect("palette.toml parses cleanly");
@@ -301,7 +316,9 @@ fn stalled_client_does_not_block_healthy_client_and_shutdown_sends_eof() {
         Some(BusMessage::Theme { theme, preview: true })
             if (theme.bar.height - 55.0).abs() < 1e-6
     ));
-    assert!(sink.hotkeys.lock().expect("lock").contains(&cmd_k));
+    wait_until("stalled hotkey registered", || {
+        sink.hotkeys.lock().expect("lock").contains(&cmd_k)
+    });
 
     let big_action = "x".repeat(4096);
     #[allow(clippy::disallowed_methods)]
@@ -325,11 +342,233 @@ fn stalled_client_does_not_block_healthy_client_and_shutdown_sends_eof() {
         "healthy client took too long: {:?}",
         flood_start.elapsed()
     );
-    assert!(!sink.hotkeys.lock().expect("lock").contains(&cmd_k));
+    wait_until("stalled hotkey released on eviction", || {
+        !sink.hotkeys.lock().expect("lock").contains(&cmd_k)
+    });
 
     handle.shutdown();
     assert_eq!(healthy.read_message().expect("eof after shutdown"), None);
 
     drop(stalled);
     drop(healthy);
+}
+
+#[test]
+#[allow(clippy::panic)]
+fn flock_prevents_second_instance_from_stealing_socket() {
+    let sock = temp_socket("flock");
+    let sink1 = Arc::new(RecordingSink::default());
+    let handle = start_daemon(
+        sock.clone(),
+        Theme::from_palette(&Palette::default()),
+        KeysConfig::default(),
+        sink1,
+    )
+    .expect("first daemon starts");
+
+    let sink2 = Arc::new(RecordingSink::default());
+    let err = match start_daemon(
+        sock.clone(),
+        Theme::from_palette(&Palette::default()),
+        KeysConfig::default(),
+        sink2,
+    ) {
+        Ok(_) => panic!("second daemon must fail flock"),
+        Err(e) => e,
+    };
+    assert!(err.contains("already running"), "unexpected error: {err}");
+    assert!(sock.exists());
+
+    handle.shutdown();
+}
+
+#[test]
+fn failed_hotkey_sync_retries_and_converges() {
+    struct FlakySink {
+        attempts: AtomicUsize,
+        synced: Mutex<BTreeSet<Hotkey>>,
+    }
+    impl DaemonEffectsSink for FlakySink {
+        fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) -> Result<(), String> {
+            Ok(())
+        }
+        fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>) -> Result<(), String> {
+            let n = self.attempts.fetch_add(1, Ordering::Relaxed);
+            if n == 0 {
+                return Err("Accessibility denied transiently".to_owned());
+            }
+            if let Ok(mut g) = self.synced.lock() {
+                *g = hotkeys.clone();
+            }
+            Ok(())
+        }
+        fn activate_app(&self, _target: &str) {}
+        fn persist_theme(&self, _theme: &Theme) {}
+    }
+
+    let sock = temp_socket("retry-sync");
+    let sink = Arc::new(FlakySink {
+        attempts: AtomicUsize::new(0),
+        synced: Mutex::new(BTreeSet::new()),
+    });
+    let hk = Hotkey::parse("hyper+t").expect("hk");
+    let keys = KeysConfig::parse_toml(
+        r#"
+[shortcuts]
+"hyper+t" = { activate = "com.apple.Terminal" }
+"#,
+    )
+    .expect("keys");
+    let handle = start_daemon(
+        sock,
+        Theme::from_palette(&Palette::default()),
+        keys,
+        Arc::clone(&sink) as Arc<dyn DaemonEffectsSink>,
+    )
+    .expect("start daemon");
+
+    wait_until("hotkey sync retry succeeds", || {
+        sink.attempts.load(Ordering::Relaxed) >= 2
+            && sink.synced.lock().expect("lock").contains(&hk)
+    });
+
+    handle.shutdown();
+}
+
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn keys_toml_watcher_reloads_and_preserves_last_known_good_on_error() {
+    #[allow(clippy::disallowed_methods)]
+    let dir = std::env::temp_dir().join(format!("garyd-keys-watch-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&dir));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let keys_path = dir.join("keys.toml");
+    let sock = dir.join("garyd.sock");
+
+    let initial_raw = r#"
+[shortcuts]
+"hyper+t" = { activate = "com.apple.Terminal" }
+"#;
+    std::fs::write(&keys_path, initial_raw).expect("write initial keys");
+    let initial_keys = KeysConfig::parse_toml(initial_raw).expect("parse initial");
+
+    let sink = Arc::new(RecordingSink::default());
+    let handle = start_daemon_with_keys_path(
+        sock,
+        Theme::from_palette(&Palette::default()),
+        initial_keys,
+        Some(keys_path.clone()),
+        Arc::clone(&sink) as Arc<dyn DaemonEffectsSink>,
+    )
+    .expect("start daemon");
+
+    let hk_t = Hotkey::parse("hyper+t").expect("hk_t");
+    let hk_m = Hotkey::parse("hyper+m").expect("hk_m");
+    wait_until("initial hotkey synced", || {
+        sink.hotkeys.lock().expect("lock").contains(&hk_t)
+    });
+
+    // Write invalid TOML with a bumped mtime -> must keep last-known-good (`hyper+t`).
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(&keys_path, "this is = [invalid toml").expect("write broken");
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(sink.hotkeys.lock().expect("lock").contains(&hk_t));
+
+    // Write valid updated TOML -> must reload and sync `hyper+m`.
+    std::thread::sleep(Duration::from_millis(50));
+    std::fs::write(
+        &keys_path,
+        r#"
+[shortcuts]
+"hyper+m" = { activate = "com.apple.Mail" }
+"#,
+    )
+    .expect("write updated");
+    wait_until("reloaded hotkey synced", || {
+        let g = sink.hotkeys.lock().expect("lock");
+        g.contains(&hk_m) && !g.contains(&hk_t)
+    });
+
+    handle.shutdown();
+    drop(std::fs::remove_dir_all(&dir));
+}
+
+#[test]
+#[allow(clippy::panic)]
+fn activate_app_wire_request_routes_to_sink_and_slow_theme_coalesces() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let sock = temp_socket("activate-and-coalesce");
+    let sink = Arc::new(RecordingSink::default());
+    let committed = Theme::from_palette(&Palette::default());
+    let handle = start_daemon(
+        sock.clone(),
+        committed.clone(),
+        KeysConfig::default(),
+        Arc::clone(&sink) as Arc<dyn DaemonEffectsSink>,
+    )
+    .expect("start daemon");
+
+    let mut raw_client = UnixStream::connect(&sock).expect("connect raw");
+    raw_client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    let hello = serde_json::to_string(&BusRequest::Hello {
+        name: "cli".to_owned(),
+    })
+    .expect("serialize hello");
+    writeln!(raw_client, "{hello}").expect("write hello");
+    let activate = serde_json::to_string(&BusRequest::ActivateApp {
+        bundle_id: "com.apple.Finder".to_owned(),
+    })
+    .expect("serialize activate");
+    writeln!(raw_client, "{activate}").expect("write activate");
+
+    let mut reader = BufReader::new(raw_client.try_clone().expect("clone"));
+    let mut line = String::new();
+    reader.read_line(&mut line).expect("welcome");
+    assert!(matches!(
+        serde_json::from_str::<BusMessage>(&line).expect("parse welcome"),
+        BusMessage::Welcome { .. }
+    ));
+    wait_until("wire ActivateApp executed", || {
+        sink.activated.lock().expect("lock").as_slice() == ["com.apple.Finder"]
+    });
+
+    // Subscribe a slow client to Theme and burst 120 theme previews -> must NOT be evicted.
+    let mut slow = GaryClient::connect(&sock, "slow-theme").expect("connect slow");
+    slow.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    slow.set_subscriptions(vec![BusTopic::Theme])
+        .expect("subscribe slow");
+    slow.ping().expect("barrier");
+    let _ = slow.read_message().expect("drain initial theme");
+    let _ = slow.read_message().expect("drain pong");
+
+    let mut sender = GaryClient::connect(&sock, "gary-theme").expect("connect theme");
+    for i in 1..=120 {
+        let mut t = committed.clone();
+        t.bar.height = 20.0 + f64::from(i);
+        sender.theme_preview(t).expect("preview");
+    }
+    sender.ping().expect("barrier");
+    assert_eq!(sender.read_message().expect("pong"), Some(BusMessage::Pong));
+
+    slow.ping().expect("slow still connected");
+    let mut saw_pong = false;
+    let mut last_height = 0.0_f64;
+    while !saw_pong || (last_height - 140.0).abs() >= 1e-6 {
+        match slow.read_message().expect("read slow") {
+            Some(BusMessage::Pong) => saw_pong = true,
+            Some(BusMessage::Theme { theme, .. }) => last_height = theme.bar.height,
+            Some(_) => {}
+            None => panic!("slow client was evicted during Theme burst"),
+        }
+    }
+
+    drop(slow);
+    drop(sender);
+    drop(raw_client);
+    handle.shutdown();
 }

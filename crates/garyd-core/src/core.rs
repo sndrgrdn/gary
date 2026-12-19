@@ -108,6 +108,10 @@ pub enum DaemonEvent {
     EmitAction {
         action: String,
     },
+    ActivateApp {
+        client: ClientId,
+        bundle_id: String,
+    },
     PublishCustom {
         client: ClientId,
         topic: String,
@@ -246,11 +250,14 @@ impl DaemonCore {
                         hotkeys: BTreeMap::new(),
                     },
                 );
-                if prev.is_some_and(|s| !s.hotkeys.is_empty()) {
-                    self.rebuild_hotkey_index();
-                    effects.push(DaemonEffect::SyncHotkeys {
-                        hotkeys: self.active_hotkeys(),
-                    });
+                if let Some(removed) = prev {
+                    if !removed.hotkeys.is_empty() {
+                        self.rebuild_hotkey_index();
+                        effects.push(DaemonEffect::SyncHotkeys {
+                            hotkeys: self.active_hotkeys(),
+                        });
+                    }
+                    self.release_client_ownership(client, &mut effects);
                 }
                 effects.push(DaemonEffect::SendToClient {
                     client,
@@ -267,30 +274,7 @@ impl DaemonCore {
                         hotkeys: self.active_hotkeys(),
                     });
                 }
-                if matches!(&self.theme, ThemeState::Previewing { owner, .. } if *owner == client) {
-                    let committed = self.theme.committed().clone();
-                    self.theme = ThemeState::Committed {
-                        theme: committed.clone(),
-                    };
-                    self.broadcast_topic(
-                        &BusTopic::Theme,
-                        BusMessage::Theme {
-                            theme: committed,
-                            preview: false,
-                        },
-                        &mut effects,
-                    );
-                }
-                if matches!(&self.insets, Some((owner, _)) if *owner == client) {
-                    self.insets = None;
-                    self.broadcast_topic(
-                        &BusTopic::Insets,
-                        BusMessage::Insets {
-                            insets: BTreeMap::new(),
-                        },
-                        &mut effects,
-                    );
-                }
+                self.release_client_ownership(client, &mut effects);
             }
             DaemonEvent::SetSubscriptions { client, topics } => {
                 let Some(session) = self.clients.get_mut(&client) else {
@@ -337,23 +321,34 @@ impl DaemonCore {
                 }
             }
             DaemonEvent::SetHotkeys { client, bindings } => {
-                if !self.clients.contains_key(&client) {
+                let Some(my_name) = self.clients.get(&client).map(|s| s.name.clone()) else {
                     return effects;
-                }
+                };
                 // Check conflicts against built-in shortcuts and other connected clients.
+                // Duplicate hotkeys within the same request keep the first binding.
+                // A reconnecting client with the same non-empty name takes over from its stale socket.
                 let mut accepted = BTreeMap::new();
+                let mut takeovers: Vec<(ClientId, Hotkey)> = Vec::new();
                 for binding in bindings {
+                    if accepted.contains_key(&binding.hotkey) {
+                        continue;
+                    }
                     let conflict = match self.hotkey_owners.get(&binding.hotkey) {
                         Some(HotkeyOwner::Builtin) => Some("built-in keys.toml".to_owned()),
                         Some(HotkeyOwner::Client { client: other, .. }) => {
-                            if *other != client {
+                            if *other == client {
+                                None
+                            } else {
                                 let other_name = self
                                     .clients
                                     .get(other)
                                     .map_or("another client", |c| c.name.as_str());
-                                Some(other_name.to_owned())
-                            } else {
-                                None
+                                if !my_name.is_empty() && other_name == my_name {
+                                    takeovers.push((*other, binding.hotkey));
+                                    None
+                                } else {
+                                    Some(other_name.to_owned())
+                                }
                             }
                         }
                         None => None,
@@ -373,6 +368,17 @@ impl DaemonCore {
                     }
                 }
                 let prev_hotkeys = self.active_hotkeys();
+                for (other, hk) in takeovers {
+                    if let Some(other_session) = self.clients.get_mut(&other) {
+                        other_session.hotkeys.remove(&hk);
+                    }
+                    effects.push(DaemonEffect::SendToClient {
+                        client: other,
+                        message: BusMessage::Error {
+                            message: format!("hotkey {hk} taken over by reconnecting {my_name}"),
+                        },
+                    });
+                }
                 if let Some(session) = self.clients.get_mut(&client) {
                     session.hotkeys = accepted;
                 }
@@ -451,6 +457,21 @@ impl DaemonCore {
                 if !self.clients.contains_key(&client) {
                     return effects;
                 }
+                if let ThemeState::Previewing { owner, .. } = &self.theme
+                    && !self.can_take_over(*owner, client)
+                {
+                    let holder = self
+                        .clients
+                        .get(owner)
+                        .map_or("another client", |c| c.name.as_str());
+                    effects.push(DaemonEffect::SendToClient {
+                        client,
+                        message: BusMessage::Error {
+                            message: format!("theme preview already owned by {holder}"),
+                        },
+                    });
+                    return effects;
+                }
                 let committed = self.theme.committed().clone();
                 self.theme = ThemeState::Previewing {
                     committed,
@@ -515,6 +536,21 @@ impl DaemonCore {
                 if !self.clients.contains_key(&client) {
                     return effects;
                 }
+                if let Some((owner, _)) = &self.insets
+                    && !self.can_take_over(*owner, client)
+                {
+                    let holder = self
+                        .clients
+                        .get(owner)
+                        .map_or("another client", |c| c.name.as_str());
+                    effects.push(DaemonEffect::SendToClient {
+                        client,
+                        message: BusMessage::Error {
+                            message: format!("insets already owned by {holder}"),
+                        },
+                    });
+                    return effects;
+                }
                 let changed = match &self.insets {
                     Some((_, current)) => current != &insets,
                     None => !insets.is_empty(),
@@ -539,6 +575,21 @@ impl DaemonCore {
                     &mut effects,
                 );
             }
+            DaemonEvent::ActivateApp { client, bundle_id } => {
+                if !self.clients.contains_key(&client) {
+                    return effects;
+                }
+                if bundle_id.trim().is_empty() {
+                    effects.push(DaemonEffect::SendToClient {
+                        client,
+                        message: BusMessage::Error {
+                            message: "activateApp requires a non-empty bundleId".to_owned(),
+                        },
+                    });
+                } else {
+                    effects.push(DaemonEffect::ActivateApp { target: bundle_id });
+                }
+            }
             DaemonEvent::PublishCustom {
                 client,
                 topic,
@@ -555,6 +606,43 @@ impl DaemonCore {
             }
         }
         effects
+    }
+
+    fn can_take_over(&self, owner: ClientId, requester: ClientId) -> bool {
+        if owner == requester {
+            return true;
+        }
+        match (self.clients.get(&owner), self.clients.get(&requester)) {
+            (Some(a), Some(b)) => !b.name.is_empty() && a.name == b.name,
+            _ => false,
+        }
+    }
+
+    fn release_client_ownership(&mut self, client: ClientId, effects: &mut Vec<DaemonEffect>) {
+        if matches!(&self.theme, ThemeState::Previewing { owner, .. } if *owner == client) {
+            let committed = self.theme.committed().clone();
+            self.theme = ThemeState::Committed {
+                theme: committed.clone(),
+            };
+            self.broadcast_topic(
+                &BusTopic::Theme,
+                BusMessage::Theme {
+                    theme: committed,
+                    preview: false,
+                },
+                effects,
+            );
+        }
+        if matches!(&self.insets, Some((owner, _)) if *owner == client) {
+            self.insets = None;
+            self.broadcast_topic(
+                &BusTopic::Insets,
+                BusMessage::Insets {
+                    insets: BTreeMap::new(),
+                },
+                effects,
+            );
+        }
     }
 
     fn rebuild_hotkey_index(&mut self) {

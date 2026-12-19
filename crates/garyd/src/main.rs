@@ -9,7 +9,7 @@ use gary_config::{Palette, Theme};
 use gary_macos::MacosPlatform;
 use gary_macos::signals::install_shutdown_signals;
 use gary_types::Platform;
-use garyd::{PlatformEffectsSink, start_daemon};
+use garyd::{PlatformEffectsSink, start_daemon_with_keys_path};
 use garyd_core::KeysConfig;
 
 const USAGE: &str = "\
@@ -136,7 +136,8 @@ fn main() {
 
     let platform: Arc<dyn Platform> = Arc::new(MacosPlatform::new());
     let sink = Arc::new(PlatformEffectsSink::new(platform, Some(palette_path)));
-    let handle = match start_daemon(sock.clone(), theme, keys, sink) {
+    let handle = match start_daemon_with_keys_path(sock.clone(), theme, keys, Some(keys_path), sink)
+    {
         Ok(h) => h,
         Err(err) => {
             eprintln!("garyd: {err}");
@@ -144,7 +145,9 @@ fn main() {
         }
     };
     eprintln!("garyd listening on {}", sock.display());
-    shutdown_signal.wait();
+    if let Err(err) = shutdown_signal.wait() {
+        eprintln!("garyd: signal wait failed: {err}");
+    }
     handle.shutdown();
 }
 

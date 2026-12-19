@@ -1,13 +1,14 @@
 //! Persistent bidirectional Unix-socket NDJSON bus server driving [`DaemonCore`].
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -17,14 +18,18 @@ use garyd_core::{
     BusMessage, BusRequest, ClientId, DaemonCore, DaemonEffect, DaemonEvent, KeysConfig,
 };
 
+use crate::effects::{EffectCommand, KeysWatcher, run_effects_worker};
+use crate::palette_file::write_palette_atomic;
+
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 const CLIENT_OUTBOUND_CAPACITY: usize = 64;
+const TICK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Runtime hooks implemented by the OS adapter (or a test double) for [`DaemonHandle`].
 pub trait DaemonEffectsSink: Send + Sync + 'static {
     fn attach_event_sender(&self, _sender: Arc<dyn Fn(DaemonEvent) + Send + Sync>) {}
-    fn sync_hyperkey(&self, spec: Option<HyperKeySpec>);
-    fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>);
+    fn sync_hyperkey(&self, spec: Option<HyperKeySpec>) -> Result<(), String>;
+    fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>) -> Result<(), String>;
     fn activate_app(&self, target: &str);
     fn persist_theme(&self, theme: &Theme);
 }
@@ -52,82 +57,34 @@ impl PlatformEffectsSink {
     }
 }
 
-fn format_palette_toml(theme: &Theme) -> String {
-    let mut out = String::new();
-    for (name, color) in &theme.colors {
-        if !gary_types::is_valid_color_token(name) {
-            continue;
-        }
-        out.push_str(name);
-        out.push_str(" = \"");
-        out.push_str(&color.to_hex());
-        out.push_str("\"\n");
-    }
-    out
-}
-
-fn write_palette_atomic(path: &Path, theme: &Theme, seq: &AtomicU64) -> std::io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("palette.toml");
-    let n = seq.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{n}", std::process::id()));
-    let content = format_palette_toml(theme);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)?;
-    if let Err(err) = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        drop(std::fs::remove_file(&tmp_path));
-        return Err(err);
-    }
-    drop(file);
-    if let Err(err) = std::fs::rename(&tmp_path, path) {
-        drop(std::fs::remove_file(&tmp_path));
-        return Err(err);
-    }
-    Ok(())
-}
-
 impl DaemonEffectsSink for PlatformEffectsSink {
     fn attach_event_sender(&self, sender: Arc<dyn Fn(DaemonEvent) + Send + Sync>) {
-        if let Ok(mut guard) = self.event_sender.lock() {
-            *guard = Some(sender);
-        }
+        let mut guard = self
+            .event_sender
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(sender);
     }
 
-    fn sync_hyperkey(&self, spec: Option<HyperKeySpec>) {
-        if let Err(err) = self.platform.set_hyperkey(spec) {
-            eprintln!("garyd: set_hyperkey failed: {err}");
-        }
+    fn sync_hyperkey(&self, spec: Option<HyperKeySpec>) -> Result<(), String> {
+        self.platform.set_hyperkey(spec)
     }
 
-    fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>) {
+    fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>) -> Result<(), String> {
         let on_press = if hotkeys.is_empty() {
             None
         } else {
             self.event_sender
                 .lock()
-                .ok()
-                .and_then(|g| g.clone())
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
                 .map(|send| {
                     Arc::new(move |hotkey: Hotkey| {
                         send(DaemonEvent::HotkeyPressed { hotkey });
                     }) as Arc<dyn Fn(Hotkey) + Send + Sync>
                 })
         };
-        if let Err(err) = self.platform.set_global_hotkeys(hotkeys.clone(), on_press) {
-            eprintln!("garyd: set_global_hotkeys failed: {err}");
-        }
+        self.platform.set_global_hotkeys(hotkeys.clone(), on_press)
     }
 
     fn activate_app(&self, target: &str) {
@@ -163,13 +120,15 @@ enum LoopCommand {
     Shutdown,
 }
 
-/// Handle to a running [`DaemonServer`] allowing event injection and clean shutdown.
+/// Handle to a running `garyd` Unix-socket server allowing event injection and clean shutdown.
 pub struct DaemonHandle {
     socket_path: PathBuf,
     tx: mpsc::Sender<LoopCommand>,
     stop: Arc<AtomicBool>,
     accept_thread: Option<JoinHandle<()>>,
     loop_thread: Option<JoinHandle<()>>,
+    // Held for the entire daemon lifetime after removing the socket; never unlinked.
+    _lock_file: File,
 }
 
 impl DaemonHandle {
@@ -186,7 +145,7 @@ impl DaemonHandle {
             .map_err(|_| "garyd event loop closed".to_owned())
     }
 
-    /// Stops the listener and event loop and removes the Unix socket file.
+    /// Stops the listener, event loop, and effect worker and removes the Unix socket file.
     pub fn shutdown(mut self) {
         self.stop_inner();
     }
@@ -211,6 +170,32 @@ impl Drop for DaemonHandle {
     }
 }
 
+fn lock_file_path(socket_path: &Path) -> PathBuf {
+    let mut os = socket_path.as_os_str().to_owned();
+    os.push(".lock");
+    PathBuf::from(os)
+}
+
+fn acquire_instance_lock(socket_path: &Path) -> Result<File, String> {
+    let lock_path = lock_file_path(socket_path);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&lock_path)
+        .map_err(|e| format!("failed to open lockfile {}: {e}", lock_path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(format!(
+            "garyd already running (lock held on {})",
+            lock_path.display()
+        )),
+        Err(TryLockError::Error(e)) => Err(format!("failed to lock {}: {e}", lock_path.display())),
+    }
+}
+
 /// Starts a `garyd` Unix-socket server at `socket_path` with initial theme, `keys.toml`, and sink.
 pub fn start_daemon(
     socket_path: PathBuf,
@@ -218,18 +203,35 @@ pub fn start_daemon(
     keys: KeysConfig,
     sink: Arc<dyn DaemonEffectsSink>,
 ) -> Result<DaemonHandle, String> {
-    if let Some(parent) = socket_path.parent() {
+    start_daemon_with_keys_path(socket_path, initial_theme, keys, None, sink)
+}
+
+/// Starts a `garyd` Unix-socket server and optionally watches `keys_path` (mtime + inode) for
+/// live reloads.
+pub fn start_daemon_with_keys_path(
+    socket_path: PathBuf,
+    initial_theme: Theme,
+    keys: KeysConfig,
+    keys_path: Option<PathBuf>,
+    sink: Arc<dyn DaemonEffectsSink>,
+) -> Result<DaemonHandle, String> {
+    if let Some(parent) = socket_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create socket dir {}: {e}", parent.display()))?;
     }
-    if socket_path.exists() {
-        if UnixStream::connect(&socket_path).is_ok() {
+
+    let lock_file = acquire_instance_lock(&socket_path)?;
+    match std::fs::remove_file(&socket_path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => {
             return Err(format!(
-                "garyd already running at {}",
+                "failed to remove stale socket {}: {e}",
                 socket_path.display()
             ));
         }
-        drop(std::fs::remove_file(&socket_path));
     }
 
     let listener = UnixListener::bind(&socket_path)
@@ -255,10 +257,25 @@ pub fn start_daemon(
         drop(inject_tx.send(LoopCommand::InjectEvent(event)));
     }));
 
-    let loop_sink = Arc::clone(&sink);
+    let (effects_tx, effects_rx) = mpsc::channel::<EffectCommand>();
+    let worker_sink = Arc::clone(&sink);
+    let worker_handle = thread::Builder::new()
+        .name("garyd-effects".to_owned())
+        .spawn(move || run_effects_worker(worker_sink, effects_rx))
+        .map_err(|e| format!("failed to spawn garyd-effects thread: {e}"))?;
+
     let loop_thread = thread::Builder::new()
         .name("garyd-core".to_owned())
-        .spawn(move || run_event_loop(initial_theme, keys, loop_sink, rx))
+        .spawn(move || {
+            run_event_loop(
+                initial_theme,
+                keys,
+                keys_path,
+                effects_tx,
+                worker_handle,
+                rx,
+            )
+        })
         .map_err(|e| format!("failed to spawn garyd-core thread: {e}"))?;
 
     let accept_tx = tx.clone();
@@ -290,11 +307,18 @@ pub fn start_daemon(
         stop,
         accept_thread: Some(accept_thread),
         loop_thread: Some(loop_thread),
+        _lock_file: lock_file,
     })
 }
 
+struct OutboundQueue {
+    items: VecDeque<Arc<[u8]>>,
+    pending_theme: Option<Arc<[u8]>>,
+    closed: bool,
+}
+
 struct ClientOutbound {
-    tx: mpsc::SyncSender<Vec<u8>>,
+    shared: Arc<(Mutex<OutboundQueue>, Condvar)>,
     stream: UnixStream,
 }
 
@@ -304,13 +328,37 @@ impl ClientOutbound {
             drop(stream.shutdown(Shutdown::Both));
             return None;
         };
-        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(CLIENT_OUTBOUND_CAPACITY);
+        let shared = Arc::new((
+            Mutex::new(OutboundQueue {
+                items: VecDeque::new(),
+                pending_theme: None,
+                closed: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_shared = Arc::clone(&shared);
         let spawned = thread::Builder::new()
             .name(format!("garyd-writer-{}", client.0))
             .spawn(move || {
-                while let Ok(bytes) = rx.recv() {
-                    if write_stream.write_all(&bytes).is_err() || write_stream.flush().is_err() {
+                let (lock, cv) = &*worker_shared;
+                loop {
+                    let frame = {
+                        let mut q = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                        while q.items.is_empty() && q.pending_theme.is_none() && !q.closed {
+                            q = cv.wait(q).unwrap_or_else(PoisonError::into_inner);
+                        }
+                        if let Some(bytes) = q.items.pop_front() {
+                            bytes
+                        } else if let Some(bytes) = q.pending_theme.take() {
+                            bytes
+                        } else {
+                            break;
+                        }
+                    };
+                    if write_stream.write_all(&frame).is_err() || write_stream.flush().is_err() {
                         drop(write_stream.shutdown(Shutdown::Both));
+                        let mut q = lock.lock().unwrap_or_else(PoisonError::into_inner);
+                        q.closed = true;
                         break;
                     }
                 }
@@ -319,10 +367,53 @@ impl ClientOutbound {
             drop(stream.shutdown(Shutdown::Both));
             return None;
         }
-        Some(Self { tx, stream })
+        Some(Self { shared, stream })
+    }
+
+    fn try_send(&self, bytes: Arc<[u8]>) -> bool {
+        let (lock, cv) = &*self.shared;
+        let mut q = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.closed {
+            return false;
+        }
+        if q.pending_theme.is_some()
+            && q.items.len() + 1 < CLIENT_OUTBOUND_CAPACITY
+            && let Some(theme_bytes) = q.pending_theme.take()
+        {
+            q.items.push_back(theme_bytes);
+        }
+        if q.items.len() >= CLIENT_OUTBOUND_CAPACITY {
+            return false;
+        }
+        q.items.push_back(bytes);
+        cv.notify_one();
+        true
+    }
+
+    fn try_send_theme(&self, bytes: Arc<[u8]>) -> bool {
+        let (lock, cv) = &*self.shared;
+        let mut q = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if q.closed {
+            return false;
+        }
+        if q.pending_theme.is_none() && q.items.len() < CLIENT_OUTBOUND_CAPACITY {
+            q.items.push_back(bytes);
+        } else {
+            q.pending_theme = Some(bytes);
+        }
+        cv.notify_one();
+        true
     }
 
     fn shutdown(&self) {
+        let (lock, cv) = &*self.shared;
+        {
+            let mut q = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            q.closed = true;
+            q.items.clear();
+            q.pending_theme = None;
+        }
+        cv.notify_all();
         drop(self.stream.shutdown(Shutdown::Both));
     }
 }
@@ -428,67 +519,109 @@ fn dispatch_effects(
     core: &mut DaemonCore,
     effects: Vec<DaemonEffect>,
     clients: &mut BTreeMap<ClientId, ClientOutbound>,
-    sink: &Arc<dyn DaemonEffectsSink>,
+    effects_tx: &mpsc::Sender<EffectCommand>,
 ) {
     let mut queue = VecDeque::from(effects);
+    let mut last_encoded: Option<(BusMessage, Arc<[u8]>)> = None;
+
     while let Some(effect) = queue.pop_front() {
         match effect {
             DaemonEffect::SendToClient { client, message } => {
                 let Some(outbound) = clients.get(&client) else {
                     continue;
                 };
-                let Ok(mut bytes) = serde_json::to_vec(&message) else {
-                    continue;
+                let is_theme = matches!(message, BusMessage::Theme { .. });
+                let encoded = match last_encoded.as_ref() {
+                    Some((prev, bytes)) if prev == &message => Arc::clone(bytes),
+                    _ => {
+                        let Ok(mut raw) = serde_json::to_vec(&message) else {
+                            continue;
+                        };
+                        raw.push(b'\n');
+                        let bytes: Arc<[u8]> = Arc::from(raw);
+                        last_encoded = Some((message, Arc::clone(&bytes)));
+                        bytes
+                    }
                 };
-                bytes.push(b'\n');
-                if outbound.tx.try_send(bytes).is_err() {
+                let sent = if is_theme {
+                    outbound.try_send_theme(encoded)
+                } else {
+                    outbound.try_send(encoded)
+                };
+                if !sent {
                     if let Some(outbound) = clients.remove(&client) {
                         outbound.shutdown();
                     }
                     queue.extend(core.step(DaemonEvent::ClientDisconnected { client }));
                 }
             }
-            DaemonEffect::SyncHyperKey { spec } => sink.sync_hyperkey(spec),
-            DaemonEffect::SyncHotkeys { hotkeys } => sink.sync_hotkeys(&hotkeys),
-            DaemonEffect::ActivateApp { target } => sink.activate_app(&target),
-            DaemonEffect::PersistTheme { theme } => sink.persist_theme(&theme),
+            DaemonEffect::SyncHyperKey { spec } => {
+                drop(effects_tx.send(EffectCommand::SyncHyperKey(spec)));
+            }
+            DaemonEffect::SyncHotkeys { hotkeys } => {
+                drop(effects_tx.send(EffectCommand::SyncHotkeys(hotkeys)));
+            }
+            DaemonEffect::ActivateApp { target } => {
+                drop(effects_tx.send(EffectCommand::ActivateApp(target)));
+            }
+            DaemonEffect::PersistTheme { theme } => {
+                drop(effects_tx.send(EffectCommand::PersistTheme(theme)));
+            }
         }
     }
+
+    if let Err(violation) = core.check_invariants() {
+        eprintln!("garyd: invariant violation: {violation}");
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "imperative daemon runtime schedules periodic retry and keys.toml watch ticks"
+)]
+fn monotonic_now() -> std::time::Instant {
+    std::time::Instant::now()
 }
 
 fn run_event_loop(
     initial_theme: Theme,
     keys: KeysConfig,
-    sink: Arc<dyn DaemonEffectsSink>,
+    keys_path: Option<PathBuf>,
+    effects_tx: mpsc::Sender<EffectCommand>,
+    worker_handle: JoinHandle<()>,
     rx: mpsc::Receiver<LoopCommand>,
 ) {
     let mut core = DaemonCore::new(initial_theme, keys);
     let mut clients: BTreeMap<ClientId, ClientOutbound> = BTreeMap::new();
+    let mut keys_watcher = keys_path.map(KeysWatcher::new);
     let boot_fx = core.boot_effects();
-    dispatch_effects(&mut core, boot_fx, &mut clients, &sink);
+    dispatch_effects(&mut core, boot_fx, &mut clients, &effects_tx);
 
-    while let Ok(cmd) = rx.recv() {
-        match cmd {
-            LoopCommand::ClientConnected {
+    let mut next_tick = monotonic_now() + TICK_INTERVAL;
+
+    loop {
+        let remaining = next_tick.saturating_duration_since(monotonic_now());
+        match rx.recv_timeout(remaining) {
+            Ok(LoopCommand::ClientConnected {
                 client,
                 name,
                 writer,
-            } => {
+            }) => {
                 let Some(outbound) = ClientOutbound::spawn(client, writer) else {
                     continue;
                 };
                 clients.insert(client, outbound);
                 let fx = core.step(DaemonEvent::ClientConnected { client, name });
-                dispatch_effects(&mut core, fx, &mut clients, &sink);
+                dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
             }
-            LoopCommand::ClientDisconnected { client } => {
+            Ok(LoopCommand::ClientDisconnected { client }) => {
                 if let Some(outbound) = clients.remove(&client) {
                     outbound.shutdown();
                     let fx = core.step(DaemonEvent::ClientDisconnected { client });
-                    dispatch_effects(&mut core, fx, &mut clients, &sink);
+                    dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
                 }
             }
-            LoopCommand::ClientRequest { client, request } => {
+            Ok(LoopCommand::ClientRequest { client, request }) => {
                 let fx = match request {
                     BusRequest::Hello { .. } => Vec::new(),
                     BusRequest::Ping => vec![DaemonEffect::SendToClient {
@@ -514,6 +647,9 @@ fn run_event_loop(
                     BusRequest::EmitAction { action } => {
                         core.step(DaemonEvent::EmitAction { action })
                     }
+                    BusRequest::ActivateApp { bundle_id } => {
+                        core.step(DaemonEvent::ActivateApp { client, bundle_id })
+                    }
                     BusRequest::PublishCustom { topic, payload } => {
                         core.step(DaemonEvent::PublishCustom {
                             client,
@@ -522,70 +658,32 @@ fn run_event_loop(
                         })
                     }
                 };
-                dispatch_effects(&mut core, fx, &mut clients, &sink);
+                dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
             }
-            LoopCommand::InjectEvent(event) => {
+            Ok(LoopCommand::InjectEvent(event)) => {
                 let fx = core.step(event);
-                dispatch_effects(&mut core, fx, &mut clients, &sink);
+                dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
             }
-            LoopCommand::Shutdown => {
+            Ok(LoopCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 for (_, outbound) in std::mem::take(&mut clients) {
                     outbound.shutdown();
                 }
-                sink.sync_hyperkey(None);
-                sink.sync_hotkeys(&BTreeSet::new());
                 break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                next_tick = monotonic_now() + TICK_INTERVAL;
+                drop(effects_tx.send(EffectCommand::RetryTick));
+                if let Some(watcher) = keys_watcher.as_mut()
+                    && let Some(config) = watcher.poll_update()
+                {
+                    let fx = core.step(DaemonEvent::LoadKeysConfig { config });
+                    dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
+                }
             }
         }
     }
-}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use gary_config::Palette;
-    use gary_types::Rgba;
-
-    #[test]
-    fn format_and_write_palette_skips_invalid_color_tokens() {
-        let mut theme = Theme::from_palette(&Palette::default());
-        let accent = Rgba::from_u8(0x12, 0x34, 0x56, 0xff);
-        theme.colors.insert("accent".to_owned(), accent);
-        theme
-            .colors
-            .insert("bad key".to_owned(), Rgba::from_u8(1, 2, 3, 255));
-        theme
-            .colors
-            .insert("bad\"quote".to_owned(), Rgba::from_u8(4, 5, 6, 255));
-        theme
-            .colors
-            .insert("bad=val\ninjected".to_owned(), Rgba::from_u8(7, 8, 9, 255));
-        theme
-            .colors
-            .insert(String::new(), Rgba::from_u8(10, 11, 12, 255));
-        theme
-            .colors
-            .insert("x".repeat(65), Rgba::from_u8(13, 14, 15, 255));
-
-        let dir = std::env::temp_dir().join(format!(
-            "garyd-palette-validate-test-{}",
-            std::process::id()
-        ));
-        drop(std::fs::remove_dir_all(&dir));
-        let path = dir.join("palette.toml");
-        let seq = AtomicU64::new(0);
-
-        write_palette_atomic(&path, &theme, &seq).expect("write palette");
-        let raw = std::fs::read_to_string(&path).expect("read palette");
-        let parsed = Palette::parse_toml(&raw).expect("palette.toml parses cleanly");
-
-        assert_eq!(parsed.get("accent"), Some(accent));
-        assert_eq!(parsed.get("bad key"), None);
-        assert_eq!(parsed.get("bad\"quote"), None);
-        assert_eq!(parsed.get("bad=val\ninjected"), None);
-        assert_eq!(parsed.get(""), None);
-        assert_eq!(parsed.get(&"x".repeat(65)), None);
-
-        drop(std::fs::remove_dir_all(&dir));
-    }
+    drop(effects_tx.send(EffectCommand::Shutdown));
+    drop(effects_tx);
+    drop(worker_handle.join());
 }

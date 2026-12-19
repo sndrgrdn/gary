@@ -77,6 +77,9 @@ pub enum BusRequest {
     EmitAction {
         action: String,
     },
+    ActivateApp {
+        bundle_id: String,
+    },
     PublishCustom {
         topic: String,
         payload: serde_json::Value,
