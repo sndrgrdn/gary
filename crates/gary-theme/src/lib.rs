@@ -10,7 +10,9 @@ pub mod view;
 use std::error::Error;
 use std::fmt;
 
-use gary_client::{ClientError, GaryClient};
+use gary_client::{ClientError, GaryClient, GaryWriter};
+use gary_ui::{OverlayKey, ThemeTokens};
+use garyd_core::BusMessage;
 
 pub use catalog::{
     NamedPalette, builtin_palettes, is_dark_palette, load_catalog, parse_named_palette,
@@ -64,29 +66,108 @@ impl From<TargetSyncError> for DispatchError {
     }
 }
 
-/// Executes [`ThemePickerEffect`] items against an optional connected [`GaryClient`] and explicit
-/// [`ExternalTargetPaths`].
-pub fn dispatch_effects(
+/// Applies one incoming `garyd` [`BusMessage`] to `state` and `tokens`, returning any resulting
+/// [`ThemePickerEffect`]s.
+#[must_use]
+pub fn handle_bus_message(
+    state: &mut ThemePickerState,
+    tokens: &mut ThemeTokens,
+    msg: BusMessage,
+    catalog: &[NamedPalette],
+) -> Vec<ThemePickerEffect> {
+    match msg {
+        BusMessage::Hotkey { id, .. } if id == TOGGLE_ACTION => {
+            state.step(ThemePickerEvent::Toggle, catalog)
+        }
+        BusMessage::Action { action } if action == TOGGLE_ACTION => {
+            state.step(ThemePickerEvent::Toggle, catalog)
+        }
+        BusMessage::Theme { theme, .. } => {
+            *tokens = ThemeTokens::from_theme(&theme);
+            Vec::new()
+        }
+        BusMessage::Welcome { .. }
+        | BusMessage::Pong
+        | BusMessage::Error { .. }
+        | BusMessage::Hotkey { .. }
+        | BusMessage::Action { .. }
+        | BusMessage::Displays { .. }
+        | BusMessage::Insets { .. }
+        | BusMessage::Custom { .. } => Vec::new(),
+    }
+}
+
+/// Routes one normalized [`OverlayKey`] event into [`ThemePickerState::step`], returning any
+/// resulting [`ThemePickerEffect`]s.
+#[must_use]
+pub fn handle_overlay_key(
+    state: &mut ThemePickerState,
+    key: OverlayKey,
+    catalog: &[NamedPalette],
+) -> Vec<ThemePickerEffect> {
+    match key {
+        OverlayKey::Up => state.step(ThemePickerEvent::ArrowUp, catalog),
+        OverlayKey::Down => state.step(ThemePickerEvent::ArrowDown, catalog),
+        OverlayKey::Enter => state.step(ThemePickerEvent::Confirm, catalog),
+        OverlayKey::Escape => state.step(ThemePickerEvent::Cancel, catalog),
+        OverlayKey::Backspace | OverlayKey::Char(_) | OverlayKey::Copy => Vec::new(),
+    }
+}
+
+trait ThemeBusSink {
+    fn send_preview(&mut self, theme: gary_config::Theme) -> Result<(), ClientError>;
+    fn send_commit(&mut self, theme: gary_config::Theme) -> Result<(), ClientError>;
+    fn send_revert(&mut self) -> Result<(), ClientError>;
+}
+
+impl ThemeBusSink for GaryClient {
+    fn send_preview(&mut self, theme: gary_config::Theme) -> Result<(), ClientError> {
+        self.theme_preview(theme)
+    }
+
+    fn send_commit(&mut self, theme: gary_config::Theme) -> Result<(), ClientError> {
+        self.theme_commit(theme)
+    }
+
+    fn send_revert(&mut self) -> Result<(), ClientError> {
+        self.theme_revert()
+    }
+}
+
+impl ThemeBusSink for GaryWriter {
+    fn send_preview(&mut self, theme: gary_config::Theme) -> Result<(), ClientError> {
+        self.theme_preview(theme)
+    }
+
+    fn send_commit(&mut self, theme: gary_config::Theme) -> Result<(), ClientError> {
+        self.theme_commit(theme)
+    }
+
+    fn send_revert(&mut self) -> Result<(), ClientError> {
+        self.theme_revert()
+    }
+}
+
+fn dispatch_effects_inner<S: ThemeBusSink>(
     effects: &[ThemePickerEffect],
-    client: Option<&mut GaryClient>,
+    mut sink: Option<&mut S>,
     targets: &ExternalTargetPaths,
 ) -> Result<(), DispatchError> {
-    let mut client = client;
     for effect in effects {
         match effect {
             ThemePickerEffect::SendPreview(theme) => {
-                if let Some(c) = client.as_deref_mut() {
-                    c.theme_preview(theme.clone())?;
+                if let Some(s) = sink.as_deref_mut() {
+                    s.send_preview(theme.clone())?;
                 }
             }
             ThemePickerEffect::SendCommit(theme) => {
-                if let Some(c) = client.as_deref_mut() {
-                    c.theme_commit(theme.clone())?;
+                if let Some(s) = sink.as_deref_mut() {
+                    s.send_commit(theme.clone())?;
                 }
             }
             ThemePickerEffect::SendRevert => {
-                if let Some(c) = client.as_deref_mut() {
-                    c.theme_revert()?;
+                if let Some(s) = sink.as_deref_mut() {
+                    s.send_revert()?;
                 }
             }
             ThemePickerEffect::SyncExternalTargets(palette) => {
@@ -96,4 +177,24 @@ pub fn dispatch_effects(
         }
     }
     Ok(())
+}
+
+/// Executes [`ThemePickerEffect`] items against an optional connected [`GaryClient`] and explicit
+/// [`ExternalTargetPaths`].
+pub fn dispatch_effects(
+    effects: &[ThemePickerEffect],
+    client: Option<&mut GaryClient>,
+    targets: &ExternalTargetPaths,
+) -> Result<(), DispatchError> {
+    dispatch_effects_inner(effects, client, targets)
+}
+
+/// Executes [`ThemePickerEffect`] items against an optional cloned [`GaryWriter`] and explicit
+/// [`ExternalTargetPaths`].
+pub fn dispatch_effects_with_writer(
+    effects: &[ThemePickerEffect],
+    writer: Option<&mut GaryWriter>,
+    targets: &ExternalTargetPaths,
+) -> Result<(), DispatchError> {
+    dispatch_effects_inner(effects, writer, targets)
 }

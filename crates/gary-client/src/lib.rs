@@ -80,6 +80,58 @@ pub enum BusMode {
     Standalone { theme: Theme },
 }
 
+/// Cloned write half of a [`GaryClient`] connection sharing the same underlying Unix socket
+/// and `garyd` [`ClientId`]. Safe to hold on a UI thread while another thread blocks in
+/// [`GaryClient::read_message`].
+#[derive(Debug)]
+pub struct GaryWriter {
+    client_id: ClientId,
+    writer: UnixStream,
+}
+
+fn write_request(writer: &mut UnixStream, req: &BusRequest) -> Result<(), ClientError> {
+    let mut payload = serde_json::to_vec(req)?;
+    payload.push(b'\n');
+    writer.write_all(&payload)?;
+    writer.flush()?;
+    Ok(())
+}
+
+impl GaryWriter {
+    /// Returns the monotonic [`ClientId`] assigned by `garyd`.
+    #[must_use]
+    pub const fn client_id(&self) -> ClientId {
+        self.client_id
+    }
+
+    /// Sends one NDJSON [`BusRequest`] frame to `garyd`.
+    pub fn send(&mut self, req: &BusRequest) -> Result<(), ClientError> {
+        write_request(&mut self.writer, req)
+    }
+
+    /// Broadcasts a connection-scoped live theme preview to all `Theme` subscribers.
+    pub fn theme_preview(&mut self, theme: Theme) -> Result<(), ClientError> {
+        self.send(&BusRequest::ThemePreview { theme })
+    }
+
+    /// Commits a theme persistently and broadcasts it to all `Theme` subscribers.
+    pub fn theme_commit(&mut self, theme: Theme) -> Result<(), ClientError> {
+        self.send(&BusRequest::ThemeCommit { theme })
+    }
+
+    /// Reverts an active preview owned by this client.
+    pub fn theme_revert(&mut self) -> Result<(), ClientError> {
+        self.send(&BusRequest::ThemeRevert)
+    }
+
+    /// Broadcasts a named action on the `Actions` topic.
+    pub fn emit_action(&mut self, action: impl Into<String>) -> Result<(), ClientError> {
+        self.send(&BusRequest::EmitAction {
+            action: action.into(),
+        })
+    }
+}
+
 /// Persistent bidirectional client connected to `garyd.sock`.
 #[derive(Debug)]
 pub struct GaryClient {
@@ -139,6 +191,15 @@ impl GaryClient {
         self.client_id
     }
 
+    /// Clones the write half of this connection so another thread can send requests while
+    /// this client blocks in [`Self::read_message`].
+    pub fn try_clone_writer(&self) -> Result<GaryWriter, ClientError> {
+        Ok(GaryWriter {
+            client_id: self.client_id,
+            writer: self.writer.try_clone()?,
+        })
+    }
+
     /// Configures read timeout on the underlying Unix stream (`None` = blocking).
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<(), ClientError> {
         self.reader.get_ref().set_read_timeout(timeout)?;
@@ -147,11 +208,7 @@ impl GaryClient {
 
     /// Sends one NDJSON [`BusRequest`] frame to `garyd`.
     pub fn send(&mut self, req: &BusRequest) -> Result<(), ClientError> {
-        let mut payload = serde_json::to_vec(req)?;
-        payload.push(b'\n');
-        self.writer.write_all(&payload)?;
-        self.writer.flush()?;
-        Ok(())
+        write_request(&mut self.writer, req)
     }
 
     /// Replaces this client's active topic subscriptions.

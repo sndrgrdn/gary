@@ -544,3 +544,71 @@ fn end_to_end_garyd_preview_under_8ms_and_reverts_on_esc_and_disconnect() {
     handle.shutdown();
     drop(fs::remove_dir_all(&dir));
 }
+
+#[test]
+fn overlay_key_and_bus_routing_preview_commit_and_revert() {
+    use gary_theme::{handle_bus_message, handle_overlay_key};
+    use gary_ui::OverlayKey;
+
+    let catalog = builtin_palettes();
+    let mut state = ThemePickerState::new(&catalog[0].id);
+    let mut tokens = ThemeTokens::from_theme(&catalog[0].to_theme());
+
+    // Action toggles picker open
+    assert!(
+        handle_bus_message(
+            &mut state,
+            &mut tokens,
+            BusMessage::Action {
+                action: TOGGLE_ACTION.to_owned(),
+            },
+            &catalog,
+        )
+        .is_empty()
+    );
+    assert!(matches!(state, ThemePickerState::Open { .. }));
+
+    // ArrowDown emits immediate SendPreview
+    let preview_fx = handle_overlay_key(&mut state, OverlayKey::Down, &catalog);
+    assert_eq!(
+        preview_fx,
+        vec![ThemePickerEffect::SendPreview(catalog[1].to_theme())]
+    );
+
+    // Live BusMessage::Theme repaints picker tokens in sync with the bar
+    let light = catalog
+        .iter()
+        .find(|p| p.id == "paper-light")
+        .expect("paper-light builtin");
+    assert!(
+        handle_bus_message(
+            &mut state,
+            &mut tokens,
+            BusMessage::Theme {
+                theme: light.to_theme(),
+                preview: true,
+            },
+            &catalog,
+        )
+        .is_empty()
+    );
+    assert!(!tokens.is_dark);
+
+    // Escape emits SendRevert and hides picker
+    let cancel_fx = handle_overlay_key(&mut state, OverlayKey::Escape, &catalog);
+    assert_eq!(cancel_fx, vec![ThemePickerEffect::SendRevert]);
+    assert!(matches!(state, ThemePickerState::Hidden { .. }));
+
+    // Re-open, move down, and Enter commits + syncs external targets
+    drop(state.step(ThemePickerEvent::Open, &catalog));
+    drop(handle_overlay_key(&mut state, OverlayKey::Down, &catalog));
+    let commit_fx = handle_overlay_key(&mut state, OverlayKey::Enter, &catalog);
+    assert_eq!(
+        commit_fx,
+        vec![
+            ThemePickerEffect::SendCommit(catalog[1].to_theme()),
+            ThemePickerEffect::SyncExternalTargets(catalog[1].clone()),
+        ]
+    );
+    assert!(matches!(state, ThemePickerState::Hidden { .. }));
+}

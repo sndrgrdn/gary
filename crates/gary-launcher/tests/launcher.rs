@@ -553,3 +553,49 @@ fn keystroke_to_rank_and_render_latency_is_under_2ms_p95() {
         "keystroke-to-rank+render p95 latency was {p95_us} us (budget: < 2000 us)"
     );
 }
+
+#[test]
+fn overlay_key_routing_edits_query_navigates_copies_and_dismisses() {
+    use gary_launcher::{ResultItem, handle_overlay_key};
+    use gary_ui::OverlayKey;
+
+    let mut state = LauncherState::new(synthetic_apps(5));
+    drop(state.step(LauncherEvent::Open, 1_000));
+
+    for ch in "2+3".chars() {
+        assert!(handle_overlay_key(&mut state, OverlayKey::Char(ch), 1_001).is_empty());
+    }
+    assert!(matches!(
+        state.phase(),
+        LauncherPhase::Open { query, results, .. }
+            if query == "2+3" && matches!(results.first(), Some(ResultItem::Calc(c)) if c.value == "5")
+    ));
+
+    let copy_effects = handle_overlay_key(&mut state, OverlayKey::Copy, 1_002);
+    assert_eq!(
+        copy_effects,
+        vec![
+            LauncherEffect::CopyText {
+                text: "5".to_owned(),
+            },
+            LauncherEffect::HideWindow,
+        ]
+    );
+    assert!(!state.is_open());
+
+    drop(state.step(LauncherEvent::Open, 1_003));
+    assert!(handle_overlay_key(&mut state, OverlayKey::Char('s'), 1_004).is_empty());
+    assert!(handle_overlay_key(&mut state, OverlayKey::Char('a'), 1_005).is_empty());
+    assert!(handle_overlay_key(&mut state, OverlayKey::Backspace, 1_006).is_empty());
+    assert!(matches!(
+        state.phase(),
+        LauncherPhase::Open { query, .. } if query == "s"
+    ));
+
+    assert!(handle_overlay_key(&mut state, OverlayKey::Down, 1_007).is_empty());
+    assert!(handle_overlay_key(&mut state, OverlayKey::Up, 1_008).is_empty());
+
+    let esc_effects = handle_overlay_key(&mut state, OverlayKey::Escape, 1_009);
+    assert_eq!(esc_effects, vec![LauncherEffect::HideWindow]);
+    assert!(!state.is_open());
+}
