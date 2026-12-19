@@ -323,6 +323,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "gary-theme"
+version = "0.10.0-alpha.1"
+dependencies = [
+ "gary-client",
+ "gary-config",
+ "gary-types",
+ "gary-ui",
+ "garyd",
+ "garyd-core",
+ "rune",
+ "tear-pbt",
+]
+
+[[package]]
 name = "gary-types"
 version = "0.10.0-alpha.1"
 dependencies = [

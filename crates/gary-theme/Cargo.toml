@@ -1,0 +1,27 @@
+[package]
+name = "gary-theme"
+description = "Native Tinted Glass theme switcher and external target applier for garyd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "gary-theme"
+path = "src/main.rs"
+
+[dependencies]
+gary-client = { workspace = true }
+gary-config = { workspace = true }
+gary-types = { workspace = true }
+gary-ui = { workspace = true }
+garyd-core = { workspace = true }
+rune = { workspace = true }
+
+[dev-dependencies]
+garyd = { path = "../garyd" }
+tear-pbt = { workspace = true }
+
+[lints]
+workspace = true
