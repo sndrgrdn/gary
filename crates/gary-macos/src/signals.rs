@@ -11,9 +11,15 @@ extern "C" fn handle_shutdown_signal(sig: c_int) {
     let fd = SIGNAL_WRITE_FD.load(Ordering::Relaxed);
     if fd >= 0 {
         let byte = (sig & 0xff) as u8;
-        // SAFETY: `libc::write` is POSIX async-signal-safe, `fd` is a non-blocking pipe write end
-        // while published in `SIGNAL_WRITE_FD`, and `byte` is a 1-byte stack buffer.
-        let _ = unsafe { libc::write(fd, (&raw const byte).cast::<c_void>(), 1) };
+        // SAFETY: `libc::__error` and `libc::write` are async-signal-safe on macOS; saving and
+        // restoring `errno` prevents `EAGAIN`/`EBADF` from clobbering the interrupted thread's
+        // `errno`. `fd` is a non-blocking pipe write end while published in `SIGNAL_WRITE_FD`,
+        // and `byte` is a 1-byte stack buffer.
+        unsafe {
+            let saved_errno = *libc::__error();
+            let _ = libc::write(fd, (&raw const byte).cast::<c_void>(), 1);
+            *libc::__error() = saved_errno;
+        }
     }
 }
 

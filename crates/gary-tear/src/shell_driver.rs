@@ -298,7 +298,8 @@ impl DriverApp {
                     .reload_from_disk(self.now(), self.wall())
                     .map_err(|e| Failure::assert("reload-disk", e.to_string()))?;
                 self.drain_hotkey_accounting();
-                self.had_live_vm_on_enable = enabled && self.driver.loaded_vm_count() > 0;
+                self.had_live_vm_on_enable =
+                    enabled && (self.had_live_vm_on_enable || self.last_source_valid);
                 Ok(json!({ "enabled": enabled, "vms": self.driver.loaded_vm_count() }))
             }
             DriverAction::SummonSurface => {
