@@ -174,10 +174,6 @@ impl ThemeTokens {
                 Rgba::from_u8(0xb7, 0x1c, 0x1c, 255),
             )
         };
-        let mut good_rgba = pick(&["green", "good"], good_default);
-        let mut warn_rgba = pick(&["yellow", "warn"], warn_default);
-        let mut bad_rgba = pick(&["red", "bad"], bad_default);
-
         let black = Rgba::from_u8(0, 0, 0, 255);
         let white = Rgba::from_u8(255, 255, 255, 255);
 
@@ -191,6 +187,31 @@ impl ThemeTokens {
         } else {
             mix_rgba(bg_rgba, fg_rgba, 0.025)
         };
+
+        let good_rgba = ensure_alpha_contrast(
+            pick(&["green", "good"], good_default),
+            1.0,
+            surface_top_rgba,
+            surface_bottom_rgba,
+            AA_CONTRAST_TARGET,
+        )
+        .0;
+        let warn_rgba = ensure_alpha_contrast(
+            pick(&["yellow", "warn"], warn_default),
+            1.0,
+            surface_top_rgba,
+            surface_bottom_rgba,
+            AA_CONTRAST_TARGET,
+        )
+        .0;
+        let bad_rgba = ensure_alpha_contrast(
+            pick(&["red", "bad"], bad_default),
+            1.0,
+            surface_top_rgba,
+            surface_bottom_rgba,
+            AA_CONTRAST_TARGET,
+        )
+        .0;
 
         let (fg_rgb, fg_a) = ensure_alpha_contrast(
             fg_rgba,
@@ -223,19 +244,6 @@ impl ThemeTokens {
             surface_bottom_rgba,
             AA_CONTRAST_TARGET,
         );
-
-        if !is_dark {
-            let worst_light_surface = if surface_top_rgba.relative_luminance()
-                <= surface_bottom_rgba.relative_luminance()
-            {
-                surface_top_rgba
-            } else {
-                surface_bottom_rgba
-            };
-            good_rgba = good_rgba.ensure_contrast(worst_light_surface, AA_CONTRAST_TARGET);
-            warn_rgba = warn_rgba.ensure_contrast(worst_light_surface, AA_CONTRAST_TARGET);
-            bad_rgba = bad_rgba.ensure_contrast(worst_light_surface, AA_CONTRAST_TARGET);
-        }
 
         Self {
             is_dark,
@@ -522,18 +530,16 @@ mod tests {
                         "{name} {token_name} on {surface_name}: linear contrast {linear_ratio:.2} < 4.5"
                     );
                 }
-                if !tokens.is_dark {
-                    for (token_name, color) in [
-                        ("good", tokens.good),
-                        ("warn", tokens.warn),
-                        ("bad", tokens.bad),
-                    ] {
-                        let ratio = composited_contrast(color, surface);
-                        assert!(
-                            ratio >= 4.5,
-                            "{name} semantic {token_name} on {surface_name}: contrast {ratio:.2} < 4.5"
-                        );
-                    }
+                for (token_name, color) in [
+                    ("good", tokens.good),
+                    ("warn", tokens.warn),
+                    ("bad", tokens.bad),
+                ] {
+                    let ratio = composited_contrast(color, surface);
+                    assert!(
+                        ratio >= 4.5,
+                        "{name} semantic {token_name} on {surface_name}: contrast {ratio:.2} < 4.5"
+                    );
                 }
             }
             if name == "mid-tone" {
