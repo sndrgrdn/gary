@@ -473,6 +473,13 @@ impl<D: OverlayDelegate> PanelController<D> {
         }
     }
 
+    const fn is_shown(&self) -> bool {
+        matches!(
+            self.state,
+            PanelRunState::Running(PanelVisibility::Shown { .. })
+        )
+    }
+
     fn step(&mut self, event: PanelEvent<D::Message>) -> Vec<PanelEffect> {
         let PanelRunState::Running(current) = self.state else {
             return Vec::new();
@@ -482,10 +489,13 @@ impl<D: OverlayDelegate> PanelController<D> {
                 let outcome = self.delegate.on_message(msg);
                 self.sync_visibility(current, outcome)
             }
-            PanelEvent::Key(key) => {
-                let outcome = self.delegate.on_key(key);
-                self.sync_visibility(current, outcome)
-            }
+            PanelEvent::Key(key) => match current {
+                PanelVisibility::Shown { .. } => {
+                    let outcome = self.delegate.on_key(key);
+                    self.sync_visibility(current, outcome)
+                }
+                PanelVisibility::Hidden => Vec::new(),
+            },
             PanelEvent::Focus(focused) => match (current, focused) {
                 (PanelVisibility::Shown { .. }, true) => {
                     self.state = PanelRunState::Running(PanelVisibility::Shown { focused: true });
@@ -547,6 +557,9 @@ fn panel_view<D: OverlayDelegate>(state: &PanelHost<D>, _cx: &mut Cx<PanelHost<D
 }
 
 fn panel_on_key<D: OverlayDelegate>(state: &mut PanelHost<D>, ev: &KeyEvent, _tx: &mut Tx) -> bool {
+    if !state.controller.is_shown() {
+        return false;
+    }
     let Some(key) = map_key_event(ev) else {
         return false;
     };
@@ -1053,6 +1066,30 @@ mod tests {
         assert!(ctrl.check_invariants().is_ok());
         assert!(ctrl.step(PanelEvent::Message(FakeMsg::Show)).is_empty());
         assert_eq!(ctrl.delegate.message_calls, 1);
+    }
+
+    #[test]
+    fn panel_controller_keys_dismiss_when_shown_and_ignore_when_hidden() {
+        let mut ctrl = PanelController::new(FakeDelegate::new(false), true);
+        assert!(ctrl.step(PanelEvent::Key(OverlayKey::Escape)).is_empty());
+        assert_eq!(ctrl.delegate.key_calls, 0);
+        assert!(!ctrl.is_shown());
+
+        assert_eq!(
+            ctrl.step(PanelEvent::Message(FakeMsg::Show)),
+            vec![PanelEffect::Show]
+        );
+        assert!(ctrl.is_shown());
+        assert!(ctrl.step(PanelEvent::Focus(true)).is_empty());
+
+        assert_eq!(
+            ctrl.step(PanelEvent::Key(OverlayKey::Escape)),
+            vec![PanelEffect::Hide]
+        );
+        assert_eq!(ctrl.delegate.key_calls, 1);
+        assert_eq!(ctrl.visibility(), PanelVisibility::Hidden);
+        assert!(!ctrl.is_shown());
+        assert!(ctrl.check_invariants().is_ok());
     }
 
     #[test]
