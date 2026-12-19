@@ -1,0 +1,21 @@
+[package]
+name = "garyd-core"
+description = "Pure deterministic state machine and wire protocol for the garyd base daemon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-config = { workspace = true }
+gary-types = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tear-pbt = { workspace = true }
+
+[lints]
+workspace = true

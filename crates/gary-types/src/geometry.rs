@@ -130,7 +130,7 @@ impl NotchRange {
 }
 
 /// Pure snapshot of one attached display.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DisplayInfo {
     pub id: DisplayId,
     pub index: usize,

@@ -7,6 +7,9 @@ members = [
   "crates/gary-socket",
   "crates/gary-pkg",
   "crates/gary-core",
+  "crates/garyd-core",
+  "crates/gary-client",
+  "crates/garyd",
   "crates/gary-script",
   "crates/gary-macos",
   "crates/gary-caps",
@@ -29,6 +32,8 @@ gary-protocol = { path = "crates/gary-protocol" }
 gary-socket = { path = "crates/gary-socket" }
 gary-pkg = { path = "crates/gary-pkg" }
 gary-core = { path = "crates/gary-core" }
+garyd-core = { path = "crates/garyd-core" }
+gary-client = { path = "crates/gary-client" }
 gary-script = { path = "crates/gary-script" }
 gary-macos = { path = "crates/gary-macos" }
 gary-caps = { path = "crates/gary-caps" }

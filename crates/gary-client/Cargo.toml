@@ -1,0 +1,17 @@
+[package]
+name = "gary-client"
+description = "Persistent NDJSON Unix-socket client and standalone theme fallback for garyd"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-config = { workspace = true }
+gary-types = { workspace = true }
+garyd-core = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

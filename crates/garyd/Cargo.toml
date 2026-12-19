@@ -1,0 +1,25 @@
+[package]
+name = "garyd"
+description = "Headless Gary base daemon: Hyper key, global hotkeys, built-in app shortcuts, live theme bus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "garyd"
+path = "src/main.rs"
+
+[dependencies]
+gary-config = { workspace = true }
+gary-macos = { workspace = true }
+gary-types = { workspace = true }
+garyd-core = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+gary-client = { workspace = true }
+
+[lints]
+workspace = true

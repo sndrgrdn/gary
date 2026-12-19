@@ -118,7 +118,7 @@ impl Default for BarTheme {
 }
 
 /// Resolved shell theme ready for Rune and `@gary/theme`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Theme {
     pub colors: BTreeMap<String, Rgba>,
