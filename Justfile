@@ -11,7 +11,7 @@ test *args:
 
 # Run Tear property tests (nightly profile) and 500-run Tear model suite.
 tear *args:
-    PBT_PROFILE=nightly mise exec -- mbx nextest run --locked --workspace --all-features --profile soak
+    PBT_PROFILE=nightly mise exec -- mbx nextest run --locked --workspace --all-features
     mise exec -- mbx build -p gary-tear
     bunx --bun @anomaly/tear test --host target/debug/gary-tear --masks run --runs 500 {{args}}
 
