@@ -135,13 +135,15 @@ pub fn emit_action(socket_path: &Path, action: &str) -> Result<(), DaemonCliErro
 }
 
 fn locate_garyd_binary() -> PathBuf {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "binary lookup reads PATH once at CLI exec boundary"
+    )]
+    let path_var = std::env::var_os("PATH");
     if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
+        && let Some(resolved) = crate::supervise::resolve_binary("garyd", &exe, path_var.as_deref())
     {
-        let sibling = dir.join("garyd");
-        if sibling.is_file() {
-            return sibling;
-        }
+        return resolved;
     }
     PathBuf::from("garyd")
 }

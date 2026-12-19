@@ -37,7 +37,16 @@ main() {
         mkdir -p "$HOME/Applications"
         rm -rf "$HOME/Applications/.Gary.app.new" "$HOME/Applications/.Gary.app.old"
         ditto "$work/unzipped/Gary.app" "$HOME/Applications/.Gary.app.new"
-        if [ -x "$APP/Contents/MacOS/gary" ]; then "$APP/Contents/MacOS/gary" quit; fi
+        if [ -x "$APP/Contents/MacOS/gary" ]; then
+            "$APP/Contents/MacOS/gary" login off >/dev/null 2>&1 || true
+            "$APP/Contents/MacOS/gary" quit >/dev/null 2>&1 || true
+            tries=0
+            while "$APP/Contents/MacOS/gary" ping >/dev/null 2>&1; do
+                tries=$((tries + 1))
+                [ "$tries" -lt 25 ] || break
+                sleep 0.2
+            done
+        fi
         if [ -d "$APP" ]; then mv "$APP" "$HOME/Applications/.Gary.app.old"; fi
         mv "$HOME/Applications/.Gary.app.new" "$APP"
         rm -rf "$HOME/Applications/.Gary.app.old"
@@ -47,15 +56,12 @@ main() {
     mkdir -p "$(dirname "$LINK")"
     ln -sfn "$APP/Contents/MacOS/gary" "$LINK"
     "$LINK" login on
-    if ! "$LINK" ping >/dev/null 2>&1; then
-        open -g "$APP"
-        tries=0
-        until "$LINK" ping >/dev/null 2>&1; do
-            tries=$((tries + 1))
-            [ "$tries" -lt 50 ] || fail "Gary did not start; see ~/Library/Logs/gary.log"
-            sleep 0.2
-        done
-    fi
+    tries=0
+    until "$LINK" ping >/dev/null 2>&1; do
+        tries=$((tries + 1))
+        [ "$tries" -lt 50 ] || fail "Gary did not start; see ~/Library/Logs/gary.log"
+        sleep 0.2
+    done
     echo "Gary $version is running"
 
     case ":$PATH:" in
