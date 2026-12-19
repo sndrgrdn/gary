@@ -6,12 +6,11 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::ptr::NonNull;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gary_types::{FocusSnapshot, NotificationPost, SessionSnapshot, WifiSnapshot};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFRetained, CFString, CFType};
+use gary_types::{FocusSnapshot, NotificationPost, SessionSnapshot};
+use objc2_core_foundation::{CFBoolean, CFString};
 
 use crate::cache::TtlCache;
 use crate::spi;
@@ -24,7 +23,6 @@ struct FocusCache {
 
 static FOCUS_CACHE: Mutex<Option<FocusCache>> = Mutex::new(None);
 static SESSION_CACHE: TtlCache<SessionSnapshot> = TtlCache::new(Duration::from_millis(250));
-static WIFI_CACHE: TtlCache<WifiSnapshot> = TtlCache::new(Duration::from_secs(1));
 static FOCUS_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
 fn focus_assertions_path() -> Option<&'static PathBuf> {
@@ -119,96 +117,25 @@ pub fn focus_snapshot() -> FocusSnapshot {
 /// Checks whether the macOS screen is locked (`CGSessionCopyCurrentDictionary`) with RAII + 250ms cache.
 #[must_use]
 pub fn session_snapshot() -> SessionSnapshot {
-    SESSION_CACHE.get_or_refresh(|| {
-        let Some(dict) = spi::cg_session_copy_dict() else {
-            return SessionSnapshot::default();
-        };
-        let k_locked = CFString::from_str("CGSSessionScreenIsLocked");
-        let k_on_console = CFString::from_str("kCGSSessionOnConsoleKey");
-        let locked = dict
-            .get(&k_locked)
-            .and_then(|v| v.downcast::<CFBoolean>().ok())
-            .is_some_and(|b| b.value());
-        let active = dict
-            .get(&k_on_console)
-            .and_then(|v| v.downcast::<CFBoolean>().ok())
-            .is_none_or(|b| b.value());
-        SessionSnapshot { locked, active }
-    })
-}
-
-/// Native zero-subprocess Wi-Fi state read via `SystemConfiguration` `SCDynamicStoreCopyValue`
-/// (`State:/Network/Interface/en0/AirPort` + `State:/Network/Global/IPv4`), cached for 1s.
-#[must_use]
-pub fn wifi_snapshot() -> WifiSnapshot {
-    WIFI_CACHE.get_or_refresh(read_wifi_native)
-}
-
-fn read_wifi_native() -> WifiSnapshot {
-    let t = spi::table();
-    let (Some(create), Some(copy_val)) = (t.sc_store_create, t.sc_store_copy_value) else {
-        return WifiSnapshot::default();
-    };
-    let name = CFString::from_str("gary-wifi");
-    let name_ptr: *const CFString = &*name;
-    // SAFETY: Passes valid `CFStringRef` name and null allocator/callback/context.
-    let store_raw = unsafe {
-        create(
-            std::ptr::null(),
-            name_ptr.cast(),
-            std::ptr::null(),
-            std::ptr::null(),
-        )
-    };
-    let Some(store_nn) = NonNull::new(store_raw.cast_mut()) else {
-        return WifiSnapshot::default();
-    };
-    // SAFETY: `+1` retained `SCDynamicStoreRef` wrapped immediately in `CFRetained<CFType>`.
-    let _store: CFRetained<CFType> = unsafe { CFRetained::from_raw(store_nn.cast()) };
-
-    let key = CFString::from_str("State:/Network/Interface/en0/AirPort");
-    let key_ptr: *const CFString = &*key;
-    // SAFETY: Valid `SCDynamicStoreRef` and `CFStringRef` key; returns `+1` retained `CFPropertyListRef` or null.
-    let val_raw = unsafe { copy_val(store_raw, key_ptr.cast()) };
-    if let Some(val_nn) = NonNull::new(val_raw.cast_mut()) {
-        // SAFETY: `+1` retained `CFDictionaryRef` wrapped immediately in `CFRetained`.
-        let dict: CFRetained<CFDictionary<CFString, CFType>> =
-            unsafe { CFRetained::from_raw(val_nn.cast()) };
-        let k_ssid = CFString::from_str("SSID_STR");
-        let k_power = CFString::from_str("POWER");
-        let ssid = dict
-            .get(&k_ssid)
-            .and_then(|v| v.downcast::<CFString>().ok())
-            .map(|s| s.to_string())
-            .filter(|s| !s.is_empty() && s != "<redacted>");
-        let powered = dict
-            .get(&k_power)
-            .and_then(|v| v.downcast::<CFBoolean>().ok())
-            .is_none_or(|b| b.value());
-        return WifiSnapshot {
-            powered,
-            ssid,
-            rssi: None,
-        };
-    }
-
-    // Fallback check: is `en0` currently active in IPv4 global state?
-    let ipv4_key = CFString::from_str("State:/Network/Global/IPv4");
-    let ipv4_ptr: *const CFString = &*ipv4_key;
-    // SAFETY: Valid `SCDynamicStoreRef` and `CFStringRef` key.
-    let ipv4_raw = unsafe { copy_val(store_raw, ipv4_ptr.cast()) };
-    let powered = if let Some(nn) = NonNull::new(ipv4_raw.cast_mut()) {
-        // SAFETY: Releases `+1` retained `CFTypeRef`.
-        let _dict: CFRetained<CFType> = unsafe { CFRetained::from_raw(nn.cast()) };
-        true
-    } else {
-        false
-    };
-    WifiSnapshot {
-        powered,
-        ssid: None,
-        rssi: None,
-    }
+    SESSION_CACHE
+        .get_or_refresh(|| -> SessionSnapshot {
+            let Some(dict) = spi::cg_session_copy_dict() else {
+                return SessionSnapshot::default();
+            };
+            let k_locked = CFString::from_str("CGSSessionScreenIsLocked");
+            let k_on_console = CFString::from_str("kCGSSessionOnConsoleKey");
+            let locked = dict
+                .get(&k_locked)
+                .and_then(|v| v.downcast::<CFBoolean>().ok())
+                .is_some_and(|b| b.value());
+            let active = dict
+                .get(&k_on_console)
+                .and_then(|v| v.downcast::<CFBoolean>().ok())
+                .is_none_or(|b| b.value());
+            SessionSnapshot { locked, active }
+        })
+        .as_ref()
+        .clone()
 }
 
 /// Returns the local timezone offset from UTC in seconds via `localtime_r` (`tm_gmtoff`).

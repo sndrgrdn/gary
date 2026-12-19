@@ -7,10 +7,7 @@ use gary_types::{MediaKey, Platform, SurfaceLayer};
 fn diagnostics_and_symbols_and_window_level() {
     let platform = MacosPlatform::new();
     assert_eq!(platform.window_level(SurfaceLayer::Notch), 26);
-    assert_eq!(
-        MacosPlatform::media_key_from_nx_code(16),
-        Some(MediaKey::Play)
-    );
+    assert_eq!(MediaKey::from_nx_code(16), Some(MediaKey::Play));
     let diag = platform.diagnostics();
     assert_eq!(diag.features.len(), 17);
     assert!(diag.features.iter().all(|f| f.available));

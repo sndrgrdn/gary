@@ -105,27 +105,6 @@ impl Rect {
     }
 }
 
-/// Four-sided edge values (anchors, insets, margins).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct Edges<T> {
-    pub top: T,
-    pub bottom: T,
-    pub left: T,
-    pub right: T,
-}
-
-impl<T> Edges<T> {
-    #[must_use]
-    pub const fn new(top: T, bottom: T, left: T, right: T) -> Self {
-        Self {
-            top,
-            bottom,
-            left,
-            right,
-        }
-    }
-}
-
 /// Horizontal span of a display's camera notch relative to the display's left edge.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NotchRange {
@@ -279,27 +258,4 @@ pub enum BarBackground {
     Solid,
     Glassy,
     None,
-}
-
-/// Surface window background material.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum SurfaceBackground {
-    #[default]
-    Solid,
-    None,
-    Backdrop,
-}
-
-/// Whether a surface participates in screen-edge exclusion zones.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
-)]
-#[serde(rename_all = "lowercase")]
-pub enum ExclusionMode {
-    #[default]
-    Normal,
-    Ignore,
 }

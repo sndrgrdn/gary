@@ -41,13 +41,7 @@ type FnCgPreflightScreen = unsafe extern "C" fn() -> u8;
 type FnCgRequestScreen = unsafe extern "C" fn() -> u8;
 type FnCgPreflightPost = unsafe extern "C" fn() -> u8;
 type FnCgSessionDict = unsafe extern "C" fn() -> *const c_void;
-type FnScStoreCreate = unsafe extern "C" fn(
-    *const c_void,
-    *const c_void,
-    *const c_void,
-    *const c_void,
-) -> *const c_void;
-type FnScStoreCopyValue = unsafe extern "C" fn(*const c_void, *const c_void) -> *const c_void;
+
 type FnIopmFind = unsafe extern "C" fn(u32) -> u32;
 type FnIopmSleep = unsafe extern "C" fn(u32) -> c_int;
 type FnIoClose = unsafe extern "C" fn(u32) -> c_int;
@@ -82,39 +76,69 @@ type FnAudioSetData = unsafe extern "C" fn(
     *const c_void,
 ) -> i32;
 
-pub(crate) struct SpiTable {
-    sls_main_conn: Option<FnMainConn>,
-    sls_set_menubar: Option<FnSetMenuBar>,
-    sls_get_dock_rect: Option<FnGetDockRect>,
-    sls_set_dock_rect: Option<FnSetDockRect>,
-    core_dock_get_autohide: Option<FnGetDockAutoHide>,
-    core_dock_set_autohide: Option<FnSetDockAutoHide>,
-    display_get_brightness: Option<FnGetBrightness>,
-    display_set_brightness: Option<FnSetBrightness>,
-    bt_get_power: Option<FnGetBluetoothPower>,
-    bt_set_power: Option<FnSetBluetoothPower>,
-    tcc_preflight: Option<FnTccPreflight>,
-    ax_trusted: Option<FnAxTrusted>,
-    ax_trusted_opts: Option<FnAxTrustedOpts>,
-    cg_preflight_screen: Option<FnCgPreflightScreen>,
-    cg_request_screen: Option<FnCgRequestScreen>,
-    cg_preflight_post: Option<FnCgPreflightPost>,
-    cg_session_dict: Option<FnCgSessionDict>,
-    pub(crate) sc_store_create: Option<FnScStoreCreate>,
-    pub(crate) sc_store_copy_value: Option<FnScStoreCopyValue>,
-    pub(crate) iopm_find: Option<FnIopmFind>,
-    pub(crate) iopm_sleep: Option<FnIopmSleep>,
-    pub(crate) io_close: Option<FnIoClose>,
-    pub(crate) iopm_assert_create: Option<FnIopmAssertCreate>,
-    pub(crate) iopm_assert_release: Option<FnIopmAssertRelease>,
-    pub(crate) iops_copy_info: Option<FnIopsCopyInfo>,
-    pub(crate) iops_copy_list: Option<FnIopsCopyList>,
-    pub(crate) iops_get_desc: Option<FnIopsGetDesc>,
-    pub(crate) iops_get_source: Option<FnIopsGetSource>,
-    pub(crate) audio_get_size: Option<FnAudioGetSize>,
-    pub(crate) audio_get_data: Option<FnAudioGetData>,
-    pub(crate) audio_set_data: Option<FnAudioSetData>,
-    probes: Vec<CapabilityProbe>,
+macro_rules! spi_symbols {
+    ($(
+        $vis:vis $field:ident : $ty:ty => ($lib:expr, $sym:literal)
+    ),+ $(,)?) => {
+        pub(crate) struct SpiTable {
+            $(
+                $vis $field: Option<$ty>,
+            )+
+            probes: Vec<CapabilityProbe>,
+        }
+
+        impl SpiTable {
+            fn resolve(
+                handles: &mut HashMap<&'static str, Option<*mut c_void>>,
+                probes: Vec<CapabilityProbe>,
+            ) -> Self {
+                // SAFETY: Each `transmute` binds a verified system framework symbol pointer to its exact
+                // macOS 27.3 C ABI signature, called at most once during `OnceLock` initialization.
+                unsafe {
+                    Self {
+                        $(
+                            $field: dlsym_cached(handles, $lib, $sym)
+                                .map(|p| std::mem::transmute::<*mut c_void, $ty>(p)),
+                        )+
+                        probes,
+                    }
+                }
+            }
+        }
+    };
+}
+
+spi_symbols! {
+    sls_main_conn: FnMainConn => (SKYLIGHT, "SLSMainConnectionID"),
+    sls_set_menubar: FnSetMenuBar => (SKYLIGHT, "SLSSetMenuBarInsetAndAlpha"),
+    sls_get_dock_rect: FnGetDockRect => (SKYLIGHT, "SLSGetDockRectWithOrientation"),
+    sls_set_dock_rect: FnSetDockRect => (SKYLIGHT, "SLSSetDockRectWithOrientation"),
+    core_dock_get_autohide: FnGetDockAutoHide => (APP_SERVICES, "CoreDockGetAutoHideEnabled"),
+    core_dock_set_autohide: FnSetDockAutoHide => (APP_SERVICES, "CoreDockSetAutoHideEnabled"),
+    display_get_brightness: FnGetBrightness => (DISPLAY_SERVICES, "DisplayServicesGetBrightness"),
+    display_set_brightness: FnSetBrightness => (DISPLAY_SERVICES, "DisplayServicesSetBrightness"),
+    bt_get_power: FnGetBluetoothPower => (IO_BLUETOOTH, "IOBluetoothPreferenceGetControllerPowerState"),
+    bt_set_power: FnSetBluetoothPower => (IO_BLUETOOTH, "IOBluetoothPreferenceSetControllerPowerState"),
+    tcc_preflight: FnTccPreflight => (TCC, "TCCAccessPreflight"),
+    ax_trusted: FnAxTrusted => (APP_SERVICES, "AXIsProcessTrusted"),
+    ax_trusted_opts: FnAxTrustedOpts => (APP_SERVICES, "AXIsProcessTrustedWithOptions"),
+    cg_preflight_screen: FnCgPreflightScreen => (CORE_GRAPHICS, "CGPreflightScreenCaptureAccess"),
+    cg_request_screen: FnCgRequestScreen => (CORE_GRAPHICS, "CGRequestScreenCaptureAccess"),
+    cg_preflight_post: FnCgPreflightPost => (CORE_GRAPHICS, "CGPreflightPostEventAccess"),
+    cg_session_dict: FnCgSessionDict => (CORE_GRAPHICS, "CGSessionCopyCurrentDictionary"),
+
+    pub(crate) iopm_find: FnIopmFind => (IOKIT, "IOPMFindPowerManagement"),
+    pub(crate) iopm_sleep: FnIopmSleep => (IOKIT, "IOPMSleepSystem"),
+    pub(crate) io_close: FnIoClose => (IOKIT, "IOServiceClose"),
+    pub(crate) iopm_assert_create: FnIopmAssertCreate => (IOKIT, "IOPMAssertionCreateWithName"),
+    pub(crate) iopm_assert_release: FnIopmAssertRelease => (IOKIT, "IOPMAssertionRelease"),
+    pub(crate) iops_copy_info: FnIopsCopyInfo => (IOKIT, "IOPSCopyPowerSourcesInfo"),
+    pub(crate) iops_copy_list: FnIopsCopyList => (IOKIT, "IOPSCopyPowerSourcesList"),
+    pub(crate) iops_get_desc: FnIopsGetDesc => (IOKIT, "IOPSGetPowerSourceDescription"),
+    pub(crate) iops_get_source: FnIopsGetSource => (IOKIT, "IOPSGetProvidingPowerSourceType"),
+    pub(crate) audio_get_size: FnAudioGetSize => (CORE_AUDIO, "AudioObjectGetPropertyDataSize"),
+    pub(crate) audio_get_data: FnAudioGetData => (CORE_AUDIO, "AudioObjectGetPropertyData"),
+    pub(crate) audio_set_data: FnAudioSetData => (CORE_AUDIO, "AudioObjectSetPropertyData"),
 }
 
 // SAFETY: Every field is either an immutable C function pointer resolved from loaded system
@@ -135,8 +159,6 @@ const DISPLAY_SERVICES: &str =
     "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices";
 const IOKIT: &str = "/System/Library/Frameworks/IOKit.framework/IOKit";
 const CORE_DISPLAY: &str = "/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay";
-const SYSTEM_CONFIG: &str =
-    "/System/Library/Frameworks/SystemConfiguration.framework/SystemConfiguration";
 const TCC: &str = "/System/Library/PrivateFrameworks/TCC.framework/TCC";
 
 const PROBE_LIST: &[(&str, &str, &str)] = &[
@@ -187,15 +209,43 @@ const PROBE_LIST: &[(&str, &str, &str)] = &[
     (TCC, "TCCAccessRequest", "tcc-request"),
 ];
 
+/// Opens a macOS framework or dynamic library with `RTLD_LAZY`, returning null on failure.
+pub(crate) fn dlopen_framework(path: &str) -> *mut c_void {
+    let Ok(cpath) = CString::new(path) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: `cpath` is NUL-terminated; system frameworks stay resident for process lifetime.
+    unsafe { libc::dlopen(cpath.as_ptr(), libc::RTLD_LAZY) }
+}
+
+/// Resolves `name` from `handle` (or `RTLD_DEFAULT` when `handle` is null) as function pointer `F`.
+///
+/// # Safety
+/// Caller must ensure `F` matches the exact C ABI signature of `name` and `handle` is either null
+/// (`RTLD_DEFAULT`) or a valid handle returned by `dlopen`.
+pub(crate) unsafe fn dlsym_fn<F: Copy>(handle: *mut c_void, name: &str) -> Option<F> {
+    let cname = CString::new(name).ok()?;
+    let target = if handle.is_null() {
+        libc::RTLD_DEFAULT
+    } else {
+        handle
+    };
+    // SAFETY: Caller supplies a valid handle or `RTLD_DEFAULT` and `cname` is NUL-terminated.
+    let ptr = unsafe { libc::dlsym(target, cname.as_ptr()) };
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees `F` matches the exact C ABI signature of `name`.
+    Some(unsafe { std::mem::transmute_copy::<*mut c_void, F>(&ptr) })
+}
+
 fn dlsym_cached(
     handles: &mut HashMap<&'static str, Option<*mut c_void>>,
     library: &'static str,
     symbol: &str,
 ) -> Option<*mut c_void> {
     let handle = *handles.entry(library).or_insert_with(|| {
-        let lib_c = CString::new(library).ok()?;
-        // SAFETY: Valid NUL-terminated C string; opens each system framework at most once per process.
-        let h = unsafe { libc::dlopen(lib_c.as_ptr(), libc::RTLD_LAZY) };
+        let h = dlopen_framework(library);
         (!h.is_null()).then_some(h)
     });
     let h = handle?;
@@ -216,151 +266,7 @@ pub(crate) fn table() -> &'static SpiTable {
             })
             .collect();
 
-        // SAFETY: Each `transmute` binds a verified system framework symbol pointer to its exact
-        // macOS 27.3 C ABI signature, called at most once during `OnceLock` initialization.
-        unsafe {
-            SpiTable {
-                sls_main_conn: dlsym_cached(&mut handles, SKYLIGHT, "SLSMainConnectionID")
-                    .map(|p| std::mem::transmute(p)),
-                sls_set_menubar: dlsym_cached(&mut handles, SKYLIGHT, "SLSSetMenuBarInsetAndAlpha")
-                    .map(|p| std::mem::transmute(p)),
-                sls_get_dock_rect: dlsym_cached(
-                    &mut handles,
-                    SKYLIGHT,
-                    "SLSGetDockRectWithOrientation",
-                )
-                .map(|p| std::mem::transmute(p)),
-                sls_set_dock_rect: dlsym_cached(
-                    &mut handles,
-                    SKYLIGHT,
-                    "SLSSetDockRectWithOrientation",
-                )
-                .map(|p| std::mem::transmute(p)),
-                core_dock_get_autohide: dlsym_cached(
-                    &mut handles,
-                    APP_SERVICES,
-                    "CoreDockGetAutoHideEnabled",
-                )
-                .map(|p| std::mem::transmute(p)),
-                core_dock_set_autohide: dlsym_cached(
-                    &mut handles,
-                    APP_SERVICES,
-                    "CoreDockSetAutoHideEnabled",
-                )
-                .map(|p| std::mem::transmute(p)),
-                display_get_brightness: dlsym_cached(
-                    &mut handles,
-                    DISPLAY_SERVICES,
-                    "DisplayServicesGetBrightness",
-                )
-                .map(|p| std::mem::transmute(p)),
-                display_set_brightness: dlsym_cached(
-                    &mut handles,
-                    DISPLAY_SERVICES,
-                    "DisplayServicesSetBrightness",
-                )
-                .map(|p| std::mem::transmute(p)),
-                bt_get_power: dlsym_cached(
-                    &mut handles,
-                    IO_BLUETOOTH,
-                    "IOBluetoothPreferenceGetControllerPowerState",
-                )
-                .map(|p| std::mem::transmute(p)),
-                bt_set_power: dlsym_cached(
-                    &mut handles,
-                    IO_BLUETOOTH,
-                    "IOBluetoothPreferenceSetControllerPowerState",
-                )
-                .map(|p| std::mem::transmute(p)),
-                tcc_preflight: dlsym_cached(&mut handles, TCC, "TCCAccessPreflight")
-                    .map(|p| std::mem::transmute(p)),
-                ax_trusted: dlsym_cached(&mut handles, APP_SERVICES, "AXIsProcessTrusted")
-                    .map(|p| std::mem::transmute(p)),
-                ax_trusted_opts: dlsym_cached(
-                    &mut handles,
-                    APP_SERVICES,
-                    "AXIsProcessTrustedWithOptions",
-                )
-                .map(|p| std::mem::transmute(p)),
-                cg_preflight_screen: dlsym_cached(
-                    &mut handles,
-                    CORE_GRAPHICS,
-                    "CGPreflightScreenCaptureAccess",
-                )
-                .map(|p| std::mem::transmute(p)),
-                cg_request_screen: dlsym_cached(
-                    &mut handles,
-                    CORE_GRAPHICS,
-                    "CGRequestScreenCaptureAccess",
-                )
-                .map(|p| std::mem::transmute(p)),
-                cg_preflight_post: dlsym_cached(
-                    &mut handles,
-                    CORE_GRAPHICS,
-                    "CGPreflightPostEventAccess",
-                )
-                .map(|p| std::mem::transmute(p)),
-                cg_session_dict: dlsym_cached(
-                    &mut handles,
-                    CORE_GRAPHICS,
-                    "CGSessionCopyCurrentDictionary",
-                )
-                .map(|p| std::mem::transmute(p)),
-                sc_store_create: dlsym_cached(&mut handles, SYSTEM_CONFIG, "SCDynamicStoreCreate")
-                    .map(|p| std::mem::transmute(p)),
-                sc_store_copy_value: dlsym_cached(
-                    &mut handles,
-                    SYSTEM_CONFIG,
-                    "SCDynamicStoreCopyValue",
-                )
-                .map(|p| std::mem::transmute(p)),
-                iopm_find: dlsym_cached(&mut handles, IOKIT, "IOPMFindPowerManagement")
-                    .map(|p| std::mem::transmute(p)),
-                iopm_sleep: dlsym_cached(&mut handles, IOKIT, "IOPMSleepSystem")
-                    .map(|p| std::mem::transmute(p)),
-                io_close: dlsym_cached(&mut handles, IOKIT, "IOServiceClose")
-                    .map(|p| std::mem::transmute(p)),
-                iopm_assert_create: dlsym_cached(
-                    &mut handles,
-                    IOKIT,
-                    "IOPMAssertionCreateWithName",
-                )
-                .map(|p| std::mem::transmute(p)),
-                iopm_assert_release: dlsym_cached(&mut handles, IOKIT, "IOPMAssertionRelease")
-                    .map(|p| std::mem::transmute(p)),
-                iops_copy_info: dlsym_cached(&mut handles, IOKIT, "IOPSCopyPowerSourcesInfo")
-                    .map(|p| std::mem::transmute(p)),
-                iops_copy_list: dlsym_cached(&mut handles, IOKIT, "IOPSCopyPowerSourcesList")
-                    .map(|p| std::mem::transmute(p)),
-                iops_get_desc: dlsym_cached(&mut handles, IOKIT, "IOPSGetPowerSourceDescription")
-                    .map(|p| std::mem::transmute(p)),
-                iops_get_source: dlsym_cached(
-                    &mut handles,
-                    IOKIT,
-                    "IOPSGetProvidingPowerSourceType",
-                )
-                .map(|p| std::mem::transmute(p)),
-                audio_get_size: dlsym_cached(
-                    &mut handles,
-                    CORE_AUDIO,
-                    "AudioObjectGetPropertyDataSize",
-                )
-                .map(|p| std::mem::transmute(p)),
-                audio_get_data: dlsym_cached(
-                    &mut handles,
-                    CORE_AUDIO,
-                    "AudioObjectGetPropertyData",
-                )
-                .map(|p| std::mem::transmute(p)),
-                audio_set_data: dlsym_cached(
-                    &mut handles,
-                    CORE_AUDIO,
-                    "AudioObjectSetPropertyData",
-                )
-                .map(|p| std::mem::transmute(p)),
-                probes,
-            }
-        }
+        SpiTable::resolve(&mut handles, probes)
     })
 }
 
@@ -441,11 +347,11 @@ pub fn set_dock_reserve(reserve: Option<(DockEdge, f64)>) -> bool {
     if !size.is_finite() || size <= 0.0 {
         return false;
     }
-    let _ = set_dock_autohide(true);
     let (Some(main_conn), Some(set_rect)) = (table().sls_main_conn, table().sls_set_dock_rect)
     else {
-        return true;
+        return false;
     };
+    let _ = set_dock_autohide(true);
     let main_bounds = crate::display::snapshot_displays()
         .into_iter()
         .next()
@@ -498,14 +404,40 @@ pub fn set_menubar_hidden(hidden: bool) -> bool {
     }
 }
 
+pub(crate) fn has_bluetooth_usage_description() -> bool {
+    static HAS_KEY: OnceLock<bool> = OnceLock::new();
+    *HAS_KEY.get_or_init(|| {
+        let Some(cls) = objc2::runtime::AnyClass::get(c"NSBundle") else {
+            return false;
+        };
+        let key = objc2_foundation::NSString::from_str("NSBluetoothAlwaysUsageDescription");
+        // SAFETY: Standard read-only Foundation lookup on the process main bundle.
+        unsafe {
+            let bundle: *const objc2::runtime::AnyObject = objc2::msg_send![cls, mainBundle];
+            if bundle.is_null() {
+                return false;
+            }
+            let val: *const objc2::runtime::AnyObject =
+                objc2::msg_send![bundle, objectForInfoDictionaryKey: &*key];
+            !val.is_null()
+        }
+    })
+}
+
 #[must_use]
 pub fn get_bluetooth_power() -> Option<bool> {
+    if !has_bluetooth_usage_description() {
+        return None;
+    }
     let func = table().bt_get_power?;
-    // SAFETY: Read-only query returning 0 (off) or 1 (on).
+    // SAFETY: Read-only query returning 0 (off) or 1 (on); Info.plist key verified above.
     Some(unsafe { func() != 0 })
 }
 
 pub fn set_bluetooth_power(enabled: bool) -> bool {
+    if !has_bluetooth_usage_description() {
+        return false;
+    }
     let Some(func) = table().bt_set_power else {
         return false;
     };

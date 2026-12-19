@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
-use gary_types::{BarBackground, ColorError, ColorExpr, Rgba, is_valid_color_token};
+use gary_types::{
+    BarBackground, ColorError, ColorExpr, InvariantViolation, Rgba, ensure, is_valid_color_token,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::palette::Palette;
@@ -154,6 +156,78 @@ impl Theme {
         }
     }
 
+    /// Maximum depth of a color-token dependency chain resolved from `theme.json`.
+    pub const MAX_RESOLVE_DEPTH: usize = 64;
+
+    /// Verifies resolved theme values stay within their documented ranges and color tokens.
+    pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        ensure(!self.colors.is_empty(), "Theme", || {
+            "colors map is empty".into()
+        })?;
+        for (name, color) in &self.colors {
+            ensure(is_valid_color_token(name), "Theme", || {
+                format!("invalid color token name {name:?}")
+            })?;
+            ensure(
+                color.r().is_finite()
+                    && color.g().is_finite()
+                    && color.b().is_finite()
+                    && color.a().is_finite()
+                    && (0.0..=1.0).contains(&color.r())
+                    && (0.0..=1.0).contains(&color.g())
+                    && (0.0..=1.0).contains(&color.b())
+                    && (0.0..=1.0).contains(&color.a()),
+                "Theme",
+                || format!("color {name} has out-of-range channels"),
+            )?;
+        }
+        ensure(!self.font.family.trim().is_empty(), "Theme", || {
+            "font.family is empty".into()
+        })?;
+        ensure(!self.font.mono_family.trim().is_empty(), "Theme", || {
+            "font.monoFamily is empty".into()
+        })?;
+        ensure(is_positive_dim(self.font.size), "Theme", || {
+            format!("font.size {} out of range", self.font.size)
+        })?;
+        ensure(is_positive_dim(self.font.small), "Theme", || {
+            format!("font.small {} out of range", self.font.small)
+        })?;
+        ensure(is_positive_dim(self.font.title), "Theme", || {
+            format!("font.title {} out of range", self.font.title)
+        })?;
+        ensure(is_non_negative_dim(self.spacing.item), "Theme", || {
+            format!("spacing.item {} out of range", self.spacing.item)
+        })?;
+        ensure(is_non_negative_dim(self.spacing.section), "Theme", || {
+            format!("spacing.section {} out of range", self.spacing.section)
+        })?;
+        ensure(is_non_negative_dim(self.spacing.panel), "Theme", || {
+            format!("spacing.panel {} out of range", self.spacing.panel)
+        })?;
+        ensure(is_non_negative_dim(self.radius.item), "Theme", || {
+            format!("radius.item {} out of range", self.radius.item)
+        })?;
+        ensure(is_non_negative_dim(self.radius.card), "Theme", || {
+            format!("radius.card {} out of range", self.radius.card)
+        })?;
+        ensure(is_non_negative_dim(self.radius.panel), "Theme", || {
+            format!("radius.panel {} out of range", self.radius.panel)
+        })?;
+        ensure(is_positive_dim(self.bar.height), "Theme", || {
+            format!("bar.height {} out of range", self.bar.height)
+        })?;
+        ensure(is_non_negative_dim(self.bar.padding_x), "Theme", || {
+            format!("bar.paddingX {} out of range", self.bar.padding_x)
+        })?;
+        ensure(
+            self.bar.glassy_alpha.is_finite() && (0.0..=0.35).contains(&self.bar.glassy_alpha),
+            "Theme",
+            || format!("bar.glassyAlpha {} out of range", self.bar.glassy_alpha),
+        )?;
+        Ok(())
+    }
+
     /// Parses `theme.json` and resolves color expressions in dependency order (order-independent,
     /// with explicit cycle detection and override shadowing over `palette`).
     pub fn parse_json(raw: &str, palette: &Palette) -> Result<Self, ThemeError> {
@@ -179,15 +253,26 @@ impl Theme {
         let mut visiting = BTreeSet::new();
         let names: Vec<String> = exprs.keys().cloned().collect();
         for name in &names {
-            resolve_theme_color(name, &exprs, palette.colors(), &mut visiting, &mut resolved)
-                .map_err(|error| ThemeError::InvalidColor {
-                    name: name.clone(),
-                    error,
-                })?;
+            resolve_theme_color(
+                name,
+                &exprs,
+                palette.colors(),
+                &mut visiting,
+                &mut resolved,
+                1,
+            )
+            .map_err(|error| ThemeError::InvalidColor {
+                name: name.clone(),
+                error,
+            })?;
         }
 
         let mut colors = palette.colors().clone();
-        colors.extend(resolved);
+        colors.extend(
+            resolved
+                .into_iter()
+                .map(|(name, entry)| (name, entry.color)),
+        );
 
         let font = parsed.font.unwrap_or_default();
         let spacing = parsed.spacing.unwrap_or_default();
@@ -229,39 +314,79 @@ impl Theme {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ResolvedColor {
+    color: Rgba,
+    chain_depth: usize,
+}
+
 fn resolve_theme_color(
     name: &str,
     exprs: &BTreeMap<String, ColorExpr>,
     palette: &BTreeMap<String, Rgba>,
     visiting: &mut BTreeSet<String>,
-    resolved: &mut BTreeMap<String, Rgba>,
-) -> Result<Rgba, ColorError> {
-    if let Some(&color) = resolved.get(name) {
-        return Ok(color);
+    resolved: &mut BTreeMap<String, ResolvedColor>,
+    path_depth: usize,
+) -> Result<(Rgba, usize), ColorError> {
+    if path_depth > Theme::MAX_RESOLVE_DEPTH {
+        return Err(ColorError::MaxDepthExceeded);
+    }
+    if let Some(entry) = resolved.get(name) {
+        let total_depth = path_depth
+            .saturating_sub(1)
+            .saturating_add(entry.chain_depth);
+        if total_depth > Theme::MAX_RESOLVE_DEPTH {
+            return Err(ColorError::MaxDepthExceeded);
+        }
+        return Ok((entry.color, entry.chain_depth));
     }
     let Some(expr) = exprs.get(name) else {
         return palette
             .get(name)
             .copied()
+            .map(|color| (color, 0))
             .ok_or_else(|| ColorError::UnknownToken(name.to_owned()));
     };
     if !visiting.insert(name.to_owned()) {
         return Err(ColorError::CyclicReference(name.to_owned()));
     }
+    let mut max_dep_depth = 0usize;
     let value = expr.evaluate_with(&mut |dep| {
         if dep == name {
             return Err(ColorError::CyclicReference(name.to_owned()));
         }
-        resolve_theme_color(dep, exprs, palette, visiting, resolved)
+        let (color, dep_depth) = resolve_theme_color(
+            dep,
+            exprs,
+            palette,
+            visiting,
+            resolved,
+            path_depth.saturating_add(1),
+        )?;
+        max_dep_depth = max_dep_depth.max(dep_depth);
+        Ok(color)
     });
     visiting.remove(name);
     let color = value?;
-    resolved.insert(name.to_owned(), color);
-    Ok(color)
+    let chain_depth = 1usize.saturating_add(max_dep_depth);
+    let total_depth = path_depth.saturating_sub(1).saturating_add(chain_depth);
+    if total_depth > Theme::MAX_RESOLVE_DEPTH {
+        return Err(ColorError::MaxDepthExceeded);
+    }
+    resolved.insert(name.to_owned(), ResolvedColor { color, chain_depth });
+    Ok((color, chain_depth))
+}
+
+fn is_positive_dim(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && value <= 512.0
+}
+
+fn is_non_negative_dim(value: f64) -> bool {
+    value.is_finite() && (0.0..=512.0).contains(&value)
 }
 
 fn validate_positive(field: &'static str, value: f64) -> Result<(), ThemeError> {
-    if value.is_finite() && value > 0.0 && value <= 512.0 {
+    if is_positive_dim(value) {
         Ok(())
     } else {
         Err(ThemeError::InvalidDimension {
@@ -272,12 +397,52 @@ fn validate_positive(field: &'static str, value: f64) -> Result<(), ThemeError> 
 }
 
 fn validate_non_negative(field: &'static str, value: f64) -> Result<(), ThemeError> {
-    if value.is_finite() && (0.0..=512.0).contains(&value) {
+    if is_non_negative_dim(value) {
         Ok(())
     } else {
         Err(ThemeError::InvalidDimension {
             field,
             value: value.to_string(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_token_chain_exceeding_cap_fails_without_overflowing() {
+        let palette = Palette::default();
+        let mut colors = serde_json::Map::new();
+        colors.insert(
+            "c0".to_owned(),
+            serde_json::Value::String("#112233".to_owned()),
+        );
+        for i in 1..1000 {
+            colors.insert(
+                format!("c{i}"),
+                serde_json::Value::String(format!("lighten(c{}, 0.01)", i - 1)),
+            );
+        }
+        let raw = serde_json::json!({ "colors": colors }).to_string();
+        let err = Theme::parse_json(&raw, &palette).expect_err("deep chain must be rejected");
+        assert!(matches!(
+            err,
+            ThemeError::InvalidColor {
+                error: ColorError::MaxDepthExceeded,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn parsed_and_default_themes_satisfy_invariants() {
+        let palette = Palette::default();
+        let parsed = Theme::parse_json("{}", &palette).expect("default theme");
+        parsed.check_invariants().expect("invariants");
+        Theme::from_palette(&palette)
+            .check_invariants()
+            .expect("invariants");
     }
 }

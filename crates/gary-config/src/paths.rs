@@ -73,9 +73,4 @@ impl GaryPaths {
     pub fn system_restore_file(&self) -> PathBuf {
         self.support_dir.join("system-restore.json")
     }
-
-    #[must_use]
-    pub fn supervisor_lock(&self) -> PathBuf {
-        self.support_dir.join("gary-supervisor.lock")
-    }
 }

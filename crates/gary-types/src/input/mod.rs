@@ -1,9 +1,12 @@
 //! Hotkeys, keyboard names, media keys, and Hyper key specifications.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::invariant::{InvariantViolation, ensure};
 
 /// Validation error for hotkeys, key names, and media keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,106 +103,117 @@ impl fmt::Display for Modifiers {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct KeyName(&'static str, u16);
 
-impl KeyName {
-    /// Parses a key name (case-insensitive) into its canonical name and macOS ANSI keycode.
-    pub fn parse(raw: &str) -> Result<Self, InputError> {
-        let key = raw.to_ascii_lowercase();
-        let entry = match key.as_str() {
-            "a" => ("a", 0x00),
-            "s" => ("s", 0x01),
-            "d" => ("d", 0x02),
-            "f" => ("f", 0x03),
-            "h" => ("h", 0x04),
-            "g" => ("g", 0x05),
-            "z" => ("z", 0x06),
-            "x" => ("x", 0x07),
-            "c" => ("c", 0x08),
-            "v" => ("v", 0x09),
-            "b" => ("b", 0x0b),
-            "q" => ("q", 0x0c),
-            "w" => ("w", 0x0d),
-            "e" => ("e", 0x0e),
-            "r" => ("r", 0x0f),
-            "y" => ("y", 0x10),
-            "t" => ("t", 0x11),
-            "1" => ("1", 0x12),
-            "2" => ("2", 0x13),
-            "3" => ("3", 0x14),
-            "4" => ("4", 0x15),
-            "6" => ("6", 0x16),
-            "5" => ("5", 0x17),
-            "equal" | "=" => ("equal", 0x18),
-            "9" => ("9", 0x19),
-            "7" => ("7", 0x1a),
-            "minus" | "-" => ("minus", 0x1b),
-            "8" => ("8", 0x1c),
-            "0" => ("0", 0x1d),
-            "rightbracket" | "]" => ("rightbracket", 0x1e),
-            "o" => ("o", 0x1f),
-            "u" => ("u", 0x20),
-            "leftbracket" | "[" => ("leftbracket", 0x21),
-            "i" => ("i", 0x22),
-            "p" => ("p", 0x23),
-            "return" | "enter" => ("return", 0x24),
-            "l" => ("l", 0x25),
-            "j" => ("j", 0x26),
-            "quote" | "'" => ("quote", 0x27),
-            "k" => ("k", 0x28),
-            "semicolon" | ";" => ("semicolon", 0x29),
-            "backslash" | "\\" => ("backslash", 0x2a),
-            "comma" | "," => ("comma", 0x2b),
-            "slash" | "/" => ("slash", 0x2c),
-            "n" => ("n", 0x2d),
-            "m" => ("m", 0x2e),
-            "period" | "." => ("period", 0x2f),
-            "tab" => ("tab", 0x30),
-            "space" => ("space", 0x31),
-            "grave" | "`" => ("grave", 0x32),
-            "delete" | "backspace" => ("backspace", 0x33),
-            "escape" | "esc" => ("escape", 0x35),
-            "f17" => ("f17", 0x40),
-            "f18" => ("f18", 0x4f),
-            "f19" => ("f19", 0x50),
-            "f20" => ("f20", 0x5a),
-            "f5" => ("f5", 0x60),
-            "f6" => ("f6", 0x61),
-            "f7" => ("f7", 0x62),
-            "f3" => ("f3", 0x63),
-            "f8" => ("f8", 0x64),
-            "f9" => ("f9", 0x65),
-            "f11" => ("f11", 0x67),
-            "f13" => ("f13", 0x69),
-            "f16" => ("f16", 0x6a),
-            "f14" => ("f14", 0x6b),
-            "f10" => ("f10", 0x6d),
-            "f12" => ("f12", 0x6f),
-            "f15" => ("f15", 0x71),
-            "home" => ("home", 0x73),
-            "pageup" => ("pageup", 0x74),
-            "forwarddelete" => ("forwarddelete", 0x75),
-            "f4" => ("f4", 0x76),
-            "end" => ("end", 0x77),
-            "f2" => ("f2", 0x78),
-            "pagedown" => ("pagedown", 0x79),
-            "f1" => ("f1", 0x7a),
-            "left" => ("left", 0x7b),
-            "right" => ("right", 0x7c),
-            "down" => ("down", 0x7d),
-            "up" => ("up", 0x7e),
-            _ => return Err(InputError::UnknownKey(raw.to_owned())),
-        };
-        Ok(Self(entry.0, entry.1))
-    }
+macro_rules! key_name_table {
+    ($($name:literal, $code:expr, [$($alias:literal),*];)*) => {
+        impl KeyName {
+            /// Canonical names of every supported ANSI key.
+            pub const ALL_NAMES: &'static [&'static str] = &[$($name),*];
 
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        self.0
-    }
+            /// Parses a key name (case-insensitive) into its canonical name and macOS ANSI keycode.
+            pub fn parse(raw: &str) -> Result<Self, InputError> {
+                let key = raw.to_ascii_lowercase();
+                let entry = match key.as_str() {
+                    $($name $(| $alias)* => ($name, $code as u16),)*
+                    _ => return Err(InputError::UnknownKey(raw.to_owned())),
+                };
+                Ok(Self(entry.0, entry.1))
+            }
 
-    #[must_use]
-    pub const fn keycode(self) -> u16 {
-        self.1
-    }
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                self.0
+            }
+
+            #[must_use]
+            pub const fn keycode(self) -> u16 {
+                self.1
+            }
+        }
+    };
+}
+
+key_name_table! {
+    "a", 0x00, [];
+    "s", 0x01, [];
+    "d", 0x02, [];
+    "f", 0x03, [];
+    "h", 0x04, [];
+    "g", 0x05, [];
+    "z", 0x06, [];
+    "x", 0x07, [];
+    "c", 0x08, [];
+    "v", 0x09, [];
+    "b", 0x0b, [];
+    "q", 0x0c, [];
+    "w", 0x0d, [];
+    "e", 0x0e, [];
+    "r", 0x0f, [];
+    "y", 0x10, [];
+    "t", 0x11, [];
+    "1", 0x12, [];
+    "2", 0x13, [];
+    "3", 0x14, [];
+    "4", 0x15, [];
+    "6", 0x16, [];
+    "5", 0x17, [];
+    "equal", 0x18, ["="];
+    "9", 0x19, [];
+    "7", 0x1a, [];
+    "minus", 0x1b, ["-"];
+    "8", 0x1c, [];
+    "0", 0x1d, [];
+    "rightbracket", 0x1e, ["]"];
+    "o", 0x1f, [];
+    "u", 0x20, [];
+    "leftbracket", 0x21, ["["];
+    "i", 0x22, [];
+    "p", 0x23, [];
+    "return", 0x24, ["enter"];
+    "l", 0x25, [];
+    "j", 0x26, [];
+    "quote", 0x27, ["'"];
+    "k", 0x28, [];
+    "semicolon", 0x29, [";"];
+    "backslash", 0x2a, ["\\"];
+    "comma", 0x2b, [","];
+    "slash", 0x2c, ["/"];
+    "n", 0x2d, [];
+    "m", 0x2e, [];
+    "period", 0x2f, ["."];
+    "tab", 0x30, [];
+    "space", 0x31, [];
+    "grave", 0x32, ["`"];
+    "backspace", 0x33, ["delete"];
+    "escape", 0x35, ["esc"];
+    "f1", 0x7a, [];
+    "f2", 0x78, [];
+    "f3", 0x63, [];
+    "f4", 0x76, [];
+    "f5", 0x60, [];
+    "f6", 0x61, [];
+    "f7", 0x62, [];
+    "f8", 0x64, [];
+    "f9", 0x65, [];
+    "f10", 0x6d, [];
+    "f11", 0x67, [];
+    "f12", 0x6f, [];
+    "f13", 0x69, [];
+    "f14", 0x6b, [];
+    "f15", 0x71, [];
+    "f16", 0x6a, [];
+    "f17", 0x40, [];
+    "f18", 0x4f, [];
+    "f19", 0x50, [];
+    "f20", 0x5a, [];
+    "home", 0x73, [];
+    "pageup", 0x74, [];
+    "forwarddelete", 0x75, [];
+    "end", 0x77, [];
+    "pagedown", 0x79, [];
+    "left", 0x7b, [];
+    "right", 0x7c, [];
+    "down", 0x7d, [];
+    "up", 0x7e, [];
 }
 
 impl fmt::Display for KeyName {
@@ -341,6 +355,98 @@ impl MediaKey {
             _ => Err(InputError::UnknownMediaKey(raw.to_owned())),
         }
     }
+
+    /// Maps a macOS `NX_KEYTYPE_*` hardware media key code to [`MediaKey`].
+    #[must_use]
+    pub const fn from_nx_code(code: u32) -> Option<Self> {
+        match code {
+            0 => Some(Self::VolumeUp),
+            1 => Some(Self::VolumeDown),
+            2 => Some(Self::BrightnessUp),
+            3 => Some(Self::BrightnessDown),
+            7 => Some(Self::Mute),
+            16 => Some(Self::Play),
+            17 | 19 => Some(Self::Next),
+            18 | 20 => Some(Self::Previous),
+            21 => Some(Self::IlluminationUp),
+            22 => Some(Self::IlluminationDown),
+            _ => None,
+        }
+    }
+
+    /// Decodes macOS `NX_SYSDEFINED` subtype-8 `data1` into `(key, is_down, is_repeat)`.
+    #[must_use]
+    pub const fn decode_nx_data(data1: i64) -> Option<(Self, bool, bool)> {
+        let flags = data1 & 0xFFFF;
+        let state = (flags & 0xFF00) >> 8;
+        if state != 0x0A && state != 0x0B {
+            return None;
+        }
+        let code = ((data1 >> 16) & 0xFFFF) as u32;
+        let Some(key) = Self::from_nx_code(code) else {
+            return None;
+        };
+        Some((key, state == 0x0A, (flags & 0x1) != 0))
+    }
+}
+
+/// Decoded hardware media-key event emitted by the OS event tap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct MediaKeyEvent {
+    pub key: MediaKey,
+    pub down: bool,
+    pub is_repeat: bool,
+    pub modifiers: Modifiers,
+}
+
+/// Tracks held intercepted media keys so matching key-up events stay swallowed even if claims change mid-hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MediaKeyGate {
+    held: BTreeSet<MediaKey>,
+}
+
+impl MediaKeyGate {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns true if this event should be swallowed instead of forwarded to macOS.
+    pub fn swallows(&mut self, key: MediaKey, down: bool, intercepted: bool) -> bool {
+        if !down {
+            return self.held.remove(&key);
+        }
+        if intercepted {
+            self.held.insert(key);
+        }
+        intercepted
+    }
+
+    /// Clears all held-key tracking after the tap is disabled so keys cannot stay stuck.
+    pub fn clear_held(&mut self) {
+        self.held.clear();
+    }
+
+    /// Verifies the held set stays bounded and contains only known media keys.
+    pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        ensure(
+            self.held.len() <= MediaKey::ALL.len(),
+            "MediaKeyGate",
+            || {
+                format!(
+                    "holds {} keys but only {} exist",
+                    self.held.len(),
+                    MediaKey::ALL.len()
+                )
+            },
+        )?;
+        for key in &self.held {
+            ensure(MediaKey::ALL.contains(key), "MediaKeyGate", || {
+                format!("unknown held media key {}", key.as_str())
+            })?;
+        }
+        Ok(())
+    }
 }
 
 impl fmt::Display for MediaKey {
@@ -362,22 +468,6 @@ impl<'de> Deserialize<'de> for MediaKey {
     }
 }
 
-/// Configuration for a Hyper key hold (for example Caps Lock -> Ctrl+Alt+Cmd, tap -> Escape).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct HyperKeySpec {
-    pub trigger_keycode: u16,
-    pub tap_key: Option<KeyName>,
-    pub modifiers: Modifiers,
-    pub tap_threshold_ms: u64,
-}
+mod hyperkey;
 
-impl Default for HyperKeySpec {
-    fn default() -> Self {
-        Self {
-            trigger_keycode: 0x4f,
-            tap_key: KeyName::parse("escape").ok(),
-            modifiers: Modifiers::CTRL.union(Modifiers::ALT).union(Modifiers::CMD),
-            tap_threshold_ms: 200,
-        }
-    }
-}
+pub use hyperkey::*;

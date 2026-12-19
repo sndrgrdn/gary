@@ -7,45 +7,19 @@ use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
 use crate::id::{DisplayId, Pid};
 use crate::input::HyperKeySpec;
+use crate::invariant::{InvariantViolation, ensure};
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
-    AppInfo, AppsSnapshot, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot,
-    AwakeMode, BarcodeResult, BatterySnapshot, BluetoothSnapshot, CalendarEvent, CalendarInfo,
-    CalendarSnapshot, CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge,
-    DockSnapshot, FocusSnapshot, InstalledApp, MediaCommand, NotificationPost, NowPlayingSnapshot,
-    PasteResult, Platform, PowerAction, RasterImage, SessionSnapshot, SystemSnapshot, TrayItem,
-    TrayPressOptions, TraySnapshot, WallpaperInfo, WifiSnapshot,
+    AirPlayTarget, AppInfo, AppsSnapshot, AudioDeviceState, AudioDeviceSummary, AudioScope,
+    AudioSnapshot, AwakeMode, BarcodeResult, BatterySnapshot, BluetoothDevice, BluetoothSnapshot,
+    CalendarEvent, CalendarInfo, CalendarSnapshot, CapabilityProbe, ClipboardSnapshot,
+    DiagnosticsSnapshot, DockEdge, Equalizer, FocusSnapshot, InstalledApp, MediaCommand,
+    NotificationPost, PasteResult, Platform, PowerAction, RasterImage, ScreenArea,
+    ScreenCaptureOptions, ScreenRecordOptions, SystemSnapshot, TrayItem, TrayPressOptions,
+    TraySnapshot, WallpaperInfo, WifiNetwork, WifiSnapshot,
 };
 
-/// Recorded host mutation observed on [`FakePlatform`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum FakeMutation {
-    WriteClipboard(String),
-    SetBrightness(Option<DisplayId>, f32),
-    SetMenuBarHidden(bool),
-    SetDockAutoHide(bool),
-    SetDockReserve(Option<(DockEdge, f64)>),
-    RequestPermission(Permission),
-    OpenSettings(Option<Permission>),
-    LaunchApp(String),
-    ActivateApp(String),
-    QuitApp(String),
-    RestoreAppFocus(Pid),
-    SetAudioVolume(AudioScope, f32),
-    SetAudioMuted(AudioScope, bool),
-    SetDefaultAudioDevice(AudioScope, String),
-    SetBluetoothPower(bool),
-    MediaCommand(MediaCommand),
-    PowerAction(PowerAction),
-    StayAwake(AwakeMode),
-    Paste,
-    PostNotification(NotificationPost),
-    SetWallpaper(String, Option<DisplayId>),
-    SeekMedia(f64),
-    PickColor,
-    TrayPress(String, TrayPressOptions),
-    SetHyperKey(Option<HyperKeySpec>),
-}
+pub use super::fake_mutations::FakeMutation;
 
 struct Inner {
     displays: Vec<DisplayInfo>,
@@ -117,16 +91,40 @@ impl FakePlatform {
         }
     }
 
-    pub fn set_permission(&self, perm: Permission, state: PermissionState) {
+    fn record(&self, mutation: FakeMutation) {
         if let Ok(mut g) = self.inner.lock() {
-            g.permissions.insert(perm, state);
+            g.mutations.push(mutation);
         }
     }
 
-    pub fn set_dock_autohide_initial(&self, enabled: bool) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.dock_autohide = enabled;
-        }
+    /// Verifies mutable fake state stays within the value ranges the platform promises.
+    pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| InvariantViolation::new("FakePlatform", "state lock poisoned"))?;
+        ensure(
+            g.brightness.is_finite() && (0.0..=1.0).contains(&g.brightness),
+            "FakePlatform",
+            || format!("brightness {} out of range 0..=1", g.brightness),
+        )?;
+        ensure(
+            g.audio_volume.is_finite() && (0.0..=1.0).contains(&g.audio_volume),
+            "FakePlatform",
+            || format!("audio volume {} out of range 0..=1", g.audio_volume),
+        )?;
+        ensure(g.clipboard_count >= 0, "FakePlatform", || {
+            format!("negative clipboard count {}", g.clipboard_count)
+        })?;
+        ensure(
+            g.permissions.len() == Permission::ALL.len()
+                && Permission::ALL
+                    .iter()
+                    .all(|perm| g.permissions.contains_key(perm)),
+            "FakePlatform",
+            || "permissions map does not cover Permission::ALL".into(),
+        )?;
+        Ok(())
     }
 
     #[must_use]
@@ -164,9 +162,7 @@ impl PermissionsPort for FakePlatform {
     }
 
     fn open_settings(&self, perm: Option<Permission>) -> bool {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::OpenSettings(perm));
-        }
+        self.record(FakeMutation::OpenSettings(perm));
         true
     }
 }
@@ -215,6 +211,7 @@ impl Platform for FakePlatform {
             .map(|g| ClipboardSnapshot {
                 count: g.clipboard_count,
                 has_text: g.clipboard.is_some(),
+                ..ClipboardSnapshot::default()
             })
             .unwrap_or_default()
     }
@@ -263,13 +260,6 @@ impl Platform for FakePlatform {
             return true;
         }
         false
-    }
-
-    fn dock_snapshot(&self) -> DockSnapshot {
-        DockSnapshot {
-            autohide: self.get_dock_autohide().unwrap_or(false),
-            rect: None,
-        }
     }
 
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
@@ -337,9 +327,7 @@ impl Platform for FakePlatform {
     }
 
     fn launch_app(&self, app: &str) -> Result<AppInfo, String> {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::LaunchApp(app.to_owned()));
-        }
+        self.record(FakeMutation::LaunchApp(app.to_owned()));
         Ok(AppInfo {
             app: Some(app.to_owned()),
             name: app.to_owned(),
@@ -351,9 +339,7 @@ impl Platform for FakePlatform {
     }
 
     fn activate_app(&self, app: &str) -> Result<AppInfo, String> {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::ActivateApp(app.to_owned()));
-        }
+        self.record(FakeMutation::ActivateApp(app.to_owned()));
         Ok(AppInfo {
             app: Some(app.to_owned()),
             name: app.to_owned(),
@@ -365,16 +351,12 @@ impl Platform for FakePlatform {
     }
 
     fn quit_app(&self, app: &str) -> usize {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::QuitApp(app.to_owned()));
-        }
+        self.record(FakeMutation::QuitApp(app.to_owned()));
         1
     }
 
     fn restore_app_focus(&self, pid: Pid) -> bool {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::RestoreAppFocus(pid));
-        }
+        self.record(FakeMutation::RestoreAppFocus(pid));
         true
     }
 
@@ -388,16 +370,21 @@ impl Platform for FakePlatform {
             devices: vec![AudioDeviceSummary {
                 id: "builtin-out".to_owned(),
                 name: "MacBook Pro Speakers".to_owned(),
+                transport: "builtIn".to_owned(),
                 output: true,
                 input: false,
             }],
             output: Some(AudioDeviceState {
                 id: "builtin-out".to_owned(),
                 name: "MacBook Pro Speakers".to_owned(),
+                transport: "builtIn".to_owned(),
                 volume: Some(vol),
                 muted: Some(muted),
             }),
             input: None,
+            microphone: Vec::new(),
+            apps: Vec::new(),
+            equalizer: None,
         }
     }
 
@@ -436,7 +423,16 @@ impl Platform for FakePlatform {
         let power = self.inner.lock().ok().map(|g| g.bluetooth_power);
         BluetoothSnapshot {
             available: true,
+            permission: "allowed".to_owned(),
             power,
+            devices: vec![BluetoothDevice {
+                address: "aa-bb-cc-dd-ee-ff".to_owned(),
+                name: Some("AirPods Pro".to_owned()),
+                connected: true,
+                battery: Some(85),
+            }],
+            nearby: Vec::new(),
+            missing: Vec::new(),
         }
     }
 
@@ -458,23 +454,22 @@ impl Platform for FakePlatform {
         }
     }
 
-    fn session_snapshot(&self) -> SessionSnapshot {
-        SessionSnapshot {
-            locked: false,
-            active: true,
-        }
-    }
-
     fn wifi_snapshot(&self) -> WifiSnapshot {
         WifiSnapshot {
             powered: true,
+            power: Some(true),
+            available: true,
+            location: "authorized".to_owned(),
+            interface: Some("en0".to_owned()),
+            connected: true,
             ssid: Some("GaryLab".to_owned()),
+            bssid: Some("00:11:22:33:44:55".to_owned()),
             rssi: Some(-42),
+            noise: Some(-90),
+            channel: Some(36),
+            transmit_rate: Some(866.0),
+            networks: None,
         }
-    }
-
-    fn now_playing_snapshot(&self) -> NowPlayingSnapshot {
-        NowPlayingSnapshot::default()
     }
 
     fn send_media_command(&self, cmd: MediaCommand) -> bool {
@@ -486,23 +481,17 @@ impl Platform for FakePlatform {
     }
 
     fn power_action(&self, action: PowerAction) -> Result<(), String> {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::PowerAction(action));
-        }
+        self.record(FakeMutation::PowerAction(action));
         Ok(())
     }
 
     fn set_stay_awake(&self, mode: AwakeMode) -> Result<(), String> {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::StayAwake(mode));
-        }
+        self.record(FakeMutation::StayAwake(mode));
         Ok(())
     }
 
     fn paste_into_frontmost(&self) -> Result<PasteResult, String> {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::Paste);
-        }
+        self.record(FakeMutation::Paste);
         Ok(PasteResult {
             app: Some("com.apple.finder".to_owned()),
             name: Some("Finder".to_owned()),
@@ -510,10 +499,7 @@ impl Platform for FakePlatform {
     }
 
     fn post_notification(&self, post: &NotificationPost) -> Result<(), String> {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations
-                .push(FakeMutation::PostNotification(post.clone()));
-        }
+        self.record(FakeMutation::PostNotification(post.clone()));
         Ok(())
     }
 
@@ -562,9 +548,7 @@ impl Platform for FakePlatform {
     }
 
     fn seek_media(&self, seconds: f64) -> bool {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::SeekMedia(seconds));
-        }
+        self.record(FakeMutation::SeekMedia(seconds));
         seconds.is_finite() && seconds >= 0.0
     }
 
@@ -602,9 +586,7 @@ impl Platform for FakePlatform {
     }
 
     fn pick_color(&self) -> Result<Option<String>, String> {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::PickColor);
-        }
+        self.record(FakeMutation::PickColor);
         Ok(Some("#3b82f6".to_owned()))
     }
 
@@ -629,17 +611,168 @@ impl Platform for FakePlatform {
     }
 
     fn tray_press(&self, id: &str, opts: &TrayPressOptions) -> Result<bool, String> {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations
-                .push(FakeMutation::TrayPress(id.to_owned(), opts.clone()));
-        }
+        self.record(FakeMutation::TrayPress(id.to_owned(), opts.clone()));
         Ok(id == "tray-1")
     }
 
     fn set_hyperkey(&self, spec: Option<HyperKeySpec>) -> Result<(), String> {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::SetHyperKey(spec));
-        }
+        self.record(FakeMutation::SetHyperKey(spec));
         Ok(())
+    }
+
+    fn set_app_volume(&self, pid: i32, volume: f32) -> Result<(), String> {
+        self.record(FakeMutation::SetAppVolume(pid, volume));
+        Ok(())
+    }
+
+    fn set_equalizer(&self, eq: Option<Equalizer>) -> Result<(), String> {
+        if let Some(ref e) = eq {
+            e.validate()?;
+        }
+        self.record(FakeMutation::SetEqualizer(eq));
+        Ok(())
+    }
+
+    fn airplay_targets(&self) -> Result<Vec<AirPlayTarget>, String> {
+        Ok(vec![AirPlayTarget {
+            name: "Living Room".to_owned(),
+            selected: false,
+        }])
+    }
+
+    fn select_airplay(&self, name: &str) -> Result<(), String> {
+        self.record(FakeMutation::SelectAirPlay(name.to_owned()));
+        Ok(())
+    }
+
+    fn wifi_set_power(&self, enabled: bool) -> Result<(), String> {
+        self.record(FakeMutation::WifiSetPower(enabled));
+        Ok(())
+    }
+
+    fn wifi_scan(&self) -> Result<Vec<WifiNetwork>, String> {
+        Ok(vec![WifiNetwork {
+            ssid: Some("GaryLab".to_owned()),
+            bssid: Some("00:11:22:33:44:55".to_owned()),
+            rssi: -42,
+            noise: -90,
+            channel: Some(36),
+            secure: true,
+            known: true,
+        }])
+    }
+
+    fn wifi_join(&self, ssid: &str, password: Option<&str>) -> Result<String, String> {
+        self.record(FakeMutation::WifiJoin(
+            ssid.to_owned(),
+            password.map(ToOwned::to_owned),
+        ));
+        Ok("joined".to_owned())
+    }
+
+    fn wifi_forget(&self, ssid: &str) -> Result<String, String> {
+        self.record(FakeMutation::WifiForget(ssid.to_owned()));
+        Ok("forgotten".to_owned())
+    }
+
+    fn wifi_request_location(&self) -> Result<String, String> {
+        Ok("authorized".to_owned())
+    }
+
+    fn bluetooth_connect(&self, address: &str) -> Result<String, String> {
+        self.record(FakeMutation::BluetoothConnect(address.to_owned()));
+        Ok("connected".to_owned())
+    }
+
+    fn bluetooth_disconnect(&self, address: &str) -> Result<String, String> {
+        self.record(FakeMutation::BluetoothDisconnect(address.to_owned()));
+        Ok("disconnected".to_owned())
+    }
+
+    fn bluetooth_pair(&self, address: &str) -> Result<String, String> {
+        self.record(FakeMutation::BluetoothPair(address.to_owned()));
+        Ok("paired".to_owned())
+    }
+
+    fn bluetooth_discover(&self, holder: &str, on: bool) -> Result<(), String> {
+        self.record(FakeMutation::BluetoothDiscover(holder.to_owned(), on));
+        Ok(())
+    }
+
+    fn bluetooth_request_access(&self) -> Result<String, String> {
+        Ok("allowed".to_owned())
+    }
+
+    fn screen_select(&self) -> Result<Option<ScreenArea>, String> {
+        Ok(Some(ScreenArea::Region {
+            x: 10.0,
+            y: 20.0,
+            width: 200.0,
+            height: 150.0,
+        }))
+    }
+
+    fn screen_capture(
+        &self,
+        area: ScreenArea,
+        opts: ScreenCaptureOptions,
+    ) -> Result<String, String> {
+        area.validate()?;
+        let out = opts
+            .path
+            .clone()
+            .unwrap_or_else(|| "/tmp/fake-capture.png".to_owned());
+        self.record(FakeMutation::ScreenCapture(area, opts));
+        Ok(out)
+    }
+
+    fn screen_record(
+        &self,
+        holder: &str,
+        area: ScreenArea,
+        path: String,
+        opts: ScreenRecordOptions,
+    ) -> Result<String, String> {
+        area.validate()?;
+        self.record(FakeMutation::ScreenRecord(
+            holder.to_owned(),
+            area,
+            path.clone(),
+            opts,
+        ));
+        Ok(path)
+    }
+
+    fn screen_stop_recording(&self, holder: &str) -> Result<Option<String>, String> {
+        self.record(FakeMutation::ScreenStopRecording(holder.to_owned()));
+        Ok(Some("/tmp/fake-recording.mov".to_owned()))
+    }
+
+    fn stop_plugin_resources(&self, holder: &str) {
+        self.record(FakeMutation::StopPluginResources(holder.to_owned()));
+    }
+
+    fn write_clipboard_image(&self, path: &std::path::Path) -> Result<isize, String> {
+        let Ok(mut g) = self.inner.lock() else {
+            return Err("lock poisoned".to_owned());
+        };
+        g.clipboard_count += 1;
+        let count = g.clipboard_count;
+        g.mutations.push(FakeMutation::WriteClipboardImage(
+            path.display().to_string(),
+        ));
+        Ok(count)
+    }
+
+    fn write_clipboard_files(&self, paths: &[std::path::PathBuf]) -> Result<isize, String> {
+        let Ok(mut g) = self.inner.lock() else {
+            return Err("lock poisoned".to_owned());
+        };
+        g.clipboard_count += 1;
+        let count = g.clipboard_count;
+        g.mutations.push(FakeMutation::WriteClipboardFiles(
+            paths.iter().map(|p| p.display().to_string()).collect(),
+        ));
+        Ok(count)
     }
 }

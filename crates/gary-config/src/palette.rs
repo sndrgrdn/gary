@@ -74,6 +74,12 @@ impl Palette {
             toml::from_str(raw).map_err(|e| PaletteError::InvalidToml(e.to_string()))?;
         let mut colors = Self::builtin_dark().colors;
         for (key, value) in table {
+            if key == "mode" {
+                if matches!(value.as_str(), Some("dark" | "light")) {
+                    continue;
+                }
+                return Err(PaletteError::NonStringValue(key));
+            }
             if !is_valid_color_token(&key) {
                 return Err(PaletteError::InvalidKey(key));
             }

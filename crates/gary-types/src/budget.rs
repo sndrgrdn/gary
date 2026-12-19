@@ -54,11 +54,6 @@ impl RestartBudget {
         self.limit.get()
     }
 
-    #[must_use]
-    pub const fn window(&self) -> Duration {
-        self.window
-    }
-
     /// Records a failure at `now`, clamping `now` to be non-decreasing relative to prior failures,
     /// pruning entries older than `window`, and keeping at most `limit` entries.
     #[must_use]

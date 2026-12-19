@@ -6,193 +6,85 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::id::{IdError, PluginId};
 
-/// Built-in capability exposed to plugins as `@gary/<name>` and/or a state topic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum CapabilityName {
-    Apps,
-    Audio,
-    Battery,
-    Bluetooth,
-    Brightness,
-    Calendar,
-    Clipboard,
-    Clock,
-    ColorPicker,
-    Dock,
-    Exec,
-    Files,
-    Focus,
-    Hotkeys,
-    HyperKey,
-    MediaKeys,
-    MenuBar,
-    Network,
-    Notifications,
-    Notify,
-    NowPlaying,
-    Paste,
-    Permissions,
-    Power,
-    Screen,
-    Session,
-    System,
-    Toast,
-    Tray,
-    Vision,
-    Wallpaper,
-    WiFi,
+macro_rules! capability_table {
+    ($($variant:ident => $wire:literal, $host:literal, $topic:literal;)*) => {
+        /// Built-in capability exposed to plugins as `@gary/<name>` and/or a state topic.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        pub enum CapabilityName {
+            $($variant,)*
+        }
+
+        impl CapabilityName {
+            /// Every built-in capability in declaration order.
+            pub const ALL: [Self; 32] = [$(Self::$variant,)*];
+
+            #[must_use]
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $wire,)*
+                }
+            }
+
+            /// Parses a capability name.
+            pub fn parse(raw: &str) -> Result<Self, IdError> {
+                match raw {
+                    $($wire => Ok(Self::$variant),)*
+                    _ => Err(IdError::UnknownCapability(raw.to_owned())),
+                }
+            }
+
+            /// Returns true if this capability exposes a host function module (`@gary/<name>`).
+            #[must_use]
+            pub const fn has_host_service(self) -> bool {
+                match self {
+                    $(Self::$variant => $host,)*
+                }
+            }
+
+            /// Returns true if this capability publishes a subscribable topic in `StateHub`.
+            #[must_use]
+            pub const fn has_topic(self) -> bool {
+                match self {
+                    $(Self::$variant => $topic,)*
+                }
+            }
+        }
+    };
 }
 
-impl CapabilityName {
-    pub const ALL: [Self; 32] = [
-        Self::Apps,
-        Self::Audio,
-        Self::Battery,
-        Self::Bluetooth,
-        Self::Brightness,
-        Self::Calendar,
-        Self::Clipboard,
-        Self::Clock,
-        Self::ColorPicker,
-        Self::Dock,
-        Self::Exec,
-        Self::Files,
-        Self::Focus,
-        Self::Hotkeys,
-        Self::HyperKey,
-        Self::MediaKeys,
-        Self::MenuBar,
-        Self::Network,
-        Self::Notifications,
-        Self::Notify,
-        Self::NowPlaying,
-        Self::Paste,
-        Self::Permissions,
-        Self::Power,
-        Self::Screen,
-        Self::Session,
-        Self::System,
-        Self::Toast,
-        Self::Tray,
-        Self::Vision,
-        Self::Wallpaper,
-        Self::WiFi,
-    ];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Apps => "apps",
-            Self::Audio => "audio",
-            Self::Battery => "battery",
-            Self::Bluetooth => "bluetooth",
-            Self::Brightness => "brightness",
-            Self::Calendar => "calendar",
-            Self::Clipboard => "clipboard",
-            Self::Clock => "clock",
-            Self::ColorPicker => "colorpicker",
-            Self::Dock => "dock",
-            Self::Exec => "exec",
-            Self::Files => "files",
-            Self::Focus => "focus",
-            Self::Hotkeys => "hotkeys",
-            Self::HyperKey => "hyperkey",
-            Self::MediaKeys => "mediakeys",
-            Self::MenuBar => "menubar",
-            Self::Network => "network",
-            Self::Notifications => "notifications",
-            Self::Notify => "notify",
-            Self::NowPlaying => "nowplaying",
-            Self::Paste => "paste",
-            Self::Permissions => "permissions",
-            Self::Power => "power",
-            Self::Screen => "screen",
-            Self::Session => "session",
-            Self::System => "system",
-            Self::Toast => "toast",
-            Self::Tray => "tray",
-            Self::Vision => "vision",
-            Self::Wallpaper => "wallpaper",
-            Self::WiFi => "wifi",
-        }
-    }
-
-    /// Parses a capability name.
-    pub fn parse(raw: &str) -> Result<Self, IdError> {
-        match raw {
-            "apps" => Ok(Self::Apps),
-            "audio" => Ok(Self::Audio),
-            "battery" => Ok(Self::Battery),
-            "bluetooth" => Ok(Self::Bluetooth),
-            "brightness" => Ok(Self::Brightness),
-            "calendar" => Ok(Self::Calendar),
-            "clipboard" => Ok(Self::Clipboard),
-            "clock" => Ok(Self::Clock),
-            "colorpicker" => Ok(Self::ColorPicker),
-            "dock" => Ok(Self::Dock),
-            "exec" => Ok(Self::Exec),
-            "files" => Ok(Self::Files),
-            "focus" => Ok(Self::Focus),
-            "hotkeys" => Ok(Self::Hotkeys),
-            "hyperkey" => Ok(Self::HyperKey),
-            "mediakeys" => Ok(Self::MediaKeys),
-            "menubar" => Ok(Self::MenuBar),
-            "network" => Ok(Self::Network),
-            "notifications" => Ok(Self::Notifications),
-            "notify" => Ok(Self::Notify),
-            "nowplaying" => Ok(Self::NowPlaying),
-            "paste" => Ok(Self::Paste),
-            "permissions" => Ok(Self::Permissions),
-            "power" => Ok(Self::Power),
-            "screen" => Ok(Self::Screen),
-            "session" => Ok(Self::Session),
-            "system" => Ok(Self::System),
-            "toast" => Ok(Self::Toast),
-            "tray" => Ok(Self::Tray),
-            "vision" => Ok(Self::Vision),
-            "wallpaper" => Ok(Self::Wallpaper),
-            "wifi" => Ok(Self::WiFi),
-            _ => Err(IdError::UnknownCapability(raw.to_owned())),
-        }
-    }
-
-    /// Returns true if this capability exposes a host function module (`@gary/<name>`).
-    #[must_use]
-    pub const fn has_host_service(self) -> bool {
-        !matches!(
-            self,
-            Self::Battery
-                | Self::Clock
-                | Self::Focus
-                | Self::MediaKeys
-                | Self::Session
-                | Self::System
-        )
-    }
-
-    /// Returns true if this capability publishes a subscribable topic in `StateHub`.
-    #[must_use]
-    pub const fn has_topic(self) -> bool {
-        matches!(
-            self,
-            Self::Apps
-                | Self::Audio
-                | Self::Battery
-                | Self::Bluetooth
-                | Self::Brightness
-                | Self::Calendar
-                | Self::Clipboard
-                | Self::Clock
-                | Self::Focus
-                | Self::Notifications
-                | Self::NowPlaying
-                | Self::Permissions
-                | Self::Session
-                | Self::System
-                | Self::Tray
-                | Self::WiFi
-        )
-    }
+capability_table! {
+    Apps => "apps", true, true;
+    Audio => "audio", true, true;
+    Battery => "battery", false, true;
+    Bluetooth => "bluetooth", true, true;
+    Brightness => "brightness", true, true;
+    Calendar => "calendar", true, true;
+    Clipboard => "clipboard", true, true;
+    Clock => "clock", false, true;
+    ColorPicker => "colorpicker", true, false;
+    Dock => "dock", true, false;
+    Exec => "exec", true, false;
+    Files => "files", true, false;
+    Focus => "focus", false, true;
+    Hotkeys => "hotkeys", true, false;
+    HyperKey => "hyperkey", true, false;
+    MediaKeys => "mediakeys", false, false;
+    MenuBar => "menubar", true, false;
+    Network => "network", true, false;
+    Notifications => "notifications", true, true;
+    Notify => "notify", true, false;
+    NowPlaying => "nowplaying", true, true;
+    Paste => "paste", true, false;
+    Permissions => "permissions", true, true;
+    Power => "power", true, false;
+    Screen => "screen", true, false;
+    Session => "session", false, true;
+    System => "system", false, true;
+    Toast => "toast", true, false;
+    Tray => "tray", true, true;
+    Vision => "vision", true, false;
+    Wallpaper => "wallpaper", true, false;
+    WiFi => "wifi", true, true;
 }
 
 impl fmt::Display for CapabilityName {

@@ -67,12 +67,6 @@ impl Permission {
             _ => Err(IdError::UnknownPermission(raw.to_owned())),
         }
     }
-
-    /// Whether macOS typically requires restarting Gary after granting this permission.
-    #[must_use]
-    pub const fn needs_restart_after_grant(self) -> bool {
-        matches!(self, Self::ScreenRecording | Self::FullDiskAccess)
-    }
 }
 
 impl fmt::Display for Permission {

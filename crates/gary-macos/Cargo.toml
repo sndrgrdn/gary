@@ -12,7 +12,7 @@ gary-types = { workspace = true }
 libc = { workspace = true }
 block2 = { workspace = true }
 objc2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["NSColor", "NSColorSampler", "NSColorSpace", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSRunningApplication", "NSScreen", "NSWorkspace", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-app-kit = { workspace = true, features = ["NSColor", "NSColorSampler", "NSColorSpace", "NSEvent", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSRunningApplication", "NSScreen", "NSWorkspace", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
 objc2-core-foundation = { workspace = true, features = ["CFArray", "CFCGTypes", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString"] }
 objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGWindow"] }
 objc2-foundation = { workspace = true, features = ["NSArray", "NSDate", "NSDictionary", "NSEnumerator", "NSGeometry", "NSString", "NSURL", "NSValue"] }

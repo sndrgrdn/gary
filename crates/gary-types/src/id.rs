@@ -6,6 +6,7 @@ use std::error::Error;
 use std::fmt;
 use std::num::NonZeroI32;
 use std::str::FromStr;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -77,8 +78,8 @@ impl fmt::Debug for Pid {
 }
 
 /// Validated non-empty display identifier without whitespace or control characters.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-pub struct DisplayId(String);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DisplayId(Arc<str>);
 
 impl DisplayId {
     /// Parses a display identifier (1..=256 bytes, no whitespace or control characters).
@@ -87,12 +88,28 @@ impl DisplayId {
         if s.is_empty() || s.len() > 256 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(IdError::InvalidDisplayId);
         }
-        Ok(Self(s))
+        Ok(Self(Arc::from(s)))
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// Parses a `"cg-<u32>"` CoreGraphics display identifier, returning `None` otherwise.
+    #[must_use]
+    pub fn cg_id(&self) -> Option<u32> {
+        let raw = self.0.strip_prefix("cg-")?;
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        raw.parse().ok()
+    }
+}
+
+impl Serialize for DisplayId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -113,8 +130,8 @@ impl<'de> Deserialize<'de> for DisplayId {
 ///
 /// Each `.`-separated segment starts with an ASCII lowercase letter or digit and contains only
 /// lowercase ASCII letters, digits, or `-`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-pub struct PluginId(String);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PluginId(Arc<str>);
 
 impl PluginId {
     pub const MAX_LEN: usize = 128;
@@ -144,7 +161,7 @@ impl PluginId {
         if segments < 2 {
             return Err(IdError::InvalidPluginId(raw.to_owned()));
         }
-        Ok(Self(raw.to_owned()))
+        Ok(Self(Arc::from(raw)))
     }
 
     /// Creates a reserved built-in `gary.<name>` identifier.
@@ -161,6 +178,12 @@ impl PluginId {
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+impl Serialize for PluginId {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -186,8 +209,8 @@ impl<'de> Deserialize<'de> for PluginId {
 }
 
 /// Validated surface name within a plugin (`main` by default).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
-pub struct SurfaceName(String);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SurfaceName(Arc<str>);
 
 impl SurfaceName {
     pub const MAIN: &'static str = "main";
@@ -196,7 +219,8 @@ impl SurfaceName {
     /// Returns the default `"main"` surface name.
     #[must_use]
     pub fn main() -> Self {
-        Self(Self::MAIN.to_owned())
+        static MAIN: OnceLock<Arc<str>> = OnceLock::new();
+        Self(Arc::clone(MAIN.get_or_init(|| Arc::from(Self::MAIN))))
     }
 
     /// Parses a surface name: 1..=64 chars, starting with `[a-z0-9]`, containing `[a-z0-9-]`.
@@ -213,7 +237,7 @@ impl SurfaceName {
         {
             return Err(IdError::InvalidSurfaceName(raw.to_owned()));
         }
-        Ok(Self(raw.to_owned()))
+        Ok(Self(Arc::from(raw)))
     }
 
     #[must_use]
@@ -223,7 +247,13 @@ impl SurfaceName {
 
     #[must_use]
     pub fn is_main(&self) -> bool {
-        self.0 == Self::MAIN
+        self.as_str() == Self::MAIN
+    }
+}
+
+impl Serialize for SurfaceName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
     }
 }
 

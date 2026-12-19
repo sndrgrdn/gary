@@ -18,7 +18,10 @@ static BATTERY_CACHE: TtlCache<BatterySnapshot> = TtlCache::new(Duration::from_s
 /// Reads internal battery percentage, charging state, and power source via IOKit.
 #[must_use]
 pub fn battery_snapshot() -> BatterySnapshot {
-    BATTERY_CACHE.get_or_refresh(read_battery_native)
+    BATTERY_CACHE
+        .get_or_refresh(read_battery_native)
+        .as_ref()
+        .clone()
 }
 
 fn read_battery_native() -> BatterySnapshot {

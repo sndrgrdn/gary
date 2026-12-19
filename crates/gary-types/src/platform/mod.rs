@@ -7,21 +7,28 @@
 pub mod dto;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
+#[cfg(any(test, feature = "test-support"))]
+mod fake_mutations;
 
 pub use dto::{
-    AppInfo, AppsSnapshot, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot,
-    AwakeMode, BarcodeResult, BatterySnapshot, BluetoothSnapshot, BrightnessDisplay,
+    AirPlayTarget, AppInfo, AppsSnapshot, AudioApp, AudioDeviceState, AudioDeviceSummary,
+    AudioMicUser, AudioScope, AudioSnapshot, AwakeMode, BarcodeResult, BatterySnapshot,
+    BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot, BrightnessDisplay,
     BrightnessSnapshot, CalendarEvent, CalendarInfo, CalendarSnapshot, CapabilityProbe,
-    ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, FocusSnapshot, InstalledApp,
-    MediaCommand, NotificationPost, NowPlayingSnapshot, PasteResult, PlatformEvent, PowerAction,
-    RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, TrayItem, TrayPressButton,
-    TrayPressOptions, TraySnapshot, WallpaperInfo, WifiSnapshot,
+    ClipboardContents, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
+    EqualizerBand, EqualizerBandType, FocusSnapshot, InstalledApp, MediaCommand, NotificationPost,
+    NowPlayingSnapshot, PasteResult, PowerAction, RasterImage, RestoreState, ScreenArea,
+    ScreenCaptureOptions, ScreenRecordOptions, SessionSnapshot, SystemSnapshot, TrayItem,
+    TrayPressButton, TrayPressOptions, TraySnapshot, WallpaperInfo, WifiNetwork, WifiSnapshot,
 };
 
 use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
 use crate::id::{DisplayId, Pid};
-use crate::input::HyperKeySpec;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use crate::input::{HyperKeySpec, MediaKey, MediaKeyEvent};
 use crate::permissions::PermissionsPort;
 
 /// Single translation trait ("the mapper") between macOS 27.3 and Gary's pure-Rust stack.
@@ -46,6 +53,7 @@ pub trait Platform: Send + Sync + 'static {
         ClipboardSnapshot {
             count: 0,
             has_text: self.read_clipboard_text().is_some(),
+            ..ClipboardSnapshot::default()
         }
     }
 
@@ -237,6 +245,16 @@ pub trait Platform: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Intercepts and swallows the claimed hardware media keys at the OS level, invoking `on_event`
+    /// on each press/release. Passing an empty set tears down the tap.
+    fn set_media_key_claims(
+        &self,
+        _keys: BTreeSet<MediaKey>,
+        _on_event: Option<Arc<dyn Fn(MediaKeyEvent) + Send + Sync>>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Executes a power lifecycle action (sleep, lock, restart, shut down, log out).
     fn power_action(&self, _action: PowerAction) -> Result<(), String> {
         Err("power action unavailable on this platform".to_owned())
@@ -280,5 +298,133 @@ pub trait Platform: Send + Sync + 'static {
     /// Runs Vision barcode / QR code detection on a readable image file path.
     fn vision_read_codes(&self, _image_path: &str) -> Result<Vec<BarcodeResult>, String> {
         Err("vision unavailable on this platform".to_owned())
+    }
+
+    /// Sets a per-application output volume multiplier (`0.0..=1.0`) via process audio tap.
+    fn set_app_volume(&self, _pid: i32, _volume: f32) -> Result<(), String> {
+        Err("per-app volume unavailable on this platform".to_owned())
+    }
+
+    /// Applies or disables (`None`) the system parametric equalizer.
+    fn set_equalizer(&self, _eq: Option<Equalizer>) -> Result<(), String> {
+        Err("system equalizer unavailable on this platform".to_owned())
+    }
+
+    /// Lists available AirPlay audio targets and which one is currently selected.
+    fn airplay_targets(&self) -> Result<Vec<AirPlayTarget>, String> {
+        Err("airplay unavailable on this platform".to_owned())
+    }
+
+    /// Selects an AirPlay audio target by display name.
+    fn select_airplay(&self, _name: &str) -> Result<(), String> {
+        Err("airplay unavailable on this platform".to_owned())
+    }
+
+    /// Enables or disables the primary Wi-Fi interface power.
+    fn wifi_set_power(&self, _enabled: bool) -> Result<(), String> {
+        Err("wifi power control unavailable on this platform".to_owned())
+    }
+
+    /// Scans nearby Wi-Fi networks sorted by descending signal strength.
+    fn wifi_scan(&self) -> Result<Vec<WifiNetwork>, String> {
+        Err("wifi scan unavailable on this platform".to_owned())
+    }
+
+    /// Joins a Wi-Fi network by SSID and optional password.
+    fn wifi_join(&self, _ssid: &str, _password: Option<&str>) -> Result<String, String> {
+        Err("wifi join unavailable on this platform".to_owned())
+    }
+
+    /// Removes a preferred Wi-Fi network by SSID.
+    fn wifi_forget(&self, _ssid: &str) -> Result<String, String> {
+        Err("wifi forget unavailable on this platform".to_owned())
+    }
+
+    /// Prompts for Location permission required to read Wi-Fi SSIDs/BSSIDs.
+    fn wifi_request_location(&self) -> Result<String, String> {
+        Err("location request unavailable on this platform".to_owned())
+    }
+
+    /// Connects to a paired Bluetooth device by address.
+    fn bluetooth_connect(&self, _address: &str) -> Result<String, String> {
+        Err("bluetooth connect unavailable on this platform".to_owned())
+    }
+
+    /// Disconnects a connected Bluetooth device by address.
+    fn bluetooth_disconnect(&self, _address: &str) -> Result<String, String> {
+        Err("bluetooth disconnect unavailable on this platform".to_owned())
+    }
+
+    /// Pairs with a nearby Bluetooth device by address.
+    fn bluetooth_pair(&self, _address: &str) -> Result<String, String> {
+        Err("bluetooth pair unavailable on this platform".to_owned())
+    }
+
+    /// Starts or stops ref-counted nearby Bluetooth device discovery for `holder`.
+    fn bluetooth_discover(&self, _holder: &str, _on: bool) -> Result<(), String> {
+        Err("bluetooth discovery unavailable on this platform".to_owned())
+    }
+
+    /// Triggers Bluetooth permission request and returns current permission state string.
+    fn bluetooth_request_access(&self) -> Result<String, String> {
+        Err("bluetooth access request unavailable on this platform".to_owned())
+    }
+
+    /// Launches an interactive display/window/region selection overlay.
+    fn screen_select(&self) -> Result<Option<ScreenArea>, String> {
+        Err("interactive screen selection unavailable on this platform".to_owned())
+    }
+
+    /// Captures a screenshot of `area` to PNG file (and optionally clipboard), returning its path.
+    fn screen_capture(
+        &self,
+        _area: ScreenArea,
+        _opts: ScreenCaptureOptions,
+    ) -> Result<String, String> {
+        Err("screen capture unavailable on this platform".to_owned())
+    }
+
+    /// Starts a screen recording of `area` to `path` owned by `holder`.
+    fn screen_record(
+        &self,
+        _holder: &str,
+        _area: ScreenArea,
+        _path: String,
+        _opts: ScreenRecordOptions,
+    ) -> Result<String, String> {
+        Err("screen recording unavailable on this platform".to_owned())
+    }
+
+    /// Stops the active screen recording owned by `holder`, returning its saved file path.
+    fn screen_stop_recording(&self, _holder: &str) -> Result<Option<String>, String> {
+        Err("screen recording unavailable on this platform".to_owned())
+    }
+
+    /// Releases long-lived OS resources (Bluetooth discovery, active recordings) held by `holder`.
+    fn stop_plugin_resources(&self, _holder: &str) {}
+
+    /// Reads rich clipboard contents (text, saved PNG image path, and file paths).
+    fn read_clipboard(&self) -> ClipboardContents {
+        ClipboardContents {
+            count: self.clipboard_snapshot().count,
+            text: self.read_clipboard_text(),
+            image: None,
+            files: Vec::new(),
+        }
+    }
+
+    /// Writes plain text to the clipboard, optionally marking it concealed.
+    fn write_clipboard_text_concealed(&self, text: &str, _concealed: bool) -> bool {
+        self.write_clipboard_text(text)
+    }
+
+    /// Writes an image file to the clipboard as PNG + TIFF, returning the new change count.
+    fn write_clipboard_image(&self, _path: &std::path::Path) -> Result<isize, String> {
+        Err("clipboard image write unavailable on this platform".to_owned())
+    }
+
+    /// Writes file URLs to the clipboard, returning the new change count.
+    fn write_clipboard_files(&self, _paths: &[std::path::PathBuf]) -> Result<isize, String> {
+        Err("clipboard file write unavailable on this platform".to_owned())
     }
 }

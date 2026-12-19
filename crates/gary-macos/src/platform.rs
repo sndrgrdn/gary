@@ -10,8 +10,9 @@ use gary_types::{
 
 use crate::permissions::MacosPermissions;
 use crate::{
-    apps, audio, battery, calendar, clipboard, colorpicker, display, hyperkey, nowplaying, power,
-    spi, symbols, system, telemetry, tray, vision, wallpaper,
+    apps, audio, audio_taps, battery, bluetooth, calendar, clipboard, colorpicker, display,
+    hyperkey, mediakeys, nowplaying, power, screen_capture, spi, symbols, system, telemetry, tray,
+    vision, wallpaper, wifi,
 };
 
 /// The single macOS 27.3 translation adapter ("the mapper") implementing [`Platform`].
@@ -25,24 +26,6 @@ impl MacosPlatform {
     pub const fn new() -> Self {
         Self {
             permissions: MacosPermissions::new(),
-        }
-    }
-
-    /// Maps a macOS `NX_KEYTYPE_*` hardware media key code to Gary's pure [`MediaKey`].
-    #[must_use]
-    pub const fn media_key_from_nx_code(code: u32) -> Option<MediaKey> {
-        match code {
-            0 => Some(MediaKey::VolumeUp),
-            1 => Some(MediaKey::VolumeDown),
-            2 => Some(MediaKey::BrightnessUp),
-            3 => Some(MediaKey::BrightnessDown),
-            7 => Some(MediaKey::Mute),
-            16 => Some(MediaKey::Play),
-            17 | 19 => Some(MediaKey::Next),
-            18 | 20 => Some(MediaKey::Previous),
-            21 => Some(MediaKey::IlluminationUp),
-            22 => Some(MediaKey::IlluminationDown),
-            _ => None,
         }
     }
 
@@ -183,15 +166,11 @@ impl Platform for MacosPlatform {
     }
 
     fn bluetooth_snapshot(&self) -> BluetoothSnapshot {
-        let power = spi::get_bluetooth_power();
-        BluetoothSnapshot {
-            available: power.is_some(),
-            power,
-        }
+        bluetooth::bluetooth_snapshot()
     }
 
     fn set_bluetooth_power(&self, enabled: bool) -> bool {
-        spi::set_bluetooth_power(enabled)
+        bluetooth::set_bluetooth_power(enabled)
     }
 
     fn focus_snapshot(&self) -> FocusSnapshot {
@@ -203,7 +182,7 @@ impl Platform for MacosPlatform {
     }
 
     fn wifi_snapshot(&self) -> WifiSnapshot {
-        telemetry::wifi_snapshot()
+        wifi::wifi_snapshot()
     }
 
     fn now_playing_snapshot(&self) -> NowPlayingSnapshot {
@@ -250,6 +229,14 @@ impl Platform for MacosPlatform {
         hyperkey::set_hyperkey(spec)
     }
 
+    fn set_media_key_claims(
+        &self,
+        keys: std::collections::BTreeSet<MediaKey>,
+        on_event: Option<std::sync::Arc<dyn Fn(gary_types::MediaKeyEvent) + Send + Sync>>,
+    ) -> Result<(), String> {
+        mediakeys::set_media_key_claims(keys, on_event)
+    }
+
     fn power_action(&self, action: PowerAction) -> Result<(), String> {
         power::power_action(action)
     }
@@ -284,5 +271,108 @@ impl Platform for MacosPlatform {
 
     fn vision_read_codes(&self, image_path: &str) -> Result<Vec<BarcodeResult>, String> {
         vision::read_codes(image_path)
+    }
+
+    fn set_app_volume(&self, pid: i32, volume: f32) -> Result<(), String> {
+        audio_taps::set_app_volume(pid, volume)
+    }
+
+    fn set_equalizer(&self, eq: Option<gary_types::Equalizer>) -> Result<(), String> {
+        audio_taps::set_equalizer(eq)
+    }
+
+    fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {
+        audio_taps::airplay_targets()
+    }
+
+    fn select_airplay(&self, name: &str) -> Result<(), String> {
+        audio_taps::select_airplay(name)
+    }
+
+    fn wifi_set_power(&self, enabled: bool) -> Result<(), String> {
+        wifi::wifi_set_power(enabled)
+    }
+
+    fn wifi_scan(&self) -> Result<Vec<gary_types::WifiNetwork>, String> {
+        wifi::wifi_scan()
+    }
+
+    fn wifi_join(&self, ssid: &str, password: Option<&str>) -> Result<String, String> {
+        wifi::wifi_join(ssid, password)
+    }
+
+    fn wifi_forget(&self, ssid: &str) -> Result<String, String> {
+        wifi::wifi_forget(ssid)
+    }
+
+    fn wifi_request_location(&self) -> Result<String, String> {
+        wifi::wifi_request_location()
+    }
+
+    fn bluetooth_connect(&self, address: &str) -> Result<String, String> {
+        bluetooth::bluetooth_connect(address)
+    }
+
+    fn bluetooth_disconnect(&self, address: &str) -> Result<String, String> {
+        bluetooth::bluetooth_disconnect(address)
+    }
+
+    fn bluetooth_pair(&self, address: &str) -> Result<String, String> {
+        bluetooth::bluetooth_pair(address)
+    }
+
+    fn bluetooth_discover(&self, holder: &str, on: bool) -> Result<(), String> {
+        bluetooth::bluetooth_discover(holder, on)
+    }
+
+    fn bluetooth_request_access(&self) -> Result<String, String> {
+        bluetooth::bluetooth_request_access()
+    }
+
+    fn screen_select(&self) -> Result<Option<gary_types::ScreenArea>, String> {
+        screen_capture::screen_select()
+    }
+
+    fn screen_capture(
+        &self,
+        area: gary_types::ScreenArea,
+        opts: gary_types::ScreenCaptureOptions,
+    ) -> Result<String, String> {
+        screen_capture::screen_capture(area, opts)
+    }
+
+    fn screen_record(
+        &self,
+        holder: &str,
+        area: gary_types::ScreenArea,
+        path: String,
+        opts: gary_types::ScreenRecordOptions,
+    ) -> Result<String, String> {
+        screen_capture::screen_record(holder, area, path, opts)
+    }
+
+    fn screen_stop_recording(&self, holder: &str) -> Result<Option<String>, String> {
+        screen_capture::screen_stop_recording(holder)
+    }
+
+    fn stop_plugin_resources(&self, holder: &str) {
+        bluetooth::stop_discovery(holder);
+        screen_capture::stop_recording(holder);
+    }
+
+    fn read_clipboard(&self) -> gary_types::ClipboardContents {
+        clipboard::read_clipboard()
+    }
+
+    fn write_clipboard_text_concealed(&self, text: &str, concealed: bool) -> bool {
+        clipboard::write_text_concealed(text, concealed)
+    }
+
+    fn write_clipboard_image(&self, path: &std::path::Path) -> Result<isize, String> {
+        clipboard::write_image(path)
+    }
+
+    fn write_clipboard_files(&self, paths: &[std::path::PathBuf]) -> Result<isize, String> {
+        clipboard::write_files(paths)
     }
 }

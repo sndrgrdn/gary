@@ -57,7 +57,7 @@ fn dict_bounds(dict: &CFDictionary<CFString, CFType>) -> Option<CGRect> {
 /// Enumerates visible menu-bar tray status items (2s cache, zero blocking AX IPC).
 #[must_use]
 pub fn tray_snapshot() -> TraySnapshot {
-    TRAY_CACHE.get_or_refresh(read_tray_native)
+    TRAY_CACHE.get_or_refresh(read_tray_native).as_ref().clone()
 }
 
 fn read_tray_native() -> TraySnapshot {
