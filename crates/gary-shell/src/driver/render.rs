@@ -36,7 +36,12 @@ impl ShellDriver {
             },
         );
         self.dirty.bar_dirty = true;
-        self.dirty.dirty_surfaces.extend(self.vms.keys().cloned());
+        self.dirty.dirty_surfaces.extend(
+            self.vms
+                .keys()
+                .filter(|slot| slot.kind != PluginKind::Bar)
+                .cloned(),
+        );
     }
 
     /// Returns the bar height in points for `display` (matches `display.band` on notched panels).

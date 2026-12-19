@@ -24,19 +24,22 @@ elif [[ "${1:-}" == "--soak" ]]; then
     CARGO_FLAGS=(--profile soak)
 fi
 
+PKGS=(-p gary -p garyd -p gary-launcher -p gary-theme)
 if command -v mbx >/dev/null 2>&1; then
-    mbx build "${CARGO_FLAGS[@]}" -p gary
+    mbx build "${CARGO_FLAGS[@]}" "${PKGS[@]}"
 elif command -v mise >/dev/null 2>&1; then
-    mise exec -- cargo build "${CARGO_FLAGS[@]}" -p gary
+    mise exec -- cargo build "${CARGO_FLAGS[@]}" "${PKGS[@]}"
 else
-    cargo build "${CARGO_FLAGS[@]}" -p gary
+    cargo build "${CARGO_FLAGS[@]}" "${PKGS[@]}"
 fi
 
-BIN="target/$PROFILE/gary"
 APP=build/Gary.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/gary"
+cp "target/$PROFILE/gary" "$APP/Contents/MacOS/gary"
+cp "target/$PROFILE/garyd" "$APP/Contents/MacOS/garyd"
+cp "target/$PROFILE/gary-launcher" "$APP/Contents/MacOS/gary-launcher"
+cp "target/$PROFILE/gary-theme" "$APP/Contents/MacOS/gary-theme"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD" "$APP/Contents/Info.plist"
@@ -51,6 +54,11 @@ if [[ -d "$HOME/Applications/Gary.app/Contents/Frameworks/MediaRemoteAdapter.fra
         "$APP/Contents/Frameworks/"
 fi
 
+for helper in garyd gary-launcher gary-theme; do
+    codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" \
+        --identifier com.sndrgrdn.gary \
+        --entitlements Resources/Gary.entitlements "$APP/Contents/MacOS/$helper"
+done
 codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" \
     --entitlements Resources/Gary.entitlements "$APP"
 echo "built $APP ($PROFILE, $VERSION build $BUILD)"
