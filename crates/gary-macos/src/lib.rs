@@ -19,6 +19,7 @@ pub mod clipboard;
 pub mod colorpicker;
 pub mod display;
 mod event_tap;
+mod hid_remap;
 pub mod hotkeys;
 pub mod hyperkey;
 pub mod mediakeys;

@@ -1,447 +1,229 @@
 #![allow(unsafe_code)]
 
-//! Native macOS Hyper key runtime backed by [`HyperKeyGate`] and IOKit HID keyboard remapping.
+//! Unified native macOS `HIDEventTap` for both Hyper key and global hotkeys.
 //!
-//! - For `HyperKeyTrigger::CapsLock`, remaps Caps Lock -> F18 on every connected HID keyboard via
-//!   `IOHIDEventSystemClient`, preserving any unrelated `UserKeyMapping` entries and restoring
-//!   each keyboard's prior mapping on stop.
-//! - Runs a `CGEventTap` at `HIDEventTap` (`HeadInsertEventTap`) listening to `KeyDown`, `KeyUp`,
-//!   and `FlagsChanged`, converting the trigger into `FlagsChanged` with logical + device-dependent
-//!   Hyper modifier flags, injecting Hyper onto chords, emitting clean taps (including Caps Lock
-//!   toggle via `IOHIDSetModifierLockState`), and remapping newly attached keyboards automatically.
+//! Runs a single `CGEventTap` at `HIDEventTap` (`HeadInsertEventTap`) listening to `KeyDown`,
+//! `KeyUp`, and `FlagsChanged`:
+//! 1. Ignores events stamped with `OWN_TAG`.
+//! 2. Evaluates [`HyperKeyGate::decide`] when a Hyper spec is active.
+//! 3. Computes modifiers from the decision's resulting flags and matches registered hotkeys.
+//! 4. Swallows matched `KeyDown` and its paired `KeyUp` (tracking swallowed keycodes so `KeyUp`
+//!    never leaks even if modifiers are released first).
+//! 5. Dispatches hotkey callbacks, synthetic taps, and serialized HID keyboard remaps on a
+//!    persistent worker thread (never spawning OS threads inside the tap callback).
 
-use std::collections::BTreeMap;
-use std::ffi::{c_char, c_int, c_void};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
 use gary_types::{
-    HyperKeyDecision, HyperKeyEvent, HyperKeyGate, HyperKeyMapping, HyperKeySpec, HyperKeyTap,
-    hyper_flags,
+    Hotkey, HyperKeyDecision, HyperKeyEvent, HyperKeyGate, HyperKeyMapping, HyperKeySpec,
+    HyperKeyTap, Modifiers, hyper_flags,
 };
-use objc2_core_foundation::{CFArray, CFDictionary, CFNumber, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
     CGEventTapOptions, CGEventTapPlacement, CGEventTapProxy, CGEventType,
 };
 
-use crate::event_tap::{self, SendRunLoop, TapPort};
+use crate::event_tap::{self, SendRunLoop, TapPort, cgflags_to_modifiers};
+use crate::hid_remap;
+
+/// Callback invoked when an intercepted global hotkey is pressed.
+pub type HotkeyCallback = Arc<dyn Fn(Hotkey) + Send + Sync>;
 
 const OWN_TAG: i64 = 0x4859_5052;
 const KVK_CONTROL: i64 = 0x3b;
-const HID_PAGE_GENERIC_DESKTOP: u32 = 0x01;
-const HID_USAGE_GD_KEYBOARD: u32 = 0x06;
-const KIO_HID_PARAM_CONNECT_TYPE: u32 = 1;
-const KIO_HID_CAPS_LOCK_STATE: i32 = 1;
-const KERN_SUCCESS: c_int = 0;
 
-type FnHidClientCreate = unsafe extern "C" fn(*const c_void) -> *const c_void;
-type FnHidClientCopyServices = unsafe extern "C" fn(*const c_void) -> *const c_void;
-type FnHidServiceConformsTo = unsafe extern "C" fn(*const c_void, u32, u32) -> u8;
-type FnHidServiceGetRegistryId = unsafe extern "C" fn(*const c_void) -> *const c_void;
-type FnHidServiceCopyProp = unsafe extern "C" fn(*const c_void, *const c_void) -> *const c_void;
-type FnHidServiceSetProp = unsafe extern "C" fn(*const c_void, *const c_void, *const c_void) -> u8;
-type FnIoServiceMatching = unsafe extern "C" fn(*const c_char) -> *const c_void;
-type FnIoServiceGetMatching = unsafe extern "C" fn(u32, *const c_void) -> u32;
-type FnIoServiceOpen = unsafe extern "C" fn(u32, u32, u32, *mut u32) -> c_int;
-type FnIoServiceClose = unsafe extern "C" fn(u32) -> c_int;
-type FnIoObjectRelease = unsafe extern "C" fn(u32) -> c_int;
-type FnIoHidGetLockState = unsafe extern "C" fn(u32, i32, *mut u8) -> c_int;
-type FnIoHidSetLockState = unsafe extern "C" fn(u32, i32, u8) -> c_int;
-type FnMachTaskSelf = unsafe extern "C" fn() -> u32;
-
-struct IoKitHidFns {
-    client_create: Option<FnHidClientCreate>,
-    copy_services: Option<FnHidClientCopyServices>,
-    conforms_to: Option<FnHidServiceConformsTo>,
-    get_registry_id: Option<FnHidServiceGetRegistryId>,
-    copy_prop: Option<FnHidServiceCopyProp>,
-    set_prop: Option<FnHidServiceSetProp>,
-    service_matching: Option<FnIoServiceMatching>,
-    get_matching: Option<FnIoServiceGetMatching>,
-    service_open: Option<FnIoServiceOpen>,
-    service_close: Option<FnIoServiceClose>,
-    object_release: Option<FnIoObjectRelease>,
-    get_lock_state: Option<FnIoHidGetLockState>,
-    set_lock_state: Option<FnIoHidSetLockState>,
-    mach_task_self_fn: Option<FnMachTaskSelf>,
+enum TapWork {
+    Hotkey {
+        hotkey: Hotkey,
+        callback: HotkeyCallback,
+    },
+    SyntheticTap {
+        tap: HyperKeyTap,
+        flags: u64,
+    },
+    Remap {
+        generation: u64,
+    },
+    Shutdown,
 }
 
-// SAFETY: Resolved function pointers into system dynamic libraries live for process lifetime.
-unsafe impl Send for IoKitHidFns {}
-// SAFETY: Function pointers are immutable after initialization.
-unsafe impl Sync for IoKitHidFns {}
-
-static IOKIT_HID: OnceLock<IoKitHidFns> = OnceLock::new();
-
-fn iokit() -> &'static IoKitHidFns {
-    IOKIT_HID.get_or_init(|| {
-        let handle =
-            crate::spi::dlopen_framework("/System/Library/Frameworks/IOKit.framework/IOKit");
-        let sys_handle = crate::spi::dlopen_framework("/usr/lib/libSystem.B.dylib");
-        unsafe fn load<T: Copy>(h: *mut c_void, name: &str) -> Option<T> {
-            // SAFETY: Caller ensures `T` matches `name` and `h` is checked non-null.
-            (!h.is_null())
-                .then(|| unsafe { crate::spi::dlsym_fn(h, name) })
-                .flatten()
-        }
-        // SAFETY: Symbol signatures match Apple's IOKit/libSystem C headers.
-        unsafe {
-            IoKitHidFns {
-                client_create: load(handle, "IOHIDEventSystemClientCreateSimpleClient"),
-                copy_services: load(handle, "IOHIDEventSystemClientCopyServices"),
-                conforms_to: load(handle, "IOHIDServiceClientConformsTo"),
-                get_registry_id: load(handle, "IOHIDServiceClientGetRegistryID"),
-                copy_prop: load(handle, "IOHIDServiceClientCopyProperty"),
-                set_prop: load(handle, "IOHIDServiceClientSetProperty"),
-                service_matching: load(handle, "IOServiceMatching"),
-                get_matching: load(handle, "IOServiceGetMatchingService"),
-                service_open: load(handle, "IOServiceOpen"),
-                service_close: load(handle, "IOServiceClose"),
-                object_release: load(handle, "IOObjectRelease"),
-                get_lock_state: load(handle, "IOHIDGetModifierLockState"),
-                set_lock_state: load(handle, "IOHIDSetModifierLockState"),
-                mach_task_self_fn: load(sys_handle, "mach_task_self"),
-            }
-        }
-    })
+enum UnifiedTapAction {
+    Pass,
+    Drop,
+    Flags(u64),
+    Modifier(u64),
+    Tap {
+        flags: u64,
+        tap: HyperKeyTap,
+    },
+    Remap {
+        generation: u64,
+    },
+    Hotkey {
+        hotkey: Hotkey,
+        callback: Option<HotkeyCallback>,
+    },
 }
 
-fn with_hid_client<R>(f: impl FnOnce(*const c_void, &IoKitHidFns) -> R) -> Option<R> {
-    let fns = iokit();
-    let create = fns.client_create?;
-    // SAFETY: `IOHIDEventSystemClientCreateSimpleClient(NULL)` returns a `+1` retained CF object.
-    let raw = unsafe { create(std::ptr::null()) };
-    let nn = NonNull::new(raw.cast_mut())?;
-    // SAFETY: Immediately wrapped in `CFRetained<CFType>` for deterministic CFRelease on drop.
-    let client: CFRetained<CFType> = unsafe { CFRetained::from_raw(nn.cast()) };
-    let out = f((&*client as *const CFType).cast(), fns);
-    drop(client);
-    Some(out)
-}
-
-fn keyboard_registry_id(service: *const c_void, fns: &IoKitHidFns) -> String {
-    let Some(get_id) = fns.get_registry_id else {
-        return format!("{service:p}");
-    };
-    // SAFETY: `IOHIDServiceClientGetRegistryID` returns a borrowed `CFTypeRef` (`CFNumber`).
-    let raw = unsafe { get_id(service) };
-    let Some(nn) = NonNull::new(raw.cast_mut()) else {
-        return format!("{service:p}");
-    };
-    // SAFETY: Borrowed `CFType` valid for the lifetime of `service`.
-    let obj: &CFType = unsafe { nn.cast().as_ref() };
-    if let Ok(num) = obj.downcast_ref::<CFNumber>().ok_or(())
-        && let Some(id) = num.as_i64()
-    {
-        return id.to_string();
-    }
-    format!("{service:p}")
-}
-
-fn read_keyboard_mappings(service: *const c_void, fns: &IoKitHidFns) -> Vec<HyperKeyMapping> {
-    let Some(copy_prop) = fns.copy_prop else {
-        return Vec::new();
-    };
-    let prop = CFString::from_str("UserKeyMapping");
-    // SAFETY: `IOHIDServiceClientCopyProperty` returns a `+1` retained `CFTypeRef` or null.
-    let raw = unsafe { copy_prop(service, (&*prop as *const CFString).cast()) };
-    let Some(nn) = NonNull::new(raw.cast_mut()) else {
-        return Vec::new();
-    };
-    // SAFETY: Immediately wrapped in `CFRetained<CFType>`.
-    let obj: CFRetained<CFType> = unsafe { CFRetained::from_raw(nn.cast()) };
-    let Ok(arr) = obj.downcast::<CFArray>() else {
-        return Vec::new();
-    };
-
-    let src_key = CFString::from_str("HIDKeyboardModifierMappingSrc");
-    let dst_key = CFString::from_str("HIDKeyboardModifierMappingDst");
-    let count = arr.count();
-    let mut out = Vec::new();
-    for i in 0..count {
-        // SAFETY: `i < count` within valid `CFArray`.
-        let elem = unsafe { arr.value_at_index(i) };
-        let Some(enn) = NonNull::new(elem.cast_mut()) else {
-            continue;
-        };
-        // SAFETY: Borrowed element from `CFArray` while `arr` is alive.
-        let etype: &CFType = unsafe { enn.cast().as_ref() };
-        let Some(raw_dict) = etype.downcast_ref::<CFDictionary>() else {
-            continue;
-        };
-        // SAFETY: `UserKeyMapping` elements are `CFDictionary<CFString, CFType>`.
-        let dict: &CFDictionary<CFString, CFType> =
-            unsafe { &*(raw_dict as *const CFDictionary as *const CFDictionary<CFString, CFType>) };
-        let src = dict
-            .get(&src_key)
-            .and_then(|v| v.downcast::<CFNumber>().ok())
-            .and_then(|n| n.as_i64());
-        let dst = dict
-            .get(&dst_key)
-            .and_then(|v| v.downcast::<CFNumber>().ok())
-            .and_then(|n| n.as_i64());
-        if let (Some(s), Some(d)) = (src, dst) {
-            out.push(HyperKeyMapping {
-                source: s as u64,
-                destination: d as u64,
-            });
-        }
-    }
-    out
-}
-
-fn write_keyboard_mappings(
-    service: *const c_void,
-    mappings: &[HyperKeyMapping],
-    fns: &IoKitHidFns,
-) -> bool {
-    let Some(set_prop) = fns.set_prop else {
-        return false;
-    };
-    let prop = CFString::from_str("UserKeyMapping");
-    let src_key = CFString::from_str("HIDKeyboardModifierMappingSrc");
-    let dst_key = CFString::from_str("HIDKeyboardModifierMappingDst");
-
-    let mut dicts: Vec<CFRetained<CFDictionary<CFString, CFNumber>>> =
-        Vec::with_capacity(mappings.len());
-    for m in mappings {
-        let s = CFNumber::new_i64(m.source as i64);
-        let d = CFNumber::new_i64(m.destination as i64);
-        dicts.push(CFDictionary::from_slices(
-            &[&*src_key, &*dst_key],
-            &[&*s, &*d],
-        ));
-    }
-    let arr = CFArray::from_retained_objects(&dicts);
-    // SAFETY: `service`, `prop`, and `arr` are valid live CoreFoundation objects.
-    unsafe {
-        set_prop(
-            service,
-            (&*prop as *const CFString).cast(),
-            (&*arr as *const CFArray<CFDictionary<CFString, CFNumber>>).cast(),
-        ) != 0
-    }
-}
-
-fn set_caps_lock_state(change: impl FnOnce(bool) -> bool) -> bool {
-    let fns = iokit();
-    let (
-        Some(matching_fn),
-        Some(get_matching),
-        Some(open_fn),
-        Some(close_fn),
-        Some(release_fn),
-        Some(get_lock),
-        Some(set_lock),
-        Some(task_self_fn),
-    ) = (
-        fns.service_matching,
-        fns.get_matching,
-        fns.service_open,
-        fns.service_close,
-        fns.object_release,
-        fns.get_lock_state,
-        fns.set_lock_state,
-        fns.mach_task_self_fn,
-    )
-    else {
-        return false;
-    };
-
-    let cls = c"IOHIDSystem";
-    // SAFETY: `IOServiceMatching` returns a `+1` CFDictionary consumed by `IOServiceGetMatchingService`.
-    let matching = unsafe { matching_fn(cls.as_ptr()) };
-    if matching.is_null() {
-        return false;
-    }
-    // SAFETY: `kIOMainPortDefault` is `0`; consumes `matching` reference.
-    let service = unsafe { get_matching(0, matching) };
-    if service == 0 {
-        return false;
-    }
-    let mut conn: u32 = 0;
-    // SAFETY: Opens a parameter connection to `IOHIDSystem`.
-    let open_kr = unsafe {
-        open_fn(
-            service,
-            task_self_fn(),
-            KIO_HID_PARAM_CONNECT_TYPE,
-            &mut conn,
-        )
-    };
-    // SAFETY: Releases `service` Mach port handle.
-    unsafe {
-        let _ = release_fn(service);
-    }
-    if open_kr != KERN_SUCCESS || conn == 0 {
-        return false;
-    }
-    let mut locked: u8 = 0;
-    // SAFETY: Queries and updates Caps Lock modifier lock state on open HID connection.
-    let ok = unsafe {
-        if get_lock(conn, KIO_HID_CAPS_LOCK_STATE, &mut locked) == KERN_SUCCESS {
-            let next = u8::from(change(locked != 0));
-            set_lock(conn, KIO_HID_CAPS_LOCK_STATE, next) == KERN_SUCCESS
-        } else {
-            false
-        }
-    };
-    // SAFETY: Closes opened IOKit connection.
-    unsafe {
-        let _ = close_fn(conn);
-    }
-    ok
-}
-
-fn claim_keyboard(
-    replaced: &mut BTreeMap<String, Vec<HyperKeyMapping>>,
-    id: String,
-    current: &[HyperKeyMapping],
-    write: impl FnOnce(&[HyperKeyMapping]) -> bool,
-) -> bool {
-    let Some((next, prev)) = HyperKeyMapping::claim_caps_lock(current) else {
-        return true;
-    };
-    if write(&next) {
-        replaced.entry(id).or_insert(prev);
-        true
-    } else {
-        false
-    }
-}
-
-fn restore_keyboard(
-    replaced: &BTreeMap<String, Vec<HyperKeyMapping>>,
-    id: &str,
-    current: &[HyperKeyMapping],
-    write: impl FnOnce(&[HyperKeyMapping]) -> bool,
-) -> bool {
-    let prior = replaced.get(id).map_or(&[][..], Vec::as_slice);
-    let Some(restored) = HyperKeyMapping::restore_caps_lock(current, prior) else {
-        return false;
-    };
-    write(&restored)
-}
-
-fn claim_all_keyboards(replaced: &mut BTreeMap<String, Vec<HyperKeyMapping>>) {
-    let _ = with_hid_client(|client, fns| {
-        let (Some(copy_services), Some(conforms_to)) = (fns.copy_services, fns.conforms_to) else {
-            return;
-        };
-        // SAFETY: `IOHIDEventSystemClientCopyServices` returns `+1` retained `CFArrayRef` or null.
-        let raw = unsafe { copy_services(client) };
-        let Some(nn) = NonNull::new(raw.cast_mut()) else {
-            return;
-        };
-        // SAFETY: Immediately wrapped in `CFRetained<CFArray>`.
-        let arr: CFRetained<CFArray> = unsafe { CFRetained::from_raw(nn.cast()) };
-        for i in 0..arr.count() {
-            // SAFETY: `i < count` within live `CFArray`.
-            let svc = unsafe { arr.value_at_index(i) };
-            if svc.is_null() {
-                continue;
-            }
-            // SAFETY: Checks if service conforms to Generic Desktop / Keyboard.
-            if unsafe { conforms_to(svc, HID_PAGE_GENERIC_DESKTOP, HID_USAGE_GD_KEYBOARD) } == 0 {
-                continue;
-            }
-            let current = read_keyboard_mappings(svc, fns);
-            let id = keyboard_registry_id(svc, fns);
-            let _ = claim_keyboard(replaced, id, &current, |next| {
-                write_keyboard_mappings(svc, next, fns)
-            });
-        }
-    });
-    let _ = set_caps_lock_state(|_| false);
-}
-
-fn restore_all_keyboards(replaced: &BTreeMap<String, Vec<HyperKeyMapping>>) {
-    let _ = with_hid_client(|client, fns| {
-        let (Some(copy_services), Some(conforms_to)) = (fns.copy_services, fns.conforms_to) else {
-            return;
-        };
-        // SAFETY: `IOHIDEventSystemClientCopyServices` returns `+1` retained `CFArrayRef` or null.
-        let raw = unsafe { copy_services(client) };
-        let Some(nn) = NonNull::new(raw.cast_mut()) else {
-            return;
-        };
-        // SAFETY: Immediately wrapped in `CFRetained<CFArray>`.
-        let arr: CFRetained<CFArray> = unsafe { CFRetained::from_raw(nn.cast()) };
-        for i in 0..arr.count() {
-            // SAFETY: `i < count` within live `CFArray`.
-            let svc = unsafe { arr.value_at_index(i) };
-            if svc.is_null() {
-                continue;
-            }
-            // SAFETY: Checks if service conforms to Generic Desktop / Keyboard.
-            if unsafe { conforms_to(svc, HID_PAGE_GENERIC_DESKTOP, HID_USAGE_GD_KEYBOARD) } == 0 {
-                continue;
-            }
-            let id = keyboard_registry_id(svc, fns);
-            let current = read_keyboard_mappings(svc, fns);
-            let _ = restore_keyboard(replaced, &id, &current, |restored| {
-                write_keyboard_mappings(svc, restored, fns)
-            });
-        }
-    });
-}
-
-struct TapState {
-    gate: HyperKeyGate,
+struct UnifiedTapState {
+    gate: Option<HyperKeyGate>,
     origin: Instant,
-    tap_port: TapPort,
+    hotkey_index: BTreeMap<(u16, Modifiers), Hotkey>,
+    hotkey_callback: Option<HotkeyCallback>,
+    swallowed_keys: BTreeSet<u16>,
     replaced: BTreeMap<String, Vec<HyperKeyMapping>>,
+    remap_generation: u64,
+    stopped: bool,
 }
 
-struct ActiveHyperKey {
-    state: Arc<Mutex<TapState>>,
+struct TapContext {
+    state: Mutex<UnifiedTapState>,
+    tap_port: TapPort,
+    worker_tx: mpsc::Sender<TapWork>,
+    remap_pending: AtomicBool,
+}
+
+struct ActiveUnifiedTap {
+    ctx: Arc<TapContext>,
     runloop: SendRunLoop,
-    thread: Option<JoinHandle<()>>,
+    tap_thread: Option<JoinHandle<()>>,
+    worker_thread: Option<JoinHandle<()>>,
 }
 
-static HYPER_INSTANCE: OnceLock<Mutex<Option<ActiveHyperKey>>> = OnceLock::new();
+#[derive(Default)]
+struct UnifiedManager {
+    hyper_spec: Option<HyperKeySpec>,
+    hotkeys: BTreeSet<Hotkey>,
+    hotkey_callback: Option<HotkeyCallback>,
+    active: Option<ActiveUnifiedTap>,
+}
+
+impl UnifiedManager {
+    fn should_run(&self) -> bool {
+        self.hyper_spec.is_some() || !self.hotkeys.is_empty()
+    }
+}
+
+static UNIFIED_TAP: OnceLock<Mutex<UnifiedManager>> = OnceLock::new();
 static REMAP_LOCK: Mutex<()> = Mutex::new(());
 
-fn claim_keyboards_for(state: &Mutex<TapState>) {
-    let Ok(_serial) = REMAP_LOCK.lock() else {
-        return;
+pub(crate) fn build_hotkey_index(hotkeys: &BTreeSet<Hotkey>) -> BTreeMap<(u16, Modifiers), Hotkey> {
+    hotkeys
+        .iter()
+        .copied()
+        .map(|hk| ((hk.key().keycode(), hk.modifiers()), hk))
+        .collect()
+}
+
+fn process_unified_event(
+    st: &mut UnifiedTapState,
+    input: HyperKeyEvent,
+    flags: u64,
+    at_ns: u64,
+) -> UnifiedTapAction {
+    let decision = match st.gate.as_mut() {
+        Some(gate) => gate.decide(input, flags, at_ns),
+        None => HyperKeyDecision::Pass,
     };
-    let should_claim = state
-        .lock()
-        .map(|st| st.gate.spec().trigger.is_caps_lock())
-        .unwrap_or(false);
+
+    let (resulting_flags, injected) = match decision {
+        HyperKeyDecision::Pass => (flags, false),
+        HyperKeyDecision::Flags(f) => (f, true),
+        HyperKeyDecision::Drop => return UnifiedTapAction::Drop,
+        HyperKeyDecision::Modifier(f) => return UnifiedTapAction::Modifier(f),
+        HyperKeyDecision::Tap { flags: f, tap } => return UnifiedTapAction::Tap { flags: f, tap },
+        HyperKeyDecision::Remap => {
+            return UnifiedTapAction::Remap {
+                generation: st.remap_generation,
+            };
+        }
+    };
+
+    match input {
+        HyperKeyEvent::KeyDown {
+            keycode,
+            autorepeat,
+        } => {
+            let modifiers = cgflags_to_modifiers(CGEventFlags::from_bits_retain(resulting_flags));
+            if let Some(&hotkey) = st.hotkey_index.get(&(keycode, modifiers)) {
+                if autorepeat {
+                    return UnifiedTapAction::Drop;
+                }
+                st.swallowed_keys.insert(keycode);
+                return UnifiedTapAction::Hotkey {
+                    hotkey,
+                    callback: st.hotkey_callback.clone(),
+                };
+            }
+            if autorepeat && st.swallowed_keys.contains(&keycode) {
+                return UnifiedTapAction::Drop;
+            }
+        }
+        HyperKeyEvent::KeyUp { keycode } => {
+            if st.swallowed_keys.remove(&keycode) {
+                return UnifiedTapAction::Drop;
+            }
+        }
+        HyperKeyEvent::FlagsChanged { .. } => {}
+    }
+
+    if injected {
+        UnifiedTapAction::Flags(resulting_flags)
+    } else {
+        UnifiedTapAction::Pass
+    }
+}
+
+fn should_claim_now(st: &UnifiedTapState, generation: u64) -> bool {
+    !st.stopped
+        && st.remap_generation == generation
+        && st
+            .gate
+            .as_ref()
+            .is_some_and(|g| g.spec().trigger.is_caps_lock())
+}
+
+fn claim_keyboards_for(ctx: &TapContext, generation: u64) {
+    let _serial = REMAP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let should_claim = {
+        let st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
+        should_claim_now(&st, generation)
+    };
     if !should_claim {
         return;
     }
     let mut claimed = BTreeMap::new();
-    claim_all_keyboards(&mut claimed);
-    let should_restore = match state.lock() {
-        Ok(mut st) if st.gate.spec().trigger.is_caps_lock() => {
+    hid_remap::claim_all_keyboards(&mut claimed);
+    let should_restore = {
+        let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if should_claim_now(&st, generation) {
             for (id, prior) in std::mem::take(&mut claimed) {
                 st.replaced.entry(id).or_insert(prior);
             }
             false
+        } else {
+            true
         }
-        _ => true,
     };
-    if should_restore {
-        restore_all_keyboards(&claimed);
+    if should_restore && !claimed.is_empty() {
+        hid_remap::restore_all_keyboards(&claimed);
     }
 }
 
-fn restore_keyboards_for(state: &Mutex<TapState>) {
-    let Ok(_serial) = REMAP_LOCK.lock() else {
-        return;
-    };
-    let replaced = match state.lock() {
-        Ok(mut st) => std::mem::take(&mut st.replaced),
-        Err(_) => return,
+fn restore_keyboards_for(ctx: &TapContext) {
+    let _serial = REMAP_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let replaced = {
+        let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut st.replaced)
     };
     if !replaced.is_empty() {
-        restore_all_keyboards(&replaced);
+        hid_remap::restore_all_keyboards(&replaced);
     }
 }
 
@@ -462,48 +244,30 @@ fn post_let_go(gate: &mut HyperKeyGate) {
     }
 }
 
-fn post_tap_async(tap: HyperKeyTap, flags: u64) {
-    drop(
-        std::thread::Builder::new()
-            .name("gary-hyperkey-tap".to_owned())
-            .spawn(move || match tap {
-                HyperKeyTap::CapsLock => {
-                    let _ = set_caps_lock_state(|locked| !locked);
-                }
-                HyperKeyTap::Key(kn) => {
-                    let Some(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
-                        return;
-                    };
-                    for down in [true, false] {
-                        if let Some(ev) =
-                            CGEvent::new_keyboard_event(Some(&src), kn.keycode(), down)
-                        {
-                            CGEvent::set_flags(Some(&ev), CGEventFlags::from_bits_retain(flags));
-                            CGEvent::set_integer_value_field(
-                                Some(&ev),
-                                CGEventField::EventSourceUserData,
-                                OWN_TAG,
-                            );
-                            CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&ev));
-                        }
-                    }
-                }
-            }),
-    );
-}
-
-fn remap_keyboards_async(state: Arc<Mutex<TapState>>) {
-    drop(
-        std::thread::Builder::new()
-            .name("gary-hyperkey-remap".to_owned())
-            .spawn(move || claim_keyboards_for(&state)),
-    );
-}
-
 fn transform_to_modifier(event: &CGEvent, flags: u64) {
     CGEvent::set_type(Some(event), CGEventType::FlagsChanged);
     CGEvent::set_integer_value_field(Some(event), CGEventField::KeyboardEventKeycode, KVK_CONTROL);
     CGEvent::set_flags(Some(event), CGEventFlags::from_bits_retain(flags));
+}
+
+fn run_worker(ctx: Arc<TapContext>, rx: mpsc::Receiver<TapWork>) {
+    while let Ok(work) = rx.recv() {
+        match work {
+            TapWork::Hotkey { hotkey, callback } => {
+                drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                    || callback(hotkey),
+                )));
+            }
+            TapWork::SyntheticTap { tap, flags } => {
+                hid_remap::post_synthetic_tap(tap, flags, OWN_TAG);
+            }
+            TapWork::Remap { generation } => {
+                ctx.remap_pending.store(false, Ordering::Release);
+                claim_keyboards_for(&ctx, generation);
+            }
+            TapWork::Shutdown => break,
+        }
+    }
 }
 
 unsafe extern "C-unwind" fn tap_callback(
@@ -515,17 +279,23 @@ unsafe extern "C-unwind" fn tap_callback(
     if user_info.is_null() {
         return event_ptr.as_ptr();
     }
-    let state_ptr = user_info.cast::<Mutex<TapState>>();
-    // SAFETY: `user_info` points to the `Arc<Mutex<TapState>>` kept alive for the tap's lifetime.
-    let state_mutex = unsafe { &*state_ptr };
+    // SAFETY: `user_info` points to `Arc<TapContext>` kept alive until after `CFRunLoop::run()` returns.
+    let ctx = unsafe { &*(user_info.cast::<TapContext>()) };
 
     if matches!(
         event_type,
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
     ) {
-        if let Ok(mut st) = state_mutex.lock() {
-            post_let_go(&mut st.gate);
-            st.tap_port.enable();
+        {
+            let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(ref mut gate) = st.gate {
+                post_let_go(gate);
+            }
+            st.swallowed_keys.clear();
+        }
+        // Only auto-reenable after a timeout; do not fight explicit user/system disable.
+        if event_type == CGEventType::TapDisabledByTimeout {
+            ctx.tap_port.enable();
         }
         return event_ptr.as_ptr();
     }
@@ -552,117 +322,87 @@ unsafe extern "C-unwind" fn tap_callback(
     };
     let flags = CGEvent::flags(Some(event)).0;
 
-    let decision = {
-        let Ok(mut st) = state_mutex.lock() else {
-            return event_ptr.as_ptr();
-        };
-        let at_ns = if st.gate.spec().tap.is_some() {
+    let action = {
+        let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let at_ns = if st.gate.as_ref().is_some_and(|g| g.spec().tap.is_some()) {
             st.origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
         } else {
             0
         };
-        st.gate.decide(input, flags, at_ns)
+        process_unified_event(&mut st, input, flags, at_ns)
     };
 
-    match decision {
-        HyperKeyDecision::Pass => event_ptr.as_ptr(),
-        HyperKeyDecision::Drop => std::ptr::null_mut(),
-        HyperKeyDecision::Flags(new_flags) => {
+    match action {
+        UnifiedTapAction::Pass => event_ptr.as_ptr(),
+        UnifiedTapAction::Drop => std::ptr::null_mut(),
+        UnifiedTapAction::Flags(new_flags) => {
             CGEvent::set_flags(Some(event), CGEventFlags::from_bits_retain(new_flags));
             event_ptr.as_ptr()
         }
-        HyperKeyDecision::Modifier(new_flags) => {
+        UnifiedTapAction::Modifier(new_flags) => {
             transform_to_modifier(event, new_flags);
             event_ptr.as_ptr()
         }
-        HyperKeyDecision::Tap {
+        UnifiedTapAction::Tap {
             flags: new_flags,
             tap,
         } => {
-            post_tap_async(tap, new_flags);
+            drop(ctx.worker_tx.send(TapWork::SyntheticTap {
+                tap,
+                flags: new_flags,
+            }));
             transform_to_modifier(event, new_flags);
             event_ptr.as_ptr()
         }
-        HyperKeyDecision::Remap => {
-            if let Some(slot) = HYPER_INSTANCE.get()
-                && let Ok(guard) = slot.try_lock()
-                && let Some(ref active) = *guard
-            {
-                remap_keyboards_async(Arc::clone(&active.state));
+        UnifiedTapAction::Remap { generation } => {
+            if !ctx.remap_pending.swap(true, Ordering::AcqRel) {
+                drop(ctx.worker_tx.send(TapWork::Remap { generation }));
+            }
+            std::ptr::null_mut()
+        }
+        UnifiedTapAction::Hotkey { hotkey, callback } => {
+            if let Some(callback) = callback {
+                drop(ctx.worker_tx.send(TapWork::Hotkey { hotkey, callback }));
             }
             std::ptr::null_mut()
         }
     }
 }
 
-fn stop_active(mut active: ActiveHyperKey) {
-    if let Ok(mut st) = active.state.lock() {
-        post_let_go(&mut st.gate);
-    }
-    active.runloop.stop();
-    if let Some(th) = active.thread.take() {
-        drop(th.join());
-    }
-    restore_keyboards_for(&active.state);
-}
-
-/// Activates, updates, or releases the native Hyper key event tap + IOKit Caps Lock mapping.
-pub fn set_hyperkey(spec: Option<HyperKeySpec>) -> Result<(), String> {
-    let slot = HYPER_INSTANCE.get_or_init(|| Mutex::new(None));
-    let mut guard = slot
-        .lock()
-        .map_err(|_| "hyperkey state lock poisoned".to_owned())?;
-
-    let Some(new_spec) = spec else {
-        if let Some(active) = guard.take() {
-            stop_active(active);
-        }
-        return Ok(());
-    };
-
-    if let Some(ref active) = *guard {
-        let transition = {
-            let Ok(mut st) = active.state.lock() else {
-                return Ok(());
-            };
-            let old_trigger = st.gate.spec().trigger;
-            let transition = if old_trigger != new_spec.trigger {
-                post_let_go(&mut st.gate);
-                match (new_spec.trigger.is_caps_lock(), old_trigger.is_caps_lock()) {
-                    (true, false) => Some(true),
-                    (false, true) => Some(false),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            st.gate.set_spec(new_spec);
-            transition
-        };
-        if transition == Some(true) {
-            claim_keyboards_for(&active.state);
-        } else if transition == Some(false) {
-            restore_keyboards_for(&active.state);
-        }
-        return Ok(());
-    }
-
+fn spawn_unified_tap(manager: &UnifiedManager) -> Result<ActiveUnifiedTap, String> {
     #[expect(
         clippy::disallowed_methods,
         reason = "HyperKey event tap measures tap-vs-hold threshold in monotonic real time"
     )]
     let origin = Instant::now();
-    let state = Arc::new(Mutex::new(TapState {
-        gate: HyperKeyGate::new(new_spec),
-        origin,
+    let (worker_tx, worker_rx) = mpsc::channel::<TapWork>();
+    let ctx = Arc::new(TapContext {
+        state: Mutex::new(UnifiedTapState {
+            gate: manager.hyper_spec.map(HyperKeyGate::new),
+            origin,
+            hotkey_index: build_hotkey_index(&manager.hotkeys),
+            hotkey_callback: manager.hotkey_callback.clone(),
+            swallowed_keys: BTreeSet::new(),
+            replaced: BTreeMap::new(),
+            remap_generation: 0,
+            stopped: false,
+        }),
         tap_port: TapPort::new(),
-        replaced: BTreeMap::new(),
-    }));
+        worker_tx,
+        remap_pending: AtomicBool::new(false),
+    });
+
+    let worker_ctx = Arc::clone(&ctx);
+    let worker_thread = std::thread::Builder::new()
+        .name("gary-input-worker".to_owned())
+        .spawn(move || run_worker(worker_ctx, worker_rx))
+        .map_err(|e| format!("failed to spawn input worker thread: {e}"))?;
+
     let mask = (1u64 << CGEventType::KeyDown.0)
         | (1u64 << CGEventType::KeyUp.0)
         | (1u64 << CGEventType::FlagsChanged.0);
-    let (runloop, thread) = event_tap::spawn_event_tap(
-        "hyperkey",
+    let (runloop, tap_thread) = match event_tap::spawn_event_tap(
+        "input",
         event_tap::TapConfig {
             location: CGEventTapLocation::HIDEventTap,
             placement: CGEventTapPlacement::HeadInsertEventTap,
@@ -671,94 +411,313 @@ pub fn set_hyperkey(spec: Option<HyperKeySpec>) -> Result<(), String> {
             create_error: "CGEventTapCreate failed (Accessibility permission required)",
         },
         tap_callback,
-        Arc::clone(&state),
-        |st: &mut TapState, port| st.tap_port.set(port),
-    )?;
-    if new_spec.trigger.is_caps_lock() {
-        claim_keyboards_for(&state);
+        Arc::clone(&ctx),
+        |c: &TapContext, port| c.tap_port.set(port),
+    ) {
+        Ok(pair) => pair,
+        Err(err) => {
+            drop(ctx.worker_tx.send(TapWork::Shutdown));
+            drop(worker_thread.join());
+            return Err(err);
+        }
+    };
+
+    if manager
+        .hyper_spec
+        .is_some_and(|spec| spec.trigger.is_caps_lock())
+    {
+        claim_keyboards_for(&ctx, 0);
     }
-    *guard = Some(ActiveHyperKey {
-        state,
+
+    Ok(ActiveUnifiedTap {
+        ctx,
         runloop,
-        thread: Some(thread),
-    });
+        tap_thread: Some(tap_thread),
+        worker_thread: Some(worker_thread),
+    })
+}
+
+fn stop_active(mut active: ActiveUnifiedTap) {
+    {
+        let mut st = active
+            .ctx
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        st.stopped = true;
+        st.remap_generation = st.remap_generation.wrapping_add(1);
+        st.swallowed_keys.clear();
+        if let Some(ref mut gate) = st.gate {
+            post_let_go(gate);
+        }
+    }
+    active.runloop.stop();
+    if let Some(th) = active.tap_thread.take() {
+        drop(th.join());
+    }
+    drop(active.ctx.worker_tx.send(TapWork::Shutdown));
+    if let Some(th) = active.worker_thread.take() {
+        drop(th.join());
+    }
+    restore_keyboards_for(&active.ctx);
+}
+
+fn reconcile_manager(manager: &mut UnifiedManager) -> Result<(), String> {
+    if !manager.should_run() {
+        if let Some(active) = manager.active.take() {
+            stop_active(active);
+        }
+        return Ok(());
+    }
+
+    let Some(ref active) = manager.active else {
+        let active = spawn_unified_tap(manager)?;
+        manager.active = Some(active);
+        return Ok(());
+    };
+
+    let remap_action = {
+        let mut st = active
+            .ctx
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let old_caps = st
+            .gate
+            .as_ref()
+            .is_some_and(|g| g.spec().trigger.is_caps_lock());
+        let new_caps = manager.hyper_spec.is_some_and(|s| s.trigger.is_caps_lock());
+        match (st.gate.as_mut(), manager.hyper_spec) {
+            (Some(gate), Some(new_spec)) => {
+                if gate.spec().trigger != new_spec.trigger {
+                    post_let_go(gate);
+                }
+                gate.set_spec(new_spec);
+            }
+            (Some(gate), None) => {
+                post_let_go(gate);
+                st.gate = None;
+            }
+            (None, Some(new_spec)) => {
+                st.gate = Some(HyperKeyGate::new(new_spec));
+            }
+            (None, None) => {}
+        }
+        st.hotkey_index = build_hotkey_index(&manager.hotkeys);
+        st.hotkey_callback = manager.hotkey_callback.clone();
+        if manager.hotkeys.is_empty() {
+            st.swallowed_keys.clear();
+        }
+        (old_caps != new_caps).then(|| {
+            st.remap_generation = st.remap_generation.wrapping_add(1);
+            (new_caps, st.remap_generation)
+        })
+    };
+
+    match remap_action {
+        Some((true, generation)) => claim_keyboards_for(&active.ctx, generation),
+        Some((false, _)) => restore_keyboards_for(&active.ctx),
+        None => {}
+    }
     Ok(())
 }
 
+/// Activates, updates, or releases the native Hyper key state inside the unified `HIDEventTap`.
+pub fn set_hyperkey(spec: Option<HyperKeySpec>) -> Result<(), String> {
+    let slot = UNIFIED_TAP.get_or_init(|| Mutex::new(UnifiedManager::default()));
+    let mut manager = slot
+        .lock()
+        .map_err(|_| "input event tap state lock poisoned".to_owned())?;
+    manager.hyper_spec = spec;
+    reconcile_manager(&mut manager)
+}
+
+/// Installs, updates, or clears global hotkey interception inside the unified `HIDEventTap`.
+pub fn set_global_hotkeys(
+    hotkeys: BTreeSet<Hotkey>,
+    on_press: Option<HotkeyCallback>,
+) -> Result<(), String> {
+    let slot = UNIFIED_TAP.get_or_init(|| Mutex::new(UnifiedManager::default()));
+    let mut manager = slot
+        .lock()
+        .map_err(|_| "input event tap state lock poisoned".to_owned())?;
+    manager.hotkeys = hotkeys;
+    manager.hotkey_callback = on_press;
+    reconcile_manager(&mut manager)
+}
+
 #[cfg(test)]
+#[allow(clippy::expect_used)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use gary_types::{F18_KEYCODE, HyperKeyTrigger};
+
     use super::*;
 
-    #[test]
-    fn partial_claim_failure_still_restores_every_modified_keyboard() {
-        let other = HyperKeyMapping {
-            source: 0x7_0000_0004,
-            destination: 0x7_0000_0005,
-        };
-        let prior_a = HyperKeyMapping {
-            source: HyperKeyMapping::CAPS_LOCK_TO_F18.source,
-            destination: 0x7_0000_0029,
-        };
-        let prior_c = HyperKeyMapping {
-            source: HyperKeyMapping::CAPS_LOCK_TO_F18.source,
-            destination: 0x7_0000_002a,
-        };
-        let mut replaced = BTreeMap::new();
-        assert!(claim_keyboard(
-            &mut replaced,
-            "A".to_owned(),
-            &[other, prior_a],
-            |next| {
-                assert_eq!(next, &[other, HyperKeyMapping::CAPS_LOCK_TO_F18]);
-                true
-            }
-        ));
-        assert!(!claim_keyboard(
-            &mut replaced,
-            "B".to_owned(),
-            &[prior_a],
-            |_| false
-        ));
-        assert!(claim_keyboard(
-            &mut replaced,
-            "C".to_owned(),
-            &[prior_c],
-            |next| {
-                assert_eq!(next, &[HyperKeyMapping::CAPS_LOCK_TO_F18]);
-                true
-            }
-        ));
-        assert_eq!(replaced.len(), 2);
-        assert!(replaced.contains_key("A"));
-        assert!(replaced.contains_key("C"));
+    fn test_state(hyper: Option<HyperKeySpec>, hotkeys: &[&str]) -> UnifiedTapState {
+        let hk_set: BTreeSet<Hotkey> = hotkeys
+            .iter()
+            .map(|raw| Hotkey::parse(raw).expect("parse hotkey"))
+            .collect();
+        #[allow(clippy::disallowed_methods)]
+        let origin = Instant::now();
+        UnifiedTapState {
+            gate: hyper.map(HyperKeyGate::new),
+            origin,
+            hotkey_index: build_hotkey_index(&hk_set),
+            hotkey_callback: Some(Arc::new(|_| {})),
+            swallowed_keys: BTreeSet::new(),
+            replaced: BTreeMap::new(),
+            remap_generation: 0,
+            stopped: false,
+        }
+    }
 
-        let mut restored_a = Vec::new();
-        assert!(restore_keyboard(
-            &replaced,
-            "A",
-            &[other, HyperKeyMapping::CAPS_LOCK_TO_F18],
-            |next| {
-                restored_a = next.to_vec();
-                true
-            }
-        ));
-        assert_eq!(restored_a, vec![other, prior_a]);
-        let mut restored_c = Vec::new();
-        assert!(restore_keyboard(
-            &replaced,
-            "C",
-            &[HyperKeyMapping::CAPS_LOCK_TO_F18],
-            |next| {
-                restored_c = next.to_vec();
-                true
-            }
-        ));
-        assert_eq!(restored_c, vec![prior_c]);
-        let mut untouched_written = false;
-        assert!(!restore_keyboard(&replaced, "B", &[prior_a], |_| {
-            untouched_written = true;
-            true
-        }));
-        assert!(!untouched_written);
+    #[test]
+    fn hyper_chord_matches_hotkey_and_swallows_paired_keyup_even_after_trigger_release() {
+        let spec = HyperKeySpec {
+            trigger: HyperKeyTrigger::CapsLock,
+            tap: None,
+            modifiers: Modifiers::HYPER,
+            tap_threshold_ms: 200,
+        };
+        let mut st = test_state(Some(spec), &["hyper+return"]);
+        let ret = Hotkey::parse("hyper+return").expect("parse");
+
+        let down_f18 = process_unified_event(
+            &mut st,
+            HyperKeyEvent::KeyDown {
+                keycode: F18_KEYCODE,
+                autorepeat: false,
+            },
+            0,
+            0,
+        );
+        assert!(matches!(down_f18, UnifiedTapAction::Modifier(f) if f & hyper_flags::HYPER != 0));
+
+        let down_ret = process_unified_event(
+            &mut st,
+            HyperKeyEvent::KeyDown {
+                keycode: ret.key().keycode(),
+                autorepeat: false,
+            },
+            0,
+            10,
+        );
+        assert!(matches!(down_ret, UnifiedTapAction::Hotkey { hotkey, .. } if hotkey == ret));
+
+        let repeat_ret = process_unified_event(
+            &mut st,
+            HyperKeyEvent::KeyDown {
+                keycode: ret.key().keycode(),
+                autorepeat: true,
+            },
+            0,
+            20,
+        );
+        assert!(matches!(repeat_ret, UnifiedTapAction::Drop));
+
+        // Release Hyper BEFORE releasing Return: paired KeyUp(Return) must still be swallowed.
+        let up_f18 = process_unified_event(
+            &mut st,
+            HyperKeyEvent::KeyUp {
+                keycode: F18_KEYCODE,
+            },
+            0,
+            30,
+        );
+        assert!(matches!(up_f18, UnifiedTapAction::Modifier(0)));
+
+        let up_ret = process_unified_event(
+            &mut st,
+            HyperKeyEvent::KeyUp {
+                keycode: ret.key().keycode(),
+            },
+            0,
+            40,
+        );
+        assert!(matches!(up_ret, UnifiedTapAction::Drop));
+        assert!(st.swallowed_keys.is_empty());
+
+        // Subsequent plain Return passes through normally.
+        let plain_ret = process_unified_event(
+            &mut st,
+            HyperKeyEvent::KeyDown {
+                keycode: ret.key().keycode(),
+                autorepeat: false,
+            },
+            0,
+            50,
+        );
+        assert!(matches!(plain_ret, UnifiedTapAction::Pass));
+    }
+
+    #[test]
+    fn hotkey_without_hyper_matches_and_swallows_key_pair() {
+        let mut st = test_state(None, &["cmd+space"]);
+        let cmd_space = Hotkey::parse("cmd+space").expect("parse");
+
+        let down = process_unified_event(
+            &mut st,
+            HyperKeyEvent::KeyDown {
+                keycode: cmd_space.key().keycode(),
+                autorepeat: false,
+            },
+            CGEventFlags::MaskCommand.0,
+            0,
+        );
+        assert!(matches!(down, UnifiedTapAction::Hotkey { hotkey, .. } if hotkey == cmd_space));
+
+        // Paired KeyUp even without Cmd still held is swallowed.
+        let up = process_unified_event(
+            &mut st,
+            HyperKeyEvent::KeyUp {
+                keycode: cmd_space.key().keycode(),
+            },
+            0,
+            10,
+        );
+        assert!(matches!(up, UnifiedTapAction::Drop));
+    }
+
+    #[test]
+    fn worker_executes_hotkey_callbacks_serially_without_spawning_per_event() {
+        let (tx, rx) = mpsc::channel();
+        #[allow(clippy::disallowed_methods)]
+        let origin = Instant::now();
+        let ctx = Arc::new(TapContext {
+            state: Mutex::new(UnifiedTapState {
+                gate: None,
+                origin,
+                hotkey_index: BTreeMap::new(),
+                hotkey_callback: None,
+                swallowed_keys: BTreeSet::new(),
+                replaced: BTreeMap::new(),
+                remap_generation: 0,
+                stopped: false,
+            }),
+            tap_port: TapPort::new(),
+            worker_tx: tx.clone(),
+            remap_pending: AtomicBool::new(false),
+        });
+        let worker_ctx = Arc::clone(&ctx);
+        let worker = std::thread::spawn(move || run_worker(worker_ctx, rx));
+
+        let count = Arc::new(AtomicUsize::new(0));
+        let hk = Hotkey::parse("cmd+space").expect("parse");
+        for _ in 0..8 {
+            let c = Arc::clone(&count);
+            tx.send(TapWork::Hotkey {
+                hotkey: hk,
+                callback: Arc::new(move |_| {
+                    c.fetch_add(1, Ordering::Relaxed);
+                }),
+            })
+            .expect("send");
+        }
+        tx.send(TapWork::Shutdown).expect("shutdown");
+        worker.join().expect("join");
+        assert_eq!(count.load(Ordering::Relaxed), 8);
     }
 }

@@ -211,8 +211,8 @@ pub(super) fn controller_power_state() -> Option<bool> {
         // SAFETY: `defaultController` returns `IOBluetoothHostController *` or nil.
         let ctrl: Option<Retained<AnyObject>> = unsafe { msg_send![cls, defaultController] };
         if let Some(ctrl) = ctrl {
-            // SAFETY: `-[IOBluetoothHostController powerState]` returns `BluetoothHCIPowerState`.
-            let state: u32 = unsafe { msg_send![&*ctrl, powerState] };
+            // SAFETY: `-[IOBluetoothHostController powerState]` returns `BluetoothHCIPowerState` (`i32`).
+            let state: i32 = unsafe { msg_send![&*ctrl, powerState] };
             return Some(state == 0x01);
         }
     }

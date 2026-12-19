@@ -9,7 +9,7 @@
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 
 use gary_types::{MediaKey, MediaKeyEvent, MediaKeyGate};
@@ -31,11 +31,15 @@ struct TapState {
     keys: BTreeSet<MediaKey>,
     gate: MediaKeyGate,
     callback: Option<MediaKeyCallback>,
+}
+
+struct MediaTapContext {
+    state: Mutex<TapState>,
     tap_port: TapPort,
 }
 
 struct ActiveMediaTap {
-    state: Arc<Mutex<TapState>>,
+    ctx: Arc<MediaTapContext>,
     runloop: SendRunLoop,
     thread: Option<JoinHandle<()>>,
 }
@@ -51,16 +55,20 @@ unsafe extern "C-unwind" fn tap_callback(
     if user_info.is_null() {
         return event_ptr.as_ptr();
     }
-    // SAFETY: `user_info` points to the `Arc<Mutex<TapState>>` kept alive until after `CFRunLoop::run()` returns.
-    let state_mutex = unsafe { &*(user_info.cast::<Mutex<TapState>>()) };
+    // SAFETY: `user_info` points to `Arc<MediaTapContext>` kept alive until after `CFRunLoop::run()` returns.
+    let ctx = unsafe { &*(user_info.cast::<MediaTapContext>()) };
 
     if matches!(
         event_type,
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
     ) {
-        if let Ok(mut st) = state_mutex.lock() {
+        {
+            let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
             st.gate.clear_held();
-            st.tap_port.enable();
+        }
+        // Only auto-reenable after a timeout; do not fight explicit user/system disable.
+        if event_type == CGEventType::TapDisabledByTimeout {
+            ctx.tap_port.enable();
         }
         return event_ptr.as_ptr();
     }
@@ -83,9 +91,7 @@ unsafe extern "C-unwind" fn tap_callback(
     };
 
     let (swallowed, cb) = {
-        let Ok(mut st) = state_mutex.lock() else {
-            return event_ptr.as_ptr();
-        };
+        let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
         let claimed = st.keys.contains(&key);
         let swallowed = st.gate.swallows(key, down, claimed);
         let cb = if swallowed { st.callback.clone() } else { None };
@@ -133,19 +139,24 @@ pub fn set_media_key_claims(
     }
 
     if let Some(ref active) = *guard {
-        if let Ok(mut st) = active.state.lock() {
-            st.keys = keys;
-            st.callback = on_event;
-        }
+        let mut st = active
+            .ctx
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        st.keys = keys;
+        st.callback = on_event;
         return Ok(());
     }
 
-    let state = Arc::new(Mutex::new(TapState {
-        keys,
-        gate: MediaKeyGate::new(),
-        callback: on_event,
+    let ctx = Arc::new(MediaTapContext {
+        state: Mutex::new(TapState {
+            keys,
+            gate: MediaKeyGate::new(),
+            callback: on_event,
+        }),
         tap_port: TapPort::new(),
-    }));
+    });
     let mask = 1u64 << u64::from(NX_SYSDEFINED_EVENT_TYPE);
     let (runloop, thread) = event_tap::spawn_event_tap(
         "mediakeys",
@@ -157,11 +168,11 @@ pub fn set_media_key_claims(
             create_error: "CGEventTapCreate for media keys failed (Accessibility permission required)",
         },
         tap_callback,
-        Arc::clone(&state),
-        |st: &mut TapState, port| st.tap_port.set(port),
+        Arc::clone(&ctx),
+        |c: &MediaTapContext, port| c.tap_port.set(port),
     )?;
     *guard = Some(ActiveMediaTap {
-        state,
+        ctx,
         runloop,
         thread: Some(thread),
     });
