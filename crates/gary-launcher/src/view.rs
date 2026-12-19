@@ -1,45 +1,66 @@
 //! Tinted Glass Rune view builder for `gary-launcher`.
 
+use std::sync::Arc;
+
 use gary_ui::{
     ActionHint, GlassKind, ListRowProps, ThemeTokens, action_footer, empty_state,
     glass_surface_with_kind, hairline, inset, list_row, section_label,
 };
-use rune::{El, TextStyle, col, el, row, text};
+use rune::{El, ScrollSpec, TextStyle, TxHandler, col, el, row, text};
 
-use crate::state::{LauncherPhase, LauncherState, ResultItem};
+use crate::state::{
+    CALC_ROW_KEY, LauncherPhase, LauncherState, QuerySelection, ResultItem, app_row_key,
+    clamp_char_boundary,
+};
 
 /// Default logical width of the launcher glass surface in points.
 pub const LAUNCHER_WIDTH: f32 = 560.0;
 
+/// Maximum logical height of the scrollable results viewport in points.
+pub const RESULTS_MAX_HEIGHT: f32 = 360.0;
+
 const SEARCH_BAR_HEIGHT: f32 = 52.0;
 const PLACEHOLDER_TEXT: &str = "Search apps, math, units…";
 
-/// Renders the launcher state into a Tinted Glass Rune [`El`] tree.
-///
-/// When hidden, returns an empty zero-size placeholder element. When open, renders the
-/// `52pt` search bar, hairline divider, optional Calculator section, Applications section
-/// (`30pt` monochrome rows), and keyboard hint footer aligned on the `x=16` axis.
+/// Callback invoked when a user clicks a result row at the given index.
+pub type ActivateRowFn = Arc<dyn Fn(usize) + Send + Sync>;
+
+/// Renders the launcher state into a Tinted Glass Rune [`El`] tree without click handlers.
 #[must_use]
 pub fn render_launcher(state: &LauncherState, tokens: &ThemeTokens) -> El {
+    render_launcher_interactive(state, tokens, None)
+}
+
+/// Renders the launcher state into a Tinted Glass Rune [`El`] tree with optional click-to-launch
+/// handlers attached to each result row.
+#[must_use]
+pub fn render_launcher_interactive(
+    state: &LauncherState,
+    tokens: &ThemeTokens,
+    on_activate: Option<&ActivateRowFn>,
+) -> El {
     match state.phase() {
         LauncherPhase::Hidden => el().key("launcher.hidden"),
         LauncherPhase::Open {
             query,
+            selection,
             selected,
             results,
         } => {
-            let mut sections: Vec<El> = Vec::with_capacity(5);
-            sections.push(render_search_bar(query, tokens));
-            sections.push(hairline(tokens).key("launcher.search.hairline"));
-            sections.push(render_results(results, *selected, tokens));
-            sections.push(action_footer(
-                tokens,
-                &[
-                    ActionHint::new("↑↓", "Navigate"),
-                    ActionHint::new("↩", "Open"),
-                    ActionHint::new("Esc", "Close"),
-                ],
-            ));
+            let sections = vec![
+                render_search_bar(query, *selection, tokens),
+                hairline(tokens).key("launcher.search.hairline"),
+                render_results(results, *selected, tokens, on_activate),
+                action_footer(
+                    tokens,
+                    &[
+                        ActionHint::new("↑↓", "Navigate"),
+                        ActionHint::new("↩", "Open"),
+                        ActionHint::new("⌘C", "Copy"),
+                        ActionHint::new("Esc", "Close"),
+                    ],
+                ),
+            ];
 
             glass_surface_with_kind(
                 tokens,
@@ -56,7 +77,7 @@ pub fn render_launcher(state: &LauncherState, tokens: &ThemeTokens) -> El {
     }
 }
 
-fn render_search_bar(query: &str, tokens: &ThemeTokens) -> El {
+fn render_search_bar(query: &str, selection: QuerySelection, tokens: &ThemeTokens) -> El {
     let query_el = if query.is_empty() {
         text(PLACEHOLDER_TEXT)
             .key("launcher.query.placeholder")
@@ -66,13 +87,53 @@ fn render_search_bar(query: &str, tokens: &ThemeTokens) -> El {
             .nowrap()
             .truncate()
     } else {
-        text(query)
-            .key("launcher.query.text")
-            .grow(1.0)
-            .font(TextStyle::new(16.0, 400.0))
-            .color(tokens.fg)
-            .nowrap()
-            .truncate()
+        match selection {
+            QuerySelection::All => row().grow(1.0).items_center().child(
+                el().key("launcher.query.selected")
+                    .px(3.0)
+                    .py(1.0)
+                    .radius(4.0)
+                    .fill(tokens.selected)
+                    .child(
+                        text(query)
+                            .key("launcher.query.text")
+                            .font(TextStyle::new(16.0, 400.0))
+                            .color(tokens.fg)
+                            .nowrap()
+                            .truncate(),
+                    ),
+            ),
+            QuerySelection::Caret(pos) => {
+                let split_at = clamp_char_boundary(query, pos);
+                let (before, after) = query.split_at(split_at);
+                let mut content = row().key("launcher.query.text").grow(1.0).items_center();
+                if !before.is_empty() {
+                    content = content.child(
+                        text(before)
+                            .font(TextStyle::new(16.0, 400.0))
+                            .color(tokens.fg)
+                            .nowrap(),
+                    );
+                }
+                content = content.child(
+                    el().key("launcher.query.caret")
+                        .w(1.5)
+                        .h(18.0)
+                        .radius(1.0)
+                        .fill(tokens.accent),
+                );
+                if !after.is_empty() {
+                    content = content.child(
+                        text(after)
+                            .font(TextStyle::new(16.0, 400.0))
+                            .color(tokens.fg)
+                            .nowrap()
+                            .truncate(),
+                    );
+                }
+                content
+            }
+        }
     };
 
     row()
@@ -96,7 +157,12 @@ fn render_search_bar(query: &str, tokens: &ThemeTokens) -> El {
         .child(query_el)
 }
 
-fn render_results(results: &[ResultItem], selected: usize, tokens: &ThemeTokens) -> El {
+fn render_results(
+    results: &[ResultItem],
+    selected: usize,
+    tokens: &ThemeTokens,
+    on_activate: Option<&ActivateRowFn>,
+) -> El {
     if results.is_empty() {
         return empty_state(tokens, "No matching apps").key("launcher.empty");
     }
@@ -113,25 +179,26 @@ fn render_results(results: &[ResultItem], selected: usize, tokens: &ThemeTokens)
     }
 
     if let Some((idx, calc_res)) = calc_item {
+        let is_selected = idx == selected;
+        let calc_row = attach_activate(
+            list_row(
+                tokens,
+                ListRowProps {
+                    label: &calc_res.value,
+                    icon: Some(render_badge("=", is_selected, tokens)),
+                    meta: Some(&calc_res.expression),
+                    selected: is_selected,
+                    key: Some(CALC_ROW_KEY),
+                    ..ListRowProps::default()
+                },
+            ),
+            idx,
+            on_activate,
+        );
+
         body = body
             .child(inset(16.0, 4.0, [section_label(tokens, "Calculator")]).pt(10.0))
-            .child(
-                inset(
-                    8.0,
-                    2.0,
-                    [list_row(
-                        tokens,
-                        ListRowProps {
-                            label: &calc_res.value,
-                            meta: Some(&calc_res.expression),
-                            selected: idx == selected,
-                            key: Some("launcher.calc.row"),
-                            ..ListRowProps::default()
-                        },
-                    )],
-                )
-                .py(4.0),
-            );
+            .child(inset(8.0, 2.0, [calc_row]).py(4.0));
         if !app_items.is_empty() {
             body = body.child(inset(16.0, 0.0, [hairline(tokens)]));
         }
@@ -141,16 +208,23 @@ fn render_results(results: &[ResultItem], selected: usize, tokens: &ThemeTokens)
         let rows: Vec<El> = app_items
             .iter()
             .map(|&(idx, app)| {
-                let row_key = format!("launcher.app.{idx}");
-                list_row(
-                    tokens,
-                    ListRowProps {
-                        label: &app.name,
-                        meta: Some("Application"),
-                        selected: idx == selected,
-                        key: Some(&row_key),
-                        ..ListRowProps::default()
-                    },
+                let row_key = app_row_key(idx);
+                let is_selected = idx == selected;
+                let monogram = app_monogram(&app.name);
+                attach_activate(
+                    list_row(
+                        tokens,
+                        ListRowProps {
+                            label: &app.name,
+                            icon: Some(render_badge(&monogram, is_selected, tokens)),
+                            meta: Some("Application"),
+                            selected: is_selected,
+                            key: Some(&row_key),
+                            ..ListRowProps::default()
+                        },
+                    ),
+                    idx,
+                    on_activate,
                 )
             })
             .collect();
@@ -160,5 +234,47 @@ fn render_results(results: &[ResultItem], selected: usize, tokens: &ThemeTokens)
             .child(inset(8.0, 2.0, rows).py(6.0));
     }
 
-    body
+    col()
+        .key("launcher.results.scroll")
+        .w_full()
+        .max_h(RESULTS_MAX_HEIGHT)
+        .scroll(ScrollSpec::default())
+        .child(body)
+}
+
+fn attach_activate(row_el: El, idx: usize, on_activate: Option<&ActivateRowFn>) -> El {
+    match on_activate {
+        Some(cb) => {
+            let cb = Arc::clone(cb);
+            row_el.on_press(TxHandler::any(move |_tx| {
+                cb(idx);
+            }))
+        }
+        None => row_el,
+    }
+}
+
+fn app_monogram(name: &str) -> String {
+    name.chars()
+        .find(|ch| ch.is_alphanumeric())
+        .map_or_else(|| "•".to_owned(), |ch| ch.to_uppercase().to_string())
+}
+
+fn render_badge(glyph: &str, selected: bool, tokens: &ThemeTokens) -> El {
+    let fg = if selected {
+        tokens.fg
+    } else {
+        tokens.fg_secondary
+    };
+    el().size(18.0, 18.0)
+        .radius(5.0)
+        .fill(if selected { tokens.press } else { tokens.hover })
+        .border(1.0, tokens.border_subtle)
+        .center()
+        .child(
+            text(glyph)
+                .font(TextStyle::new(10.0, 600.0))
+                .color(fg)
+                .nowrap(),
+        )
 }
