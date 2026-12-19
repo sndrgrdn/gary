@@ -395,7 +395,10 @@ fn daemon_bridge_survives_garyd_restart_tracks_liveness_and_resends_cached_inset
     drop(wm1);
     daemon1.shutdown();
     wait_until(Duration::from_secs(2), || !bridge.is_connected());
-    assert_eq!(bridge.mode(), DaemonBridgeMode::Reconnecting);
+    assert!(matches!(
+        bridge.mode(),
+        DaemonBridgeMode::Reconnecting | DaemonBridgeMode::Connecting
+    ));
     assert!(bridge.check_invariants().is_ok());
 
     // Start garyd v2 on the same socket path.

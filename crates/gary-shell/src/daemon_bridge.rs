@@ -33,7 +33,6 @@ pub enum DaemonBridgeMode {
 }
 
 enum WriterCommand {
-    Bind(ClientSender),
     Connected,
     UpdateInsets(BTreeMap<DisplayId, DisplayInsets>),
 }
@@ -84,13 +83,6 @@ impl DaemonBridge {
         let fallback_theme = load_standalone_theme(palette_path);
         let (writer_tx, writer_rx) = mpsc::channel::<WriterCommand>();
 
-        let Ok(writer_thread) = thread::Builder::new()
-            .name("gary-daemon-writer".to_owned())
-            .spawn(move || run_writer_loop(&writer_rx))
-        else {
-            return Self::standalone(fallback_theme);
-        };
-
         let config = SupervisorConfig::new(socket_path.to_path_buf(), "gary-bar")
             .with_subscriptions(vec![BusTopic::Theme]);
         let tx_for_events = writer_tx.clone();
@@ -104,7 +96,14 @@ impl DaemonBridge {
             SupervisorEvent::Message(_) | SupervisorEvent::Disconnected => {}
         });
 
-        drop(writer_tx.send(WriterCommand::Bind(supervisor.sender())));
+        let sender = supervisor.sender();
+        let Ok(writer_thread) = thread::Builder::new()
+            .name("gary-daemon-writer".to_owned())
+            .spawn(move || run_writer_loop(&sender, &writer_rx))
+        else {
+            drop(supervisor);
+            return Self::standalone(fallback_theme);
+        };
 
         Self {
             state: BridgeState::Supervised {
@@ -196,8 +195,9 @@ impl Drop for DaemonBridge {
             ..
         } = prev
         {
-            // Shut down the socket and stop the supervisor before joining the writer thread so
-            // any in-flight write unblocks immediately and cannot hang on drop.
+            // Stop the supervisor before joining the writer thread both so any in-flight write
+            // unblocks immediately via socket shutdown and because the supervisor callback owns a
+            // clone of writer_tx that must drop before writer_rx exits.
             supervisor.stop();
             drop(writer_tx);
             drop(writer_thread.join());
@@ -205,22 +205,18 @@ impl Drop for DaemonBridge {
     }
 }
 
-fn run_writer_loop(writer_rx: &mpsc::Receiver<WriterCommand>) {
-    let mut sender: Option<ClientSender> = None;
+fn run_writer_loop(sender: &ClientSender, writer_rx: &mpsc::Receiver<WriterCommand>) {
     let mut cached_insets: Option<BTreeMap<DisplayId, DisplayInsets>> = None;
 
     while let Ok(cmd) = writer_rx.recv() {
         match cmd {
-            WriterCommand::Bind(new_sender) => {
-                sender = Some(new_sender);
-            }
             WriterCommand::Connected => {}
             WriterCommand::UpdateInsets(insets) => {
                 cached_insets = Some(insets);
             }
         }
-        if let (Some(s), Some(insets)) = (&sender, &cached_insets) {
-            drop(s.update_insets(insets.clone()));
+        if let Some(insets) = &cached_insets {
+            drop(sender.update_insets(insets.clone()));
         }
     }
 }

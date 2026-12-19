@@ -397,6 +397,11 @@ fn supervisor_surfaces_error_after_exhausting_hotkey_retries() {
                 }
                 Some(BusRequest::Ping) => {
                     conn.send_message(&BusMessage::Pong);
+                    if attempts == MAX_HOTKEY_RETRIES + 1 {
+                        conn.send_message(&BusMessage::Action {
+                            action: "after-exhaust".to_owned(),
+                        });
+                    }
                 }
                 Some(_) => {}
                 None => break,
@@ -427,6 +432,15 @@ fn supervisor_surfaces_error_after_exhausting_hotkey_retries() {
         SupervisorEvent::Message(BusMessage::Error { message })
             if message.contains("built-in keys.toml")
     ));
+    let next_msg = ev_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("sentinel after exhausted fence pong");
+    assert_eq!(
+        next_msg,
+        SupervisorEvent::Message(BusMessage::Action {
+            action: "after-exhaust".to_owned(),
+        })
+    );
 
     stop_server.store(true, Ordering::Relaxed);
     drop(supervisor);
