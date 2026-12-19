@@ -168,6 +168,7 @@ name = "gary"
 version = "0.10.0-alpha.1"
 dependencies = [
  "gary-caps",
+ "gary-client",
  "gary-config",
  "gary-core",
  "gary-macos",
@@ -177,6 +178,8 @@ dependencies = [
  "gary-shell",
  "gary-socket",
  "gary-types",
+ "garyd",
+ "garyd-core",
  "rune",
  "rune-psychoscript",
  "serde_json",
@@ -294,6 +297,7 @@ name = "gary-shell"
 version = "0.10.0-alpha.1"
 dependencies = [
  "gary-caps",
+ "gary-client",
  "gary-config",
  "gary-core",
  "gary-pkg",
@@ -301,6 +305,8 @@ dependencies = [
  "gary-script",
  "gary-socket",
  "gary-types",
+ "garyd",
+ "garyd-core",
  "rune",
  "rune-psychoscript",
  "serde_json",

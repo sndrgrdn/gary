@@ -6,6 +6,7 @@
 mod bar_layout;
 pub mod builtins;
 pub mod check;
+pub mod daemon_bridge;
 mod disk;
 pub mod driver;
 mod effects;
@@ -19,10 +20,11 @@ pub mod symbols;
 
 pub use builtins::{BuiltinPlugin, builtin_plugins};
 pub use check::{CheckedSurface, PluginCheckOptions, PluginCheckReport, check_plugin_dir};
+pub use daemon_bridge::{DaemonBridge, DaemonBridgeMode};
 pub use driver::{
     DirtyOverlays, IpcInbox, OverlayCommand, ShellDriver, ShellDriverConfig, ShellDriverError,
     ToastItem, start_ipc_server, start_ipc_server_with_wake,
 };
 pub use feeds::TopicFeedScheduler;
-pub use live::{monotonic_since, now_wall, run_live_shell};
+pub use live::{monotonic_since, now_wall, run_live_shell, run_live_shell_with_daemon};
 pub use symbols::PlatformSymbolProvider;

@@ -15,6 +15,30 @@ use crate::bar_layout::{
 use crate::driver::ShellDriver;
 
 impl ShellDriver {
+    /// Applies a live theme update (e.g. from `garyd` preview/commit/revert) in memory with zero
+    /// disk writes, repainting the bar and all mounted plugin surfaces.
+    pub fn apply_live_theme(
+        &mut self,
+        theme: gary_config::Theme,
+        now: gary_types::Instant,
+        wall: gary_types::WallTime,
+    ) {
+        self.bridge.set_theme(&theme);
+        let config = self.shell.config().clone();
+        let catalog = self.shell.catalog().values().cloned().collect();
+        self.dispatch(
+            now,
+            wall,
+            gary_core::Event::ConfigReloaded {
+                config,
+                theme,
+                catalog,
+            },
+        );
+        self.dirty.bar_dirty = true;
+        self.dirty.dirty_surfaces.extend(self.vms.keys().cloned());
+    }
+
     /// Returns the bar height in points for `display` (matches `display.band` on notched panels).
     #[must_use]
     pub fn bar_height_for(&self, display: &DisplayInfo) -> f32 {

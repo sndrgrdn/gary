@@ -389,6 +389,7 @@ fn supervisor_child_paths_match_default_root_and_config_dir_bit_for_bit() {
             paths: child_paths,
             command: Some(child_command),
             args: child_args,
+            ..
         }) = parse_global_args(child_argv)
         else {
             panic!("{label}: expected supervised app command");

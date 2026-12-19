@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 gary-caps = { workspace = true }
+gary-client = { workspace = true }
 gary-config = { workspace = true }
 gary-core = { workspace = true }
 gary-pkg = { workspace = true }
@@ -16,11 +17,13 @@ gary-protocol = { workspace = true }
 gary-script = { workspace = true }
 gary-socket = { workspace = true }
 gary-types = { workspace = true }
+garyd-core = { workspace = true }
 rune = { workspace = true }
 rune-psychoscript = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+garyd = { path = "../garyd" }
 tear-pbt = { workspace = true }
 gary-types = { path = "../gary-types", features = ["test-support"] }
 

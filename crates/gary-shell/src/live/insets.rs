@@ -218,7 +218,24 @@ pub(super) fn sync_live_insets(state: &mut LiveAppState) {
             shell.claims().active_dock_reserve(),
         )
     };
+    let bus_insets: BTreeMap<DisplayId, garyd_core::DisplayInsets> = insets
+        .iter()
+        .filter_map(|(id, e)| {
+            DisplayId::parse(id).ok().map(|disp_id| {
+                (
+                    disp_id,
+                    garyd_core::DisplayInsets {
+                        top: f64::from(e.top),
+                        bottom: f64::from(e.bottom),
+                        left: f64::from(e.left),
+                        right: f64::from(e.right),
+                    },
+                )
+            })
+        })
+        .collect();
     state.insets_pub.sync(insets);
+    state.daemon_bridge.update_insets(bus_insets);
 }
 
 #[cfg(test)]

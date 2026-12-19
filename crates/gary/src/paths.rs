@@ -13,6 +13,7 @@ pub struct PathOverrides {
     pub log_path: Option<PathBuf>,
     pub root: Option<PathBuf>,
     pub socket_path: Option<PathBuf>,
+    pub daemon_socket: Option<PathBuf>,
 }
 
 /// Result of parsing global path flags and locating the subcommand.
@@ -22,6 +23,7 @@ pub enum ParsedCommand {
     Version,
     Run {
         paths: GaryPaths,
+        daemon_socket: Option<PathBuf>,
         command: Option<String>,
         args: Vec<String>,
     },
@@ -120,6 +122,10 @@ pub fn parse_global_args(args: Vec<String>) -> Result<ParsedCommand, String> {
             "--socket" => {
                 overrides.socket_path = Some(PathBuf::from(take_value(&mut index, "--socket")?));
             }
+            "--daemon-socket" => {
+                overrides.daemon_socket =
+                    Some(PathBuf::from(take_value(&mut index, "--daemon-socket")?));
+            }
             "-h" | "--help" | "help" => return Ok(ParsedCommand::Help),
             "--version" | "-V" => return Ok(ParsedCommand::Version),
             _ => break,
@@ -136,6 +142,7 @@ pub fn parse_global_args(args: Vec<String>) -> Result<ParsedCommand, String> {
     };
     Ok(ParsedCommand::Run {
         paths,
+        daemon_socket: overrides.daemon_socket,
         command,
         args: rest,
     })

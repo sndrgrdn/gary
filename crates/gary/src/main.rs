@@ -8,11 +8,12 @@
 mod doctor;
 mod plugin_cli;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gary::daemon_cli;
 use gary::paths::{ParsedCommand, parse_global_args, supervisor_child_args};
 use gary_config::{GaryPaths, SystemRestoreFile};
 use gary_core::{Supervisor, SupervisorAction};
@@ -27,7 +28,7 @@ fn usage() -> &'static str {
     "gary — programmable macOS 27 desktop shell (Rune + PsychoScript)
 
 Usage:
-  gary [--config-dir <dir>] [--root <dir>] [--support-dir <dir>] [--log <path>] [--socket <path>] <command> [args...]
+  gary [--config-dir <dir>] [--root <dir>] [--support-dir <dir>] [--log <path>] [--socket <path>] [--daemon-socket <path>] <command> [args...]
 
 Commands:
   doctor                        Run read-only environment, platform, and config checks
@@ -55,6 +56,11 @@ Commands:
   frames [seconds]              Read live frame, VM, and topic feed telemetry
   plugin <list|new|check|api|enable|disable|install|remove|sync> [...]
                                 Manage, validate, and inspect Gary v2 plugins and APIs
+  daemon [start|status|emit <action>]
+                                Start garyd, check status, or emit a bus action
+  launcher                      Toggle gary-launcher via garyd
+  theme                         Toggle gary-theme via garyd
+  emit <action>                 Emit a named bus action over garyd.sock
   restore-after                 Restore menu bar / Dock if a prior run crashed
   app [--headless]              Run the live Rune Gary shell (or headless IPC daemon)
   supervise                     Run Gary under the M11 crash supervisor"
@@ -65,25 +71,28 @@ fn exit_with(code: ProcessExit) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let (paths, command, rest) = match parse_global_args(std::env::args().skip(1).collect()) {
-        Ok(ParsedCommand::Help) => {
-            println!("{}", usage());
-            return exit_with(ProcessExit::Ok);
-        }
-        Ok(ParsedCommand::Version) => {
-            println!("gary {}", env!("CARGO_PKG_VERSION"));
-            return exit_with(ProcessExit::Ok);
-        }
-        Ok(ParsedCommand::Run {
-            paths,
-            command,
-            args,
-        }) => (paths, command, args),
-        Err(message) => {
-            eprintln!("{message}");
-            return exit_with(ProcessExit::Usage);
-        }
-    };
+    let (paths, daemon_socket, command, rest) =
+        match parse_global_args(std::env::args().skip(1).collect()) {
+            Ok(ParsedCommand::Help) => {
+                println!("{}", usage());
+                return exit_with(ProcessExit::Ok);
+            }
+            Ok(ParsedCommand::Version) => {
+                println!("gary {}", env!("CARGO_PKG_VERSION"));
+                return exit_with(ProcessExit::Ok);
+            }
+            Ok(ParsedCommand::Run {
+                paths,
+                daemon_socket,
+                command,
+                args,
+            }) => (paths, daemon_socket, command, args),
+            Err(message) => {
+                eprintln!("{message}");
+                return exit_with(ProcessExit::Usage);
+            }
+        };
+    let daemon_socket_path = daemon_socket.unwrap_or_else(gary_client::default_socket_path);
     let platform: Arc<dyn Platform> = Arc::new(MacosPlatform::new());
 
     let Some(cmd) = command else {
@@ -117,9 +126,13 @@ fn main() -> ExitCode {
             run_permissions(&rest, &paths.socket_path, platform.as_ref())
         }
         "plugin" => plugin_cli::run_plugin_cli(&rest, &paths),
+        "daemon" => exit_with(daemon_cli::run_daemon(&rest, &daemon_socket_path)),
+        "launcher" => exit_with(daemon_cli::run_launcher(&rest, &daemon_socket_path)),
+        "theme" => exit_with(daemon_cli::run_theme(&rest, &daemon_socket_path)),
+        "emit" => exit_with(daemon_cli::run_emit(&rest, &daemon_socket_path)),
         "restore-after" => run_restore_after(&paths, platform.as_ref()),
         "supervise" => run_supervisor(&paths, platform.as_ref()),
-        "app" => run_app(&rest, &paths, platform),
+        "app" => run_app(&rest, &paths, daemon_socket_path, platform),
         _ => send_ipc_command(&cmd, &rest, &paths.socket_path),
     }
 }
@@ -297,7 +310,12 @@ fn run_supervisor(paths: &GaryPaths, platform: &dyn Platform) -> ExitCode {
     }
 }
 
-fn run_app(args: &[String], paths: &GaryPaths, platform: Arc<dyn Platform>) -> ExitCode {
+fn run_app(
+    args: &[String],
+    paths: &GaryPaths,
+    daemon_socket: PathBuf,
+    platform: Arc<dyn Platform>,
+) -> ExitCode {
     let Some(own_pid) = Pid::new(std::process::id() as i32) else {
         return exit_with(ProcessExit::Error);
     };
@@ -305,13 +323,16 @@ fn run_app(args: &[String], paths: &GaryPaths, platform: Arc<dyn Platform>) -> E
     let displays = platform.snapshot_displays();
 
     if !headless {
-        return match gary_shell::run_live_shell(ShellDriverConfig {
-            platform,
-            drives_system: true,
-            paths: paths.clone(),
-            own_pid,
-            displays,
-        }) {
+        return match gary_shell::run_live_shell_with_daemon(
+            ShellDriverConfig {
+                platform,
+                drives_system: true,
+                paths: paths.clone(),
+                own_pid,
+                displays,
+            },
+            Some(daemon_socket),
+        ) {
             Ok(code) => exit_with(code),
             Err(ShellDriverError::AlreadyRunning(_)) => exit_with(ProcessExit::AlreadyRunning),
             Err(e) => {

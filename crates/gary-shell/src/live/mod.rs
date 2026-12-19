@@ -25,6 +25,7 @@ use rune::{
     OverlayHandle, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge, Tx,
 };
 
+use crate::daemon_bridge::DaemonBridge;
 use crate::driver::{
     IpcInbox, OverlaySurfaceMetrics, ShellDriver, ShellDriverConfig, ShellDriverError, SyncState,
     start_ipc_server_with_wake,
@@ -121,6 +122,7 @@ pub(super) enum PointerMonitor {
 
 pub(super) enum BackgroundSignal {
     ConfigChanged,
+    DaemonTheme(gary_config::Theme),
     PointerNearTop {
         display_id: DisplayId,
         near_top: bool,
@@ -174,6 +176,7 @@ pub(super) struct LiveAppState {
     pointer_monitor: PointerMonitor,
     metric_handles: Rc<RefCell<OverlayMetricHandles>>,
     insets_pub: insets::InsetsPublisher,
+    daemon_bridge: DaemonBridge,
 }
 
 impl LiveAppState {
@@ -362,6 +365,10 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
                 drop(drv.reload_from_disk(now, wall));
                 dirty = true;
             }
+            BackgroundSignal::DaemonTheme(theme) => {
+                drv.apply_live_theme(theme, now, wall);
+                dirty = true;
+            }
             BackgroundSignal::PointerNearTop {
                 display_id,
                 near_top,
@@ -494,6 +501,7 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
 
     if let Some(code) = exited {
         state.insets_pub.clear();
+        state.daemon_bridge.clear_insets();
         if let Ok(mut slot) = state.exit_slot.lock() {
             *slot = Some(code);
         }
@@ -563,14 +571,24 @@ fn update_toast_overlay(state: &mut LiveAppState, has_toasts: bool, toasts_dirty
     }
 }
 
-/// Runs Gary's live native macOS Rune shell (`App::windowless().keep_running()`).
+/// Runs Gary's live native macOS Rune shell (`App::windowless().keep_running()`) in standalone mode.
+pub fn run_live_shell(cfg: ShellDriverConfig) -> Result<ProcessExit, ShellDriverError> {
+    run_live_shell_with_daemon(cfg, None)
+}
+
+/// Runs Gary's live native macOS Rune shell, optionally bridging live theme updates and bar insets
+/// over `daemon_socket` (`garyd.sock`) with automatic standalone fallback when `garyd` is absent.
 ///
 /// Acquires the exclusive `gary-socket` BEFORE booting `ShellDriver` so a duplicate `gary app`
 /// instance never mutates desktop claims and immediately returns [`ShellDriverError::AlreadyRunning`].
-pub fn run_live_shell(cfg: ShellDriverConfig) -> Result<ProcessExit, ShellDriverError> {
+pub fn run_live_shell_with_daemon(
+    cfg: ShellDriverConfig,
+    daemon_socket: Option<PathBuf>,
+) -> Result<ProcessExit, ShellDriverError> {
     let platform_for_cleanup = Arc::clone(&cfg.platform);
     let socket_path = cfg.paths.socket_path.clone();
     let config_dir: PathBuf = cfg.paths.config_dir.clone();
+    let palette_path = cfg.paths.palette_config();
     let insets_path = cfg.paths.insets_file();
     let display_rects: Arc<Vec<(DisplayId, Rect)>> = Arc::new(
         cfg.displays
@@ -630,6 +648,19 @@ pub fn run_live_shell(cfg: ShellDriverConfig) -> Result<ProcessExit, ShellDriver
     let displays_for_ptr = Arc::clone(&display_rects);
     let any_mounted_for_init = Arc::clone(&any_surface_mounted);
     let metric_handles_for_init = Rc::clone(&metric_handles);
+    let daemon_bridge = match daemon_socket {
+        Some(sock) => {
+            let bg_tx_daemon = bg_tx.clone();
+            let wake_daemon = Arc::clone(&app_handle_once);
+            DaemonBridge::connect_or_standalone(&sock, Some(&palette_path), move |theme, _| {
+                drop(bg_tx_daemon.send(BackgroundSignal::DaemonTheme(theme)));
+                if let Some(h) = wake_daemon.get() {
+                    h.wake();
+                }
+            })
+        }
+        None => DaemonBridge::standalone(driver.borrow().shell().theme().clone()),
+    };
 
     let app = App::new_with(spec, move || {
         UI_DRIVER.with(|slot| {
@@ -657,6 +688,7 @@ pub fn run_live_shell(cfg: ShellDriverConfig) -> Result<ProcessExit, ShellDriver
             pointer_monitor: PointerMonitor::Pending,
             metric_handles: metric_handles_for_init,
             insets_pub: insets::InsetsPublisher::new(insets_path, std::process::id()),
+            daemon_bridge,
         }
     })
     .windowless()
