@@ -4,7 +4,6 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
@@ -194,15 +193,15 @@ impl Clone for SendSourceTarget {
     }
 }
 
-struct MainLoopTriggerState {
-    target: Mutex<Option<SendSourceTarget>>,
-    pending: AtomicBool,
+struct MainLoopTriggerInner {
+    target: Option<SendSourceTarget>,
+    pending: bool,
 }
 
 /// Cloneable, non-blocking trigger that schedules a refresh callback on the main `CFRunLoop`.
 #[derive(Clone)]
 pub struct MainLoopTrigger {
-    state: Arc<MainLoopTriggerState>,
+    inner: Arc<Mutex<MainLoopTriggerInner>>,
 }
 
 impl Default for MainLoopTrigger {
@@ -217,23 +216,19 @@ impl MainLoopTrigger {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            state: Arc::new(MainLoopTriggerState {
-                target: Mutex::new(None),
-                pending: AtomicBool::new(false),
-            }),
+            inner: Arc::new(Mutex::new(MainLoopTriggerInner {
+                target: None,
+                pending: false,
+            })),
         }
     }
 
     /// Signals the attached `CFRunLoop` asynchronously without blocking the caller.
     pub fn signal(&self) {
-        self.state.pending.store(true, Ordering::Release);
         let target = {
-            let guard = self
-                .state
-                .target
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            guard.clone()
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.pending = true;
+            guard.target.clone()
         };
         if let Some(target) = target {
             target.source.signal();
@@ -242,15 +237,11 @@ impl MainLoopTrigger {
     }
 
     fn bind(&self, target: SendSourceTarget) {
-        let should_wake = self.state.pending.load(Ordering::Acquire);
-        {
-            let mut guard = self
-                .state
-                .target
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *guard = Some(target.clone());
-        }
+        let should_wake = {
+            let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.target = Some(target.clone());
+            guard.pending
+        };
         if should_wake {
             target.source.signal();
             target.runloop.wake_up();
@@ -258,17 +249,18 @@ impl MainLoopTrigger {
     }
 
     fn unbind(&self) {
-        let mut guard = self
-            .state
-            .target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        *guard = None;
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.target = None;
+    }
+
+    fn take_pending(&self) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut guard.pending, false)
     }
 }
 
 struct RefreshCallbackCtx {
-    pending: Arc<MainLoopTriggerState>,
+    trigger: MainLoopTrigger,
     on_refresh: Box<dyn Fn() + Send + 'static>,
 }
 
@@ -279,7 +271,7 @@ unsafe extern "C-unwind" fn refresh_perform(info: *mut c_void) {
     // SAFETY: `info` points to `RefreshCallbackCtx` kept alive until after `remove_source` and
     // `source.invalidate()` complete on this runloop thread.
     let ctx = unsafe { &*(info.cast::<RefreshCallbackCtx>()) };
-    if !ctx.pending.pending.swap(false, Ordering::AcqRel) {
+    if !ctx.trigger.take_pending() {
         return;
     }
     objc2::rc::autoreleasepool(|_| {
@@ -300,7 +292,7 @@ pub(crate) fn run_current_until(
 ) -> Result<(), String> {
     let rl = CFRunLoop::current().ok_or_else(|| "CFRunLoopGetCurrent returned null".to_owned())?;
     let refresh_ctx = Box::new(RefreshCallbackCtx {
-        pending: Arc::clone(&trigger.state),
+        trigger: trigger.clone(),
         on_refresh: Box::new(on_refresh),
     });
     let mut src_ctx = CFRunLoopSourceContext {

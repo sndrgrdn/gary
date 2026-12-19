@@ -254,7 +254,8 @@ impl SystemWakeObserver {
                     )));
                     return;
                 };
-                if fns.deregister_power.is_none()
+                if fns.allow_power_change.is_none()
+                    || fns.deregister_power.is_none()
                     || fns.service_close.is_none()
                     || fns.destroy_port.is_none()
                 {
