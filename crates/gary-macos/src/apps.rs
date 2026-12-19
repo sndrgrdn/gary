@@ -6,12 +6,20 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
 
+use block2::RcBlock;
 use gary_types::{AppInfo, AppsSnapshot, InstalledApp, Pid};
-use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication, NSWorkspace};
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::{
+    NSApplicationActivationOptions, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration,
+};
 use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
 use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID};
-use objc2_foundation::NSString;
+use objc2_foundation::{NSError, NSString, NSURL};
+
+const LAUNCH_SERVICES_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn expand_tilde(raw: &str) -> PathBuf {
     if let Some(rest) = raw.strip_prefix("~/") {
@@ -74,18 +82,20 @@ fn matches_app(app: &NSRunningApplication, needle: &str, canonical_target: Optio
 }
 
 fn bundle_id_for_app_path(app_path: &Path) -> Option<String> {
-    let plist_path = app_path.join("Contents/Info.plist");
-    let ns_path = NSString::from_str(&plist_path.to_string_lossy());
-    let url = objc2_foundation::NSURL::fileURLWithPath(&ns_path);
-    // SAFETY: Standard Foundation plist read into an immutable NSDictionary<NSString, AnyObject>.
-    let dict = unsafe {
-        objc2_foundation::NSDictionary::<NSString, objc2::runtime::AnyObject>::dictionaryWithContentsOfURL_error(&url)
-    }
-    .ok()?;
-    let key = NSString::from_str("CFBundleIdentifier");
-    let val = dict.objectForKey(&key)?;
-    let ns_str = val.downcast_ref::<NSString>()?;
-    Some(ns_str.to_string())
+    autoreleasepool(|_| {
+        let plist_path = app_path.join("Contents/Info.plist");
+        let ns_path = NSString::from_str(&plist_path.to_string_lossy());
+        let url = NSURL::fileURLWithPath(&ns_path);
+        // SAFETY: Standard Foundation plist read into an immutable NSDictionary<NSString, AnyObject>.
+        let dict = unsafe {
+            objc2_foundation::NSDictionary::<NSString, objc2::runtime::AnyObject>::dictionaryWithContentsOfURL_error(&url)
+        }
+        .ok()?;
+        let key = NSString::from_str("CFBundleIdentifier");
+        let val = dict.objectForKey(&key)?;
+        let ns_str = val.downcast_ref::<NSString>()?;
+        Some(ns_str.to_string())
+    })
 }
 
 fn collect_bundles(path: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -113,128 +123,159 @@ fn collect_bundles(path: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 /// Enumerates all regular/running macOS applications and the active frontmost app.
 #[must_use]
 pub fn apps_snapshot() -> AppsSnapshot {
-    let ws = NSWorkspace::sharedWorkspace();
-    let frontmost = ws.frontmostApplication().map(|a| to_app_info(&a));
-    let running = ws
-        .runningApplications()
-        .iter()
-        .map(|a| to_app_info(&a))
-        .collect();
-    AppsSnapshot { frontmost, running }
+    autoreleasepool(|_| {
+        let ws = NSWorkspace::sharedWorkspace();
+        let frontmost = ws.frontmostApplication().map(|a| to_app_info(&a));
+        let running = ws
+            .runningApplications()
+            .iter()
+            .map(|a| to_app_info(&a))
+            .collect();
+        AppsSnapshot { frontmost, running }
+    })
 }
 
 /// Scans standard macOS application folders up to depth 2 (`/Applications`, `/System/Applications`,
 /// `/System/Library/CoreServices/Applications`, `Finder.app`, `~/Applications`).
 #[must_use]
 pub fn installed_apps() -> Vec<InstalledApp> {
-    let mut roots = vec![
-        PathBuf::from("/Applications"),
-        PathBuf::from("/System/Applications"),
-        PathBuf::from("/System/Library/CoreServices/Applications"),
-        PathBuf::from("/System/Library/CoreServices/Finder.app"),
-    ];
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "macOS application directory lookup reads HOME at the OS adapter layer"
-    )]
-    if let Some(home) = std::env::var_os("HOME") {
-        roots.push(PathBuf::from(home).join("Applications"));
-    }
-
-    let mut bundles = Vec::new();
-    for root in roots {
-        collect_bundles(&root, 2, &mut bundles);
-    }
-
-    let mut seen_ids = BTreeSet::new();
-    let mut seen_paths = BTreeSet::new();
-    let mut out = Vec::new();
-    for path in bundles {
-        let path_str = path.display().to_string();
-        if !seen_paths.insert(path_str.clone()) {
-            continue;
+    autoreleasepool(|_| {
+        let mut roots = vec![
+            PathBuf::from("/Applications"),
+            PathBuf::from("/System/Applications"),
+            PathBuf::from("/System/Library/CoreServices/Applications"),
+            PathBuf::from("/System/Library/CoreServices/Finder.app"),
+        ];
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "macOS application directory lookup reads HOME at the OS adapter layer"
+        )]
+        if let Some(home) = std::env::var_os("HOME") {
+            roots.push(PathBuf::from(home).join("Applications"));
         }
-        let bundle_id = bundle_id_for_app_path(&path);
-        if let Some(ref id) = bundle_id
-            && !seen_ids.insert(id.to_ascii_lowercase())
-        {
-            continue;
+
+        let mut bundles = Vec::new();
+        for root in roots {
+            collect_bundles(&root, 2, &mut bundles);
         }
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("App")
-            .to_owned();
-        out.push(InstalledApp {
-            name,
-            path: path_str,
-            app: bundle_id,
+
+        let mut seen_ids = BTreeSet::new();
+        let mut seen_paths = BTreeSet::new();
+        let mut out = Vec::new();
+        for path in bundles {
+            let path_str = path.display().to_string();
+            if !seen_paths.insert(path_str.clone()) {
+                continue;
+            }
+            let bundle_id = bundle_id_for_app_path(&path);
+            if let Some(ref id) = bundle_id
+                && !seen_ids.insert(id.to_ascii_lowercase())
+            {
+                continue;
+            }
+            let name = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("App")
+                .to_owned();
+            out.push(InstalledApp {
+                name,
+                path: path_str,
+                app: bundle_id,
+            });
+        }
+        out.sort_by(|a, b| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+                .then_with(|| a.path.cmp(&b.path))
         });
-    }
-    out.sort_by(|a, b| {
-        a.name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
-            .then_with(|| a.path.cmp(&b.path))
+        out
+    })
+}
+
+/// Activates or launches an app via LaunchServices (`NSWorkspace::openApplicationAtURL`),
+/// which works reliably from headless/accessory processes on macOS 14+ and reports real errors.
+fn open_app_via_launch_services(
+    ws: &NSWorkspace,
+    url: &NSURL,
+    target: &str,
+) -> Result<AppInfo, String> {
+    let config = NSWorkspaceOpenConfiguration::configuration();
+    config.setActivates(true);
+
+    let (tx, rx) = mpsc::sync_channel::<Result<AppInfo, String>>(1);
+    let block = RcBlock::new(move |app: *mut NSRunningApplication, err: *mut NSError| {
+        autoreleasepool(|_| {
+            // SAFETY: LaunchServices passes either a valid borrowed `NSError`, a valid borrowed
+            // `NSRunningApplication`, or both null for the duration of the completion handler.
+            let res = unsafe {
+                if let Some(e) = err.as_ref() {
+                    Err(e.localizedDescription().to_string())
+                } else if let Some(a) = app.as_ref() {
+                    Ok(to_app_info(a))
+                } else {
+                    Err("LaunchServices returned neither application nor error".to_owned())
+                }
+            };
+            drop(tx.try_send(res));
+        });
     });
-    out
+
+    ws.openApplicationAtURL_configuration_completionHandler(url, &config, Some(&block));
+    match rx.recv_timeout(LAUNCH_SERVICES_TIMEOUT) {
+        Ok(res) => res,
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            Err(format!("timed out activating {target} via LaunchServices"))
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(format!(
+            "LaunchServices completion dropped without response for {target}"
+        )),
+    }
 }
 
 fn open_app_dock_style(target: &str) -> Result<AppInfo, String> {
     let ws = NSWorkspace::sharedWorkspace();
-    let mut cmd = Command::new("/usr/bin/open");
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-
-    let resolved_path: Option<String>;
-    let resolved_bundle: Option<String>;
 
     if is_path_target(target) {
         let expanded = expand_tilde(target);
         if !expanded.exists() {
             return Err(format!("no app at {}", expanded.display()));
         }
-        resolved_bundle = bundle_id_for_app_path(&expanded);
-        resolved_path = Some(expanded.display().to_string());
-        cmd.arg(&expanded);
-    } else if is_bundle_id_target(target) {
+        let ns_path = NSString::from_str(&expanded.to_string_lossy());
+        let url = NSURL::fileURLWithPath(&ns_path);
+        return open_app_via_launch_services(&ws, &url, target);
+    }
+
+    if is_bundle_id_target(target) {
         let ns_id = NSString::from_str(target);
         let Some(url) = ws.URLForApplicationWithBundleIdentifier(&ns_id) else {
             return Err(format!("no app with bundle id {target}"));
         };
-        resolved_bundle = Some(target.to_owned());
-        if let Some(path) = url.path() {
-            let p = path.to_string();
-            cmd.arg(&p);
-            resolved_path = Some(p);
-        } else {
-            cmd.arg("-b").arg(target);
-            resolved_path = None;
-        }
-    } else {
-        resolved_bundle = None;
-        resolved_path = None;
-        cmd.arg("-a").arg(target);
+        return open_app_via_launch_services(&ws, &url, target);
     }
 
-    let mut child = cmd
-        .spawn()
+    let status = Command::new("/usr/bin/open")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .arg("-a")
+        .arg(target)
+        .status()
         .map_err(|e| format!("failed to open {target}: {e}"))?;
-    drop(
-        std::thread::Builder::new()
-            .name("gary-open-reap".to_owned())
-            .spawn(move || {
-                drop(child.wait());
-            }),
-    );
+    if !status.success() {
+        return Err(format!("open -a {target} exited with {status}"));
+    }
 
+    if let Some(app) = find_running_app(target) {
+        return Ok(to_app_info(&app));
+    }
     Ok(AppInfo {
-        app: resolved_bundle,
+        app: None,
         name: target.to_owned(),
         pid: 0,
-        path: resolved_path,
-        active: true,
+        path: None,
+        active: false,
         hidden: false,
     })
 }
@@ -277,7 +318,7 @@ fn find_running_app(target: &str) -> Option<objc2::rc::Retained<NSRunningApplica
 
 /// Launches an application by bundle ID, `.app` path (expanding `~/`), or display name.
 pub fn launch_app(target: &str) -> Result<AppInfo, String> {
-    open_app_dock_style(target)
+    autoreleasepool(|_| open_app_dock_style(target))
 }
 
 fn has_onscreen_window(pid: i32) -> bool {
@@ -314,54 +355,66 @@ fn has_onscreen_window(pid: i32) -> bool {
     false
 }
 
-/// Activates an application with minimal latency and Dock-click reopen semantics:
-/// - If already frontmost with a visible window, leaves it alone and returns its info.
-/// - If running and hidden or has an on-screen window, unhides and activates in-process via AppKit.
-/// - If running with all windows closed/minimized, or not running, opens via Dock reopen
-///   without blocking the event loop.
+/// Activates an application via LaunchServices (works from headless/accessory `garyd` on
+/// macOS 14+ where `activateWithOptions` silently fails) and propagates activation errors.
 pub fn activate_app(target: &str) -> Result<AppInfo, String> {
-    if let Some(app) = find_running_app(target) {
-        let pid = app.processIdentifier();
-        if app.isHidden() || has_onscreen_window(pid) {
-            if !app.isActive() {
-                if app.isHidden() {
-                    let _ = app.unhide();
-                }
-                #[allow(deprecated)]
-                let _ = app
-                    .activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+    autoreleasepool(|_| {
+        let ws = NSWorkspace::sharedWorkspace();
+        if let Some(app) = find_running_app(target) {
+            let pid = app.processIdentifier();
+            if app.isActive() && !app.isHidden() && has_onscreen_window(pid) {
+                return Ok(to_app_info(&app));
             }
-            let mut info = to_app_info(&app);
-            info.active = true;
-            info.hidden = false;
-            return Ok(info);
+            if app.isHidden() {
+                let _ = app.unhide();
+            }
+            if let Some(url) = app.bundleURL() {
+                return open_app_via_launch_services(&ws, &url, target);
+            }
+            #[allow(deprecated)]
+            let activated =
+                app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+            if activated {
+                return Ok(to_app_info(&app));
+            }
+            return Err(format!("failed to activate {target}"));
         }
-    }
-    open_app_dock_style(target)
+        open_app_dock_style(target)
+    })
 }
 
 /// Requests polite termination of every running application matching `target`.
 #[must_use]
 pub fn quit_app(target: &str) -> usize {
-    let ws = NSWorkspace::sharedWorkspace();
-    let canonical_target = is_path_target(target).then(|| canonical_path(&expand_tilde(target)));
-    let mut count = 0usize;
-    for app in ws.runningApplications().iter() {
-        if !app.isTerminated()
-            && matches_app(&app, target, canonical_target.as_deref())
-            && app.terminate()
-        {
-            count += 1;
+    autoreleasepool(|_| {
+        let ws = NSWorkspace::sharedWorkspace();
+        let canonical_target =
+            is_path_target(target).then(|| canonical_path(&expand_tilde(target)));
+        let mut count = 0usize;
+        for app in ws.runningApplications().iter() {
+            if !app.isTerminated()
+                && matches_app(&app, target, canonical_target.as_deref())
+                && app.terminate()
+            {
+                count += 1;
+            }
         }
-    }
-    count
+        count
+    })
 }
 
 /// Restores focus to a previously active process by PID.
 pub fn restore_app_focus(pid: Pid) -> bool {
-    let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid.get()) else {
-        return false;
-    };
-    #[allow(deprecated)]
-    app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps)
+    autoreleasepool(|_| {
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid.get())
+        else {
+            return false;
+        };
+        if let Some(url) = app.bundleURL() {
+            let ws = NSWorkspace::sharedWorkspace();
+            return open_app_via_launch_services(&ws, &url, &format!("pid {}", pid.get())).is_ok();
+        }
+        #[allow(deprecated)]
+        app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps)
+    })
 }

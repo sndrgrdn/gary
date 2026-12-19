@@ -145,6 +145,222 @@ fn client_disconnect_frees_hotkeys_for_next_client() {
     assert!(core.check_invariants().is_ok());
 }
 
+#[test]
+fn same_name_reconnect_takes_over_hotkey_and_duplicates_are_deduped() {
+    let mut core = DaemonCore::new(test_theme(), KeysConfig::default());
+    let old_launcher = ClientId(1);
+    let new_launcher = ClientId(2);
+    let other_client = ClientId(3);
+    let hk = Hotkey::parse("cmd+space").expect("hk");
+
+    drop(core.step(DaemonEvent::ClientConnected {
+        client: old_launcher,
+        name: "gary-launcher".into(),
+    }));
+    drop(core.step(DaemonEvent::ClientConnected {
+        client: new_launcher,
+        name: "gary-launcher".into(),
+    }));
+    drop(core.step(DaemonEvent::ClientConnected {
+        client: other_client,
+        name: "gary-bar".into(),
+    }));
+
+    // Duplicates within a single SetHotkeys request keep the first binding without error.
+    let fx = core.step(DaemonEvent::SetHotkeys {
+        client: old_launcher,
+        bindings: vec![
+            HotkeyBinding::new("first", hk),
+            HotkeyBinding::new("second", hk),
+        ],
+    });
+    assert!(!fx.iter().any(|e| matches!(
+        e,
+        DaemonEffect::SendToClient {
+            message: BusMessage::Error { .. },
+            ..
+        }
+    )));
+    assert!(core.check_invariants().is_ok());
+
+    // Different-name client cannot steal the hotkey.
+    let fx_other = core.step(DaemonEvent::SetHotkeys {
+        client: other_client,
+        bindings: vec![HotkeyBinding::new("steal", hk)],
+    });
+    assert!(fx_other.iter().any(|e| matches!(
+        e,
+        DaemonEffect::SendToClient {
+            client,
+            message: BusMessage::Error { .. },
+        } if *client == other_client
+    )));
+
+    // Same-name reconnecting client takes over cleanly and notifies stale socket.
+    let fx_takeover = core.step(DaemonEvent::SetHotkeys {
+        client: new_launcher,
+        bindings: vec![HotkeyBinding::new("open", hk)],
+    });
+    assert!(fx_takeover.iter().any(|e| matches!(
+        e,
+        DaemonEffect::SendToClient {
+            client,
+            message: BusMessage::Error { .. },
+        } if *client == old_launcher
+    )));
+    assert!(core.check_invariants().is_ok());
+
+    let fx_press = core.step(DaemonEvent::HotkeyPressed { hotkey: hk });
+    assert_eq!(
+        fx_press,
+        vec![DaemonEffect::SendToClient {
+            client: new_launcher,
+            message: BusMessage::Hotkey {
+                id: "open".into(),
+                hotkey: hk,
+            },
+        }]
+    );
+
+    // Disconnecting stale socket must NOT drop the reconnected client's hotkey.
+    drop(core.step(DaemonEvent::ClientDisconnected {
+        client: old_launcher,
+    }));
+    assert!(core.active_hotkeys().contains(&hk));
+    assert!(core.check_invariants().is_ok());
+}
+
+#[test]
+fn theme_preview_and_insets_guard_cross_client_takeover_and_allow_reconnect() {
+    use std::collections::BTreeMap;
+
+    use gary_types::DisplayId;
+    use garyd_core::DisplayInsets;
+
+    let mut core = DaemonCore::new(test_theme(), KeysConfig::default());
+    let bar_old = ClientId(1);
+    let bar_new = ClientId(2);
+    let theme_old = ClientId(3);
+    let theme_new = ClientId(4);
+    for (client, name) in [
+        (bar_old, "gary-bar"),
+        (bar_new, "gary-bar"),
+        (theme_old, "gary-theme"),
+        (theme_new, "gary-theme"),
+    ] {
+        drop(core.step(DaemonEvent::ClientConnected {
+            client,
+            name: name.into(),
+        }));
+    }
+
+    let mut p1 = test_theme();
+    p1.bar.height = 38.0;
+    let mut p2 = test_theme();
+    p2.bar.height = 42.0;
+
+    drop(core.step(DaemonEvent::ThemePreview {
+        client: theme_old,
+        theme: p1.clone(),
+    }));
+    let fx_bad_preview = core.step(DaemonEvent::ThemePreview {
+        client: bar_old,
+        theme: p2.clone(),
+    });
+    assert!(fx_bad_preview.iter().any(|e| matches!(
+        e,
+        DaemonEffect::SendToClient {
+            client,
+            message: BusMessage::Error { .. },
+        } if *client == bar_old
+    )));
+    assert!(matches!(
+        core.theme_state(),
+        ThemeState::Previewing { owner, preview, .. } if *owner == theme_old && preview == &p1
+    ));
+
+    // Same-name reconnect can take over ThemePreview.
+    drop(core.step(DaemonEvent::ThemePreview {
+        client: theme_new,
+        theme: p2.clone(),
+    }));
+    assert!(matches!(
+        core.theme_state(),
+        ThemeState::Previewing { owner, preview, .. } if *owner == theme_new && preview == &p2
+    ));
+
+    // Insets ownership guard.
+    let mut insets = BTreeMap::new();
+    insets.insert(
+        DisplayId::parse("cg-1").expect("display id"),
+        DisplayInsets {
+            top: 32.0,
+            bottom: 0.0,
+            left: 0.0,
+            right: 0.0,
+        },
+    );
+    drop(core.step(DaemonEvent::UpdateInsets {
+        client: bar_old,
+        insets: insets.clone(),
+    }));
+    let fx_bad_insets = core.step(DaemonEvent::UpdateInsets {
+        client: theme_old,
+        insets: BTreeMap::new(),
+    });
+    assert!(fx_bad_insets.iter().any(|e| matches!(
+        e,
+        DaemonEffect::SendToClient {
+            client,
+            message: BusMessage::Error { .. },
+        } if *client == theme_old
+    )));
+    // Same-name reconnect can update/clear insets.
+    drop(core.step(DaemonEvent::UpdateInsets {
+        client: bar_new,
+        insets,
+    }));
+    assert!(core.check_invariants().is_ok());
+}
+
+#[test]
+fn activate_app_event_emits_effect_and_rejects_empty_bundle_id() {
+    let mut core = DaemonCore::new(test_theme(), KeysConfig::default());
+    let c = ClientId(1);
+    drop(core.step(DaemonEvent::ClientConnected {
+        client: c,
+        name: "gary-launcher".into(),
+    }));
+    let fx = core.step(DaemonEvent::ActivateApp {
+        client: c,
+        bundle_id: "com.apple.Finder".into(),
+    });
+    assert_eq!(
+        fx,
+        vec![DaemonEffect::ActivateApp {
+            target: "com.apple.Finder".into(),
+        }]
+    );
+    let fx_err = core.step(DaemonEvent::ActivateApp {
+        client: c,
+        bundle_id: "   ".into(),
+    });
+    assert!(fx_err.iter().any(|e| matches!(
+        e,
+        DaemonEffect::SendToClient {
+            client,
+            message: BusMessage::Error { .. },
+        } if *client == c
+    )));
+    assert!(
+        core.step(DaemonEvent::ActivateApp {
+            client: ClientId(99),
+            bundle_id: "com.apple.Finder".into(),
+        })
+        .is_empty()
+    );
+}
+
 #[tear_pbt::test]
 fn random_client_lifecycle_always_preserves_invariants() {
     let hk_pool = [
