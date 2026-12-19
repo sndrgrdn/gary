@@ -1,9 +1,10 @@
 #![allow(unsafe_code)]
 
-//! NowPlaying adapter using Gary's bundled `mediaremote-adapter.pl` (off-thread, process-group
-//! isolated, bounded timeout, and 2s read cache).
+//! NowPlaying adapter using Gary's bundled `mediaremote-adapter.pl` (`stream --no-diff`) in a
+//! dedicated background thread for sub-100ms play/pause/track/artwork updates, plus bounded
+//! command/seek subprocess helpers.
 
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -13,32 +14,19 @@ use std::time::{Duration, Instant};
 
 use gary_types::{MediaCommand, NowPlayingSnapshot};
 
-const CACHE_TTL: Duration = Duration::from_secs(2);
-
 static ADAPTER_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+static FRAMEWORK_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
+static LATEST: Mutex<NowPlayingSnapshot> = Mutex::new(NowPlayingSnapshot {
+    title: None,
+    artist: None,
+    album: None,
+    is_playing: false,
+    duration: None,
+    elapsed: None,
+    artwork: None,
+});
 
-struct CacheState {
-    entry: Option<(Instant, NowPlayingSnapshot)>,
-    refresh_queued: bool,
-    generation: u64,
-}
-
-impl CacheState {
-    const fn new() -> Self {
-        Self {
-            entry: None,
-            refresh_queued: false,
-            generation: 0,
-        }
-    }
-}
-
-static CACHE: Mutex<CacheState> = Mutex::new(CacheState::new());
-
-enum Request {
-    Refresh {
-        generation: u64,
-    },
+enum CommandRequest {
     Send {
         code: &'static str,
         reply: SyncSender<bool>,
@@ -49,26 +37,14 @@ enum Request {
     },
 }
 
-static WORKER: OnceLock<Option<Sender<Request>>> = OnceLock::new();
+static STREAM_STARTED: OnceLock<()> = OnceLock::new();
+static CMD_WORKER: OnceLock<Option<Sender<CommandRequest>>> = OnceLock::new();
 
-fn lock_cache() -> MutexGuard<'static, CacheState> {
-    match CACHE.lock() {
+fn lock_latest() -> MutexGuard<'static, NowPlayingSnapshot> {
+    match LATEST.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
     }
-}
-
-fn worker_sender() -> Option<&'static Sender<Request>> {
-    WORKER
-        .get_or_init(|| {
-            let (tx, rx) = mpsc::channel::<Request>();
-            std::thread::Builder::new()
-                .name("gary-nowplaying".to_owned())
-                .spawn(move || worker_loop(rx))
-                .ok()
-                .map(|_| tx)
-        })
-        .as_ref()
 }
 
 fn adapter_script() -> Option<&'static PathBuf> {
@@ -99,10 +75,134 @@ fn adapter_script() -> Option<&'static PathBuf> {
         .as_ref()
 }
 
+fn adapter_framework() -> Option<&'static PathBuf> {
+    FRAMEWORK_PATH
+        .get_or_init(|| {
+            let mut candidates = Vec::new();
+            if let Ok(exe) = std::env::current_exe()
+                && let Some(macos_dir) = exe.parent()
+                && let Some(contents_dir) = macos_dir.parent()
+            {
+                candidates.push(
+                    contents_dir
+                        .join("Frameworks")
+                        .join("MediaRemoteAdapter.framework"),
+                );
+            }
+            candidates.into_iter().find(|p| p.is_dir())
+        })
+        .as_ref()
+}
+
+fn parse_snapshot(raw: &str) -> Option<NowPlayingSnapshot> {
+    let v = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let payload = v.get("payload").unwrap_or(&v);
+    if payload.is_null() {
+        return Some(NowPlayingSnapshot::default());
+    }
+    let artwork = payload
+        .get("artworkData")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(|data| {
+            let mime = payload
+                .get("artworkMimeType")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("image/jpeg");
+            format!("data:{mime};base64,{data}")
+        });
+    Some(NowPlayingSnapshot {
+        title: payload
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        artist: payload
+            .get("artist")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        album: payload
+            .get("album")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned),
+        is_playing: payload
+            .get("playing")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        duration: payload
+            .get("duration")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|d| d.is_finite() && *d >= 0.0),
+        elapsed: payload
+            .get("elapsedTime")
+            .and_then(serde_json::Value::as_f64)
+            .filter(|d| d.is_finite() && *d >= 0.0),
+        artwork,
+    })
+}
+
+fn ensure_stream_started() {
+    STREAM_STARTED.get_or_init(|| {
+        drop(
+            std::thread::Builder::new()
+                .name("gary-nowplaying-stream".to_owned())
+                .spawn(stream_loop),
+        );
+    });
+}
+
+fn stream_loop() {
+    loop {
+        let (Some(script), Some(framework)) = (adapter_script(), adapter_framework()) else {
+            return;
+        };
+        let mut cmd = Command::new("/usr/bin/perl");
+        cmd.arg(script)
+            .arg(framework)
+            .args(["stream", "--no-diff"])
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Ok(mut child) = cmd.spawn() {
+            if let Some(stdout) = child.stdout.take() {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines() {
+                    let Ok(text) = line else { break };
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Some(snap) = parse_snapshot(trimmed) {
+                        *lock_latest() = snap;
+                    }
+                }
+            }
+            let pgid = child.id() as libc::pid_t;
+            // SAFETY: `child` was spawned in its own process group (`process_group(0)`).
+            unsafe {
+                libc::kill(-pgid, libc::SIGKILL);
+            }
+            drop(child.kill());
+            drop(child.wait());
+        }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "macOS stream worker waits briefly before reconnecting after EOF"
+        )]
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
 fn run_adapter(args: &[&str], timeout: Duration) -> Option<String> {
     let script = adapter_script()?;
+    let framework = adapter_framework()?;
     let mut cmd = Command::new("/usr/bin/perl");
     cmd.arg(script)
+        .arg(framework)
         .args(args)
         .process_group(0)
         .stdin(Stdio::null())
@@ -160,116 +260,49 @@ fn run_adapter(args: &[&str], timeout: Duration) -> Option<String> {
     }
 }
 
-fn fetch_snapshot() -> NowPlayingSnapshot {
-    run_adapter(&["get"], Duration::from_millis(1500))
-        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
-        .map(|v| NowPlayingSnapshot {
-            title: v
-                .get("title")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned),
-            artist: v
-                .get("artist")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned),
-            album: v
-                .get("album")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned),
-            is_playing: v
-                .get("playing")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
-            duration: v
-                .get("duration")
-                .and_then(serde_json::Value::as_f64)
-                .filter(|d| d.is_finite() && *d >= 0.0),
-        })
-        .unwrap_or_default()
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "NowPlaying worker stamps cache completion time on a monotonic clock"
-)]
-fn worker_loop(rx: mpsc::Receiver<Request>) {
-    while let Ok(request) = rx.recv() {
-        match request {
-            Request::Refresh { generation } => {
-                let wanted = lock_cache().generation == generation;
-                if wanted {
-                    let snapshot = fetch_snapshot();
-                    let mut state = lock_cache();
-                    if state.generation == generation {
-                        state.entry = Some((Instant::now(), snapshot));
+fn cmd_worker_sender() -> Option<&'static Sender<CommandRequest>> {
+    CMD_WORKER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<CommandRequest>();
+            std::thread::Builder::new()
+                .name("gary-nowplaying-cmd".to_owned())
+                .spawn(move || {
+                    while let Ok(request) = rx.recv() {
+                        match request {
+                            CommandRequest::Send { code, reply } => {
+                                let ok = run_adapter(&["send", code], Duration::from_millis(1500))
+                                    .is_some();
+                                if reply.send(ok).is_err() {}
+                            }
+                            CommandRequest::Seek {
+                                microseconds,
+                                reply,
+                            } => {
+                                let ok = run_adapter(
+                                    &["seek", &microseconds],
+                                    Duration::from_millis(1500),
+                                )
+                                .is_some();
+                                if reply.send(ok).is_err() {}
+                            }
+                        }
                     }
-                    state.refresh_queued = false;
-                } else {
-                    lock_cache().refresh_queued = false;
-                }
-            }
-            Request::Send { code, reply } => {
-                let ok = run_adapter(&["send", code], Duration::from_millis(1500)).is_some();
-                if reply.send(ok).is_err() {}
-            }
-            Request::Seek {
-                microseconds,
-                reply,
-            } => {
-                let ok =
-                    run_adapter(&["seek", &microseconds], Duration::from_millis(1500)).is_some();
-                if reply.send(ok).is_err() {}
-            }
-        }
-    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
 }
 
-fn invalidate_locked(state: &mut CacheState) {
-    state.entry = None;
-    state.generation = state.generation.wrapping_add(1);
-}
-
-/// Returns the cached NowPlaying metadata immediately and refreshes asynchronously when stale.
+/// Returns the latest live Now Playing snapshot from the streaming MediaRemote adapter.
 #[must_use]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "NowPlaying snapshot cache checks monotonic TTL on the calling thread"
-)]
 pub fn now_playing_snapshot() -> NowPlayingSnapshot {
-    let (cached, trigger) = {
-        let mut state = lock_cache();
-        let now = Instant::now();
-        let fresh = state
-            .entry
-            .as_ref()
-            .is_some_and(|(at, _)| now.duration_since(*at) < CACHE_TTL);
-        let cached = state
-            .entry
-            .as_ref()
-            .map(|(_, snapshot)| snapshot.clone())
-            .unwrap_or_default();
-        let trigger = if !fresh && !state.refresh_queued {
-            state.refresh_queued = true;
-            Some(state.generation)
-        } else {
-            None
-        };
-        (cached, trigger)
-    };
-    if let Some(generation) = trigger {
-        let queued =
-            worker_sender().is_some_and(|tx| tx.send(Request::Refresh { generation }).is_ok());
-        if !queued {
-            lock_cache().refresh_queued = false;
-        }
-    }
-    cached
+    ensure_stream_started();
+    lock_latest().clone()
 }
 
 /// Sends a media playback command via `mediaremote-adapter.pl send <code>`.
+#[must_use]
 pub fn send_media_command(cmd: MediaCommand) -> bool {
     let code = match cmd {
         MediaCommand::Play => "0",
@@ -278,13 +311,12 @@ pub fn send_media_command(cmd: MediaCommand) -> bool {
         MediaCommand::Next => "4",
         MediaCommand::Previous => "5",
     };
-    invalidate_locked(&mut lock_cache());
-    let Some(tx) = worker_sender() else {
+    let Some(tx) = cmd_worker_sender() else {
         return false;
     };
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     if tx
-        .send(Request::Send {
+        .send(CommandRequest::Send {
             code,
             reply: reply_tx,
         })
@@ -292,29 +324,32 @@ pub fn send_media_command(cmd: MediaCommand) -> bool {
     {
         return false;
     }
-    reply_rx.recv().unwrap_or(false)
+    reply_rx
+        .recv_timeout(Duration::from_millis(2000))
+        .unwrap_or(false)
 }
 
 /// Seeks active media to `seconds` via `mediaremote-adapter.pl seek <microseconds>`.
+#[must_use]
 pub fn seek_media(seconds: f64) -> bool {
     if !seconds.is_finite() || seconds < 0.0 {
         return false;
     }
-    let us = (seconds * 1_000_000.0).round() as i64;
-    let microseconds = us.to_string();
-    invalidate_locked(&mut lock_cache());
-    let Some(tx) = worker_sender() else {
+    let micros = (seconds * 1_000_000.0).round() as u64;
+    let Some(tx) = cmd_worker_sender() else {
         return false;
     };
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
     if tx
-        .send(Request::Seek {
-            microseconds,
+        .send(CommandRequest::Seek {
+            microseconds: micros.to_string(),
             reply: reply_tx,
         })
         .is_err()
     {
         return false;
     }
-    reply_rx.recv().unwrap_or(false)
+    reply_rx
+        .recv_timeout(Duration::from_millis(2000))
+        .unwrap_or(false)
 }

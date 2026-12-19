@@ -97,10 +97,10 @@ impl TopicFeedScheduler {
                 | CapabilityName::Audio
                 | CapabilityName::Brightness
                 | CapabilityName::System => Duration::from_secs(1),
+                CapabilityName::NowPlaying => Duration::from_millis(100),
                 CapabilityName::Apps
                 | CapabilityName::Clipboard
                 | CapabilityName::Focus
-                | CapabilityName::NowPlaying
                 | CapabilityName::Session => Duration::from_millis(500),
                 _ => Duration::from_secs(2),
             },

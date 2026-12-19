@@ -45,6 +45,11 @@ cp Resources/theme.json Resources/Gary.icns scripts/install.sh "$APP/Contents/Re
 mkdir -p "$APP/Contents/Resources/mediaremote-adapter"
 cp Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl Vendor/mediaremote-adapter/LICENSE \
     "$APP/Contents/Resources/mediaremote-adapter/"
+if [[ -d "$HOME/Applications/Gary.app/Contents/Frameworks/MediaRemoteAdapter.framework" ]]; then
+    mkdir -p "$APP/Contents/Frameworks"
+    cp -R "$HOME/Applications/Gary.app/Contents/Frameworks/MediaRemoteAdapter.framework" \
+        "$APP/Contents/Frameworks/"
+fi
 
 codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" \
     --entitlements Resources/Gary.entitlements "$APP"

@@ -363,6 +363,10 @@ pub struct NowPlayingSnapshot {
     pub album: Option<String>,
     pub is_playing: bool,
     pub duration: Option<f64>,
+    #[serde(default)]
+    pub elapsed: Option<f64>,
+    #[serde(default)]
+    pub artwork: Option<String>,
 }
 
 /// Wallpaper entry for one display.
