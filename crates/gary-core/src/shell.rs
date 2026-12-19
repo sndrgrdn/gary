@@ -132,6 +132,11 @@ impl Shell {
                 self.apply_config_and_catalog(config, theme, catalog, &mut effects);
                 self.diagnostics.record_trace(now, "config.reloaded");
             }
+            Event::ThemeApplied { theme } => {
+                self.theme = theme;
+                self.sync_bar(&mut effects);
+                self.diagnostics.record_trace(now, "theme.applied");
+            }
             Event::WallpaperChanged => {
                 self.bar
                     .on_wallpaper_changed(&mut self.tokens, &mut effects);
@@ -381,6 +386,7 @@ impl Shell {
             self.slots.custom_bar_running(),
             self.theme.bar.background,
             fg,
+            self.theme.bar.height,
             displays,
             &mut self.tokens,
             effects,

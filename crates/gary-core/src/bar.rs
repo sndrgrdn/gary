@@ -16,6 +16,7 @@ pub struct BarController {
     enabled: bool,
     background: BarBackground,
     theme_fg: Rgba,
+    height: f64,
     displays: BTreeSet<DisplayId>,
     contrast_fg: BTreeMap<DisplayId, Rgba>,
     resample_timers: BTreeMap<DisplayId, Token>,
@@ -28,18 +29,25 @@ impl BarController {
             enabled: true,
             background,
             theme_fg,
+            height: gary_config::BarTheme::default().height,
             displays: BTreeSet::new(),
             contrast_fg: BTreeMap::new(),
             resample_timers: BTreeMap::new(),
         }
     }
 
-    /// Synchronizes builtin bar enablement, display list, and background mode without leaking timers.
+    /// Synchronizes builtin bar enablement, display list, background mode, and height without
+    /// leaking timers.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "bar sync keeps all bar parameters explicit without a one-off wrapper struct"
+    )]
     pub fn sync(
         &mut self,
         custom_bar_running: bool,
         background: BarBackground,
         theme_fg: Rgba,
+        height: f64,
         displays: Vec<DisplayId>,
         tokens: &mut Tokens,
         effects: &mut Vec<Effect>,
@@ -49,6 +57,7 @@ impl BarController {
         if self.enabled == enabled
             && self.background == background
             && self.theme_fg == theme_fg
+            && self.height.to_bits() == height.to_bits()
             && self.displays == display_set
         {
             return;
@@ -56,6 +65,7 @@ impl BarController {
         self.enabled = enabled;
         self.background = background;
         self.theme_fg = theme_fg;
+        self.height = height;
         self.displays = display_set;
 
         let cleared_contrast: Vec<DisplayId> = self
@@ -186,6 +196,12 @@ impl BarController {
             },
             after,
         }));
+    }
+
+    /// Returns the configured logical height of the builtin bar in points.
+    #[must_use]
+    pub const fn height(&self) -> f64 {
+        self.height
     }
 
     #[must_use]

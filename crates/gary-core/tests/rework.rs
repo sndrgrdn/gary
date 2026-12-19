@@ -644,3 +644,56 @@ fn input_gate_deltas_track_newest_registration_without_redundant_effects() {
     })
     .check();
 }
+
+#[test]
+fn theme_applied_updates_theme_and_syncs_bar_height_without_slot_reconciliation() {
+    let pid = Pid::new(7200).expect("pid");
+    let widget = manifest(
+        "user.widget",
+        r#""kinds":["bar-widget"],"entryPoints":{"bar-widget":"w.tsx"}"#,
+    );
+    let mut config = ShellConfig::default();
+    config.enabled.insert(widget.id.clone());
+    let base_theme = Theme::from_palette(&Palette::default());
+    let mut shell = Shell::new(pid, false);
+    let mut sim = SimHost::new();
+    let _ = sim.drive(
+        &mut shell,
+        Event::Started {
+            own_pid: pid,
+            drives_system: false,
+            displays: vec![sample_display(0)],
+            config: config.clone(),
+            theme: base_theme.clone(),
+            catalog: vec![widget.clone()],
+        },
+    );
+    assert!(shell.check_invariants().is_ok());
+
+    // Applying the identical theme is a no-op on BarController.
+    let same_effects = sim.drive(
+        &mut shell,
+        Event::ThemeApplied {
+            theme: base_theme.clone(),
+        },
+    );
+    assert!(same_effects.is_empty());
+
+    // Changing only bar.height emits SyncBuiltinBar without touching plugin slots or input gates.
+    let mut taller = base_theme;
+    taller.bar.height = 44.0;
+    let height_effects = sim.drive(
+        &mut shell,
+        Event::ThemeApplied {
+            theme: taller.clone(),
+        },
+    );
+    assert_eq!(shell.theme(), &taller);
+    assert_eq!(shell.bar().height().to_bits(), 44.0_f64.to_bits());
+    assert_eq!(height_effects.len(), 1);
+    assert!(matches!(
+        &height_effects[0],
+        Effect::SyncBuiltinBar { enabled: true, .. }
+    ));
+    assert!(shell.check_invariants().is_ok());
+}

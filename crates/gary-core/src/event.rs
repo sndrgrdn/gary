@@ -37,6 +37,9 @@ pub enum Event {
         theme: Theme,
         catalog: Vec<PluginManifest>,
     },
+    ThemeApplied {
+        theme: Theme,
+    },
     WallpaperChanged,
     WallpaperBandSampled {
         display: DisplayId,
