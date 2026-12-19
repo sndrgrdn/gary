@@ -65,8 +65,15 @@ pub enum SupervisorEvent {
 
 enum HotkeyClaimState {
     None,
-    Pending { retries: u32, saw_error: bool },
-    RetryScheduled { retries: u32, retry_at: Duration },
+    Pending {
+        retries: u32,
+        saw_error: bool,
+        fence_after_user_pongs: u64,
+    },
+    RetryScheduled {
+        retries: u32,
+        retry_at: Duration,
+    },
     Claimed,
     Failed,
 }
@@ -76,9 +83,14 @@ struct SharedInner {
     shutdown_handle: Option<GaryWriter>,
 }
 
+struct WriterSlot {
+    writer: Option<GaryWriter>,
+    user_pings_sent: u64,
+}
+
 struct Shared {
     inner: Mutex<SharedInner>,
-    active_writer: Mutex<Option<GaryWriter>>,
+    active_writer: Mutex<WriterSlot>,
     wake: Condvar,
 }
 
@@ -93,7 +105,10 @@ impl Shared {
                 machine,
                 shutdown_handle: shutdown,
             }),
-            active_writer: Mutex::new(writer),
+            active_writer: Mutex::new(WriterSlot {
+                writer,
+                user_pings_sent: 0,
+            }),
             wake: Condvar::new(),
         }
     }
@@ -122,19 +137,21 @@ impl Shared {
         Ok(())
     }
 
-    fn set_active_writer(&self, writer: Option<GaryWriter>) {
+    fn clear_active_writer(&self) {
         if let Ok(mut guard) = self.active_writer.lock() {
-            *guard = writer;
+            guard.writer = None;
+            guard.user_pings_sent = 0;
         }
     }
 
-    fn send_hotkey_retry(&self, bindings: Vec<HotkeyBinding>) -> Result<(), ClientError> {
+    fn send_hotkey_retry(&self, bindings: Vec<HotkeyBinding>) -> Result<u64, ClientError> {
         let mut guard = self.active_writer.lock().map_err(|_| ClientError::Closed)?;
-        let Some(writer) = guard.as_mut() else {
+        let Some(writer) = guard.writer.as_mut() else {
             return Err(ClientError::Closed);
         };
         writer.send(&BusRequest::SetHotkeys { bindings })?;
-        writer.send(&BusRequest::Ping)
+        writer.send(&BusRequest::Ping)?;
+        Ok(guard.user_pings_sent)
     }
 
     fn transition_disconnected(&self, now: Duration) -> Vec<ConnectionEffect> {
@@ -149,7 +166,7 @@ impl Shared {
             }
             Err(_) => Vec::new(),
         };
-        self.set_active_writer(None);
+        self.clear_active_writer();
         effects
     }
 
@@ -169,7 +186,7 @@ impl Shared {
         if let Some(handle) = self.transition_stopped() {
             drop(handle.shutdown());
         }
-        self.set_active_writer(None);
+        self.clear_active_writer();
     }
 
     fn step_machine(&self, event: ConnectionEvent) -> Vec<ConnectionEffect> {
@@ -224,10 +241,14 @@ impl ClientSender {
             .active_writer
             .lock()
             .map_err(|_| ClientError::Closed)?;
-        let Some(writer) = guard.as_mut() else {
+        let Some(writer) = guard.writer.as_mut() else {
             return Err(ClientError::Closed);
         };
-        writer.send(req)
+        writer.send(req)?;
+        if matches!(req, BusRequest::Ping) {
+            guard.user_pings_sent = guard.user_pings_sent.saturating_add(1);
+        }
+        Ok(())
     }
 
     /// Publishes per-display reserved bar insets over the active connection.
@@ -364,7 +385,7 @@ impl ClientSupervisor {
         if let Some(thread) = self.thread.take() {
             drop(thread.join());
         }
-        self.shared.set_active_writer(None);
+        self.shared.clear_active_writer();
     }
 }
 
@@ -419,26 +440,23 @@ fn install_connection(shared: &Shared, client: &GaryClient, now: Duration) -> bo
         drop(shared.step_machine(ConnectionEvent::ConnectFailed));
         return false;
     };
-    shared.set_active_writer(Some(writer));
-    let accepted = match shared.inner.lock() {
-        Ok(mut guard) => {
-            if matches!(guard.machine.state(), ConnectionState::Stopped) {
-                false
-            } else {
-                guard.shutdown_handle = Some(shutdown);
-                drop(guard.machine.step(ConnectionEvent::Connected {
-                    client_id: client.client_id(),
-                    now,
-                }));
-                true
-            }
-        }
-        Err(_) => false,
+    // Lock order: active_writer -> inner (no path acquires active_writer while holding inner).
+    let Ok(mut writer_guard) = shared.active_writer.lock() else {
+        return false;
     };
-    if !accepted {
-        shared.set_active_writer(None);
+    let Ok(mut inner_guard) = shared.inner.lock() else {
+        return false;
+    };
+    if matches!(inner_guard.machine.state(), ConnectionState::Stopped) {
         return false;
     }
+    writer_guard.writer = Some(writer);
+    writer_guard.user_pings_sent = 0;
+    inner_guard.shutdown_handle = Some(shutdown);
+    drop(inner_guard.machine.step(ConnectionEvent::Connected {
+        client_id: client.client_id(),
+        now,
+    }));
     true
 }
 
@@ -497,6 +515,8 @@ fn run_supervisor<F>(
         connected_emitted = true;
 
         read_connection_loop(shared, config, epoch, &mut client, has_hotkeys, on_event);
+        drop(client.shutdown());
+        drop(client);
 
         let effects = shared.transition_disconnected(epoch.elapsed());
         if shared.is_stopped() {
@@ -532,10 +552,12 @@ fn read_connection_loop<F>(
 ) where
     F: Fn(SupervisorEvent),
 {
+    let mut user_pongs_seen: u64 = 0;
     let mut claim_state = if has_hotkeys {
         HotkeyClaimState::Pending {
             retries: 0,
             saw_error: false,
+            fence_after_user_pongs: 0,
         }
     } else {
         HotkeyClaimState::None
@@ -549,12 +571,14 @@ fn read_connection_loop<F>(
         if let HotkeyClaimState::RetryScheduled { retries, retry_at } = claim_state {
             let now = epoch.elapsed();
             if now >= retry_at {
-                if shared.send_hotkey_retry(config.hotkeys.clone()).is_err() {
+                let Ok(fence_after_user_pongs) = shared.send_hotkey_retry(config.hotkeys.clone())
+                else {
                     break;
-                }
+                };
                 claim_state = HotkeyClaimState::Pending {
                     retries,
                     saw_error: false,
+                    fence_after_user_pongs,
                 };
                 if client.set_read_timeout(None).is_err() {
                     break;
@@ -569,7 +593,11 @@ fn read_connection_loop<F>(
 
         match client.read_message() {
             Ok(Some(msg)) => match claim_state {
-                HotkeyClaimState::Pending { retries, saw_error } => match msg {
+                HotkeyClaimState::Pending {
+                    retries,
+                    saw_error,
+                    fence_after_user_pongs,
+                } => match msg {
                     BusMessage::Error { .. } => {
                         if retries == MAX_HOTKEY_RETRIES {
                             on_event(SupervisorEvent::Message(msg));
@@ -577,26 +605,37 @@ fn read_connection_loop<F>(
                         claim_state = HotkeyClaimState::Pending {
                             retries,
                             saw_error: true,
+                            fence_after_user_pongs,
                         };
                     }
                     BusMessage::Pong => {
-                        claim_state = if !saw_error {
-                            HotkeyClaimState::Claimed
-                        } else if retries < MAX_HOTKEY_RETRIES {
-                            HotkeyClaimState::RetryScheduled {
-                                retries: retries.saturating_add(1),
-                                retry_at: epoch.elapsed().saturating_add(HOTKEY_RETRY_DELAY),
-                            }
+                        if user_pongs_seen < fence_after_user_pongs {
+                            user_pongs_seen = user_pongs_seen.saturating_add(1);
+                            on_event(SupervisorEvent::Message(BusMessage::Pong));
                         } else {
-                            HotkeyClaimState::Failed
-                        };
+                            claim_state = if !saw_error {
+                                HotkeyClaimState::Claimed
+                            } else if retries < MAX_HOTKEY_RETRIES {
+                                HotkeyClaimState::RetryScheduled {
+                                    retries: retries.saturating_add(1),
+                                    retry_at: epoch.elapsed().saturating_add(HOTKEY_RETRY_DELAY),
+                                }
+                            } else {
+                                HotkeyClaimState::Failed
+                            };
+                        }
                     }
                     other => on_event(SupervisorEvent::Message(other)),
                 },
                 HotkeyClaimState::None
                 | HotkeyClaimState::RetryScheduled { .. }
                 | HotkeyClaimState::Claimed
-                | HotkeyClaimState::Failed => on_event(SupervisorEvent::Message(msg)),
+                | HotkeyClaimState::Failed => {
+                    if matches!(msg, BusMessage::Pong) {
+                        user_pongs_seen = user_pongs_seen.saturating_add(1);
+                    }
+                    on_event(SupervisorEvent::Message(msg));
+                }
             },
             Ok(None) => break,
             Err(ClientError::Io(ref err))

@@ -147,7 +147,12 @@ impl DaemonBridge {
                 fallback_theme,
                 supervisor,
                 ..
-            } => (!supervisor.is_connected()).then_some(fallback_theme),
+            } => match supervisor.state() {
+                ConnectionState::Connecting { .. } | ConnectionState::Reconnecting { .. } => {
+                    Some(fallback_theme)
+                }
+                ConnectionState::Connected { .. } | ConnectionState::Stopped => None,
+            },
             BridgeState::Closed => None,
         }
     }

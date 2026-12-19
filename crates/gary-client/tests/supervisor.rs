@@ -450,6 +450,117 @@ fn supervisor_surfaces_error_after_exhausting_hotkey_retries() {
 }
 
 #[test]
+fn supervisor_user_ping_during_hotkey_retry_does_not_break_fence() {
+    let dir = temp_dir("hotkey-user-ping");
+    let sock = dir.join("garyd.sock");
+    let listener = bind_listener(&sock);
+
+    let hk = Hotkey::parse("cmd+space").expect("parse hotkey");
+    let binding = HotkeyBinding::new("toggle", hk);
+    let expected_binding = binding.clone();
+
+    let (attempt0_tx, attempt0_rx) = mpsc::channel();
+    let (user_ping_tx, user_ping_rx) = mpsc::channel();
+
+    let server_thread: JoinHandle<()> = thread::spawn(move || {
+        let (stream, _) = listener.accept().expect("accept client");
+        let mut conn = MockConn::from_stream(stream);
+        assert_eq!(conn.complete_handshake(1), "gary-launcher");
+
+        // Attempt 0 fails with conflict.
+        assert_eq!(
+            conn.read_request(),
+            Some(BusRequest::SetHotkeys {
+                bindings: vec![expected_binding.clone()],
+            })
+        );
+        assert_eq!(conn.read_request(), Some(BusRequest::Ping));
+        conn.send_message(&BusMessage::Error {
+            message: "hotkey cmd+space already claimed by old".to_owned(),
+        });
+        conn.send_message(&BusMessage::Pong);
+        attempt0_tx.send(()).expect("notify attempt 0 pong sent");
+
+        // Wait for caller's Ping while client is in RetryScheduled, then expect attempt 1 retry.
+        user_ping_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("user ping sent");
+        assert_eq!(conn.read_request(), Some(BusRequest::Ping));
+        assert_eq!(
+            conn.read_request(),
+            Some(BusRequest::SetHotkeys {
+                bindings: vec![expected_binding.clone()],
+            })
+        );
+        assert_eq!(conn.read_request(), Some(BusRequest::Ping));
+
+        // Send user Pong first, then attempt 1 conflict Error and fence Pong.
+        conn.send_message(&BusMessage::Pong);
+        conn.send_message(&BusMessage::Error {
+            message: "hotkey cmd+space already claimed by old".to_owned(),
+        });
+        conn.send_message(&BusMessage::Pong);
+
+        // Client must still retry attempt 2 rather than treating the user Pong as the fence.
+        assert_eq!(
+            conn.read_request(),
+            Some(BusRequest::SetHotkeys {
+                bindings: vec![expected_binding],
+            })
+        );
+        assert_eq!(conn.read_request(), Some(BusRequest::Ping));
+        conn.send_message(&BusMessage::Pong);
+        conn.send_message(&BusMessage::Hotkey {
+            id: "toggle".to_owned(),
+            hotkey: hk,
+        });
+        let _ = conn.read_request();
+    });
+
+    let (ev_tx, ev_rx) = mpsc::channel();
+    let config = SupervisorConfig::new(sock.clone(), "gary-launcher").with_hotkeys(vec![binding]);
+    let supervisor = ClientSupervisor::connect_or_start(config, move |ev| {
+        drop(ev_tx.send(ev));
+    });
+    let sender = supervisor.sender();
+
+    assert_eq!(
+        ev_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("connected"),
+        SupervisorEvent::Connected {
+            client_id: ClientId(1),
+        }
+    );
+    attempt0_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("attempt 0 pong sent");
+    sender.send(&BusRequest::Ping).expect("send user ping");
+    user_ping_tx.send(()).expect("notify user ping sent");
+
+    // User Pong must be forwarded while Hotkey arrives only after attempt 2 succeeds.
+    assert_eq!(
+        ev_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("user pong"),
+        SupervisorEvent::Message(BusMessage::Pong)
+    );
+    assert_eq!(
+        ev_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("hotkey delivered"),
+        SupervisorEvent::Message(BusMessage::Hotkey {
+            id: "toggle".to_owned(),
+            hotkey: hk,
+        })
+    );
+
+    drop(supervisor);
+    server_thread.join().expect("server thread join");
+    drop(fs::remove_dir_all(&dir));
+}
+
+#[test]
 fn supervisor_drop_during_backoff_exits_promptly() {
     let dir = temp_dir("drop-backoff");
     let missing_sock = dir.join("never-created.sock");
