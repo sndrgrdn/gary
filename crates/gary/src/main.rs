@@ -297,6 +297,7 @@ fn run_app(
 
     if !headless {
         let daemon_socket_for_overlays = daemon_socket.clone();
+        let paths_for_overlays = paths.clone();
         return match gary_shell::run_live_shell_with_overlays(
             ShellDriverConfig {
                 platform,
@@ -307,14 +308,29 @@ fn run_app(
             },
             Some(daemon_socket),
             move |app| {
-                let launcher_guard = gary_launcher::attach_embedded_launcher(
-                    app,
-                    gary_launcher::EmbeddedLauncherConfig::new(daemon_socket_for_overlays.clone()),
+                let mut launcher_cfg =
+                    gary_launcher::EmbeddedLauncherConfig::new(daemon_socket_for_overlays.clone());
+                launcher_cfg.palette_path = Some(paths_for_overlays.palette_config());
+                launcher_cfg.frecency_path = Some(
+                    paths_for_overlays
+                        .support_dir
+                        .join("launcher-frecency.json"),
                 );
-                let theme_guard = gary_theme::attach_embedded_theme(
-                    app,
-                    gary_theme::EmbeddedThemeConfig::new(daemon_socket_for_overlays),
-                );
+                let launcher_guard = gary_launcher::attach_embedded_launcher(app, launcher_cfg);
+
+                let mut theme_cfg =
+                    gary_theme::EmbeddedThemeConfig::new(daemon_socket_for_overlays);
+                theme_cfg.palette_path = Some(paths_for_overlays.palette_config());
+                theme_cfg.theme_dirs = Some(vec![
+                    paths_for_overlays
+                        .support_dir
+                        .join("theme")
+                        .join("pristine"),
+                    paths_for_overlays.config_dir.join("themes"),
+                ]);
+                theme_cfg.support_dir = Some(paths_for_overlays.support_dir);
+                let theme_guard = gary_theme::attach_embedded_theme(app, theme_cfg);
+
                 vec![Box::new(launcher_guard), Box::new(theme_guard)]
             },
         ) {

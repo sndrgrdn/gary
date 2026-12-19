@@ -35,6 +35,8 @@ pub struct EmbeddedThemeConfig {
     pub theme_dirs: Option<Vec<PathBuf>>,
     /// Optional override for the startup palette TOML path.
     pub palette_path: Option<PathBuf>,
+    /// Optional override for the Gary support directory used for default target discovery.
+    pub support_dir: Option<PathBuf>,
     /// Optional override for external target sync destinations.
     pub targets: Option<ExternalTargetPaths>,
     /// Optional global toggle hotkey.
@@ -54,6 +56,7 @@ impl EmbeddedThemeConfig {
             socket_path,
             theme_dirs: None,
             palette_path: None,
+            support_dir: None,
             targets: None,
             hotkey: None,
             open: false,
@@ -67,20 +70,17 @@ impl EmbeddedThemeConfig {
 /// Dropping the guard stops the supervisor and joins the target sync worker thread cleanly.
 #[must_use = "dropping EmbeddedOverlayGuard immediately stops the embedded theme picker supervisor"]
 pub struct EmbeddedOverlayGuard {
-    supervisor_slot: Arc<Mutex<Option<ClientSupervisor>>>,
+    supervisor: Option<ClientSupervisor>,
     target_worker: Arc<Mutex<Option<TargetSyncWorker>>>,
 }
 
 impl Drop for EmbeddedOverlayGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.supervisor_slot.lock()
-            && let Some(mut supervisor) = guard.take()
-        {
+        if let Some(mut supervisor) = self.supervisor.take() {
             supervisor.stop();
         }
-        if let Ok(mut guard) = self.target_worker.lock() {
-            guard.take();
-        }
+        let worker = self.target_worker.lock().ok().and_then(|mut g| g.take());
+        drop(worker);
     }
 }
 
@@ -99,10 +99,14 @@ fn resolve_paths(config: &EmbeddedThemeConfig) -> ResolvedThemePaths {
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("/tmp"), PathBuf::from);
     let config_dir = home.join(".config").join("gary");
-    let support_dir = home
+    let default_support_dir = home
         .join("Library")
         .join("Application Support")
         .join("Gary");
+    let support_dir = config
+        .support_dir
+        .clone()
+        .unwrap_or_else(|| default_support_dir.clone());
 
     let theme_dirs = config.theme_dirs.clone().unwrap_or_else(|| {
         vec![
@@ -114,10 +118,14 @@ fn resolve_paths(config: &EmbeddedThemeConfig) -> ResolvedThemePaths {
         .palette_path
         .clone()
         .unwrap_or_else(|| config_dir.join("palette.toml"));
-    let targets = config
-        .targets
-        .clone()
-        .unwrap_or_else(|| ExternalTargetPaths::discover_defaults(&home, &support_dir));
+    let targets = config.targets.clone().unwrap_or_else(|| {
+        let target_home = if support_dir == default_support_dir {
+            home.as_path()
+        } else {
+            support_dir.as_path()
+        };
+        ExternalTargetPaths::discover_defaults(target_home, &support_dir)
+    });
 
     ResolvedThemePaths {
         theme_dirs,
@@ -212,7 +220,6 @@ struct ThemeHost {
     runtime: RuntimeState,
     catalog: Vec<NamedPalette>,
     sender: Arc<OnceLock<ClientSender>>,
-    supervisor_slot: Arc<Mutex<Option<ClientSupervisor>>>,
     wake: Arc<OnceLock<OverlayWake<HostEvent>>>,
 }
 
@@ -278,16 +285,6 @@ impl OverlayDelegate for ThemeHost {
     }
 }
 
-impl Drop for ThemeHost {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.supervisor_slot.lock()
-            && let Some(mut supervisor) = guard.take()
-        {
-            supervisor.stop();
-        }
-    }
-}
-
 fn log_send_error(result: Result<(), ClientError>) {
     if let Err(err) = result {
         eprintln!("gary-theme: bus send error: {err}");
@@ -317,7 +314,6 @@ struct PreparedTheme {
     overlay_app: OverlayApp<ThemeHost>,
     sup_config: SupervisorConfig,
     sender_slot: Arc<OnceLock<ClientSender>>,
-    supervisor_slot: Arc<Mutex<Option<ClientSupervisor>>>,
     wake_slot: Arc<OnceLock<OverlayWake<HostEvent>>>,
     target_worker: Arc<Mutex<Option<TargetSyncWorker>>>,
 }
@@ -355,13 +351,11 @@ fn prepare_theme(config: EmbeddedThemeConfig) -> (PreparedTheme, Option<std::io:
         .anchor(OverlayAnchor::UpperThird);
 
     let sender_slot: Arc<OnceLock<ClientSender>> = Arc::new(OnceLock::new());
-    let supervisor_slot: Arc<Mutex<Option<ClientSupervisor>>> = Arc::new(Mutex::new(None));
     let wake_slot: Arc<OnceLock<OverlayWake<HostEvent>>> = Arc::new(OnceLock::new());
     let host = ThemeHost {
         runtime,
         catalog,
         sender: Arc::clone(&sender_slot),
-        supervisor_slot: Arc::clone(&supervisor_slot),
         wake: Arc::clone(&wake_slot),
     };
 
@@ -369,7 +363,6 @@ fn prepare_theme(config: EmbeddedThemeConfig) -> (PreparedTheme, Option<std::io:
         overlay_app: OverlayApp::new(overlay_spec, host),
         sup_config: supervisor_config(config.socket_path, config.hotkey),
         sender_slot,
-        supervisor_slot,
         wake_slot,
         target_worker,
     };
@@ -379,33 +372,29 @@ fn prepare_theme(config: EmbeddedThemeConfig) -> (PreparedTheme, Option<std::io:
 struct ThemeBg {
     sup_config: SupervisorConfig,
     sender_slot: Arc<OnceLock<ClientSender>>,
-    supervisor_slot: Arc<Mutex<Option<ClientSupervisor>>>,
     wake_slot: Arc<OnceLock<OverlayWake<HostEvent>>>,
 }
 
 impl ThemeBg {
-    fn start(self, wake: OverlayWake<HostEvent>) {
+    fn start(self, wake: OverlayWake<HostEvent>) -> ClientSupervisor {
         drop(self.wake_slot.set(wake.clone()));
         let supervisor = ClientSupervisor::connect_or_start(self.sup_config, move |ev| {
             wake.send(HostEvent::Supervisor(ev));
         });
         drop(self.sender_slot.set(supervisor.sender()));
-        if let Ok(mut guard) = self.supervisor_slot.lock() {
-            *guard = Some(supervisor);
-        }
+        supervisor
     }
 }
 
 impl PreparedTheme {
     fn into_parts(self) -> (OverlayApp<ThemeHost>, ThemeBg, EmbeddedOverlayGuard) {
         let guard = EmbeddedOverlayGuard {
-            supervisor_slot: Arc::clone(&self.supervisor_slot),
+            supervisor: None,
             target_worker: Arc::clone(&self.target_worker),
         };
         let bg = ThemeBg {
             sup_config: self.sup_config,
             sender_slot: self.sender_slot,
-            supervisor_slot: self.supervisor_slot,
             wake_slot: self.wake_slot,
         };
         (self.overlay_app, bg, guard)
@@ -423,8 +412,12 @@ pub fn attach_embedded_theme<Root: 'static>(
     if let Some(err) = spawn_err {
         eprintln!("gary-theme: failed to spawn target sync worker: {err}");
     }
-    let (overlay_app, bg, guard) = prepared.into_parts();
-    overlay_app.attach_to_app(app, Arc::new(|| {}), move |wake| bg.start(wake));
+    let (overlay_app, bg, mut guard) = prepared.into_parts();
+    let mut supervisor = None;
+    overlay_app.attach_to_app(app, Arc::new(|| {}), |wake| {
+        supervisor = Some(bg.start(wake));
+    });
+    guard.supervisor = supervisor;
     guard
 }
 
@@ -434,8 +427,13 @@ pub fn run_standalone_theme(config: EmbeddedThemeConfig) -> Result<(), std::io::
     if let Some(err) = spawn_err {
         return Err(err);
     }
-    let (overlay_app, bg, _guard) = prepared.into_parts();
-    overlay_app.run_with(move |wake| bg.start(wake));
+    let (overlay_app, bg, mut guard) = prepared.into_parts();
+    let mut supervisor = None;
+    overlay_app.run_with(|wake| {
+        supervisor = Some(bg.start(wake));
+    });
+    guard.supervisor = supervisor;
+    drop(guard);
     Ok(())
 }
 
@@ -481,8 +479,7 @@ pub fn run_headless_theme(config: EmbeddedThemeConfig) -> Result<(), std::io::Er
     }
 
     supervisor.stop();
-    if let Ok(mut guard) = target_worker.lock() {
-        guard.take();
-    }
+    let worker = target_worker.lock().ok().and_then(|mut g| g.take());
+    drop(worker);
     Ok(())
 }

@@ -76,21 +76,18 @@ type FrecencyTx = Arc<Mutex<Option<mpsc::Sender<FrecencyStore>>>>;
 /// writer thread so shutdown is clean and deadlock-free regardless of drop order.
 #[must_use = "dropping EmbeddedOverlayGuard immediately stops the embedded launcher supervisor"]
 pub struct EmbeddedOverlayGuard {
-    supervisor_slot: Arc<Mutex<Option<ClientSupervisor>>>,
+    supervisor: Option<ClientSupervisor>,
     frecency_tx: FrecencyTx,
     frecency_thread: Option<JoinHandle<()>>,
 }
 
 impl Drop for EmbeddedOverlayGuard {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.supervisor_slot.lock()
-            && let Some(mut supervisor) = guard.take()
-        {
+        if let Some(mut supervisor) = self.supervisor.take() {
             supervisor.stop();
         }
-        if let Ok(mut guard) = self.frecency_tx.lock() {
-            guard.take();
-        }
+        let tx = self.frecency_tx.lock().ok().and_then(|mut g| g.take());
+        drop(tx);
         if let Some(thread) = self.frecency_thread.take() {
             drop(thread.join());
         }
@@ -377,7 +374,6 @@ struct LauncherHost {
     state: LauncherState,
     tokens: ThemeTokens,
     sender_slot: Arc<OnceLock<ClientSender>>,
-    supervisor_slot: Arc<Mutex<Option<ClientSupervisor>>>,
     wake_slot: Arc<OnceLock<OverlayWake<BusEvent>>>,
     frecency_tx: FrecencyTx,
     rescan_dirs: Vec<PathBuf>,
@@ -473,16 +469,6 @@ impl OverlayDelegate for LauncherHost {
     }
 }
 
-impl Drop for LauncherHost {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.supervisor_slot.lock()
-            && let Some(mut supervisor) = guard.take()
-        {
-            supervisor.stop();
-        }
-    }
-}
-
 fn supervisor_config(socket_path: PathBuf, hotkey: Option<Hotkey>) -> SupervisorConfig {
     let mut sup = SupervisorConfig::new(socket_path, "gary-launcher")
         .with_subscriptions(vec![BusTopic::Theme, BusTopic::Actions]);
@@ -496,7 +482,6 @@ struct PreparedLauncher {
     overlay_app: OverlayApp<LauncherHost>,
     sup_config: SupervisorConfig,
     sender_slot: Arc<OnceLock<ClientSender>>,
-    supervisor_slot: Arc<Mutex<Option<ClientSupervisor>>>,
     wake_slot: Arc<OnceLock<OverlayWake<BusEvent>>>,
     rescan_dirs: Vec<PathBuf>,
     catalog_cache: Arc<Mutex<CatalogCache>>,
@@ -518,7 +503,6 @@ fn prepare_launcher(config: EmbeddedLauncherConfig) -> PreparedLauncher {
     }
 
     let sender_slot = Arc::new(OnceLock::new());
-    let supervisor_slot = Arc::new(Mutex::new(None));
     let wake_slot: Arc<OnceLock<OverlayWake<BusEvent>>> = Arc::new(OnceLock::new());
     let rescan_in_flight = Arc::new(AtomicBool::new(false));
 
@@ -533,7 +517,6 @@ fn prepare_launcher(config: EmbeddedLauncherConfig) -> PreparedLauncher {
         state,
         tokens,
         sender_slot: Arc::clone(&sender_slot),
-        supervisor_slot: Arc::clone(&supervisor_slot),
         wake_slot: Arc::clone(&wake_slot),
         frecency_tx: Arc::clone(&frecency_tx),
         rescan_dirs: resolved.app_dirs.clone(),
@@ -550,7 +533,6 @@ fn prepare_launcher(config: EmbeddedLauncherConfig) -> PreparedLauncher {
         overlay_app: OverlayApp::new(overlay_spec, host),
         sup_config: supervisor_config(config.socket_path, resolved.hotkey),
         sender_slot,
-        supervisor_slot,
         wake_slot,
         rescan_dirs: resolved.app_dirs,
         catalog_cache,
@@ -563,14 +545,13 @@ fn prepare_launcher(config: EmbeddedLauncherConfig) -> PreparedLauncher {
 impl PreparedLauncher {
     fn into_parts(self) -> (OverlayApp<LauncherHost>, LauncherBg, EmbeddedOverlayGuard) {
         let guard = EmbeddedOverlayGuard {
-            supervisor_slot: Arc::clone(&self.supervisor_slot),
+            supervisor: None,
             frecency_tx: Arc::clone(&self.frecency_tx),
             frecency_thread: self.frecency_thread,
         };
         let bg = LauncherBg {
             sup_config: self.sup_config,
             sender_slot: self.sender_slot,
-            supervisor_slot: self.supervisor_slot,
             wake_slot: self.wake_slot,
             rescan_dirs: self.rescan_dirs,
             catalog_cache: self.catalog_cache,
@@ -583,7 +564,6 @@ impl PreparedLauncher {
 struct LauncherBg {
     sup_config: SupervisorConfig,
     sender_slot: Arc<OnceLock<ClientSender>>,
-    supervisor_slot: Arc<Mutex<Option<ClientSupervisor>>>,
     wake_slot: Arc<OnceLock<OverlayWake<BusEvent>>>,
     rescan_dirs: Vec<PathBuf>,
     catalog_cache: Arc<Mutex<CatalogCache>>,
@@ -591,7 +571,7 @@ struct LauncherBg {
 }
 
 impl LauncherBg {
-    fn start(self, wake: OverlayWake<BusEvent>) {
+    fn start(self, wake: OverlayWake<BusEvent>) -> ClientSupervisor {
         drop(self.wake_slot.set(wake.clone()));
         spawn_catalog_rescan(
             self.rescan_dirs,
@@ -603,9 +583,7 @@ impl LauncherBg {
             let _ = wake.send(BusEvent::Supervisor(ev));
         });
         drop(self.sender_slot.set(supervisor.sender()));
-        if let Ok(mut guard) = self.supervisor_slot.lock() {
-            *guard = Some(supervisor);
-        }
+        supervisor
     }
 }
 
@@ -616,15 +594,24 @@ pub fn attach_embedded_launcher<Root: 'static>(
     app: &mut App<Root>,
     config: EmbeddedLauncherConfig,
 ) -> EmbeddedOverlayGuard {
-    let (overlay_app, bg, guard) = prepare_launcher(config).into_parts();
-    overlay_app.attach_to_app(app, Arc::new(|| {}), move |wake| bg.start(wake));
+    let (overlay_app, bg, mut guard) = prepare_launcher(config).into_parts();
+    let mut supervisor = None;
+    overlay_app.attach_to_app(app, Arc::new(|| {}), |wake| {
+        supervisor = Some(bg.start(wake));
+    });
+    guard.supervisor = supervisor;
     guard
 }
 
 /// Runs `gary-launcher` as a standalone resident Rune overlay process.
 pub fn run_standalone_launcher(config: EmbeddedLauncherConfig) {
-    let (overlay_app, bg, _guard) = prepare_launcher(config).into_parts();
-    overlay_app.run_with(move |wake| bg.start(wake));
+    let (overlay_app, bg, mut guard) = prepare_launcher(config).into_parts();
+    let mut supervisor = None;
+    overlay_app.run_with(|wake| {
+        supervisor = Some(bg.start(wake));
+    });
+    guard.supervisor = supervisor;
+    drop(guard);
 }
 
 /// Runs `gary-launcher` without creating a native Rune overlay window.
@@ -693,9 +680,8 @@ pub fn run_headless_launcher(config: EmbeddedLauncherConfig) {
     }
 
     supervisor.stop();
-    if let Ok(mut guard) = frecency_tx.lock() {
-        guard.take();
-    }
+    let tx = frecency_tx.lock().ok().and_then(|mut g| g.take());
+    drop(tx);
     if let Some(thread) = frecency_thread {
         drop(thread.join());
     }

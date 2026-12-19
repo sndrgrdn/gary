@@ -1354,6 +1354,7 @@ dependencies = [
  "rune-objc",
  "rune-svg",
  "rune-vector",
+ "rune-webp",
  "rune-win32",
 ]
 
@@ -1740,6 +1741,11 @@ source = "git+https://github.com/anomalyco/rune.git?rev=a3ee6e60f9da099e7ece4c38
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "rune-webp"
+version = "0.1.0"
+source = "git+https://github.com/anomalyco/rune.git?rev=a3ee6e60f9da099e7ece4c3818b48068deb6b7d6#a3ee6e60f9da099e7ece4c3818b48068deb6b7d6"
 
 [[package]]
 name = "rune-wgsl"

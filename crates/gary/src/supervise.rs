@@ -313,8 +313,8 @@ impl ManagedDaemon {
         }
     }
 
-    fn take_child(&mut self) -> Option<Child> {
-        self.child.take()
+    fn take_child(self) -> Option<Child> {
+        self.child
     }
 
     fn spawn(&mut self, daemon_socket: &Path, now: Instant) {
@@ -655,7 +655,7 @@ pub fn run_supervisor_with_binaries(
         stop_children(&mut first_wave, SHUTDOWN_GRACE);
     }
 
-    if let Some(d) = daemon.as_mut()
+    if let Some(d) = daemon
         && let Some(child) = d.take_child()
     {
         let mut second_wave = [("garyd", child)];
