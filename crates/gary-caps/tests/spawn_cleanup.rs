@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -274,4 +275,78 @@ export function snapshot() {
 
     drop(vm);
     drop(fs::remove_dir_all(&sandbox));
+}
+
+#[test]
+fn spawn_augments_default_path_and_respects_explicit_path_override() {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let bin_dir =
+        std::env::temp_dir().join(format!("gary-caps-spawn-path-{}-{id}", std::process::id()));
+    fs::create_dir_all(&bin_dir).expect("create bin dir");
+    let tool = bin_dir.join("gary-path-fixture");
+    fs::write(&tool, "#!/bin/sh\nprintf '%s\\n' \"$PATH\"\n").expect("write fixture tool");
+    let mut perms = fs::metadata(&tool).expect("tool metadata").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&tool, perms).expect("chmod fixture tool");
+
+    let bin_dir_js = serde_json::to_string(&bin_dir.to_string_lossy()).expect("encode bin dir");
+    let code = format!(
+        r#"
+import * as execMod from "@gary/exec";
+
+export function run() {{
+  const defaultProc = execMod.spawn(["/bin/sh", "-c", "printf '%s' \"$PATH\""]);
+  const defaultOut = defaultProc.wait(2000);
+  const overrideProc = execMod.spawn(["gary-path-fixture"], {{ env: {{ PATH: {bin_dir_js} }} }});
+  const overrideOut = overrideProc.wait(2000);
+  return {{
+    defaultPath: defaultOut.stdout.join(""),
+    overrideStatus: overrideOut.status,
+    overridePath: overrideOut.stdout.join(""),
+  }};
+}}
+"#
+    );
+
+    let (vm, sandbox, _) = start_spawn_vm("path-env", &code);
+    let out = vm.call_json("run", &[]).expect("run");
+
+    let default_path = out["defaultPath"].as_str().expect("defaultPath string");
+    let parts: Vec<&str> = default_path.split(':').collect();
+    assert!(
+        parts.contains(&"/opt/homebrew/bin"),
+        "expected /opt/homebrew/bin in {default_path}"
+    );
+    assert!(
+        parts.contains(&"/usr/local/bin"),
+        "expected /usr/local/bin in {default_path}"
+    );
+    let exe_dir = std::env::current_exe()
+        .expect("current_exe")
+        .parent()
+        .expect("exe parent")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        parts.first().copied(),
+        Some(exe_dir.as_str()),
+        "expected exe dir first in {default_path}"
+    );
+    let unique: BTreeSet<&str> = parts.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        parts.len(),
+        "default PATH should have no duplicates: {default_path}"
+    );
+
+    assert_eq!(out["overrideStatus"], 0);
+    assert_eq!(
+        out["overridePath"].as_str(),
+        Some(bin_dir.to_string_lossy().as_ref()),
+        "explicit PATH override must be preserved verbatim"
+    );
+
+    drop(vm);
+    drop(fs::remove_dir_all(&sandbox));
+    drop(fs::remove_dir_all(&bin_dir));
 }

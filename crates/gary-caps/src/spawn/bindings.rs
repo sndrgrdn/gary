@@ -1,7 +1,11 @@
 //! JS host bindings for `@gary/exec.spawn`.
 
+use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -27,6 +31,97 @@ impl SpawnPoll {
         ctx.obj_set_str(out, "status", status);
         out
     }
+}
+
+const EXTRA_PATH_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+/// Builds a deduplicated `PATH` prepending `exe_dir`, `$HOME/.local/bin`, `/opt/homebrew/bin`,
+/// and `/usr/local/bin` ahead of `existing_path`.
+pub(crate) fn build_augmented_path(
+    exe_dir: Option<&Path>,
+    home: Option<&OsStr>,
+    existing_path: Option<&OsStr>,
+) -> OsString {
+    let mut seen = BTreeSet::new();
+    let mut ordered = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !path.as_os_str().is_empty() && seen.insert(path.clone()) {
+            ordered.push(path);
+        }
+    };
+
+    if let Some(dir) = exe_dir {
+        push_unique(dir.to_path_buf());
+    }
+    if let Some(home) = home
+        && !home.is_empty()
+    {
+        push_unique(Path::new(home).join(".local/bin"));
+    }
+    for dir in EXTRA_PATH_DIRS {
+        push_unique(PathBuf::from(dir));
+    }
+    if let Some(existing) = existing_path {
+        for dir in std::env::split_paths(existing) {
+            push_unique(dir);
+        }
+    }
+
+    std::env::join_paths(ordered).unwrap_or_default()
+}
+
+/// Returns the caller's explicit `PATH` override unchanged, or the augmented default `PATH`.
+pub(crate) fn resolve_spawn_path(
+    explicit_path: Option<&OsStr>,
+    exe_dir: Option<&Path>,
+    home: Option<&OsStr>,
+    existing_path: Option<&OsStr>,
+) -> OsString {
+    match explicit_path {
+        Some(path) => path.to_os_string(),
+        None => build_augmented_path(exe_dir, home, existing_path),
+    }
+}
+
+fn resolve_spawn_path_from_env(explicit_path: Option<&OsStr>) -> OsString {
+    if let Some(path) = explicit_path {
+        return path.to_os_string();
+    }
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "exec.spawn augments minimal LaunchAgent/Finder PATH using process HOME and PATH"
+    )]
+    let (home, existing_path) = (std::env::var_os("HOME"), std::env::var_os("PATH"));
+    resolve_spawn_path(
+        None,
+        exe_dir.as_deref(),
+        home.as_deref(),
+        existing_path.as_deref(),
+    )
+}
+
+/// Resolves a bare command name against `path` so child lookup uses the child's effective `PATH`
+/// rather than the parent process's minimal LaunchAgent/Finder `PATH`.
+fn resolve_program_in_path(prog: &str, path: &OsStr) -> Option<PathBuf> {
+    if prog.is_empty() || prog.contains('/') {
+        return None;
+    }
+    for dir in std::env::split_paths(path) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        let candidate = dir.join(prog);
+        if let Ok(meta) = candidate.metadata()
+            && meta.is_file()
+            && meta.permissions().mode() & 0o111 != 0
+        {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 /// Parses a non-empty `string[]` argv argument shared by `@gary/exec.exec` and `@gary/exec.spawn`.
@@ -78,7 +173,27 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>, wake: Arc<dyn Fn() + Send + Syn
         let (prog, rest) = parse_argv(ctx, args.get(0), "exec.spawn")?;
 
         let opts = args.get(1);
-        let mut cmd = Command::new(&prog);
+        let mut custom_env = Vec::new();
+        let mut explicit_path: Option<OsString> = None;
+        if let Some(env_val) = ctx.obj_get_str(opts, "env")
+            && ctx.is_plain_object(env_val)
+        {
+            ctx.obj_for_each(env_val, |key, value| {
+                ctx.with_str(value, |text| {
+                    if key == "PATH" {
+                        explicit_path = Some(OsString::from(text));
+                    } else {
+                        custom_env.push((key.to_owned(), text.to_owned()));
+                    }
+                });
+            });
+        }
+
+        let effective_path = resolve_spawn_path_from_env(explicit_path.as_deref());
+        let resolved_prog =
+            resolve_program_in_path(&prog, &effective_path).unwrap_or_else(|| PathBuf::from(&prog));
+
+        let mut cmd = Command::new(resolved_prog);
         cmd.args(&rest)
             .process_group(0)
             .stdin(Stdio::piped())
@@ -92,15 +207,10 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>, wake: Arc<dyn Fn() + Send + Syn
                 }
             });
         }
-        if let Some(env_val) = ctx.obj_get_str(opts, "env")
-            && ctx.is_plain_object(env_val)
-        {
-            ctx.obj_for_each(env_val, |key, value| {
-                ctx.with_str(value, |text| {
-                    cmd.env(key, text);
-                });
-            });
+        for (key, value) in custom_env {
+            cmd.env(key, value);
         }
+        cmd.env("PATH", &effective_path);
 
         let mut guard = table
             .lock()
@@ -309,4 +419,109 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>, wake: Arc<dyn Fn() + Send + Syn
         ctx.obj_set_str(handle, "kill", kill_fn);
         Ok(handle)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn path_entries(value: &OsStr) -> Vec<PathBuf> {
+        std::env::split_paths(value).collect()
+    }
+
+    #[test]
+    fn augmented_path_prepends_in_expected_order() {
+        let joined = build_augmented_path(
+            Some(Path::new("/Applications/Gary.app/Contents/MacOS")),
+            Some(OsStr::new("/Users/tester")),
+            Some(OsStr::new("/usr/bin:/bin:/usr/sbin:/sbin")),
+        );
+        assert_eq!(
+            path_entries(&joined),
+            vec![
+                PathBuf::from("/Applications/Gary.app/Contents/MacOS"),
+                PathBuf::from("/Users/tester/.local/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+                PathBuf::from("/usr/sbin"),
+                PathBuf::from("/sbin"),
+            ]
+        );
+    }
+
+    #[test]
+    fn augmented_path_deduplicates_preserving_first_occurrence() {
+        let joined = build_augmented_path(
+            Some(Path::new("/opt/gary/bin")),
+            Some(OsStr::new("/Users/tester")),
+            Some(OsStr::new(
+                "/usr/bin:/opt/homebrew/bin::/opt/gary/bin:/bin:/usr/bin:/Users/tester/.local/bin:/usr/local/bin:",
+            )),
+        );
+        assert_eq!(
+            path_entries(&joined),
+            vec![
+                PathBuf::from("/opt/gary/bin"),
+                PathBuf::from("/Users/tester/.local/bin"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+            ]
+        );
+    }
+
+    #[test]
+    fn augmented_path_handles_missing_and_empty_inputs() {
+        let joined = build_augmented_path(None, None, None);
+        assert_eq!(
+            path_entries(&joined),
+            vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+            ]
+        );
+
+        let empty_home = build_augmented_path(
+            Some(Path::new("/bin/gary")),
+            Some(OsStr::new("")),
+            Some(OsStr::new("/usr/bin")),
+        );
+        assert_eq!(
+            path_entries(&empty_home),
+            vec![
+                PathBuf::from("/bin/gary"),
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_spawn_path_preserves_explicit_caller_override() {
+        let explicit = OsStr::new("/custom/bin:/only/here");
+        assert_eq!(
+            resolve_spawn_path(
+                Some(explicit),
+                Some(Path::new("/Applications/Gary.app/Contents/MacOS")),
+                Some(OsStr::new("/Users/tester")),
+                Some(OsStr::new("/usr/bin:/bin")),
+            ),
+            explicit
+        );
+
+        let empty_override = OsStr::new("");
+        assert_eq!(
+            resolve_spawn_path(
+                Some(empty_override),
+                Some(Path::new("/Applications/Gary.app/Contents/MacOS")),
+                Some(OsStr::new("/Users/tester")),
+                Some(OsStr::new("/usr/bin:/bin")),
+            ),
+            empty_override
+        );
+    }
 }
