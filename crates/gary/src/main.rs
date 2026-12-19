@@ -296,7 +296,8 @@ fn run_app(
     let displays = platform.snapshot_displays();
 
     if !headless {
-        return match gary_shell::run_live_shell_with_daemon(
+        let daemon_socket_for_overlays = daemon_socket.clone();
+        return match gary_shell::run_live_shell_with_overlays(
             ShellDriverConfig {
                 platform,
                 drives_system: true,
@@ -305,6 +306,17 @@ fn run_app(
                 displays,
             },
             Some(daemon_socket),
+            move |app| {
+                let launcher_guard = gary_launcher::attach_embedded_launcher(
+                    app,
+                    gary_launcher::EmbeddedLauncherConfig::new(daemon_socket_for_overlays.clone()),
+                );
+                let theme_guard = gary_theme::attach_embedded_theme(
+                    app,
+                    gary_theme::EmbeddedThemeConfig::new(daemon_socket_for_overlays),
+                );
+                vec![Box::new(launcher_guard), Box::new(theme_guard)]
+            },
         ) {
             Ok(code) => exit_with(code),
             Err(ShellDriverError::AlreadyRunning(_)) => exit_with(ProcessExit::AlreadyRunning),

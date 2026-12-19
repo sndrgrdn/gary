@@ -26,5 +26,8 @@ pub use driver::{
     ToastItem, start_ipc_server, start_ipc_server_with_wake,
 };
 pub use feeds::TopicFeedScheduler;
-pub use live::{monotonic_since, now_wall, run_live_shell, run_live_shell_with_daemon};
+pub use live::{
+    LiveAppState, monotonic_since, now_wall, run_live_shell, run_live_shell_with_daemon,
+    run_live_shell_with_overlays,
+};
 pub use symbols::PlatformSymbolProvider;

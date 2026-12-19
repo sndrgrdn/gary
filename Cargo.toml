@@ -37,13 +37,36 @@ gary-pkg = { path = "crates/gary-pkg" }
 gary-core = { path = "crates/gary-core" }
 garyd-core = { path = "crates/garyd-core" }
 gary-client = { path = "crates/gary-client" }
+gary-launcher = { path = "crates/gary-launcher" }
+gary-theme = { path = "crates/gary-theme" }
 gary-ui = { path = "crates/gary-ui" }
 gary-script = { path = "crates/gary-script" }
 gary-macos = { path = "crates/gary-macos" }
 gary-caps = { path = "crates/gary-caps" }
 gary-shell = { path = "crates/gary-shell" }
 
-rune = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", features = ["macos-backdrop", "macos-background-cursor"] }
+rune = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", default-features = false, features = [
+  "full-runtime",
+  "metal-backend",
+  "metal-wgsl-compiler",
+  "uber-shaders",
+  "layer-effects",
+  "partial-damage",
+  "retained-paint",
+  "cpu-boot",
+  "text-full",
+  "embedded-fonts",
+  "desktop-shell",
+  "macos-backdrop",
+  "macos-background-cursor",
+  "png",
+  "jpeg",
+  "svg",
+  "icons",
+  "a11y-tree",
+  "accessibility",
+  "headless",
+] }
 rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", features = ["serde"] }
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "6bc9ebc8737aac2f7941e6629a3877892286d22e" }
 tear-host = { git = "https://github.com/anomalyco/tear", rev = "6bc9ebc8737aac2f7941e6629a3877892286d22e" }

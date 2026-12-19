@@ -30,13 +30,11 @@ const GARYD_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SUPERVISOR_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
-/// Resolved executable paths for the managed desktop stack.
+/// Resolved executable paths for the managed desktop stack (`gary` + `garyd`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackBinaries {
     pub gary: PathBuf,
     pub garyd: Option<PathBuf>,
-    pub launcher: Option<PathBuf>,
-    pub theme: Option<PathBuf>,
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -66,14 +64,12 @@ pub fn resolve_binary(name: &str, exe_path: &Path, path_var: Option<&OsStr>) -> 
     None
 }
 
-/// Resolves `garyd`, `gary-launcher`, and `gary-theme` beside `exe_path` or on `path_var`.
+/// Resolves `garyd` beside `exe_path` or on `path_var`.
 #[must_use]
 pub fn resolve_stack_binaries(exe_path: &Path, path_var: Option<&OsStr>) -> StackBinaries {
     StackBinaries {
         gary: exe_path.to_path_buf(),
         garyd: resolve_binary("garyd", exe_path, path_var),
-        launcher: resolve_binary("gary-launcher", exe_path, path_var),
-        theme: resolve_binary("gary-theme", exe_path, path_var),
     }
 }
 
@@ -85,15 +81,6 @@ pub fn garyd_child_args(paths: &GaryPaths, daemon_socket: &Path) -> Vec<OsString
         daemon_socket.as_os_str().to_os_string(),
         OsString::from("--config-dir"),
         paths.config_dir.as_os_str().to_os_string(),
-    ]
-}
-
-/// Builds the argument vector passed to companion overlay binaries (`gary-launcher`, `gary-theme`).
-#[must_use]
-pub fn companion_child_args(daemon_socket: &Path) -> Vec<OsString> {
-    vec![
-        OsString::from("--socket"),
-        daemon_socket.as_os_str().to_os_string(),
     ]
 }
 
@@ -157,10 +144,11 @@ pub fn wait_for_garyd_ready(
     }
 }
 
-/// Explicit lifecycle state of a supervised companion process (`garyd`, `gary-launcher`, `gary-theme`).
+/// Explicit lifecycle state of a supervised daemon process (`garyd`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompanionState {
     Stopped,
+    External,
     Running,
     BackingOff { retry_at: Instant },
     GaveUp,
@@ -174,7 +162,7 @@ pub enum CompanionAction {
     NoOp,
 }
 
-/// Bounded-backoff restart controller for one companion process in `gary supervise`.
+/// Bounded-backoff restart controller for a supervised helper process in `gary supervise`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompanionSupervisor {
     state: CompanionState,
@@ -211,7 +199,7 @@ impl CompanionSupervisor {
         self.state
     }
 
-    /// Marks the companion ready to spawn initially from `Stopped`.
+    /// Marks the process ready to spawn initially from `Stopped`.
     #[must_use]
     pub fn start(&mut self) -> CompanionAction {
         match self.state {
@@ -219,22 +207,26 @@ impl CompanionSupervisor {
                 self.state = CompanionState::Running;
                 CompanionAction::Spawn
             }
-            CompanionState::Running | CompanionState::GaveUp => CompanionAction::NoOp,
+            CompanionState::External | CompanionState::Running | CompanionState::GaveUp => {
+                CompanionAction::NoOp
+            }
             CompanionState::BackingOff { retry_at } => CompanionAction::WaitUntil(retry_at),
         }
     }
 
-    /// Marks the companion as externally managed (stopped without scheduling a restart).
+    /// Marks the process as externally managed so the supervisor never spawns or restarts it.
     pub fn mark_external(&mut self) {
-        self.state = CompanionState::Stopped;
+        self.state = CompanionState::External;
     }
 
-    /// Records a child exit at `now`, scheduling a bounded backoff restart or giving up when the
-    /// sliding-window budget is exhausted.
+    /// Records a child exit or spawn failure at `now`, scheduling a bounded backoff restart or
+    /// giving up when the sliding-window budget is exhausted.
     #[must_use]
     pub fn on_exit(&mut self, now: Instant) -> CompanionAction {
         match self.state {
-            CompanionState::Stopped | CompanionState::GaveUp => CompanionAction::NoOp,
+            CompanionState::Stopped | CompanionState::External | CompanionState::GaveUp => {
+                CompanionAction::NoOp
+            }
             CompanionState::BackingOff { retry_at } => CompanionAction::WaitUntil(retry_at),
             CompanionState::Running => match self.budget.record(now) {
                 RestartOutcome::Allow { failures_in_window } => {
@@ -259,9 +251,10 @@ impl CompanionSupervisor {
                 CompanionAction::Spawn
             }
             CompanionState::BackingOff { retry_at } => CompanionAction::WaitUntil(retry_at),
-            CompanionState::Stopped | CompanionState::Running | CompanionState::GaveUp => {
-                CompanionAction::NoOp
-            }
+            CompanionState::Stopped
+            | CompanionState::External
+            | CompanionState::Running
+            | CompanionState::GaveUp => CompanionAction::NoOp,
         }
     }
 
@@ -277,134 +270,105 @@ enum AppSlot {
     WaitingToRespawn { at: Option<std::time::Instant> },
 }
 
-enum ManagedState {
-    Stopped,
-    External,
-    Running(Child),
-    BackingOff { retry_at: Instant },
-    GaveUp,
-}
-
-struct ManagedCompanion {
+struct ManagedDaemon {
     name: &'static str,
     bin: PathBuf,
     args: Vec<OsString>,
-    state: ManagedState,
-    budget: RestartBudget,
-    is_daemon: bool,
+    supervisor: CompanionSupervisor,
+    child: Option<Child>,
 }
 
-impl ManagedCompanion {
-    fn new(name: &'static str, bin: PathBuf, args: Vec<OsString>, is_daemon: bool) -> Self {
+impl ManagedDaemon {
+    fn new(name: &'static str, bin: PathBuf, args: Vec<OsString>) -> Self {
         Self {
             name,
             bin,
             args,
-            state: ManagedState::Stopped,
-            budget: RestartBudget::default_budget(),
-            is_daemon,
+            supervisor: CompanionSupervisor::new(),
+            child: None,
         }
-    }
-
-    fn record_failure(&mut self, now: Instant) {
-        self.state = match self.budget.record(now) {
-            RestartOutcome::Allow { failures_in_window } => ManagedState::BackingOff {
-                retry_at: now
-                    .saturating_add(CompanionSupervisor::backoff_delay(failures_in_window)),
-            },
-            RestartOutcome::Exhausted { .. } => ManagedState::GaveUp,
-        };
     }
 
     fn is_running(&self) -> bool {
-        matches!(self.state, ManagedState::Running(_))
+        matches!(self.supervisor.state(), CompanionState::Running) && self.child.is_some()
     }
 
-    fn needs_daemon_ping(&self, now: Instant) -> bool {
-        if self.is_daemon {
-            return false;
-        }
-        match self.state {
-            ManagedState::Stopped => true,
-            ManagedState::BackingOff { retry_at } => now >= retry_at,
-            ManagedState::External | ManagedState::Running(_) | ManagedState::GaveUp => false,
+    fn record_failure(&mut self, now: Instant) {
+        if self.supervisor.on_exit(now) == CompanionAction::NoOp
+            && self.supervisor.state() == CompanionState::GaveUp
+        {
+            eprintln!("gary supervise: giving up on {}", self.name);
         }
     }
 
     fn try_wait_early_exit(&mut self, now: Instant) -> Option<String> {
-        match std::mem::replace(&mut self.state, ManagedState::Stopped) {
-            ManagedState::Running(mut child) => match child.try_wait() {
-                Ok(Some(status)) => {
-                    self.record_failure(now);
-                    Some(format!("{} exited early ({status})", self.name))
-                }
-                Ok(None) | Err(_) => {
-                    self.state = ManagedState::Running(child);
-                    None
-                }
-            },
-            other => {
-                self.state = other;
-                None
+        let child = self.child.as_mut()?;
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                self.child = None;
+                self.record_failure(now);
+                Some(format!("{} exited early ({status})", self.name))
             }
+            Ok(None) | Err(_) => None,
         }
     }
 
     fn take_child(&mut self) -> Option<Child> {
-        match std::mem::replace(&mut self.state, ManagedState::Stopped) {
-            ManagedState::Running(child) => Some(child),
-            other => {
-                self.state = other;
-                None
-            }
-        }
+        self.child.take()
     }
 
     fn spawn(&mut self, daemon_socket: &Path, now: Instant) {
-        if self.is_daemon && ping_daemon(daemon_socket).is_ok() {
-            self.state = ManagedState::External;
+        if ping_daemon(daemon_socket).is_ok() {
+            self.child = None;
+            self.supervisor.mark_external();
             return;
         }
         match Command::new(&self.bin).args(&self.args).spawn() {
-            Ok(child) => self.state = ManagedState::Running(child),
+            Ok(child) => self.child = Some(child),
             Err(err) => {
                 eprintln!(
                     "gary supervise: failed to spawn {} ({}): {err}",
                     self.name,
                     self.bin.display()
                 );
+                self.child = None;
                 self.record_failure(now);
             }
         }
     }
 
-    fn poll(&mut self, daemon_socket: &Path, now: Instant, daemon_ready: bool) {
-        match std::mem::replace(&mut self.state, ManagedState::Stopped) {
-            ManagedState::Running(mut child) => match child.try_wait() {
-                Ok(Some(status)) => {
-                    eprintln!("gary supervise: {} exited ({status})", self.name);
+    fn start(&mut self, daemon_socket: &Path, now: Instant) {
+        if self.supervisor.start() == CompanionAction::Spawn {
+            self.spawn(daemon_socket, now);
+        }
+    }
+
+    fn poll(&mut self, daemon_socket: &Path, now: Instant) {
+        match self.supervisor.state() {
+            CompanionState::Running => {
+                let Some(child) = self.child.as_mut() else {
                     self.record_failure(now);
+                    return;
+                };
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        eprintln!("gary supervise: {} exited ({status})", self.name);
+                        self.child = None;
+                        self.record_failure(now);
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        eprintln!("gary supervise: failed to poll {}: {err}", self.name);
+                    }
                 }
-                Ok(None) => self.state = ManagedState::Running(child),
-                Err(err) => {
-                    eprintln!("gary supervise: failed to poll {}: {err}", self.name);
-                    self.state = ManagedState::Running(child);
-                }
-            },
-            ManagedState::Stopped => {
-                if self.is_daemon || daemon_ready {
+            }
+            CompanionState::Stopped => self.start(daemon_socket, now),
+            CompanionState::BackingOff { .. } => {
+                if self.supervisor.poll(now) == CompanionAction::Spawn {
                     self.spawn(daemon_socket, now);
                 }
             }
-            ManagedState::BackingOff { retry_at } => {
-                if now >= retry_at && (self.is_daemon || daemon_ready) {
-                    self.spawn(daemon_socket, now);
-                } else {
-                    self.state = ManagedState::BackingOff { retry_at };
-                }
-            }
-            ManagedState::External => self.state = ManagedState::External,
-            ManagedState::GaveUp => self.state = ManagedState::GaveUp,
+            CompanionState::External | CompanionState::GaveUp => {}
         }
     }
 }
@@ -549,12 +513,11 @@ fn apply_supervisor_action(
     }
 }
 
-/// Supervises `garyd` (reusing an already-running daemon if present), `gary app`,
-/// `gary-launcher`, and `gary-theme` using explicit `binaries` and an injected shutdown flag.
+/// Supervises `garyd` (reusing an already-running daemon if present) and `gary app` using
+/// explicit `binaries` and an injected shutdown flag.
 ///
 /// Probes `paths.socket_path` first and returns [`ProcessExit::AlreadyRunning`] without spawning
-/// children or calling `restore_after` when another `gary` instance already responds. Companion
-/// overlays are spawned/respawned only when `garyd` responds to `BusRequest::Ping`.
+/// children or calling `restore_after` when another `gary` instance already responds.
 #[must_use]
 pub fn run_supervisor_with_binaries(
     paths: &GaryPaths,
@@ -573,20 +536,16 @@ pub fn run_supervisor_with_binaries(
     )]
     let origin = std::time::Instant::now();
 
-    let mut daemon: Option<ManagedCompanion> = None;
+    let mut daemon: Option<ManagedDaemon> = None;
     if ping_daemon(daemon_socket).is_ok() {
         eprintln!(
             "gary supervise: reusing existing garyd at {}",
             daemon_socket.display()
         );
     } else if let Some(garyd_bin) = binaries.garyd {
-        let mut managed = ManagedCompanion::new(
-            "garyd",
-            garyd_bin,
-            garyd_child_args(paths, daemon_socket),
-            true,
-        );
-        managed.spawn(daemon_socket, monotonic_since(origin));
+        let mut managed =
+            ManagedDaemon::new("garyd", garyd_bin, garyd_child_args(paths, daemon_socket));
+        managed.start(daemon_socket, monotonic_since(origin));
         if managed.is_running() {
             let readiness = wait_for_garyd_ready(
                 daemon_socket,
@@ -613,21 +572,6 @@ pub fn run_supervisor_with_binaries(
             }
         }
         daemon = Some(managed);
-    }
-
-    let mut companions: Vec<ManagedCompanion> = Vec::new();
-    for (name, maybe_bin) in [
-        ("gary-launcher", binaries.launcher),
-        ("gary-theme", binaries.theme),
-    ] {
-        if let Some(bin) = maybe_bin {
-            companions.push(ManagedCompanion::new(
-                name,
-                bin,
-                companion_child_args(daemon_socket),
-                false,
-            ));
-        }
     }
 
     let launch = AppLaunch {
@@ -695,12 +639,7 @@ pub fn run_supervisor_with_binaries(
             }
 
             if let Some(d) = daemon.as_mut() {
-                d.poll(daemon_socket, now, false);
-            }
-            let any_needs_ping = companions.iter().any(|c| c.needs_daemon_ping(now));
-            let daemon_ready = any_needs_ping && ping_daemon(daemon_socket).is_ok();
-            for comp in &mut companions {
-                comp.poll(daemon_socket, now, daemon_ready);
+                d.poll(daemon_socket, now);
             }
 
             #[expect(
@@ -711,16 +650,10 @@ pub fn run_supervisor_with_binaries(
         }
     };
 
-    let mut first_wave: Vec<(&'static str, Child)> = Vec::new();
     if let AppSlot::Running(child) = app_slot {
-        first_wave.push(("gary app", child));
+        let mut first_wave = [("gary app", child)];
+        stop_children(&mut first_wave, SHUTDOWN_GRACE);
     }
-    for comp in &mut companions {
-        if let Some(child) = comp.take_child() {
-            first_wave.push((comp.name, child));
-        }
-    }
-    stop_children(&mut first_wave, SHUTDOWN_GRACE);
 
     if let Some(d) = daemon.as_mut()
         && let Some(child) = d.take_child()
@@ -735,8 +668,8 @@ pub fn run_supervisor_with_binaries(
     exit_code
 }
 
-/// Supervises `garyd` (reusing an already-running daemon if present), `gary app`,
-/// `gary-launcher`, and `gary-theme` under the M11 crash supervisor.
+/// Supervises `garyd` (reusing an already-running daemon if present) and `gary app` under the
+/// M11 crash supervisor.
 #[must_use]
 pub fn run_supervisor(
     paths: &GaryPaths,

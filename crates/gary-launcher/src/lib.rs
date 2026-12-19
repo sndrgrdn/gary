@@ -6,6 +6,7 @@
 pub mod calc;
 pub mod catalog;
 mod frecency_io;
+pub mod host;
 pub mod ranker;
 pub mod state;
 pub mod view;
@@ -19,6 +20,10 @@ pub use calc::{CalcResult, evaluate};
 pub use catalog::{
     AppEntry, CatalogCache, PlistMetadata, parse_info_plist_xml, scan_app_dirs,
     scan_app_dirs_cached,
+};
+pub use host::{
+    DEFAULT_HOTKEY, EmbeddedLauncherConfig, EmbeddedOverlayGuard, attach_embedded_launcher,
+    run_headless_launcher, run_standalone_launcher,
 };
 pub use ranker::{
     DEFAULT_HALF_LIFE_SECS, FrecencyIoError, FrecencyRecord, FrecencyStore, RankedApp, fuzzy_score,
