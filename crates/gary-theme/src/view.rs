@@ -57,7 +57,7 @@ pub fn render_theme_picker(
     let status_badge = if *previewing { "Previewing" } else { "Active" };
     let header = inset(
         16.0,
-        8.0,
+        0.0,
         [
             panel_header(
                 tokens,
@@ -66,7 +66,7 @@ pub fn render_theme_picker(
                     text(status_badge)
                         .font(TextStyle::new(11.0, 500.0))
                         .color(if *previewing {
-                            tokens.accent
+                            tokens.fg
                         } else {
                             tokens.fg_muted
                         })
@@ -103,7 +103,7 @@ pub fn render_theme_picker(
                     trailing = trailing.child(
                         text("✓")
                             .font(TextStyle::new(11.5, 600.0))
-                            .color(tokens.accent)
+                            .color(tokens.fg)
                             .nowrap(),
                     );
                 }

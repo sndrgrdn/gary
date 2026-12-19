@@ -4,7 +4,7 @@
 use std::sync::{Arc, OnceLock, mpsc};
 
 use rune::{
-    Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, Key, KeyEvent, KeyPolicy, OverlayHandle,
+    Align, App, AppSpec, Cx, DisplayTarget, El, Key, KeyEvent, KeyPolicy, OverlayHandle,
     OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, PointerButton, ScreenEdge, Tx,
     WindowBackdrop, el,
 };
@@ -364,6 +364,7 @@ impl<M: Send + 'static> OverlayWake<M> {
 struct PanelState<D: OverlayDelegate> {
     delegate: D,
     visible: bool,
+    has_received_focus: bool,
     dismiss_on_blur: bool,
     overlay_handle: Arc<OnceLock<OverlayHandle<Self>>>,
     quit_fn: Arc<dyn Fn() + Send + Sync>,
@@ -374,6 +375,7 @@ impl<D: OverlayDelegate> PanelState<D> {
         if outcome == OverlayOutcome::Quit {
             if self.visible {
                 self.visible = false;
+                self.has_received_focus = false;
                 if let Some(handle) = self.overlay_handle.get() {
                     handle.release_keys();
                     handle.hide();
@@ -387,6 +389,7 @@ impl<D: OverlayDelegate> PanelState<D> {
         match (self.visible, want_visible) {
             (false, true) => {
                 self.visible = true;
+                self.has_received_focus = false;
                 if let Some(handle) = self.overlay_handle.get() {
                     handle.show();
                     handle.request_keys();
@@ -394,6 +397,7 @@ impl<D: OverlayDelegate> PanelState<D> {
             }
             (true, false) => {
                 self.visible = false;
+                self.has_received_focus = false;
                 if let Some(handle) = self.overlay_handle.get() {
                     handle.release_keys();
                     handle.hide();
@@ -422,7 +426,9 @@ fn panel_on_key<D: OverlayDelegate>(
 }
 
 fn panel_on_focus<D: OverlayDelegate>(state: &mut PanelState<D>, focused: bool, _tx: &mut Tx) {
-    if !focused && state.visible && state.dismiss_on_blur {
+    if focused {
+        state.has_received_focus = true;
+    } else if state.has_received_focus && state.visible && state.dismiss_on_blur {
         let outcome = state.delegate.on_blur();
         state.sync(outcome);
     }
@@ -439,88 +445,8 @@ fn panel_on_outside_press<D: OverlayDelegate>(
     }
 }
 
-struct HostRootState<D: OverlayDelegate> {
-    spec: OverlaySpec,
-    initial_delegate: Option<D>,
-    msg_rx: mpsc::Receiver<D::Message>,
-    app_handle: Arc<OnceLock<AppHandle<Self>>>,
-    overlay: Option<OverlayHandle<PanelState<D>>>,
-}
-
-fn host_root_view<D: OverlayDelegate>(
-    _state: &HostRootState<D>,
-    _cx: &mut Cx<HostRootState<D>>,
-) -> El {
+fn host_root_view(_state: &(), _cx: &mut Cx<()>) -> El {
     el()
-}
-
-fn host_root_poll<D: OverlayDelegate>(
-    state: &mut HostRootState<D>,
-    _dt: f64,
-    _tx: &mut Tx,
-) -> bool {
-    if state.overlay.is_none()
-        && let Some(app_h) = state.app_handle.get().cloned()
-        && let Some(delegate) = state.initial_delegate.take()
-    {
-        let start_visible = delegate.is_visible();
-        let spec = state.spec.clone();
-        let dismiss_on_blur = spec.dismiss_on_blur;
-        let overlay_slot: Arc<OnceLock<OverlayHandle<PanelState<D>>>> = Arc::new(OnceLock::new());
-        let overlay_slot_for_panel = Arc::clone(&overlay_slot);
-        let quit_handle = app_h.clone();
-        let quit_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            quit_handle.quit();
-        });
-
-        let handle = app_h.overlay(move || {
-            let mut rune_spec = spec.to_rune_spec::<PanelState<D>>(panel_view::<D>);
-            rune_spec.on_key = Some(panel_on_key::<D>);
-            if dismiss_on_blur {
-                rune_spec = rune_spec.on_focus(panel_on_focus::<D>);
-                rune_spec.on_outside_press = Some(panel_on_outside_press::<D>);
-            }
-            (
-                rune_spec,
-                PanelState {
-                    delegate,
-                    visible: start_visible,
-                    dismiss_on_blur,
-                    overlay_handle: overlay_slot_for_panel,
-                    quit_fn,
-                },
-            )
-        });
-        drop(overlay_slot.set(handle.clone()));
-
-        if start_visible {
-            handle.show();
-            handle.request_keys();
-        }
-        state.overlay = Some(handle);
-    }
-
-    let mut batch = Vec::new();
-    while let Ok(msg) = state.msg_rx.try_recv() {
-        batch.push(msg);
-    }
-
-    if !batch.is_empty()
-        && let Some(overlay) = &state.overlay
-    {
-        overlay.update(move |panel, _tx| {
-            let mut outcome = OverlayOutcome::Continue;
-            for msg in batch {
-                outcome = panel.delegate.on_message(msg);
-                if outcome == OverlayOutcome::Quit {
-                    break;
-                }
-            }
-            panel.sync(outcome);
-        });
-    }
-
-    false
 }
 
 /// Reusable resident floating overlay application host built on `rune::App::windowless()`.
@@ -555,38 +481,78 @@ impl<D: OverlayDelegate> OverlayApp<D> {
         F: FnOnce(OverlayWake<D::Message>),
     {
         let (msg_tx, msg_rx) = mpsc::channel::<D::Message>();
-        let app_handle_once: Arc<OnceLock<AppHandle<HostRootState<D>>>> = Arc::new(OnceLock::new());
+        let root_spec = AppSpec::without_init(self.spec.name, (1.0, 1.0), host_root_view);
 
-        let mut root_spec = AppSpec::without_init(self.spec.name, (1.0, 1.0), host_root_view::<D>);
-        root_spec.poll = Some(host_root_poll::<D>);
+        let mut app = App::new_with(root_spec, || ())
+            .accessory()
+            .windowless()
+            .keep_running();
 
-        let spec = self.spec;
-        let delegate = self.delegate;
-        let handle_for_init = Arc::clone(&app_handle_once);
+        let app_handle = app.handle();
+        let quit_handle = app_handle.clone();
+        let quit_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            quit_handle.quit();
+        });
 
-        let app = App::new_with(root_spec, move || HostRootState {
-            spec,
-            initial_delegate: Some(delegate),
-            msg_rx,
-            app_handle: handle_for_init,
-            overlay: None,
-        })
-        .windowless()
-        .keep_running();
+        let start_visible = self.delegate.is_visible();
+        let dismiss_on_blur = self.spec.dismiss_on_blur;
+        let overlay_slot: Arc<OnceLock<OverlayHandle<PanelState<D>>>> = Arc::new(OnceLock::new());
 
-        let handle = app.handle();
-        drop(app_handle_once.set(handle.clone()));
+        let mut rune_spec = self.spec.to_rune_spec::<PanelState<D>>(panel_view::<D>);
+        rune_spec.on_key = Some(panel_on_key::<D>);
+        if dismiss_on_blur {
+            rune_spec = rune_spec.on_focus(panel_on_focus::<D>);
+            rune_spec.on_outside_press = Some(panel_on_outside_press::<D>);
+        }
 
-        let wake_h = handle.clone();
-        let quit_h = handle.clone();
+        let overlay_handle = app.overlay(
+            rune_spec,
+            PanelState {
+                delegate: self.delegate,
+                visible: start_visible,
+                has_received_focus: false,
+                dismiss_on_blur,
+                overlay_handle: Arc::clone(&overlay_slot),
+                quit_fn: Arc::clone(&quit_fn),
+            },
+        );
+        drop(overlay_slot.set(overlay_handle.clone()));
+
+        if start_visible {
+            overlay_handle.show();
+            overlay_handle.request_keys();
+        }
+
+        let msg_rx = Arc::new(std::sync::Mutex::new(msg_rx));
+        let overlay_for_wake = overlay_handle.clone();
+        let rx_for_wake = Arc::clone(&msg_rx);
+        let wake_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let rx = Arc::clone(&rx_for_wake);
+            overlay_for_wake.update_urgent(move |panel, _tx| {
+                let mut batch = Vec::new();
+                if let Ok(guard) = rx.lock() {
+                    while let Ok(msg) = guard.try_recv() {
+                        batch.push(msg);
+                    }
+                }
+                let mut outcome = OverlayOutcome::Continue;
+                for msg in batch {
+                    outcome = panel.delegate.on_message(msg);
+                    if outcome == OverlayOutcome::Quit {
+                        break;
+                    }
+                }
+                panel.sync(outcome);
+            });
+        });
+
         let wake = OverlayWake {
             tx: msg_tx,
-            wake_fn: Arc::new(move || wake_h.wake()),
-            quit_fn: Arc::new(move || quit_h.quit()),
+            wake_fn,
+            quit_fn,
         };
 
         setup_background(wake);
-        handle.wake();
         app.run();
     }
 }
