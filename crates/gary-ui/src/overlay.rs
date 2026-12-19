@@ -3,10 +3,12 @@
 
 use std::sync::{Arc, OnceLock, mpsc};
 
+#[cfg(test)]
+use gary_types::{InvariantViolation, ensure};
 use rune::{
     Align, App, AppSpec, Cx, DisplayTarget, El, Key, KeyEvent, KeyPolicy, OverlayHandle,
-    OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, PointerButton, ScreenEdge, Tx,
-    WindowBackdrop, el,
+    OverlayInput, OverlayLevel, OverlayOptions, OverlayPlacement, ScreenEdge, Tx, WindowBackdrop,
+    el,
 };
 
 /// Default macOS floating panel level (above the status bar and standard overlays).
@@ -171,7 +173,7 @@ pub struct OverlaySpec {
     pub display_bounds: Option<(f32, f32)>,
     /// macOS window level (defaults to [`DEFAULT_OVERLAY_LEVEL`]).
     pub macos_level: isize,
-    /// Whether focus loss or an outside pointer press dismisses the panel.
+    /// Whether focus loss dismisses the panel.
     pub dismiss_on_blur: bool,
     /// Whether to prewarm the hidden native surface at startup for zero-latency reveal.
     pub prewarm: bool,
@@ -179,7 +181,7 @@ pub struct OverlaySpec {
 
 impl OverlaySpec {
     /// Creates a new floating overlay specification with zero reveal animation, active-display
-    /// targeting, `KeyPolicy::OnDemand`, blur dismissal, and startup prewarming enabled.
+    /// targeting, `KeyPolicy::OnDemand`, blur dismissal, and startup prewarming disabled.
     #[must_use]
     pub fn new(name: &'static str, width: f32, height: f32) -> Self {
         let width = sanitize_dim(width);
@@ -194,7 +196,7 @@ impl OverlaySpec {
             display_bounds: None,
             macos_level: DEFAULT_OVERLAY_LEVEL,
             dismiss_on_blur: true,
-            prewarm: true,
+            prewarm: false,
         }
     }
 
@@ -233,7 +235,7 @@ impl OverlaySpec {
         self
     }
 
-    /// Configures whether focus loss or outside clicks trigger dismissal.
+    /// Configures whether focus loss triggers dismissal.
     #[must_use]
     pub const fn dismiss_on_blur(mut self, dismiss: bool) -> Self {
         self.dismiss_on_blur = dismiss;
@@ -254,7 +256,7 @@ impl OverlaySpec {
     }
 
     /// Builds the underlying [`rune::OverlaySpec`] configured for transparent borderless
-    /// floating presentation with zero open/close animation.
+    /// floating presentation with zero open/close animation and GPU release while hidden.
     #[must_use]
     pub fn to_rune_spec<T: 'static>(&self, view: fn(&T, &mut Cx<T>) -> El) -> rune::OverlaySpec<T> {
         let width = sanitize_dim(self.width);
@@ -264,7 +266,8 @@ impl OverlaySpec {
         let placement = self
             .display_bounds
             .map(|bounds| self.resolve_rect(bounds).to_rune_placement());
-        let top_margin = anchor_top_margin(self.anchor, None, height);
+        let top_margin =
+            anchor_top_margin(self.anchor, self.display_bounds.map(|(_, h)| h), height);
 
         rune::OverlaySpec::new(self.name, (width, height), view)
             .edge(ScreenEdge::Top)
@@ -273,6 +276,7 @@ impl OverlaySpec {
             .interactive(true)
             .macos_level(self.macos_level)
             .window_backdrop(WindowBackdrop::None)
+            .release_gpu_when_hidden()
             .fit_content_height()
             .min_size((width, 1.0))
             .max_size((width, max_height))
@@ -312,7 +316,7 @@ pub trait OverlayDelegate: Send + 'static {
     /// Processes one normalized keyboard event while the panel holds focus.
     fn on_key(&mut self, key: OverlayKey) -> OverlayOutcome;
 
-    /// Processes focus loss or an outside pointer press while visible.
+    /// Processes focus loss while visible.
     fn on_blur(&mut self) -> OverlayOutcome;
 
     /// Renders the current Rune element tree for the panel.
@@ -361,88 +365,197 @@ impl<M: Send + 'static> OverlayWake<M> {
     }
 }
 
-struct PanelState<D: OverlayDelegate> {
+/// Explicit visibility and focus state for a hosted floating panel.
+///
+/// Focus is only representable while [`PanelVisibility::Shown`], preventing spurious
+/// `Focus(false)` events before initial focus from dismissing a newly opened panel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelVisibility {
+    Hidden,
+    Shown { focused: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelRunState {
+    Running(PanelVisibility),
+    Quitting,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelEvent<M> {
+    Message(M),
+    Key(OverlayKey),
+    Focus(bool),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PanelEffect {
+    Show,
+    Hide,
+    Quit,
+}
+
+struct PanelController<D: OverlayDelegate> {
     delegate: D,
-    visible: bool,
-    has_received_focus: bool,
+    state: PanelRunState,
     dismiss_on_blur: bool,
+}
+
+impl<D: OverlayDelegate> PanelController<D> {
+    fn new(delegate: D, dismiss_on_blur: bool) -> Self {
+        let visibility = if delegate.is_visible() {
+            PanelVisibility::Shown { focused: false }
+        } else {
+            PanelVisibility::Hidden
+        };
+        Self {
+            delegate,
+            state: PanelRunState::Running(visibility),
+            dismiss_on_blur,
+        }
+    }
+
+    #[cfg(test)]
+    fn visibility(&self) -> PanelVisibility {
+        match self.state {
+            PanelRunState::Running(visibility) => visibility,
+            PanelRunState::Quitting => PanelVisibility::Hidden,
+        }
+    }
+
+    #[cfg(test)]
+    fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        match self.state {
+            PanelRunState::Quitting => Ok(()),
+            PanelRunState::Running(visibility) => {
+                let shown = matches!(visibility, PanelVisibility::Shown { .. });
+                let delegate_visible = self.delegate.is_visible();
+                ensure(shown == delegate_visible, "PanelController", || {
+                    format!(
+                        "controller visibility {visibility:?} diverges from delegate.is_visible() == {delegate_visible}"
+                    )
+                })
+            }
+        }
+    }
+
+    fn sync_visibility(
+        &mut self,
+        current: PanelVisibility,
+        outcome: OverlayOutcome,
+    ) -> Vec<PanelEffect> {
+        match outcome {
+            OverlayOutcome::Quit => {
+                self.state = PanelRunState::Quitting;
+                match current {
+                    PanelVisibility::Shown { .. } => vec![PanelEffect::Hide, PanelEffect::Quit],
+                    PanelVisibility::Hidden => vec![PanelEffect::Quit],
+                }
+            }
+            OverlayOutcome::Continue => {
+                let want_visible = self.delegate.is_visible();
+                match (current, want_visible) {
+                    (PanelVisibility::Hidden, true) => {
+                        self.state =
+                            PanelRunState::Running(PanelVisibility::Shown { focused: false });
+                        vec![PanelEffect::Show]
+                    }
+                    (PanelVisibility::Shown { .. }, false) => {
+                        self.state = PanelRunState::Running(PanelVisibility::Hidden);
+                        vec![PanelEffect::Hide]
+                    }
+                    (PanelVisibility::Hidden, false) | (PanelVisibility::Shown { .. }, true) => {
+                        self.state = PanelRunState::Running(current);
+                        Vec::new()
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(&mut self, event: PanelEvent<D::Message>) -> Vec<PanelEffect> {
+        let PanelRunState::Running(current) = self.state else {
+            return Vec::new();
+        };
+        match event {
+            PanelEvent::Message(msg) => {
+                let outcome = self.delegate.on_message(msg);
+                self.sync_visibility(current, outcome)
+            }
+            PanelEvent::Key(key) => {
+                let outcome = self.delegate.on_key(key);
+                self.sync_visibility(current, outcome)
+            }
+            PanelEvent::Focus(focused) => match (current, focused) {
+                (PanelVisibility::Shown { .. }, true) => {
+                    self.state = PanelRunState::Running(PanelVisibility::Shown { focused: true });
+                    Vec::new()
+                }
+                (PanelVisibility::Shown { focused: true }, false) => {
+                    let next = PanelVisibility::Shown { focused: false };
+                    self.state = PanelRunState::Running(next);
+                    if self.dismiss_on_blur {
+                        let outcome = self.delegate.on_blur();
+                        self.sync_visibility(next, outcome)
+                    } else {
+                        Vec::new()
+                    }
+                }
+                (PanelVisibility::Shown { focused: false }, false)
+                | (PanelVisibility::Hidden, _) => Vec::new(),
+            },
+        }
+    }
+}
+
+struct PanelHost<D: OverlayDelegate> {
+    controller: PanelController<D>,
     overlay_handle: Arc<OnceLock<OverlayHandle<Self>>>,
     quit_fn: Arc<dyn Fn() + Send + Sync>,
 }
 
-impl<D: OverlayDelegate> PanelState<D> {
-    fn sync(&mut self, outcome: OverlayOutcome) {
-        if outcome == OverlayOutcome::Quit {
-            if self.visible {
-                self.visible = false;
-                self.has_received_focus = false;
-                if let Some(handle) = self.overlay_handle.get() {
-                    handle.release_keys();
-                    handle.hide();
+impl<D: OverlayDelegate> PanelHost<D> {
+    fn dispatch(&mut self, event: PanelEvent<D::Message>) -> bool {
+        let effects = self.controller.step(event);
+        let mut quit = false;
+        for effect in effects {
+            match effect {
+                PanelEffect::Show => {
+                    if let Some(handle) = self.overlay_handle.get() {
+                        handle.show();
+                        handle.request_keys();
+                    }
+                }
+                PanelEffect::Hide => {
+                    if let Some(handle) = self.overlay_handle.get() {
+                        handle.release_keys();
+                        handle.hide();
+                    }
+                }
+                PanelEffect::Quit => {
+                    quit = true;
+                    (self.quit_fn)();
                 }
             }
-            (self.quit_fn)();
-            return;
         }
-
-        let want_visible = self.delegate.is_visible();
-        match (self.visible, want_visible) {
-            (false, true) => {
-                self.visible = true;
-                self.has_received_focus = false;
-                if let Some(handle) = self.overlay_handle.get() {
-                    handle.show();
-                    handle.request_keys();
-                }
-            }
-            (true, false) => {
-                self.visible = false;
-                self.has_received_focus = false;
-                if let Some(handle) = self.overlay_handle.get() {
-                    handle.release_keys();
-                    handle.hide();
-                }
-            }
-            (true, true) | (false, false) => {}
-        }
+        quit
     }
 }
 
-fn panel_view<D: OverlayDelegate>(state: &PanelState<D>, _cx: &mut Cx<PanelState<D>>) -> El {
-    state.delegate.view()
+fn panel_view<D: OverlayDelegate>(state: &PanelHost<D>, _cx: &mut Cx<PanelHost<D>>) -> El {
+    state.controller.delegate.view()
 }
 
-fn panel_on_key<D: OverlayDelegate>(
-    state: &mut PanelState<D>,
-    ev: &KeyEvent,
-    _tx: &mut Tx,
-) -> bool {
+fn panel_on_key<D: OverlayDelegate>(state: &mut PanelHost<D>, ev: &KeyEvent, _tx: &mut Tx) -> bool {
     let Some(key) = map_key_event(ev) else {
         return false;
     };
-    let outcome = state.delegate.on_key(key);
-    state.sync(outcome);
+    state.dispatch(PanelEvent::Key(key));
     true
 }
 
-fn panel_on_focus<D: OverlayDelegate>(state: &mut PanelState<D>, focused: bool, _tx: &mut Tx) {
-    if focused {
-        state.has_received_focus = true;
-    } else if state.has_received_focus && state.visible && state.dismiss_on_blur {
-        let outcome = state.delegate.on_blur();
-        state.sync(outcome);
-    }
-}
-
-fn panel_on_outside_press<D: OverlayDelegate>(
-    state: &mut PanelState<D>,
-    _button: PointerButton,
-    _tx: &mut Tx,
-) {
-    if state.visible && state.dismiss_on_blur {
-        let outcome = state.delegate.on_blur();
-        state.sync(outcome);
-    }
+fn panel_on_focus<D: OverlayDelegate>(state: &mut PanelHost<D>, focused: bool, _tx: &mut Tx) {
+    state.dispatch(PanelEvent::Focus(focused));
 }
 
 fn host_root_view(_state: &(), _cx: &mut Cx<()>) -> El {
@@ -496,22 +609,18 @@ impl<D: OverlayDelegate> OverlayApp<D> {
 
         let start_visible = self.delegate.is_visible();
         let dismiss_on_blur = self.spec.dismiss_on_blur;
-        let overlay_slot: Arc<OnceLock<OverlayHandle<PanelState<D>>>> = Arc::new(OnceLock::new());
+        let overlay_slot: Arc<OnceLock<OverlayHandle<PanelHost<D>>>> = Arc::new(OnceLock::new());
 
-        let mut rune_spec = self.spec.to_rune_spec::<PanelState<D>>(panel_view::<D>);
+        let mut rune_spec = self.spec.to_rune_spec::<PanelHost<D>>(panel_view::<D>);
         rune_spec.on_key = Some(panel_on_key::<D>);
         if dismiss_on_blur {
             rune_spec = rune_spec.on_focus(panel_on_focus::<D>);
-            rune_spec.on_outside_press = Some(panel_on_outside_press::<D>);
         }
 
         let overlay_handle = app.overlay(
             rune_spec,
-            PanelState {
-                delegate: self.delegate,
-                visible: start_visible,
-                has_received_focus: false,
-                dismiss_on_blur,
+            PanelHost {
+                controller: PanelController::new(self.delegate, dismiss_on_blur),
                 overlay_handle: Arc::clone(&overlay_slot),
                 quit_fn: Arc::clone(&quit_fn),
             },
@@ -535,14 +644,11 @@ impl<D: OverlayDelegate> OverlayApp<D> {
                         batch.push(msg);
                     }
                 }
-                let mut outcome = OverlayOutcome::Continue;
                 for msg in batch {
-                    outcome = panel.delegate.on_message(msg);
-                    if outcome == OverlayOutcome::Quit {
+                    if panel.dispatch(PanelEvent::Message(msg)) {
                         break;
                     }
                 }
-                panel.sync(outcome);
             });
         });
 
@@ -715,6 +821,7 @@ mod tests {
         let spec = OverlaySpec::new("test-overlay", 560.0, 360.0)
             .max_height(600.0)
             .display_bounds((1440.0, 900.0));
+        assert!(!spec.prewarm);
         let rune_spec = spec.to_rune_spec::<()>(dummy_view);
 
         assert_eq!(rune_spec.name, "test-overlay");
@@ -725,7 +832,9 @@ mod tests {
         assert_eq!(rune_spec.options.display, DisplayTarget::UnderPointer);
         assert_eq!(rune_spec.options.keys, KeyPolicy::OnDemand);
         assert_eq!(rune_spec.options.input, OverlayInput::All);
-        assert!(rune_spec.options.prewarm);
+        assert!(!rune_spec.options.prewarm);
+        assert_eq!(rune_spec.release_after, Some(std::time::Duration::ZERO));
+        assert!((rune_spec.margin - 198.0).abs() < 1e-3);
         assert_eq!(
             rune_spec.options.placement,
             Some(OverlayPlacement::Rect {
@@ -735,5 +844,221 @@ mod tests {
                 height: 360.0,
             })
         );
+    }
+
+    #[test]
+    fn overlay_spec_margin_uses_display_bounds_height_per_anchor() {
+        fn dummy_view(_: &(), _: &mut Cx<()>) -> El {
+            el()
+        }
+
+        let centered = OverlaySpec::new("centered", 560.0, 360.0)
+            .anchor(OverlayAnchor::Center)
+            .display_bounds((1440.0, 900.0))
+            .to_rune_spec::<()>(dummy_view);
+        assert!((centered.margin - 270.0).abs() < 1e-3);
+
+        let clamped_top = OverlaySpec::new("top", 560.0, 360.0)
+            .anchor(OverlayAnchor::TopMargin(999.0))
+            .display_bounds((1440.0, 900.0))
+            .to_rune_spec::<()>(dummy_view);
+        assert!((clamped_top.margin - 540.0).abs() < 1e-3);
+
+        let fallback = OverlaySpec::new("fallback", 560.0, 360.0).to_rune_spec::<()>(dummy_view);
+        assert_eq!(fallback.margin, DEFAULT_UPPER_THIRD_MARGIN);
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum FakeMsg {
+        Show,
+        Hide,
+        QuitWithoutHiding,
+    }
+
+    struct FakeDelegate {
+        visible: bool,
+        blur_dismisses: bool,
+        blur_calls: usize,
+        message_calls: usize,
+        key_calls: usize,
+    }
+
+    impl FakeDelegate {
+        fn new(visible: bool) -> Self {
+            Self {
+                visible,
+                blur_dismisses: true,
+                blur_calls: 0,
+                message_calls: 0,
+                key_calls: 0,
+            }
+        }
+    }
+
+    impl OverlayDelegate for FakeDelegate {
+        type Message = FakeMsg;
+
+        fn is_visible(&self) -> bool {
+            self.visible
+        }
+
+        fn on_message(&mut self, msg: Self::Message) -> OverlayOutcome {
+            self.message_calls += 1;
+            match msg {
+                FakeMsg::Show => {
+                    self.visible = true;
+                    OverlayOutcome::Continue
+                }
+                FakeMsg::Hide => {
+                    self.visible = false;
+                    OverlayOutcome::Continue
+                }
+                FakeMsg::QuitWithoutHiding => OverlayOutcome::Quit,
+            }
+        }
+
+        fn on_key(&mut self, key: OverlayKey) -> OverlayOutcome {
+            self.key_calls += 1;
+            if key == OverlayKey::Escape {
+                self.visible = false;
+            }
+            OverlayOutcome::Continue
+        }
+
+        fn on_blur(&mut self) -> OverlayOutcome {
+            self.blur_calls += 1;
+            if self.blur_dismisses {
+                self.visible = false;
+            }
+            OverlayOutcome::Continue
+        }
+
+        fn view(&self) -> El {
+            el()
+        }
+    }
+
+    #[test]
+    fn panel_controller_shown_focused_blur_dismisses() {
+        let mut ctrl = PanelController::new(FakeDelegate::new(false), true);
+        assert_eq!(ctrl.visibility(), PanelVisibility::Hidden);
+        assert!(ctrl.check_invariants().is_ok());
+
+        assert_eq!(
+            ctrl.step(PanelEvent::Message(FakeMsg::Show)),
+            vec![PanelEffect::Show]
+        );
+        assert_eq!(ctrl.visibility(), PanelVisibility::Shown { focused: false });
+        assert!(ctrl.check_invariants().is_ok());
+
+        assert!(ctrl.step(PanelEvent::Focus(true)).is_empty());
+        assert_eq!(ctrl.visibility(), PanelVisibility::Shown { focused: true });
+        assert!(ctrl.check_invariants().is_ok());
+
+        assert_eq!(ctrl.step(PanelEvent::Focus(false)), vec![PanelEffect::Hide]);
+        assert_eq!(ctrl.visibility(), PanelVisibility::Hidden);
+        assert_eq!(ctrl.delegate.blur_calls, 1);
+        assert!(ctrl.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn panel_controller_ignores_blur_before_initial_focus() {
+        let mut ctrl = PanelController::new(FakeDelegate::new(false), true);
+        assert_eq!(
+            ctrl.step(PanelEvent::Message(FakeMsg::Show)),
+            vec![PanelEffect::Show]
+        );
+        assert!(ctrl.step(PanelEvent::Focus(false)).is_empty());
+        assert_eq!(ctrl.visibility(), PanelVisibility::Shown { focused: false });
+        assert_eq!(ctrl.delegate.blur_calls, 0);
+        assert!(ctrl.check_invariants().is_ok());
+
+        assert!(ctrl.step(PanelEvent::Focus(true)).is_empty());
+        assert_eq!(ctrl.step(PanelEvent::Focus(false)), vec![PanelEffect::Hide]);
+        assert_eq!(ctrl.delegate.blur_calls, 1);
+        assert!(ctrl.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn panel_controller_respects_dismiss_on_blur_disabled() {
+        let mut ctrl = PanelController::new(FakeDelegate::new(true), false);
+        assert_eq!(ctrl.visibility(), PanelVisibility::Shown { focused: false });
+        assert!(ctrl.step(PanelEvent::Focus(true)).is_empty());
+        assert_eq!(ctrl.visibility(), PanelVisibility::Shown { focused: true });
+
+        assert!(ctrl.step(PanelEvent::Focus(false)).is_empty());
+        assert_eq!(ctrl.visibility(), PanelVisibility::Shown { focused: false });
+        assert_eq!(ctrl.delegate.blur_calls, 0);
+        assert!(ctrl.check_invariants().is_ok());
+
+        assert!(ctrl.step(PanelEvent::Focus(true)).is_empty());
+        assert_eq!(ctrl.visibility(), PanelVisibility::Shown { focused: true });
+        assert!(ctrl.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn panel_controller_blur_keeping_visible_clears_focus_state() {
+        let mut delegate = FakeDelegate::new(true);
+        delegate.blur_dismisses = false;
+        let mut ctrl = PanelController::new(delegate, true);
+
+        assert!(ctrl.step(PanelEvent::Focus(true)).is_empty());
+        assert!(ctrl.step(PanelEvent::Focus(false)).is_empty());
+        assert_eq!(ctrl.visibility(), PanelVisibility::Shown { focused: false });
+        assert_eq!(ctrl.delegate.blur_calls, 1);
+        assert!(ctrl.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn panel_controller_rapid_show_hide_show_preserves_every_effect() {
+        let mut ctrl = PanelController::new(FakeDelegate::new(false), true);
+        let mut recorded = Vec::new();
+        for msg in [FakeMsg::Show, FakeMsg::Hide, FakeMsg::Show] {
+            recorded.extend(ctrl.step(PanelEvent::Message(msg)));
+            assert!(ctrl.check_invariants().is_ok());
+        }
+        assert_eq!(
+            recorded,
+            vec![PanelEffect::Show, PanelEffect::Hide, PanelEffect::Show]
+        );
+        assert_eq!(ctrl.visibility(), PanelVisibility::Shown { focused: false });
+    }
+
+    #[test]
+    fn panel_controller_quit_while_shown_hides_then_quits_and_ignores_late_events() {
+        let mut ctrl = PanelController::new(FakeDelegate::new(true), true);
+        assert_eq!(
+            ctrl.step(PanelEvent::Message(FakeMsg::QuitWithoutHiding)),
+            vec![PanelEffect::Hide, PanelEffect::Quit]
+        );
+        assert_eq!(ctrl.visibility(), PanelVisibility::Hidden);
+        assert!(ctrl.check_invariants().is_ok());
+
+        assert!(ctrl.step(PanelEvent::Message(FakeMsg::Show)).is_empty());
+        assert!(ctrl.step(PanelEvent::Key(OverlayKey::Escape)).is_empty());
+        assert!(ctrl.step(PanelEvent::Focus(true)).is_empty());
+        assert_eq!(ctrl.delegate.message_calls, 1);
+        assert_eq!(ctrl.delegate.key_calls, 0);
+        assert!(ctrl.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn panel_controller_quit_while_hidden_quits_without_hide() {
+        let mut ctrl = PanelController::new(FakeDelegate::new(false), true);
+        assert_eq!(
+            ctrl.step(PanelEvent::Message(FakeMsg::QuitWithoutHiding)),
+            vec![PanelEffect::Quit]
+        );
+        assert_eq!(ctrl.visibility(), PanelVisibility::Hidden);
+        assert!(ctrl.check_invariants().is_ok());
+        assert!(ctrl.step(PanelEvent::Message(FakeMsg::Show)).is_empty());
+        assert_eq!(ctrl.delegate.message_calls, 1);
+    }
+
+    #[test]
+    fn panel_controller_check_invariants_rejects_visibility_divergence() {
+        let mut ctrl = PanelController::new(FakeDelegate::new(false), true);
+        ctrl.delegate.visible = true;
+        assert!(ctrl.check_invariants().is_err());
     }
 }
