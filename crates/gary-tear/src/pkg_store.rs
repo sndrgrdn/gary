@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_config::PackageSource;
+use gary_pkg::store::STORE_LOCK_FILE;
 use gary_pkg::{InstalledRegistry, PackageStore, discover_plugins};
 use gary_types::PluginOrigin;
 use serde::{Deserialize, Serialize};
@@ -334,7 +335,7 @@ impl Test for PkgStoreTest {
         if let Ok(rd) = fs::read_dir(app.store.root()) {
             for entry in rd.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if name == "registry.json" {
+                if name == "registry.json" || name == STORE_LOCK_FILE {
                     continue;
                 }
                 if name.starts_with(".staging-")

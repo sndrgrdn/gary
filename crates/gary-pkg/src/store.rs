@@ -15,6 +15,9 @@ use crate::plan::{InstalledPackage, InstalledRegistry, is_safe_store_dir_name};
 
 static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+/// File name of the advisory lock guarding all store transactions.
+pub const STORE_LOCK_FILE: &str = ".store.lock";
+
 /// Error during package store operations.
 #[derive(Debug)]
 pub enum StoreError {
@@ -33,6 +36,12 @@ pub enum StoreError {
         existing_package: String,
     },
     UnsupportedWithoutTool(PackageSource),
+    RollbackFailed {
+        original: Box<StoreError>,
+        action: &'static str,
+        path: PathBuf,
+        rollback: std::io::Error,
+    },
 }
 
 impl fmt::Display for StoreError {
@@ -68,11 +77,47 @@ impl fmt::Display for StoreError {
                 f,
                 "remote source {src} requires an external fetcher (git/npm)"
             ),
+            Self::RollbackFailed {
+                original,
+                action,
+                path,
+                rollback,
+            } => write!(
+                f,
+                "{original}; rollback failed while {action} at {}: {rollback}",
+                path.display()
+            ),
         }
     }
 }
 
-impl Error for StoreError {}
+impl Error for StoreError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Io(e) => Some(e),
+            Self::Json(e) => Some(e),
+            Self::Discovery(e) => Some(e),
+            Self::RollbackFailed { original, .. } => Some(original.as_ref()),
+            Self::CorruptRegistry(_)
+            | Self::SymlinkNotAllowed(_)
+            | Self::NoPluginsFound(_)
+            | Self::MissingEntryPoint { .. }
+            | Self::DuplicatePluginId { .. }
+            | Self::UnsupportedWithoutTool(_) => None,
+        }
+    }
+}
+
+/// RAII guard holding the exclusive advisory store lock until dropped.
+struct StoreLock {
+    file: fs::File,
+}
+
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        drop(self.file.unlock());
+    }
+}
 
 /// Hermetic managed package store rooted at an explicit directory.
 #[derive(Debug, Clone)]
@@ -96,36 +141,39 @@ impl PackageStore {
         self.root.join("registry.json")
     }
 
+    /// Acquires the exclusive cross-process advisory lock for `self.root`.
+    fn acquire_lock(&self) -> Result<StoreLock, StoreError> {
+        fs::create_dir_all(&self.root).map_err(StoreError::Io)?;
+        let path = self.root.join(STORE_LOCK_FILE);
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(StoreError::Io)?;
+        file.lock().map_err(StoreError::Io)?;
+        Ok(StoreLock { file })
+    }
+
+    /// Cleans crash artifacts (staging, trash, temp registry files) and recovers orphaned backups.
+    pub fn reconcile(&self) -> Result<(), StoreError> {
+        let _guard = self.acquire_lock()?;
+        self.reconcile_locked()
+    }
+
     /// Loads and validates `registry.json`, rejecting invariant-violating or unsafe store entries.
     pub fn load_registry(&self) -> Result<InstalledRegistry, StoreError> {
-        let path = self.registry_path();
-        if !path.exists() {
-            return Ok(InstalledRegistry::new());
-        }
-        let raw = fs::read_to_string(path).map_err(StoreError::Io)?;
-        let reg: InstalledRegistry = serde_json::from_str(&raw).map_err(StoreError::Json)?;
-        reg.check_invariants()
-            .map_err(StoreError::CorruptRegistry)?;
-        Ok(reg)
+        let _guard = self.acquire_lock()?;
+        self.reconcile_locked()?;
+        self.load_registry_locked()
     }
 
     /// Persists `registry.json` atomically via unique sibling temp file + rename.
     pub fn save_registry(&self, registry: &InstalledRegistry) -> Result<(), StoreError> {
-        registry
-            .check_invariants()
-            .map_err(StoreError::CorruptRegistry)?;
-        fs::create_dir_all(&self.root).map_err(StoreError::Io)?;
-        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp = self
-            .root
-            .join(format!(".registry.{}-{seq}.tmp", std::process::id()));
-        let bytes = serde_json::to_vec_pretty(registry).map_err(StoreError::Json)?;
-        fs::write(&tmp, bytes).map_err(StoreError::Io)?;
-        if let Err(e) = fs::rename(&tmp, self.registry_path()) {
-            drop(fs::remove_file(&tmp));
-            return Err(StoreError::Io(e));
-        }
-        Ok(())
+        let _guard = self.acquire_lock()?;
+        self.reconcile_locked()?;
+        self.save_registry_locked(registry)
     }
 
     /// Installs a local `path:` package via symlink-safe staging, validation, and atomic swap with rollback.
@@ -138,26 +186,26 @@ impl PackageStore {
             return Err(StoreError::UnsupportedWithoutTool(source.clone()));
         };
         let src_path = Path::new(src_dir);
-        fs::create_dir_all(&self.root).map_err(StoreError::Io)?;
+        let _guard = self.acquire_lock()?;
+        self.reconcile_locked()?;
 
         let id = source.identity();
         let dir_name = stable_dir_name(&id);
-        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staging_dir = self.root.join(format!(".staging-{dir_name}-{seq}"));
-        let backup_dir = self.root.join(format!(".backup-{dir_name}-{seq}"));
+        let staging_dir = self.unique_side_path("staging", &dir_name);
+        let backup_dir = self.unique_side_path("backup", &dir_name);
         let final_dir = self.root.join(&dir_name);
 
         if let Err(err) = copy_dir_no_symlinks(src_path, &staging_dir) {
-            drop(fs::remove_dir_all(&staging_dir));
+            cleanup_path_quiet(&staging_dir);
             return Err(err);
         }
 
         let discovered = discover_plugins(&staging_dir, PluginOrigin::User).map_err(|e| {
-            drop(fs::remove_dir_all(&staging_dir));
+            cleanup_path_quiet(&staging_dir);
             StoreError::Discovery(e)
         })?;
         if discovered.is_empty() {
-            drop(fs::remove_dir_all(&staging_dir));
+            cleanup_path_quiet(&staging_dir);
             return Err(StoreError::NoPluginsFound(src_path.to_path_buf()));
         }
         let mut plugin_ids = BTreeSet::new();
@@ -167,7 +215,7 @@ impl PackageStore {
                 let ok = fs::symlink_metadata(&ep)
                     .is_ok_and(|m| !m.file_type().is_symlink() && m.is_file());
                 if !ok {
-                    drop(fs::remove_dir_all(&staging_dir));
+                    cleanup_path_quiet(&staging_dir);
                     return Err(StoreError::MissingEntryPoint {
                         plugin: dp.manifest.id.to_string(),
                         path: ep,
@@ -177,57 +225,83 @@ impl PackageStore {
             plugin_ids.insert(dp.manifest.id.clone());
         }
 
-        for (existing_id, existing_pkg) in &registry.packages {
-            if existing_id == id.as_str() {
+        let base_registry = if self.registry_path().exists() {
+            self.load_registry_locked()?
+        } else {
+            registry.clone()
+        };
+        for (existing_id, existing_pkg) in &base_registry.packages {
+            if existing_id.as_str() == id.as_str() {
                 continue;
             }
             if let Some(dup) = plugin_ids
                 .iter()
                 .find(|p| existing_pkg.plugins.contains(*p))
             {
-                drop(fs::remove_dir_all(&staging_dir));
+                cleanup_path_quiet(&staging_dir);
                 return Err(StoreError::DuplicatePluginId {
                     plugin: dup.to_string(),
-                    existing_package: existing_id.clone(),
+                    existing_package: existing_id.as_str().to_owned(),
                 });
             }
         }
 
         let record = InstalledPackage {
             source: source.clone(),
-            store_dir_name: dir_name,
+            store_dir_name: dir_name.clone(),
             plugins: plugin_ids,
         };
-        let mut next_registry = registry.clone();
+        let mut next_registry = base_registry;
         next_registry.insert(&id, record.clone());
         next_registry.check_invariants().map_err(|v| {
-            drop(fs::remove_dir_all(&staging_dir));
+            cleanup_path_quiet(&staging_dir);
             StoreError::CorruptRegistry(v)
         })?;
 
-        let had_existing = final_dir.exists();
+        let had_existing = path_exists(&final_dir);
         if had_existing {
             fs::rename(&final_dir, &backup_dir).map_err(|e| {
-                drop(fs::remove_dir_all(&staging_dir));
+                cleanup_path_quiet(&staging_dir);
                 StoreError::Io(e)
             })?;
         }
         if let Err(e) = fs::rename(&staging_dir, &final_dir) {
-            drop(fs::remove_dir_all(&staging_dir));
+            cleanup_path_quiet(&staging_dir);
             if had_existing {
-                drop(fs::rename(&backup_dir, &final_dir));
+                return Err(rollback_or_error(
+                    &backup_dir,
+                    &final_dir,
+                    StoreError::Io(e),
+                    "restore previous package after staging swap failure",
+                ));
             }
             return Err(StoreError::Io(e));
         }
-        if let Err(e) = self.save_registry(&next_registry) {
-            drop(fs::remove_dir_all(&final_dir));
-            if had_existing {
-                drop(fs::rename(&backup_dir, &final_dir));
+        if let Err(e) = self.save_registry_locked(&next_registry) {
+            let trash_dir = self.unique_side_path("trash", &dir_name);
+            if let Err(move_err) = fs::rename(&final_dir, &trash_dir) {
+                return Err(StoreError::RollbackFailed {
+                    original: Box::new(e),
+                    action: "move new package aside after registry save failure",
+                    path: final_dir,
+                    rollback: move_err,
+                });
             }
+            if had_existing {
+                let error = rollback_or_error(
+                    &backup_dir,
+                    &final_dir,
+                    e,
+                    "restore previous package after registry save failure",
+                );
+                cleanup_path_quiet(&trash_dir);
+                return Err(error);
+            }
+            cleanup_path_quiet(&trash_dir);
             return Err(e);
         }
         if had_existing {
-            drop(fs::remove_dir_all(&backup_dir));
+            cleanup_path_quiet(&backup_dir);
         }
         *registry = next_registry;
         Ok(record)
@@ -239,10 +313,17 @@ impl PackageStore {
         identity: &str,
         registry: &mut InstalledRegistry,
     ) -> Result<bool, StoreError> {
+        let _guard = self.acquire_lock()?;
+        self.reconcile_locked()?;
         registry
             .check_invariants()
             .map_err(StoreError::CorruptRegistry)?;
-        let Some(target) = registry.packages.get(identity) else {
+        let current = if self.registry_path().exists() {
+            self.load_registry_locked()?
+        } else {
+            registry.clone()
+        };
+        let Some(target) = current.packages.get(identity) else {
             return Ok(false);
         };
         if !is_safe_store_dir_name(&target.store_dir_name) {
@@ -257,16 +338,101 @@ impl PackageStore {
             ));
         }
         let dir_name = target.store_dir_name.clone();
-        let mut next_registry = registry.clone();
+        let mut next_registry = current.clone();
         next_registry.packages.remove(identity);
-        self.save_registry(&next_registry)?;
-
         let dir = self.root.join(&dir_name);
-        if dir.exists() {
-            fs::remove_dir_all(&dir).map_err(StoreError::Io)?;
+        let trash_dir = self.unique_side_path("trash", &dir_name);
+        let mut moved = false;
+        if path_exists(&dir) {
+            fs::rename(&dir, &trash_dir).map_err(StoreError::Io)?;
+            moved = true;
+        }
+        if let Err(e) = self.save_registry_locked(&next_registry) {
+            if moved {
+                return Err(rollback_or_error(
+                    &trash_dir,
+                    &dir,
+                    e,
+                    "restore package directory after registry save failure",
+                ));
+            }
+            return Err(e);
+        }
+        if moved {
+            cleanup_path_quiet(&trash_dir);
         }
         *registry = next_registry;
         Ok(true)
+    }
+
+    fn unique_side_path(&self, kind: &str, dir_name: &str) -> PathBuf {
+        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        self.root.join(format!(".{kind}-{dir_name}-{pid}-{seq}"))
+    }
+
+    fn load_registry_locked(&self) -> Result<InstalledRegistry, StoreError> {
+        let path = self.registry_path();
+        if !path.exists() {
+            return Ok(InstalledRegistry::new());
+        }
+        let raw = fs::read_to_string(path).map_err(StoreError::Io)?;
+        let reg: InstalledRegistry = serde_json::from_str(&raw).map_err(StoreError::Json)?;
+        reg.check_invariants()
+            .map_err(StoreError::CorruptRegistry)?;
+        Ok(reg)
+    }
+
+    fn save_registry_locked(&self, registry: &InstalledRegistry) -> Result<(), StoreError> {
+        registry
+            .check_invariants()
+            .map_err(StoreError::CorruptRegistry)?;
+        fs::create_dir_all(&self.root).map_err(StoreError::Io)?;
+        let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = self
+            .root
+            .join(format!(".registry.{}-{seq}.tmp", std::process::id()));
+        let bytes = serde_json::to_vec_pretty(registry).map_err(StoreError::Json)?;
+        if let Err(e) = fs::write(&tmp, bytes) {
+            cleanup_path_quiet(&tmp);
+            return Err(StoreError::Io(e));
+        }
+        if let Err(e) = fs::rename(&tmp, self.registry_path()) {
+            cleanup_path_quiet(&tmp);
+            return Err(StoreError::Io(e));
+        }
+        Ok(())
+    }
+
+    fn reconcile_locked(&self) -> Result<(), StoreError> {
+        let entries = match fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(StoreError::Io(e)),
+        };
+        let mut items = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(StoreError::Io)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            items.push((name, entry.path()));
+        }
+        items.sort();
+        for (name, path) in items {
+            if name.starts_with(".staging-")
+                || name.starts_with(".trash-")
+                || (name.starts_with(".registry.") && name.ends_with(".tmp"))
+            {
+                remove_path(&path).map_err(StoreError::Io)?;
+            } else if let Some(dir_name) = backup_target_dir_name(&name) {
+                let target = self.root.join(dir_name);
+                if path_exists(&target) {
+                    remove_path(&path).map_err(StoreError::Io)?;
+                } else {
+                    fs::rename(&path, &target).map_err(StoreError::Io)?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -279,6 +445,53 @@ pub fn stable_dir_name(id: &PackageIdentity) -> String {
         hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
     format!("pkg-{hash:016x}")
+}
+
+fn backup_target_dir_name(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(".backup-")?;
+    let (head, seq) = rest.rsplit_once('-')?;
+    if seq.is_empty() || !seq.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let (dir_name, pid) = head.rsplit_once('-')?;
+    if pid.is_empty() || !pid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    is_safe_store_dir_name(dir_name).then_some(dir_name)
+}
+
+fn rollback_or_error(
+    from: &Path,
+    to: &Path,
+    original: StoreError,
+    action: &'static str,
+) -> StoreError {
+    match fs::rename(from, to) {
+        Ok(()) => original,
+        Err(rollback) => StoreError::RollbackFailed {
+            original: Box::new(original),
+            action,
+            path: from.to_path_buf(),
+            rollback,
+        },
+    }
+}
+
+fn path_exists(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+fn remove_path(path: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() && !meta.file_type().is_symlink() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn cleanup_path_quiet(path: &Path) {
+    drop(remove_path(path));
 }
 
 fn copy_dir_no_symlinks(src: &Path, dst: &Path) -> Result<(), StoreError> {

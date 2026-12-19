@@ -83,6 +83,10 @@ pub fn discover_plugins(
             source,
         })?;
         let path = entry.path();
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with('.') {
+            continue;
+        }
         let meta = fs::symlink_metadata(&path).map_err(|source| DiscoveryError::Io {
             path: path.clone(),
             source,
