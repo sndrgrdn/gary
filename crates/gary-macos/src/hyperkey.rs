@@ -544,6 +544,42 @@ pub fn set_global_hotkeys(
     reconcile_manager(&mut manager)
 }
 
+/// Re-enables the active unified `HIDEventTap` port and schedules a HID keyboard Caps Lock -> F18
+/// remap pass on the input worker thread after system wake or keyboard hotplug.
+///
+/// No-op when no unified input tap is currently active.
+pub fn refresh_after_wake() -> Result<(), String> {
+    let Some(slot) = UNIFIED_TAP.get() else {
+        return Ok(());
+    };
+    let manager = slot
+        .lock()
+        .map_err(|_| "input event tap state lock poisoned".to_owned())?;
+    let Some(ref active) = manager.active else {
+        return Ok(());
+    };
+    active.ctx.tap_port.enable();
+    let generation = {
+        let st = active
+            .ctx
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        (!st.stopped
+            && st
+                .gate
+                .as_ref()
+                .is_some_and(|g| g.spec().trigger.is_caps_lock()))
+        .then_some(st.remap_generation)
+    };
+    if let Some(generation) = generation
+        && !active.ctx.remap_pending.swap(true, Ordering::AcqRel)
+    {
+        drop(active.ctx.worker_tx.send(TapWork::Remap { generation }));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
@@ -717,5 +753,10 @@ mod tests {
         tx.send(TapWork::Shutdown).expect("shutdown");
         worker.join().expect("join");
         assert_eq!(count.load(Ordering::Relaxed), 8);
+    }
+
+    #[test]
+    fn refresh_after_wake_is_noop_when_inactive() {
+        assert_eq!(refresh_after_wake(), Ok(()));
     }
 }

@@ -35,7 +35,7 @@ pub(crate) fn cgflags_to_modifiers(flags: CGEventFlags) -> Modifiers {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RunLoopPhase {
+pub(crate) enum RunLoopPhase {
     Starting,
     Running,
     StopRequested,
@@ -43,8 +43,8 @@ enum RunLoopPhase {
 }
 
 pub(crate) struct SendRunLoop {
-    runloop: CFRetained<CFRunLoop>,
-    phase: Arc<Mutex<RunLoopPhase>>,
+    pub(crate) runloop: CFRetained<CFRunLoop>,
+    pub(crate) phase: Arc<Mutex<RunLoopPhase>>,
 }
 
 // SAFETY: Apple documents `CFRunLoopStop` and `CFRunLoopWakeUp` as thread-safe on a retained
@@ -88,15 +88,11 @@ impl TapPort {
     }
 
     pub(crate) fn enable(&self) {
-        let ptr = {
-            let guard = self.port.lock().unwrap_or_else(PoisonError::into_inner);
-            *guard
-        };
-        let Some(ptr) = ptr else {
+        let guard = self.port.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(ptr) = *guard else {
             return;
         };
-        // SAFETY: The callback runs on the event-tap thread while `CFRunLoop::run()` is active,
-        // and the `Mutex` guard has already been released.
+        // SAFETY: `spawn_event_tap` clears `self.port` under this mutex before dropping `port`.
         let port = unsafe { ptr.as_ref() };
         CGEvent::tap_enable(port, true);
     }
@@ -129,7 +125,7 @@ unsafe extern "C-unwind" fn runloop_stop_observer(
     }
 }
 
-fn attach_stop_observer(
+pub(crate) fn attach_stop_observer(
     rl: &CFRunLoop,
     phase: &Arc<Mutex<RunLoopPhase>>,
 ) -> Option<CFRetained<CFRunLoopObserver>> {
@@ -158,10 +154,85 @@ fn attach_stop_observer(
     Some(observer)
 }
 
-fn detach_stop_observer(rl: &CFRunLoop, observer: &CFRunLoopObserver) {
+pub(crate) fn detach_stop_observer(rl: &CFRunLoop, observer: &CFRunLoopObserver) {
     // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
     unsafe { rl.remove_observer(Some(observer), kCFRunLoopCommonModes) };
     observer.invalidate();
+}
+
+pub(crate) fn run_until_stopped(phase: &Mutex<RunLoopPhase>) {
+    let stop_early = {
+        let guard = phase.lock().unwrap_or_else(PoisonError::into_inner);
+        *guard == RunLoopPhase::StopRequested
+    };
+    if !stop_early {
+        CFRunLoop::run();
+    }
+    let mut guard = phase.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = RunLoopPhase::Stopped;
+}
+
+extern "C-unwind" fn keepalive_perform(_info: *mut c_void) {}
+
+/// Runs the current thread's `CFRunLoop` until `wait_for_stop` returns, keeping a dummy source
+/// installed so `CFRunLoop::run()` never exits prematurely before shutdown is requested.
+pub(crate) fn run_current_until(wait_for_stop: impl FnOnce() + Send + 'static) {
+    use objc2_core_foundation::{CFRunLoopSource, CFRunLoopSourceContext};
+
+    let Some(rl) = CFRunLoop::current() else {
+        wait_for_stop();
+        return;
+    };
+    let mut src_ctx = CFRunLoopSourceContext {
+        version: 0,
+        info: std::ptr::null_mut(),
+        retain: None,
+        release: None,
+        copyDescription: None,
+        equal: None,
+        hash: None,
+        schedule: None,
+        cancel: None,
+        perform: Some(keepalive_perform),
+    };
+    // SAFETY: Static noop perform callback with no external references.
+    let Some(source) = (unsafe { CFRunLoopSource::new(None, 0, &mut src_ctx) }) else {
+        wait_for_stop();
+        return;
+    };
+    let phase = Arc::new(Mutex::new(RunLoopPhase::Starting));
+    let Some(observer) = attach_stop_observer(&rl, &phase) else {
+        wait_for_stop();
+        return;
+    };
+    // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
+    unsafe { rl.add_source(Some(&source), kCFRunLoopCommonModes) };
+
+    let stopper = SendRunLoop {
+        runloop: rl.clone(),
+        phase: Arc::clone(&phase),
+    };
+    let waiter = std::thread::Builder::new()
+        .name("gary-runloop-wait".to_owned())
+        .spawn(move || {
+            wait_for_stop();
+            stopper.stop();
+        });
+    let Ok(waiter) = waiter else {
+        // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
+        unsafe { rl.remove_source(Some(&source), kCFRunLoopCommonModes) };
+        detach_stop_observer(&rl, &observer);
+        return;
+    };
+
+    run_until_stopped(&phase);
+    // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
+    unsafe { rl.remove_source(Some(&source), kCFRunLoopCommonModes) };
+    detach_stop_observer(&rl, &observer);
+    drop(observer);
+    drop(source);
+    drop(phase);
+    drop(waiter.join());
 }
 
 pub(crate) struct TapConfig {
@@ -234,17 +305,7 @@ pub(crate) fn spawn_event_tap<State: Send + Sync + 'static>(
                 runloop: rl.clone(),
                 phase: Arc::clone(&phase),
             })));
-            let stop_early = {
-                let guard = phase.lock().unwrap_or_else(PoisonError::into_inner);
-                *guard == RunLoopPhase::StopRequested
-            };
-            if !stop_early {
-                CFRunLoop::run();
-            }
-            {
-                let mut guard = phase.lock().unwrap_or_else(PoisonError::into_inner);
-                *guard = RunLoopPhase::Stopped;
-            }
+            run_until_stopped(&phase);
             CGEvent::tap_enable(&port, false);
             detach_stop_observer(&rl, &observer);
             set_port(&state_thread, None);

@@ -138,17 +138,50 @@ fn main() {
     let sink = Arc::new(PlatformEffectsSink::new(platform, Some(palette_path)));
     let handle = match start_daemon_with_keys_path(sock.clone(), theme, keys, Some(keys_path), sink)
     {
-        Ok(h) => h,
+        Ok(h) => Arc::new(h),
         Err(err) => {
             eprintln!("garyd: {err}");
             std::process::exit(1);
         }
     };
+    drop(handle.update_displays(gary_macos::display::snapshot_displays()));
+
+    let display_handle = Arc::clone(&handle);
+    let display_observer = match gary_macos::display::DisplayReconfigObserver::new(move || {
+        drop(display_handle.update_displays(gary_macos::display::snapshot_displays()));
+    }) {
+        Ok(obs) => Some(obs),
+        Err(err) => {
+            eprintln!("garyd: display reconfiguration observer disabled: {err}");
+            None
+        }
+    };
+
+    let wake_handle = Arc::clone(&handle);
+    let wake_observer = match gary_macos::wake::SystemWakeObserver::new(move |event| {
+        drop(wake_handle.refresh_input());
+        if event == gary_macos::wake::SystemWakeEvent::PoweredOn {
+            drop(wake_handle.update_displays(gary_macos::display::snapshot_displays()));
+        }
+    }) {
+        Ok(obs) => Some(obs),
+        Err(err) => {
+            eprintln!("garyd: system wake observer disabled: {err}");
+            None
+        }
+    };
+
     eprintln!("garyd listening on {}", sock.display());
-    if let Err(err) = shutdown_signal.wait() {
-        eprintln!("garyd: signal wait failed: {err}");
+    gary_macos::wake::run_main_runloop_until(move || {
+        if let Err(err) = shutdown_signal.wait() {
+            eprintln!("garyd: signal wait failed: {err}");
+        }
+    });
+    drop(wake_observer);
+    drop(display_observer);
+    if let Ok(h) = Arc::try_unwrap(handle) {
+        h.shutdown();
     }
-    handle.shutdown();
 }
 
 #[cfg(test)]

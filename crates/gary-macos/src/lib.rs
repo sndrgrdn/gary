@@ -35,6 +35,7 @@ pub mod system;
 pub mod telemetry;
 pub mod tray;
 pub mod vision;
+pub mod wake;
 pub mod wallpaper;
 pub mod wifi;
 

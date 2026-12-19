@@ -581,3 +581,170 @@ fn activate_app_wire_request_routes_to_sink_and_slow_theme_coalesces() {
     drop(raw_client);
     handle.shutdown();
 }
+
+#[test]
+fn update_displays_broadcasts_replays_and_deduplicates() {
+    use gary_types::{DisplayId, DisplayInfo, Rect};
+
+    let sock = temp_socket("displays");
+    let sink = Arc::new(RecordingSink::default());
+    let handle = start_daemon(
+        sock.clone(),
+        Theme::from_palette(&Palette::default()),
+        KeysConfig::default(),
+        sink,
+    )
+    .expect("start daemon");
+
+    let mut sub1 = GaryClient::connect(&sock, "sub1").expect("connect sub1");
+    sub1.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    sub1.set_subscriptions(vec![BusTopic::Displays])
+        .expect("subscribe displays");
+    assert_eq!(
+        sub1.read_message().expect("initial empty displays"),
+        Some(BusMessage::Displays {
+            displays: Vec::new(),
+        })
+    );
+
+    let d1 = DisplayInfo {
+        id: DisplayId::parse("cg-1").expect("id"),
+        index: 0,
+        frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+        band: 32.0,
+        notch: None,
+        refresh_rate: 120,
+    };
+    let d2 = DisplayInfo {
+        id: DisplayId::parse("cg-2").expect("id"),
+        index: 1,
+        frame: Rect::new(1512.0, 0.0, 2560.0, 1440.0),
+        band: 24.0,
+        notch: None,
+        refresh_rate: 60,
+    };
+
+    handle.update_displays(vec![d1.clone()]).expect("update d1");
+    assert_eq!(
+        sub1.read_message().expect("sub1 receives d1"),
+        Some(BusMessage::Displays {
+            displays: vec![d1.clone()],
+        })
+    );
+
+    // Unchanged snapshot must NOT rebroadcast; sending d2 immediately after proves d1 was deduped.
+    handle
+        .update_displays(vec![d1.clone()])
+        .expect("duplicate d1");
+    handle
+        .update_displays(vec![d1.clone(), d2.clone()])
+        .expect("update d1+d2");
+    assert_eq!(
+        sub1.read_message().expect("sub1 receives d1+d2 directly"),
+        Some(BusMessage::Displays {
+            displays: vec![d1.clone(), d2.clone()],
+        })
+    );
+
+    // Late subscriber immediately receives the latest display snapshot on subscribe.
+    let mut sub2 = GaryClient::connect(&sock, "sub2").expect("connect sub2");
+    sub2.set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    sub2.set_subscriptions(vec![BusTopic::Displays])
+        .expect("subscribe late");
+    assert_eq!(
+        sub2.read_message().expect("sub2 replays d1+d2"),
+        Some(BusMessage::Displays {
+            displays: vec![d1, d2],
+        })
+    );
+
+    drop(sub1);
+    drop(sub2);
+    handle.shutdown();
+}
+
+#[test]
+fn refresh_input_runs_async_on_effects_worker_and_retries_after_failure() {
+    use std::sync::Condvar;
+
+    struct BlockingRefreshSink {
+        attempts: AtomicUsize,
+        started: (Mutex<bool>, Condvar),
+        release: (Mutex<bool>, Condvar),
+    }
+
+    impl DaemonEffectsSink for BlockingRefreshSink {
+        fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) -> Result<(), String> {
+            Ok(())
+        }
+        fn sync_hotkeys(&self, _hotkeys: &BTreeSet<Hotkey>) -> Result<(), String> {
+            Ok(())
+        }
+        fn activate_app(&self, _target: &str) {}
+        fn persist_theme(&self, _theme: &Theme) {}
+        fn refresh_input(&self) -> Result<(), String> {
+            let attempt = self.attempts.fetch_add(1, Ordering::Relaxed);
+            if attempt == 0 {
+                let (lock, cv) = &self.started;
+                *lock.lock().expect("lock") = true;
+                cv.notify_all();
+
+                let (rlock, rcv) = &self.release;
+                let mut released = rlock.lock().expect("lock");
+                while !*released {
+                    released = rcv.wait(released).expect("wait");
+                }
+                return Err("transient wake error".to_owned());
+            }
+            Ok(())
+        }
+    }
+
+    let sock = temp_socket("refresh-input");
+    let sink = Arc::new(BlockingRefreshSink {
+        attempts: AtomicUsize::new(0),
+        started: (Mutex::new(false), Condvar::new()),
+        release: (Mutex::new(false), Condvar::new()),
+    });
+    let handle = start_daemon(
+        sock.clone(),
+        Theme::from_palette(&Palette::default()),
+        KeysConfig::default(),
+        Arc::clone(&sink) as Arc<dyn DaemonEffectsSink>,
+    )
+    .expect("start daemon");
+
+    let mut client = GaryClient::connect(&sock, "pinger").expect("connect pinger");
+    client
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+
+    handle.refresh_input().expect("schedule refresh");
+    {
+        let (lock, cv) = &sink.started;
+        let mut started = lock.lock().expect("lock");
+        while !*started {
+            started = cv.wait(started).expect("wait");
+        }
+    }
+
+    // While refresh_input is blocked inside the effects worker, Ping/Pong must stay responsive.
+    client.ping().expect("ping during blocked refresh");
+    assert_eq!(client.read_message().expect("pong"), Some(BusMessage::Pong));
+
+    {
+        let (lock, cv) = &sink.release;
+        *lock.lock().expect("lock") = true;
+        cv.notify_all();
+    }
+
+    // Because attempt 0 returned Err, SyncState::Failed must retry and succeed on a later tick.
+    wait_until("refresh_input retried and succeeded", || {
+        sink.attempts.load(Ordering::Relaxed) >= 2
+    });
+
+    drop(client);
+    handle.shutdown();
+}

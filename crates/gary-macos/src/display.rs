@@ -2,6 +2,13 @@
 
 //! Read-only CoreGraphics + AppKit display enumeration mapped into `gary_types::DisplayInfo`.
 
+use std::collections::BTreeMap;
+use std::ffi::{c_int, c_void};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
 use gary_types::{DisplayId, DisplayInfo, NotchRange, Rect};
 use objc2_app_kit::NSScreen;
 use objc2_core_graphics::{
@@ -9,6 +16,214 @@ use objc2_core_graphics::{
     CGMainDisplayID,
 };
 use objc2_foundation::{NSNumber, NSString};
+
+use crate::spi;
+
+const K_CG_DISPLAY_BEGIN_CONFIGURATION_FLAG: u32 = 1 << 0;
+const RECONFIG_COALESCE: Duration = Duration::from_millis(50);
+
+type FnCgDisplayReconfigCallback = unsafe extern "C" fn(u32, u32, *mut c_void);
+type FnCgRegisterReconfig = unsafe extern "C" fn(FnCgDisplayReconfigCallback, *mut c_void) -> c_int;
+type FnCgRemoveReconfig = unsafe extern "C" fn(FnCgDisplayReconfigCallback, *mut c_void) -> c_int;
+
+struct DisplayReconfigFns {
+    register: Option<FnCgRegisterReconfig>,
+    remove: Option<FnCgRemoveReconfig>,
+}
+
+// SAFETY: Resolved CoreGraphics function pointers live for the process lifetime and are immutable.
+unsafe impl Send for DisplayReconfigFns {}
+// SAFETY: Function pointers are immutable after initialization.
+unsafe impl Sync for DisplayReconfigFns {}
+
+static DISPLAY_RECONFIG_FNS: OnceLock<DisplayReconfigFns> = OnceLock::new();
+
+fn reconfig_fns() -> &'static DisplayReconfigFns {
+    DISPLAY_RECONFIG_FNS.get_or_init(|| {
+        let handle =
+            spi::dlopen_framework("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
+        // SAFETY: Symbol signatures match CoreGraphics `CGDisplayConfiguration.h`.
+        unsafe {
+            DisplayReconfigFns {
+                register: (!handle.is_null())
+                    .then(|| spi::dlsym_fn(handle, "CGDisplayRegisterReconfigurationCallback"))
+                    .flatten(),
+                remove: (!handle.is_null())
+                    .then(|| spi::dlsym_fn(handle, "CGDisplayRemoveReconfigurationCallback"))
+                    .flatten(),
+            }
+        }
+    })
+}
+
+#[derive(Default)]
+struct ReconfigState {
+    dirty: bool,
+    stopped: bool,
+}
+
+struct ReconfigSignal {
+    state: Mutex<ReconfigState>,
+    cv: Condvar,
+}
+
+impl ReconfigSignal {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(ReconfigState::default()),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn mark_dirty(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.stopped {
+            return;
+        }
+        guard.dirty = true;
+        self.cv.notify_one();
+    }
+
+    fn stop(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.stopped = true;
+        self.cv.notify_all();
+    }
+}
+
+static NEXT_RECONFIG_TOKEN: AtomicUsize = AtomicUsize::new(1);
+static RECONFIG_SLOTS: OnceLock<Mutex<BTreeMap<usize, Arc<ReconfigSignal>>>> = OnceLock::new();
+
+fn reconfig_slots() -> &'static Mutex<BTreeMap<usize, Arc<ReconfigSignal>>> {
+    RECONFIG_SLOTS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+/// Returns `true` when `flags` represents a completed display reconfiguration (not the transient
+/// `kCGDisplayBeginConfigurationFlag` pre-change notification).
+pub(crate) fn is_completed_display_reconfig(flags: u32) -> bool {
+    (flags & K_CG_DISPLAY_BEGIN_CONFIGURATION_FLAG) == 0
+}
+
+unsafe extern "C" fn display_reconfig_callback(_display: u32, flags: u32, user_info: *mut c_void) {
+    if !is_completed_display_reconfig(flags) {
+        return;
+    }
+    let token = user_info as usize;
+    let signal = {
+        let slots = reconfig_slots()
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        slots.get(&token).cloned()
+    };
+    if let Some(signal) = signal {
+        signal.mark_dirty();
+    }
+}
+
+/// RAII observer for CoreGraphics display reconfiguration completions.
+///
+/// The C callback only filters `kCGDisplayBeginConfigurationFlag` and wakes a dedicated worker
+/// thread via an integer token lookup, avoiding any raw-pointer dereference or callback-vs-`Drop`
+/// use-after-free. Callers in headless processes must pump the main `CFRunLoop` (see
+/// [`crate::wake::run_main_runloop_until`]) for CoreGraphics to deliver callbacks.
+pub struct DisplayReconfigObserver {
+    token: usize,
+    signal: Arc<ReconfigSignal>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl DisplayReconfigObserver {
+    /// Registers a CoreGraphics display reconfiguration callback and runs `on_change` on a
+    /// dedicated worker thread after transient begin flags are filtered and bursts coalesce.
+    pub fn new(on_change: impl Fn() + Send + 'static) -> Result<Self, String> {
+        let register = reconfig_fns()
+            .register
+            .ok_or_else(|| "CGDisplayRegisterReconfigurationCallback unavailable".to_owned())?;
+        let token = NEXT_RECONFIG_TOKEN.fetch_add(1, Ordering::Relaxed);
+        let signal = Arc::new(ReconfigSignal::new());
+        let worker_signal = Arc::clone(&signal);
+        let worker = std::thread::Builder::new()
+            .name("gary-display-watch".to_owned())
+            .spawn(move || {
+                loop {
+                    {
+                        let mut guard = worker_signal
+                            .state
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        while !guard.dirty && !guard.stopped {
+                            guard = worker_signal
+                                .cv
+                                .wait(guard)
+                                .unwrap_or_else(PoisonError::into_inner);
+                        }
+                        if guard.stopped {
+                            break;
+                        }
+                        let (mut next, _) = worker_signal
+                            .cv
+                            .wait_timeout_while(guard, RECONFIG_COALESCE, |s| !s.stopped)
+                            .unwrap_or_else(PoisonError::into_inner);
+                        if next.stopped {
+                            break;
+                        }
+                        next.dirty = false;
+                    }
+                    on_change();
+                }
+            })
+            .map_err(|e| format!("failed to spawn display observer worker: {e}"))?;
+
+        {
+            let mut slots = reconfig_slots()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            slots.insert(token, Arc::clone(&signal));
+        }
+
+        // SAFETY: `token` is an opaque integer key looked up in `RECONFIG_SLOTS` (never
+        // dereferenced), and `display_reconfig_callback` matches `CGDisplayReconfigurationCallBack`.
+        let err = unsafe { register(display_reconfig_callback, token as *mut c_void) };
+        if err != 0 {
+            {
+                let mut slots = reconfig_slots()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                slots.remove(&token);
+            }
+            signal.stop();
+            drop(worker.join());
+            return Err(format!(
+                "CGDisplayRegisterReconfigurationCallback failed ({err})"
+            ));
+        }
+
+        Ok(Self {
+            token,
+            signal,
+            worker: Some(worker),
+        })
+    }
+}
+
+impl Drop for DisplayReconfigObserver {
+    fn drop(&mut self) {
+        self.signal.stop();
+        {
+            let mut slots = reconfig_slots()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            slots.remove(&self.token);
+        }
+        if let Some(remove) = reconfig_fns().remove {
+            // SAFETY: Removes the exact callback + integer token pair registered in `new`.
+            let _ = unsafe { remove(display_reconfig_callback, self.token as *mut c_void) };
+        }
+        if let Some(worker) = self.worker.take() {
+            drop(worker.join());
+        }
+    }
+}
 
 fn display_refresh_rate(cg_id: u32) -> u32 {
     let Some(mode) = CGDisplayCopyDisplayMode(cg_id) else {
@@ -96,4 +311,30 @@ pub fn snapshot_displays() -> Vec<DisplayInfo> {
 #[must_use]
 pub fn main_display_cg_id() -> u32 {
     CGMainDisplayID()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const K_CG_DISPLAY_MOVED_FLAG: u32 = 1 << 1;
+    const K_CG_DISPLAY_SET_MODE_FLAG: u32 = 1 << 3;
+    const K_CG_DISPLAY_ADD_FLAG: u32 = 1 << 4;
+    const K_CG_DISPLAY_REMOVE_FLAG: u32 = 1 << 5;
+
+    #[test]
+    fn filters_transient_begin_configuration_flag() {
+        assert!(!is_completed_display_reconfig(
+            K_CG_DISPLAY_BEGIN_CONFIGURATION_FLAG
+        ));
+        assert!(!is_completed_display_reconfig(
+            K_CG_DISPLAY_BEGIN_CONFIGURATION_FLAG | K_CG_DISPLAY_MOVED_FLAG
+        ));
+        assert!(is_completed_display_reconfig(0));
+        assert!(is_completed_display_reconfig(K_CG_DISPLAY_ADD_FLAG));
+        assert!(is_completed_display_reconfig(K_CG_DISPLAY_REMOVE_FLAG));
+        assert!(is_completed_display_reconfig(
+            K_CG_DISPLAY_MOVED_FLAG | K_CG_DISPLAY_SET_MODE_FLAG
+        ));
+    }
 }

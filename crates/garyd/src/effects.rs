@@ -72,6 +72,7 @@ pub(crate) enum EffectCommand {
     SyncHotkeys(BTreeSet<Hotkey>),
     ActivateApp(String),
     PersistTheme(Theme),
+    RefreshAfterWake,
     RetryTick,
     Shutdown,
 }
@@ -82,6 +83,7 @@ pub(crate) fn run_effects_worker(
 ) {
     let mut hyper_sync: SyncState<Option<HyperKeySpec>> = SyncState::InSync;
     let mut hotkeys_sync: SyncState<BTreeSet<Hotkey>> = SyncState::InSync;
+    let mut refresh_sync: SyncState<()> = SyncState::InSync;
     let mut tick: u64 = 0;
 
     while let Ok(cmd) = rx.recv() {
@@ -96,10 +98,14 @@ pub(crate) fn run_effects_worker(
             }
             EffectCommand::ActivateApp(target) => sink.activate_app(&target),
             EffectCommand::PersistTheme(theme) => sink.persist_theme(&theme),
+            EffectCommand::RefreshAfterWake => {
+                refresh_sync.apply("refresh_after_wake", (), tick, |()| sink.refresh_input());
+            }
             EffectCommand::RetryTick => {
                 tick = tick.saturating_add(1);
                 hyper_sync.retry_if_due("set_hyperkey", tick, |s| sink.sync_hyperkey(*s));
                 hotkeys_sync.retry_if_due("set_global_hotkeys", tick, |h| sink.sync_hotkeys(h));
+                refresh_sync.retry_if_due("refresh_after_wake", tick, |()| sink.refresh_input());
             }
             EffectCommand::Shutdown => {
                 if let Err(err) = sink.sync_hyperkey(None) {

@@ -13,7 +13,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use gary_config::Theme;
-use gary_types::{Hotkey, HyperKeySpec, Platform};
+use gary_types::{DisplayInfo, Hotkey, HyperKeySpec, Platform};
 use garyd_core::{
     BusMessage, BusRequest, ClientId, DaemonCore, DaemonEffect, DaemonEvent, KeysConfig,
 };
@@ -32,6 +32,10 @@ pub trait DaemonEffectsSink: Send + Sync + 'static {
     fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>) -> Result<(), String>;
     fn activate_app(&self, target: &str);
     fn persist_theme(&self, theme: &Theme);
+    /// Re-enables input taps and re-applies keyboard remaps after sleep/wake or hotplug.
+    fn refresh_input(&self) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 type EventSender = Arc<dyn Fn(DaemonEvent) + Send + Sync>;
@@ -101,6 +105,10 @@ impl DaemonEffectsSink for PlatformEffectsSink {
             eprintln!("garyd: persist_theme({}) failed: {err}", path.display());
         }
     }
+
+    fn refresh_input(&self) -> Result<(), String> {
+        gary_macos::hyperkey::refresh_after_wake()
+    }
 }
 
 enum LoopCommand {
@@ -117,6 +125,7 @@ enum LoopCommand {
         request: BusRequest,
     },
     InjectEvent(DaemonEvent),
+    RefreshAfterWake,
     Shutdown,
 }
 
@@ -142,6 +151,19 @@ impl DaemonHandle {
     pub fn inject(&self, event: DaemonEvent) -> Result<(), String> {
         self.tx
             .send(LoopCommand::InjectEvent(event))
+            .map_err(|_| "garyd event loop closed".to_owned())
+    }
+
+    /// Publishes an updated display snapshot into `DaemonCore` (`BusTopic::Displays`).
+    pub fn update_displays(&self, displays: Vec<DisplayInfo>) -> Result<(), String> {
+        self.inject(DaemonEvent::UpdateDisplays { displays })
+    }
+
+    /// Schedules asynchronous input-tap re-enable and HID keyboard remap recovery on the effects
+    /// worker thread.
+    pub fn refresh_input(&self) -> Result<(), String> {
+        self.tx
+            .send(LoopCommand::RefreshAfterWake)
             .map_err(|_| "garyd event loop closed".to_owned())
     }
 
@@ -657,6 +679,9 @@ fn run_event_loop(
             Ok(LoopCommand::InjectEvent(event)) => {
                 let fx = core.step(event);
                 dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
+            }
+            Ok(LoopCommand::RefreshAfterWake) => {
+                drop(effects_tx.send(EffectCommand::RefreshAfterWake));
             }
             Ok(LoopCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
                 for (_, outbound) in std::mem::take(&mut clients) {
