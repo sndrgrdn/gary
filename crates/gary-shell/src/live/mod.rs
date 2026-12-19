@@ -122,7 +122,10 @@ pub(super) enum PointerMonitor {
 
 pub(super) enum BackgroundSignal {
     ConfigChanged,
-    DaemonTheme(gary_config::Theme),
+    DaemonTheme {
+        theme: gary_config::Theme,
+        preview: bool,
+    },
     PointerNearTop {
         display_id: DisplayId,
         near_top: bool,
@@ -365,8 +368,8 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
                 drop(drv.reload_from_disk(now, wall));
                 dirty = true;
             }
-            BackgroundSignal::DaemonTheme(theme) => {
-                drv.apply_live_theme(theme, now, wall);
+            BackgroundSignal::DaemonTheme { theme, preview } => {
+                drv.apply_live_theme_with_preview(theme, preview, now, wall);
                 dirty = true;
             }
             BackgroundSignal::PointerNearTop {
@@ -477,27 +480,7 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
     }
 
     update_toast_overlay(state, has_toasts, dirty_flags.toasts_dirty);
-
-    if dirty_flags.bar_dirty
-        && let BuiltinBar::Enabled { overlays } = &state.builtin_bar
-    {
-        for overlay in overlays.values() {
-            overlay.handle.update(|_, tx| {
-                tx.instant();
-            });
-        }
-    }
-    if !dirty_flags.dirty_surfaces.is_empty() {
-        for (key, overlay) in &state.surface_overlays {
-            if dirty_flags.dirty_surfaces.contains(&key.slot) && overlay.is_mounted() {
-                if let Some((placement, width, height)) = overlays::remeasure_surface(state, key) {
-                    overlay.handle().set_placement(Some(placement));
-                    overlay.handle().resize((width, height));
-                }
-                overlay.handle().update(|_, _| {});
-            }
-        }
-    }
+    overlays::repaint_dirty_overlays(state, &dirty_flags);
 
     if let Some(code) = exited {
         state.insets_pub.clear();
@@ -652,12 +635,16 @@ pub fn run_live_shell_with_daemon(
         Some(sock) => {
             let bg_tx_daemon = bg_tx.clone();
             let wake_daemon = Arc::clone(&app_handle_once);
-            DaemonBridge::connect_or_standalone(&sock, Some(&palette_path), move |theme, _| {
-                drop(bg_tx_daemon.send(BackgroundSignal::DaemonTheme(theme)));
-                if let Some(h) = wake_daemon.get() {
-                    h.wake();
-                }
-            })
+            DaemonBridge::connect_or_standalone(
+                &sock,
+                Some(&palette_path),
+                move |theme, preview| {
+                    drop(bg_tx_daemon.send(BackgroundSignal::DaemonTheme { theme, preview }));
+                    if let Some(h) = wake_daemon.get() {
+                        h.wake();
+                    }
+                },
+            )
         }
         None => DaemonBridge::standalone(driver.borrow().shell().theme().clone()),
     };

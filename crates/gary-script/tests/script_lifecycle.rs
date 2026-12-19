@@ -317,3 +317,119 @@ export function clear() { storage.clear(); }
 
     drop(std::fs::remove_dir_all(tmp));
 }
+
+#[test]
+fn invalidate_views_repaints_view_and_popover_surface_and_drain_logs_captures_console() {
+    struct SurfaceApp {
+        vm: PluginVm,
+    }
+
+    fn render_both(app: &SurfaceApp, cx: &mut Cx<SurfaceApp>) -> El {
+        col()
+            .w_full()
+            .h_full()
+            .child(app.vm.view(cx))
+            .child(app.vm.surface(cx, "popover"))
+    }
+
+    fn collect_texts(rt: &Runtime<SurfaceApp>) -> Vec<String> {
+        rt.elements()
+            .iter()
+            .filter_map(|info| info.text.clone())
+            .collect()
+    }
+
+    let palette = Palette::default();
+    let theme_a =
+        Theme::parse_json(r##"{ "colors": { "accent": "#112233" } }"##, &palette).expect("theme a");
+    let theme_b =
+        Theme::parse_json(r##"{ "colors": { "accent": "#cc33ff" } }"##, &palette).expect("theme b");
+
+    let plugin = PluginId::parse("user.theme-probe").expect("id");
+    let slot = SlotKey::new(plugin, PluginKind::BarWidget);
+    let bridge = HostBinder::new_bridge(&theme_a, BTreeMap::new());
+    let binder = HostBinder {
+        slot: slot.clone(),
+        allowed_uses: BTreeSet::new(),
+        subscribed_topics: BTreeSet::new(),
+        bridge: bridge.clone(),
+        capabilities: None,
+    };
+
+    let code = r#"
+const theme = require("@gary/theme");
+
+console.log("console-info-msg");
+console.warn("console-warn-msg");
+console.error("console-error-msg");
+
+export function render(view: any) {
+  return <text>{`view:${theme.tokens().accent}`}</text>;
+}
+
+export function popover(view: any) {
+  return <text>{`popover:${theme.tokens().accent}`}</text>;
+}
+"#;
+    let sources = precompile_sources("widget.tsx", &[("widget.tsx", code)]).expect("precompile");
+    let vm = PluginVm::start(slot, sources, binder, None, PluginVmConfig::default());
+    assert!(vm.error().is_none(), "boot error: {:?}", vm.error());
+
+    let mut rt = Runtime::new(
+        SurfaceApp { vm },
+        render_both,
+        (400.0, 200.0),
+        Env::new(true, 2.0),
+    );
+    let _ = rt.frame(0.0);
+    let before = collect_texts(&rt);
+    assert!(
+        before.iter().any(|t| t == "view:#112233"),
+        "expected view with theme_a accent, got {before:?}"
+    );
+    assert!(
+        before.iter().any(|t| t == "popover:#112233"),
+        "expected popover with theme_a accent, got {before:?}"
+    );
+
+    // Updating the bridge alone leaves Rune's memoized Script trees stale until invalidate_views().
+    bridge.set_theme(&theme_b);
+    rt.update(|app, _| {
+        app.vm.invalidate_views();
+    });
+    let _ = rt.frame(1.0 / 60.0);
+    let after = collect_texts(&rt);
+    assert!(
+        after.iter().any(|t| t == "view:#cc33ff"),
+        "expected view repainted with theme_b accent, got {after:?}"
+    );
+    assert!(
+        after.iter().any(|t| t == "popover:#cc33ff"),
+        "expected popover repainted with theme_b accent, got {after:?}"
+    );
+
+    // drain_logs captures console messages with mapped levels and clears the ring buffer.
+    let drained = bridge.drain_logs();
+    assert!(
+        drained
+            .iter()
+            .any(|r| r.level == "info" && r.message.contains("console-info-msg")),
+        "missing info console log in {drained:?}"
+    );
+    assert!(
+        drained
+            .iter()
+            .any(|r| r.level == "warn" && r.message.contains("console-warn-msg")),
+        "missing warn console log in {drained:?}"
+    );
+    assert!(
+        drained
+            .iter()
+            .any(|r| r.level == "error" && r.message.contains("console-error-msg")),
+        "missing error console log in {drained:?}"
+    );
+    assert!(
+        bridge.drain_logs().is_empty(),
+        "drain_logs must empty queue"
+    );
+}

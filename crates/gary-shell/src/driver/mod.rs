@@ -3,6 +3,7 @@
 //! channel-bridged `gary-socket` IPC.
 
 mod invariants;
+mod reload;
 mod render;
 mod state;
 mod surface;
@@ -16,7 +17,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gary_caps::{CapCommand, CapabilityRegistry};
-use gary_config::{GaryPaths, PluginManifest, ShellConfig};
+use gary_config::GaryPaths;
 use gary_core::{Event, Input, Shell, TimerId, Tokens};
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_script::{SharedHostBridge, SymbolProvider};
@@ -32,8 +33,9 @@ use crate::feeds::TopicFeedScheduler;
 use crate::inspect;
 use crate::symbols::PlatformSymbolProvider;
 
+use reload::{build_bar_slots, merge_plugin_settings};
 pub(crate) use state::{
-    BarDismiss, DockAutohide, LoadedVm, ManifestBindings, ProcessPhase, SyncState,
+    BarDismiss, DockAutohide, LoadedVm, ManifestBindings, ProcessPhase, SyncState, ThemeSource,
 };
 
 const FRAME_POLL_BUDGET: Duration = Duration::from_millis(4);
@@ -92,7 +94,8 @@ pub struct ShellDriver {
     pub(crate) surface_anchors: BTreeMap<(PluginId, String), gary_types::Rect>,
     pub(crate) bar_anchor_cache: BTreeMap<(DisplayId, PluginId), gary_types::Rect>,
     pub(crate) bar_dismiss: BarDismiss,
-    pub(crate) bar_sync: Option<(bool, Vec<DisplayId>, BarBackground)>,
+    pub(crate) bar_sync: Option<(bool, Vec<DisplayId>, BarBackground, u64)>,
+    pub(crate) theme_source: ThemeSource,
     pub(crate) dirty: DirtyOverlays,
     pub(crate) poll_cursor: usize,
     pub(crate) req_tokens: Tokens,
@@ -149,6 +152,7 @@ impl ShellDriver {
             bar_anchor_cache: BTreeMap::new(),
             bar_dismiss: BarDismiss::Idle,
             bar_sync: None,
+            theme_source: ThemeSource::Disk,
             dirty: DirtyOverlays {
                 bar_dirty: true,
                 toasts_dirty: false,
@@ -195,6 +199,7 @@ impl ShellDriver {
         }
         queue.clear();
         self.event_queue = queue;
+        self.drain_plugin_logs();
     }
 
     fn drain_capability_commands_into(&mut self, now: Instant, queue: &mut VecDeque<Event>) {
@@ -406,78 +411,7 @@ impl ShellDriver {
                 eprintln!("gary: storage flush ({plugin}): {err}");
             }
         }
-    }
-
-    /// Reloads config, theme, palette, and discovered plugins from disk into `Shell`.
-    pub fn reload_from_disk(
-        &mut self,
-        now: Instant,
-        wall: WallTime,
-    ) -> Result<(), ShellDriverError> {
-        let disk = load_disk_state(&self.paths)?;
-        let prev_settings = self.shell.config().settings.clone();
-        let next_settings = disk.config.settings.clone();
-        let next_enabled = disk.config.enabled.clone();
-        let next_catalog: BTreeMap<PluginId, PluginManifest> = disk
-            .catalog
-            .iter()
-            .map(|manifest| (manifest.id.clone(), manifest.clone()))
-            .collect();
-        let prev_catalog = self.shell.catalog();
-        let changed_plugins: Vec<PluginId> = next_enabled
-            .iter()
-            .filter(|id| {
-                if !self.has_plugin_vm(id) {
-                    return false;
-                }
-                let settings_changed = prev_settings.get(*id) != next_settings.get(*id);
-                let bindings_changed = match (prev_catalog.get(*id), next_catalog.get(*id)) {
-                    (Some(prev), Some(next)) => {
-                        prev.uses != next.uses
-                            || prev.subscribes != next.subscribes
-                            || prev.entry_points != next.entry_points
-                            || prev.kinds != next.kinds
-                    }
-                    (None, Some(_)) | (Some(_), None) => true,
-                    (None, None) => false,
-                };
-                settings_changed || bindings_changed
-            })
-            .cloned()
-            .collect();
-
-        self.plugin_roots = disk.plugin_roots;
-        self.bar_slots = build_bar_slots(&disk.config);
-        self.shell.set_palette(disk.palette);
-        self.bridge.set_theme(&disk.theme);
-        self.bridge
-            .set_all_plugin_settings(merge_plugin_settings(&disk.catalog, &disk.config.settings));
-        self.dirty.bar_dirty = true;
-        self.dispatch(
-            now,
-            wall,
-            Event::ConfigReloaded {
-                config: disk.config,
-                theme: disk.theme,
-                catalog: disk.catalog,
-            },
-        );
-        for plugin_id in changed_plugins {
-            let Some(req_id) = self.req_tokens.issue_request() else {
-                break;
-            };
-            self.dispatch(
-                now,
-                wall,
-                Event::IpcRequest {
-                    id: req_id,
-                    request: Request::ReloadPlugins {
-                        plugin: Some(plugin_id),
-                    },
-                },
-            );
-        }
-        Ok(())
+        self.drain_plugin_logs();
     }
 
     /// Drains all queued native overlay lifecycle commands for `crate::live` (or tests).
@@ -558,12 +492,14 @@ impl ShellDriver {
                 let diag = self.platform.diagnostics();
                 Response::ok_json(serde_json::to_value(diag).unwrap_or(serde_json::Value::Null))
             }
-            Request::ReloadConfig | Request::RescanPlugins => {
-                match self.reload_from_disk(now, wall) {
-                    Ok(()) => Response::ok_text("reloaded"),
-                    Err(e) => Response::err(e.to_string()),
-                }
-            }
+            Request::ReloadConfig => match self.reload_from_disk_explicit(now, wall) {
+                Ok(()) => Response::ok_text("reloaded"),
+                Err(e) => Response::err(e.to_string()),
+            },
+            Request::RescanPlugins => match self.reload_from_disk(now, wall) {
+                Ok(()) => Response::ok_text("reloaded"),
+                Err(e) => Response::err(e.to_string()),
+            },
             Request::Call {
                 plugin,
                 method,
@@ -592,9 +528,8 @@ impl ShellDriver {
                         request: other,
                     },
                 );
-                if is_theme {
-                    self.bridge.set_theme(self.shell.theme());
-                    self.dirty.bar_dirty = true;
+                if is_theme && matches!(self.last_ipc_reply, Some(Response::Ok { .. })) {
+                    self.invalidate_theme_views();
                 }
                 self.last_ipc_reply
                     .take()
@@ -748,42 +683,6 @@ impl Drop for ShellDriver {
     fn drop(&mut self) {
         self.flush_storage_logging();
     }
-}
-
-fn merge_plugin_settings(
-    catalog: &[PluginManifest],
-    user_settings: &BTreeMap<PluginId, BTreeMap<String, serde_json::Value>>,
-) -> BTreeMap<PluginId, BTreeMap<String, serde_json::Value>> {
-    let mut merged: BTreeMap<PluginId, BTreeMap<String, serde_json::Value>> = BTreeMap::new();
-    for manifest in catalog {
-        if !manifest.default_settings.is_empty() {
-            merged.insert(manifest.id.clone(), manifest.default_settings.clone());
-        }
-    }
-    for (plugin, overrides) in user_settings {
-        let entry = merged.entry(plugin.clone()).or_default();
-        for (k, v) in overrides {
-            entry.insert(k.clone(), v.clone());
-        }
-    }
-    merged
-}
-
-fn build_bar_slots(config: &ShellConfig) -> BTreeMap<BarSection, Vec<SlotKey>> {
-    let mut out = BTreeMap::new();
-    for section in BarSection::ALL {
-        let slots = config
-            .bar
-            .get(&section)
-            .map(|ids| {
-                ids.iter()
-                    .map(|id| SlotKey::new(id.clone(), PluginKind::BarWidget))
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.insert(section, slots);
-    }
-    out
 }
 
 fn encode_response(resp: &Response) -> String {

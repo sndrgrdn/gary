@@ -211,6 +211,15 @@ impl HostBridge {
             .map(|guard| guard.iter().cloned().collect())
             .unwrap_or_default()
     }
+
+    /// Drains and returns all buffered log records in FIFO order.
+    #[must_use]
+    pub fn drain_logs(&self) -> Vec<LogRecord> {
+        self.logs
+            .lock()
+            .map(|mut guard| guard.drain(..).collect())
+            .unwrap_or_default()
+    }
 }
 
 /// Thread-safe handle shared between the host shell and plugin VMs.

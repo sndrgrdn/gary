@@ -13,7 +13,7 @@ No I/O, no ambient clocks, no randomness, no permissions coupling, and no OS han
 | Category | Events |
 |---|---|
 | Lifecycle | `Started { own_pid, drives_system, displays, config, theme, catalog }`, `ShutdownRequested { exit }`, `Timer(TimerId)` |
-| Topology & Config | `DisplaysChanged { displays, focused }`, `ConfigReloaded { config, theme, catalog }`, `WallpaperChanged`, `WallpaperBandSampled { display, average }` |
+| Topology & Config | `DisplaysChanged { displays, focused }`, `ConfigReloaded { config, theme, catalog }`, `ThemeApplied { theme }`, `WallpaperChanged`, `WallpaperBandSampled { display, average }` |
 | Plugin VMs (`M1`) | `VmLoaded { slot, vm }`, `VmFailed { slot, vm, reason }` |
 | Surfaces (`M2`) | `ShowSurface { address, origin, layer, focusable }`, `HideSurface { address }`, `SurfaceFocusLost { slot, surface, display }`, `ClickOutside` (unit), `UnhandledKey { slot, surface, display, key }` |
 | Bar Reveal (`M4`) | `TopEdgeEntered { display, native_menu_bar_shown }`, `MenuBarRevealSampled { display, pointer_in_band, native_menu_bar_revealed }` |

@@ -2,6 +2,7 @@
 //! 80 ms runaway watchdog, off-thread `.psbc` precompilation, and keep-last-good hot reload.
 
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -9,11 +10,12 @@ use std::time::Duration;
 use gary_types::{PluginKind, SlotKey, Topic};
 use rune::{Cx, El, Tx};
 use rune_psychoscript::{
-    Compiled, Data, LogLevel, PollBudget, Reload, Script, ScriptOptions, Sources, precompile_module,
+    Compiled, Data, LogLevel, Palette, PollBudget, Reload, Script, ScriptOptions, Sources,
+    default_palette, precompile_module,
 };
 
 use crate::host_nodes::{SymbolProvider, build_host_nodes, build_shadows};
-use crate::modules::{HostBinder, topic_signal_name};
+use crate::modules::{HostBinder, LogRecord, topic_signal_name};
 use crate::serde_bridge::serialize_to_data;
 
 pub use rune_psychoscript::ScriptError;
@@ -71,6 +73,7 @@ struct HotStateTracker {
 pub struct PluginVm {
     slot: SlotKey,
     script: Script,
+    palette: Palette,
     signal_names: BTreeMap<Topic, String>,
     hot_state: Arc<HotStateTracker>,
 }
@@ -86,6 +89,7 @@ impl PluginVm {
         cfg: PluginVmConfig,
     ) -> Self {
         let with_ui = slot.kind != PluginKind::Service;
+        let palette = default_palette();
         let signal_names: BTreeMap<Topic, String> = binder
             .subscribed_topics
             .iter()
@@ -94,8 +98,11 @@ impl PluginVm {
         let hot_state = Arc::new(HotStateTracker::default());
         let start_tracker = Arc::clone(&hot_state);
         let log_tracker = Arc::clone(&hot_state);
+        let log_bridge = Arc::clone(&binder.bridge);
+        let log_slot = slot.clone();
         let mut opts = ScriptOptions::new()
             .with_ui(with_ui)
+            .palette(Rc::clone(&palette))
             .time_limit(cfg.time_limit)
             .memory_limit(cfg.memory_limit)
             .poll_budget(
@@ -105,6 +112,16 @@ impl PluginVm {
                 if level == LogLevel::Warn && message.starts_with("saveHotState:") {
                     log_tracker.save_failed.store(true, Ordering::Relaxed);
                 }
+                let level_name = match level {
+                    LogLevel::Info => "info",
+                    LogLevel::Warn => "warn",
+                    LogLevel::Error => "error",
+                };
+                log_bridge.push_log(LogRecord {
+                    slot: log_slot.clone(),
+                    level: level_name,
+                    message: message.to_owned(),
+                });
             })
             .start(move |ctx, module, _vm_id| {
                 let has_save = ctx
@@ -131,9 +148,16 @@ impl PluginVm {
         Self {
             slot,
             script,
+            palette,
             signal_names,
             hot_state,
         }
+    }
+
+    /// Invalidates cached `view()` and `surface()` element trees so the next render re-evaluates
+    /// JS against updated `@gary/theme` snapshots.
+    pub fn invalidate_views(&self) {
+        self.script.set_palette(Rc::clone(&self.palette));
     }
 
     #[must_use]

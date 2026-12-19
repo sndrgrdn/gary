@@ -15,33 +15,101 @@ use crate::bar_layout::{
 use crate::driver::ShellDriver;
 
 impl ShellDriver {
-    /// Applies a live theme update (e.g. from `garyd` preview/commit/revert) in memory with zero
-    /// disk writes, repainting the bar and all mounted plugin surfaces.
+    /// Applies a live theme preview in memory with zero disk writes, repainting the bar and all
+    /// running plugin views and open surfaces.
     pub fn apply_live_theme(
         &mut self,
         theme: gary_config::Theme,
         now: gary_types::Instant,
         wall: gary_types::WallTime,
     ) {
+        self.apply_live_theme_with_preview(theme, true, now, wall);
+    }
+
+    /// Applies a daemon theme update in memory with zero disk writes.
+    ///
+    /// Holds daemon override authority only while `preview` is `true` so background disk watches
+    /// cannot clobber uncommitted previews, and releases back to disk authority on commit/revert
+    /// (`preview == false`). Preserves the active `theme.json` layout fields (`font`, `spacing`,
+    /// `radius`, `bar`) when the incoming daemon theme leaves them at defaults.
+    pub fn apply_live_theme_with_preview(
+        &mut self,
+        mut theme: gary_config::Theme,
+        preview: bool,
+        now: gary_types::Instant,
+        wall: gary_types::WallTime,
+    ) {
+        let default_theme = gary_config::Theme::from_palette(&gary_config::Palette::default());
+        let current = self.shell.theme();
+        if theme.font == default_theme.font {
+            theme.font = current.font.clone();
+        }
+        if theme.spacing == default_theme.spacing {
+            theme.spacing = current.spacing;
+        }
+        if theme.radius == default_theme.radius {
+            theme.radius = current.radius;
+        }
+        if theme.bar == default_theme.bar {
+            theme.bar = current.bar;
+        }
+
+        self.theme_source = if preview {
+            crate::driver::state::ThemeSource::DaemonPreview
+        } else {
+            crate::driver::state::ThemeSource::Disk
+        };
+        if theme == *current {
+            return;
+        }
         self.bridge.set_theme(&theme);
-        let config = self.shell.config().clone();
-        let catalog = self.shell.catalog().values().cloned().collect();
-        self.dispatch(
-            now,
-            wall,
-            gary_core::Event::ConfigReloaded {
-                config,
-                theme,
-                catalog,
-            },
-        );
+        self.dispatch(now, wall, gary_core::Event::ThemeApplied { theme });
+        self.invalidate_theme_views();
+    }
+
+    /// Updates `@gary/theme` snapshot, invalidates every running plugin VM's memoized view and
+    /// surface caches, and marks the bar and all surface plugin slots dirty for immediate repaint.
+    pub(crate) fn invalidate_theme_views(&mut self) {
+        self.bridge.set_theme(self.shell.theme());
+        for loaded in self.vms.values() {
+            loaded.vm.invalidate_views();
+        }
         self.dirty.bar_dirty = true;
         self.dirty.dirty_surfaces.extend(
             self.vms
                 .keys()
-                .filter(|slot| slot.kind != PluginKind::Bar)
+                .filter(|slot| slot.kind.is_surface())
                 .cloned(),
         );
+    }
+
+    /// Drains buffered plugin console and `@gary/log` records and appends them to
+    /// `self.paths.log_path`, returning the number of records drained.
+    pub fn drain_plugin_logs(&mut self) -> usize {
+        use std::io::Write;
+
+        let records = self.bridge.drain_logs();
+        if records.is_empty() {
+            return 0;
+        }
+        let count = records.len();
+        if let Some(parent) = self.paths.log_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            drop(std::fs::create_dir_all(parent));
+        }
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.paths.log_path)
+        {
+            for record in records {
+                let message = record.message.trim_end_matches('\n');
+                let line = format!("[plugin:{}] [{}] {message}\n", record.slot, record.level);
+                drop(file.write_all(line.as_bytes()));
+            }
+        }
+        count
     }
 
     /// Returns the bar height in points for `display` (matches `display.band` on notched panels).
