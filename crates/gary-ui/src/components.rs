@@ -1,6 +1,8 @@
 //! Core Tinted Glass Rune element builders.
 
-use rune::{Align, Cursor, Curve, Easing, El, SystemMaterial, TextStyle, col, el, row, text};
+use rune::{
+    Align, Color, Cursor, Curve, Easing, El, Shadow, SystemMaterial, TextStyle, col, el, row, text,
+};
 
 use crate::tokens::ThemeTokens;
 
@@ -22,8 +24,9 @@ impl GlassKind {
     }
 }
 
-/// Builds a Tinted Glass popover surface with a theme-tinted vertical gradient (`0.76..0.82` dark,
-/// `0.82..0.88` light), `1px` `tokens.border` rim, and no inner-bleeding drop shadow.
+/// Builds a Tinted Glass popover surface with a theme-tinted vertical gradient (`0.72..0.78` dark,
+/// `0.82..0.88` light), `1px` `tokens.border` rim, top specular highlight, and outer elevation
+/// shadow with no inner bleed.
 #[must_use]
 pub fn glass_surface(
     tokens: &ThemeTokens,
@@ -64,9 +67,20 @@ pub fn glass_surface_with_kind(
 ) -> El {
     let (top, bottom) = tokens.glass_gradient();
     let r = radius.max(0.0);
+    let elevation_alpha = if tokens.is_dark { 71 } else { 36 };
+    let specular_alpha = if tokens.is_dark { 31 } else { 140 };
     el().system_material(kind.into_material())
         .w(width)
         .radius(r)
+        .shadow_outside()
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 4.0,
+            blur: 12.0,
+            spread: 0.0,
+            color: Color::srgba_u8(0, 0, 0, elevation_alpha),
+            inset: false,
+        })
         .clip_rounded(r)
         .child(
             col()
@@ -77,6 +91,14 @@ pub fn glass_surface_with_kind(
                 .radius(r)
                 .linear_gradient(180_f32.to_radians(), [(0.0, top), (1.0, bottom)])
                 .border(1.0, tokens.border)
+                .box_shadow(Shadow {
+                    x: 0.0,
+                    y: 1.0,
+                    blur: 0.0,
+                    spread: 0.0,
+                    color: Color::srgba_u8(255, 255, 255, specular_alpha),
+                    inset: true,
+                })
                 .children(children),
         )
 }
@@ -179,7 +201,7 @@ pub fn list_row(tokens: &ThemeTokens, props: ListRowProps<'_>) -> El {
     }
 
     if let Some(icon) = props.icon {
-        r = r.child(el().size(18.0, 18.0).center().child(icon));
+        r = r.child(el().size(18.0, 18.0).shrink_by(0.0).center().child(icon));
     }
 
     let label_weight = if props.selected { 500.0 } else { 400.0 };
@@ -204,7 +226,9 @@ pub fn list_row(tokens: &ThemeTokens, props: ListRowProps<'_>) -> El {
             text(meta)
                 .font(TextStyle::new(11.0, 400.0).features("'tnum' 1"))
                 .color(tokens.fg_muted)
-                .nowrap(),
+                .nowrap()
+                .truncate()
+                .max_w(140.0),
         );
     }
 
