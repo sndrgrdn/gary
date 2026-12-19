@@ -3,7 +3,9 @@
 #![forbid(unsafe_code)]
 
 mod caps_files;
+mod caps_spawn;
 mod pkg_store;
+mod script_storage;
 mod script_vm;
 mod shell_boot;
 mod shell_deep;
@@ -22,6 +24,8 @@ fn main() {
         Box::new(shell_driver::ShellDriverTest),
         Box::new(script_vm::ScriptVmTest),
         Box::new(caps_files::CapsFilesTest),
+        Box::new(caps_spawn::CapsSpawnTest),
+        Box::new(script_storage::ScriptStorageTest),
         Box::new(shell_boot::ShellBootTest),
     ]) {
         eprintln!("gary-tear: {err}");

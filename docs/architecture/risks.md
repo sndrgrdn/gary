@@ -1,7 +1,7 @@
 # Phase 0 Verified Risks & Design Decisions
 
 Verified empirically in `./tmp/phase0-spikes/verify` on macOS Apple Silicon (Rust 1.100.1,
-`rune` rev `a3ee6e60`, `psychoscript` rev `8e22e3f3`):
+`rune` and `rune-psychoscript` rev `a3ee6e60`, matching the pinned rev in `Cargo.toml`):
 
 1. **`PollBudget` vs `time_limit` (`slice_ms`):** `time_limit` triggers a sticky fatal `Timeout`
    requiring `Script::reload`; use `PollBudget::callbacks(32).with_duration(3ms)` for cooperative
@@ -18,3 +18,9 @@ Verified empirically in `./tmp/phase0-spikes/verify` on macOS Apple Silicon (Rus
    - Off-thread `precompile_module` p99: 0.20 ms; prewarmed main-thread swap p99: 0.13 ms.
    - 240 frames @ 120 Hz headless loop with 20 Hz live mutations: p50 = 0.001 ms, p99 = 0.004 ms.
    - 17/17 non-JSC private macOS symbols resolved cleanly via `dlsym`.
+6. **Permanent local benchmark harness:** `crates/gary/benches/hot_paths.rs` is the hermetic
+   hot-path benchmark and allocation harness. Run
+   `cargo bench --offline -p gary --bench hot_paths -- --out tmp/perf-baseline/baseline.json` to
+   record p50/p95/p99 latency, heap allocation count and bytes per operation, and peak RSS across
+   `gary-core`, `gary-script`, `gary-caps`, `gary-shell`, `gary-protocol`, and `gary-socket` with
+   no macOS desk-state side effects.
