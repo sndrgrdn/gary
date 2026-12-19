@@ -45,14 +45,18 @@ impl CommandQueue {
         }
     }
 
-    fn push(&self, cmd: CapCommand) {
-        if let Ok(mut q) = self.items.lock() {
-            q.push(cmd);
-        }
+    fn wake(&self) {
         let cb = self.on_push.lock().ok().and_then(|g| g.clone());
         if let Some(wake) = cb {
             wake();
         }
+    }
+
+    fn push(&self, cmd: CapCommand) {
+        if let Ok(mut q) = self.items.lock() {
+            q.push(cmd);
+        }
+        self.wake();
     }
 
     fn drain_into(&self, out: &mut Vec<CapCommand>) {
@@ -134,7 +138,11 @@ impl CapabilityBinder for CapabilityRegistry {
                 files::bind_clipboard(&self.platform, &self.files_root, host)
             }
             CapabilityName::Dock => desktop::bind_dock(&self.platform, &self.commands, slot, host),
-            CapabilityName::Exec => extra_caps::bind_exec(host),
+            CapabilityName::Exec => {
+                let commands = Arc::clone(&self.commands);
+                let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || commands.wake());
+                extra_caps::bind_exec(host, wake)
+            }
             CapabilityName::Files => files::bind_files(&self.files_root, host),
             CapabilityName::MenuBar => desktop::bind_menubar(&self.commands, slot, host),
             CapabilityName::Network => extra_caps::bind_network(host),

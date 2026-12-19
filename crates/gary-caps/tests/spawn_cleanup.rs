@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -28,15 +29,52 @@ fn process_alive(pid: i32) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "test helper panics on fixture setup failure"
+)]
+fn start_spawn_vm(tag: &str, code: &str) -> (PluginVm, PathBuf, Arc<AtomicU64>) {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let sandbox = std::env::temp_dir().join(format!("gary-caps-{tag}-{}-{id}", std::process::id()));
+    fs::create_dir_all(&sandbox).expect("create sandbox");
+
+    let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
+    let reg = Arc::new(CapabilityRegistry::new(platform, &sandbox));
+    let wake_count = Arc::new(AtomicU64::new(0));
+    let wake_counter = Arc::clone(&wake_count);
+    reg.set_on_command(Arc::new(move || {
+        wake_counter.fetch_add(1, Ordering::Relaxed);
+    }));
+
+    let slot = SlotKey::new(
+        PluginId::parse(&format!("user.{tag}")).expect("id"),
+        PluginKind::Service,
+    );
+    let allowed: BTreeSet<CapabilityName> = [CapabilityName::Exec].into_iter().collect();
+    let bridge = HostBinder::new_bridge(&Theme::from_palette(&Palette::default()), BTreeMap::new());
+    let binder = HostBinder {
+        slot: slot.clone(),
+        allowed_uses: allowed,
+        subscribed_topics: BTreeSet::new(),
+        bridge,
+        capabilities: Some(reg),
+    };
+    let entry = format!("{tag}.ts");
+    let sources = precompile_sources(&entry, &[(&entry, code)]).expect("precompile sources");
+    let vm = PluginVm::start(slot, sources, binder, None, PluginVmConfig::default());
+    assert!(vm.error().is_none(), "boot error: {:?}", vm.error());
+    (vm, sandbox, wake_count)
+}
+
 #[test]
 fn spawn_poll_returns_promptly_with_grandchild_and_drop_kills_process_group() {
     let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
-    let sandbox = std::env::temp_dir().join(format!(
-        "gary-caps-spawn-grandchild-{}-{id}",
+    let pid_dir = std::env::temp_dir().join(format!(
+        "gary-caps-spawn-grandchild-pid-{}-{id}",
         std::process::id()
     ));
-    fs::create_dir_all(&sandbox).expect("create sandbox");
-    let pidfile = sandbox.join("grandchild.pid");
+    fs::create_dir_all(&pid_dir).expect("create pid dir");
+    let pidfile = pid_dir.join("grandchild.pid");
     let script = format!("sleep 30 & echo $! > '{}'; echo ready", pidfile.display());
     let script_js = serde_json::to_string(&script).expect("encode script");
     let code = format!(
@@ -52,26 +90,7 @@ export function run() {{
 "#
     );
 
-    let fake = Arc::new(FakePlatform::new());
-    let platform: Arc<dyn Platform> = fake;
-    let reg = Arc::new(CapabilityRegistry::new(platform, &sandbox));
-    let slot = SlotKey::new(
-        PluginId::parse("user.spawner").expect("id"),
-        PluginKind::Service,
-    );
-    let allowed: BTreeSet<CapabilityName> = [CapabilityName::Exec].into_iter().collect();
-    let bridge = HostBinder::new_bridge(&Theme::from_palette(&Palette::default()), BTreeMap::new());
-    let binder = HostBinder {
-        slot: slot.clone(),
-        allowed_uses: allowed,
-        subscribed_topics: BTreeSet::new(),
-        bridge,
-        capabilities: Some(reg),
-    };
-    let sources =
-        precompile_sources("spawn.ts", &[("spawn.ts", code.as_str())]).expect("precompile sources");
-    let vm = PluginVm::start(slot, sources, binder, None, PluginVmConfig::default());
-    assert!(vm.error().is_none(), "boot error: {:?}", vm.error());
+    let (vm, sandbox, _) = start_spawn_vm("spawner", &code);
 
     let started = Instant::now();
     let out = vm.call_json("run", &[]).expect("run");
@@ -111,5 +130,148 @@ export function run() {{
     }
     assert!(dead, "grandchild {pid} survived VM drop");
 
+    drop(fs::remove_dir_all(&sandbox));
+    drop(fs::remove_dir_all(&pid_dir));
+}
+
+#[test]
+fn spawn_next_pushes_lines_exit_and_invokes_wake_callback() {
+    let code = r#"
+import * as execMod from "@gary/exec";
+
+const received: string[] = [];
+let done = false;
+let exitStatus: number | null = null;
+let dupRejected = false;
+
+const proc = execMod.spawn([
+  "/bin/sh",
+  "-c",
+  "echo first; sleep 0.05; echo second; sleep 0.05; exit 0",
+]);
+
+(async () => {
+  while (true) {
+    const batch = await proc.next();
+    for (const line of batch.stdout) {
+      received.push(line);
+    }
+    if (batch.exited) {
+      exitStatus = batch.status;
+      done = true;
+      break;
+    }
+  }
+})();
+
+const dupProc = execMod.spawn(["/bin/sh", "-c", "sleep 2"]);
+const firstPending = dupProc.next();
+dupProc.next().catch(() => {
+  dupRejected = true;
+  dupProc.kill();
+});
+void firstPending;
+
+export function snapshot() {
+  return { received, done, exitStatus, dupRejected };
+}
+"#;
+
+    let (vm, sandbox, wake_count) = start_spawn_vm("next-stream", code);
+
+    let mut tx = gary_script::Tx::default();
+    let start = Instant::now();
+    let mut final_snap = serde_json::Value::Null;
+    while start.elapsed() < Duration::from_secs(3) {
+        vm.poll(start.elapsed().as_secs_f64(), &mut tx);
+        let snap = vm.call_json("snapshot", &[]).expect("snapshot");
+        if snap["done"] == true {
+            final_snap = snap;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    assert_eq!(
+        final_snap["done"], true,
+        "stream did not finish: {final_snap}"
+    );
+    assert_eq!(
+        final_snap["dupRejected"], true,
+        "concurrent next() must reject"
+    );
+    assert_eq!(final_snap["exitStatus"], 0);
+    assert_eq!(
+        final_snap["received"],
+        serde_json::json!(["first", "second"]),
+        "received lines mismatch"
+    );
+    assert!(
+        wake_count.load(Ordering::Relaxed) >= 2,
+        "expected wake callback to fire on push events, got {}",
+        wake_count.load(Ordering::Relaxed)
+    );
+
+    drop(vm);
+    drop(fs::remove_dir_all(&sandbox));
+}
+
+#[test]
+fn spawn_next_resolves_on_kill_and_after_exit() {
+    let code = r#"
+import * as execMod from "@gary/exec";
+
+let killExited = false;
+let postExitImmediate = false;
+
+const sleeper = execMod.spawn(["/bin/sh", "-c", "sleep 30"]);
+sleeper.next().then((batch: any) => {
+  killExited = batch.exited === true;
+});
+
+const fast = execMod.spawn(["/bin/sh", "-c", "exit 0"]);
+fast.wait(2000);
+fast.next().then((batch: any) => {
+  postExitImmediate = batch.exited === true && batch.status === 0;
+});
+
+export function triggerKill() {
+  sleeper.kill();
+}
+
+export function snapshot() {
+  return { killExited, postExitImmediate };
+}
+"#;
+
+    let (vm, sandbox, wake_count) = start_spawn_vm("next-edge", code);
+    vm.call_json("triggerKill", &[]).expect("triggerKill");
+
+    let mut tx = gary_script::Tx::default();
+    let start = Instant::now();
+    let mut snap = serde_json::Value::Null;
+    while start.elapsed() < Duration::from_secs(2) {
+        vm.poll(start.elapsed().as_secs_f64(), &mut tx);
+        snap = vm.call_json("snapshot", &[]).expect("snapshot");
+        if snap["killExited"] == true && snap["postExitImmediate"] == true {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    assert_eq!(
+        snap["killExited"], true,
+        "kill() must resolve pending next(): {snap}"
+    );
+    assert_eq!(
+        snap["postExitImmediate"], true,
+        "next() after exit must resolve immediately: {snap}"
+    );
+    assert!(
+        wake_count.load(Ordering::Relaxed) >= 1,
+        "wake callback must fire"
+    );
+
+    drop(vm);
     drop(fs::remove_dir_all(&sandbox));
 }

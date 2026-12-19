@@ -313,6 +313,7 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
     write(text: string): boolean;
     closeStdin(): void;
     poll(): SpawnPollResult;
+    next(): Promise<SpawnPollResult>;
     wait(timeoutMs?: number): SpawnPollResult;
     kill(): void;
   }
