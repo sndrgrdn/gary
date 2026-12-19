@@ -39,7 +39,7 @@ pub use view::{
 };
 
 /// Canonical `garyd` action and hotkey binding identifier for toggling the launcher.
-pub const TOGGLE_ACTION: &str = "gary-launcher:toggle";
+pub const TOGGLE_ACTION: &str = garyd_core::LAUNCHER_TOGGLE_ACTION;
 
 /// Outcome of routing an app launch through `garyd` or falling back to `/usr/bin/open`.
 #[derive(Debug, Clone, PartialEq, Eq)]

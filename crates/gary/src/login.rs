@@ -1,7 +1,7 @@
 //! LaunchAgent login-item management (`gary login on|off|status`).
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -98,43 +98,14 @@ pub fn render_launch_agent_plist(gary_bin: &Path, log_path: &Path) -> String {
 
 /// Atomically writes `contents` to `plist_path`, creating parent directories when missing.
 pub fn write_launch_agent_plist(plist_path: &Path, contents: &str) -> Result<(), String> {
-    let parent = plist_path.parent().ok_or_else(|| {
-        format!(
-            "plist path has no parent directory: {}",
-            plist_path.display()
-        )
-    })?;
-    fs::create_dir_all(parent)
-        .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
-
-    let tmp_name = format!(".{LAUNCH_AGENT_FILENAME}.tmp.{}", std::process::id());
-    let tmp_path = parent.join(tmp_name);
-
-    let write_res = (|| -> io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp_path)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        drop(fs::remove_file(&tmp_path));
-        return Err(format!("failed to write {}: {err}", tmp_path.display()));
-    }
-
-    if let Err(err) = fs::rename(&tmp_path, plist_path) {
-        drop(fs::remove_file(&tmp_path));
+    if plist_path.parent().is_none() {
         return Err(format!(
-            "failed to install plist at {}: {err}",
+            "plist path has no parent directory: {}",
             plist_path.display()
         ));
     }
-
-    Ok(())
+    gary_config::atomic::write_atomic(plist_path, contents.as_bytes())
+        .map_err(|err| format!("failed to install plist at {}: {err}", plist_path.display()))
 }
 
 /// Removes `plist_path` if present, treating an already-absent file as success.

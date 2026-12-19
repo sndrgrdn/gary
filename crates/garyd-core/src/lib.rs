@@ -8,4 +8,7 @@ mod protocol;
 
 pub use core::{DaemonCore, DaemonEffect, DaemonEvent, ThemeState};
 pub use keys::{KeysConfig, KeysConfigError, ShortcutAction};
-pub use protocol::{BusMessage, BusRequest, BusTopic, ClientId, DisplayInsets, HotkeyBinding};
+pub use protocol::{
+    BusMessage, BusRequest, BusTopic, ClientId, DisplayInsets, HotkeyBinding,
+    LAUNCHER_TOGGLE_ACTION, THEME_TOGGLE_ACTION,
+};

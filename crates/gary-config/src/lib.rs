@@ -2,6 +2,7 @@
 
 //! Configuration parsing, validation, crash-restore persistence, and path layout for Gary.
 
+pub mod atomic;
 pub mod manifest;
 pub mod package;
 pub mod palette;

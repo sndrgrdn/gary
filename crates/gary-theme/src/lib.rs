@@ -35,7 +35,7 @@ pub use view::{
 };
 
 /// Action string broadcast on `BusTopic::Actions` to toggle the theme picker.
-pub const TOGGLE_ACTION: &str = "gary-theme:toggle";
+pub const TOGGLE_ACTION: &str = garyd_core::THEME_TOGGLE_ACTION;
 
 /// Error dispatching [`ThemePickerEffect`] items to `garyd` and external targets.
 #[derive(Debug)]

@@ -7,6 +7,12 @@ use gary_config::Theme;
 use gary_types::{DisplayId, DisplayInfo, Hotkey};
 use serde::{Deserialize, Serialize};
 
+/// Canonical bus action name that toggles the resident launcher overlay.
+pub const LAUNCHER_TOGGLE_ACTION: &str = "gary-launcher:toggle";
+
+/// Canonical bus action name that toggles the resident theme picker overlay.
+pub const THEME_TOGGLE_ACTION: &str = "gary-theme:toggle";
+
 /// Monotonic connection identifier assigned by `garyd` on socket accept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct ClientId(pub u64);

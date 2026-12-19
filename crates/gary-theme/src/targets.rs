@@ -3,19 +3,14 @@
 
 use std::error::Error;
 use std::fmt;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
 use gary_types::Rgba;
 
 use crate::catalog::NamedPalette;
-
-static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Explicit filesystem destinations for external theme sync (zero ambient `$HOME` reads).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -269,48 +264,11 @@ pub fn render_target_writes(
 /// Atomically writes `content` to `path` by staging a sibling temporary file in the same
 /// directory and renaming it into place.
 pub fn write_file_atomic(path: &Path, content: &str) -> Result<(), TargetSyncError> {
-    let parent = path
+    let _parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| TargetSyncError::MissingParent(path.to_path_buf()))?;
-    fs::create_dir_all(parent).map_err(|source| TargetSyncError::Io {
-        path: parent.to_path_buf(),
-        source,
-    })?;
-
-    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("target");
-    let tmp_path = parent.join(format!(".{file_name}.{}.{seq}.tmp", std::process::id()));
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|source| TargetSyncError::Io {
-            path: tmp_path.clone(),
-            source,
-        })?;
-
-    let write_res = (|| -> Result<(), std::io::Error> {
-        file.write_all(content.as_bytes())?;
-        file.sync_all()?;
-        Ok(())
-    })();
-    if let Err(source) = write_res {
-        drop(file);
-        drop(fs::remove_file(&tmp_path));
-        return Err(TargetSyncError::Io {
-            path: tmp_path,
-            source,
-        });
-    }
-    drop(file);
-
-    fs::rename(&tmp_path, path).map_err(|source| {
-        drop(fs::remove_file(&tmp_path));
+    gary_config::atomic::write_atomic(path, content.as_bytes()).map_err(|source| {
         TargetSyncError::Io {
             path: path.to_path_buf(),
             source,

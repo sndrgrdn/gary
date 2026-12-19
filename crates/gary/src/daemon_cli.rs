@@ -11,11 +11,7 @@ use gary_client::{ClientError, GaryClient};
 use gary_protocol::ProcessExit;
 use garyd_core::{BusMessage, ClientId};
 
-/// Action emitted by `gary launcher` over `garyd.sock`.
-pub const LAUNCHER_TOGGLE_ACTION: &str = "gary-launcher:toggle";
-
-/// Action emitted by `gary theme` over `garyd.sock`.
-pub const THEME_TOGGLE_ACTION: &str = "gary-theme:toggle";
+pub use garyd_core::{LAUNCHER_TOGGLE_ACTION, THEME_TOGGLE_ACTION};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 

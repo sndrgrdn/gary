@@ -1,47 +1,11 @@
 //! Symlink-safe atomic `palette.toml` writer that preserves `mode`, comments, and extended tokens.
 
 use std::collections::BTreeSet;
-use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+use std::sync::atomic::AtomicU64;
 
 use gary_config::Theme;
-
-const MAX_SYMLINK_HOPS: usize = 16;
-
-/// Resolves symlinks (including dangling symlinks whose target does not exist yet) so atomic
-/// rename updates the symlink target file instead of replacing the symlink itself.
-pub(crate) fn resolve_symlink_target(path: &Path) -> PathBuf {
-    let mut current = path.to_path_buf();
-    for _ in 0..MAX_SYMLINK_HOPS {
-        let Ok(meta) = std::fs::symlink_metadata(&current) else {
-            break;
-        };
-        if !meta.file_type().is_symlink() {
-            return std::fs::canonicalize(&current).unwrap_or(current);
-        }
-        let Ok(target) = std::fs::read_link(&current) else {
-            break;
-        };
-        current = if target.is_absolute() {
-            target
-        } else {
-            current
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(target)
-        };
-    }
-    if let Ok(canon) = std::fs::canonicalize(&current) {
-        return canon;
-    }
-    if let (Some(parent), Some(name)) = (current.parent(), current.file_name())
-        && let Ok(canon_parent) = std::fs::canonicalize(parent)
-    {
-        return canon_parent.join(name);
-    }
-    current
-}
+use gary_config::atomic::{resolve_symlink_target, write_atomic};
 
 fn parse_top_level_assignment(line: &str) -> Option<(String, &str, &str)> {
     let trimmed_start = line.trim_start();
@@ -161,40 +125,12 @@ fn append_missing_tokens(out: &mut String, theme: &Theme, written: &mut BTreeSet
 pub(crate) fn write_palette_atomic(
     path: &Path,
     theme: &Theme,
-    seq: &AtomicU64,
+    _seq: &AtomicU64,
 ) -> std::io::Result<()> {
     let target = resolve_symlink_target(path);
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() {
-        std::fs::create_dir_all(parent)?;
-    }
     let existing = std::fs::read_to_string(&target).ok();
     let content = merge_palette_toml(existing.as_deref(), theme);
-
-    let file_name = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("palette.toml");
-    let n = seq.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{n}", std::process::id()));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)?;
-    if let Err(err) = file
-        .write_all(content.as_bytes())
-        .and_then(|()| file.sync_all())
-    {
-        drop(file);
-        drop(std::fs::remove_file(&tmp_path));
-        return Err(err);
-    }
-    drop(file);
-    if let Err(err) = std::fs::rename(&tmp_path, &target) {
-        drop(std::fs::remove_file(&tmp_path));
-        return Err(err);
-    }
-    Ok(())
+    write_atomic(&target, content.as_bytes())
 }
 
 #[cfg(test)]

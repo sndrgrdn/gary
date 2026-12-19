@@ -3,17 +3,13 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_types::InvariantViolation;
 use serde::{Deserialize, Serialize};
 
 use crate::ranker::FrecencyRecord;
-
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Error returned when loading, parsing, or atomically persisting a [`super::FrecencyStore`].
 #[derive(Debug)]
@@ -84,34 +80,7 @@ pub(crate) fn read_file(path: &Path) -> Result<String, FrecencyIoError> {
 }
 
 pub(crate) fn write_atomic(path: &Path, contents: &str) -> Result<(), FrecencyIoError> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("launcher-frecency.json");
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_name = format!(".{file_name}.tmp.{}.{seq}", std::process::id());
-    let tmp_path = path.with_file_name(tmp_name);
-
-    let write_res = (|| -> Result<(), std::io::Error> {
-        let mut file = File::create(&tmp_path)?;
-        file.write_all(contents.as_bytes())?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(&tmp_path, path)?;
-        Ok(())
-    })();
-
-    if let Err(err) = write_res {
-        drop(fs::remove_file(&tmp_path));
-        return Err(FrecencyIoError::Io(err));
-    }
-    Ok(())
+    gary_config::atomic::write_atomic(path, contents.as_bytes()).map_err(FrecencyIoError::Io)
 }
 
 pub(crate) fn encode_store(
