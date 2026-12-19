@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::io::{BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -124,11 +125,25 @@ impl GaryWriter {
         self.send(&BusRequest::ThemeRevert)
     }
 
+    /// Publishes per-display reserved bar insets.
+    pub fn update_insets(
+        &mut self,
+        insets: BTreeMap<DisplayId, DisplayInsets>,
+    ) -> Result<(), ClientError> {
+        self.send(&BusRequest::UpdateInsets { insets })
+    }
+
     /// Broadcasts a named action on the `Actions` topic.
     pub fn emit_action(&mut self, action: impl Into<String>) -> Result<(), ClientError> {
         self.send(&BusRequest::EmitAction {
             action: action.into(),
         })
+    }
+
+    /// Shuts down both halves of the underlying Unix socket so any blocked reader exits cleanly.
+    pub fn shutdown(&self) -> Result<(), ClientError> {
+        self.writer.shutdown(Shutdown::Both)?;
+        Ok(())
     }
 }
 
@@ -198,6 +213,12 @@ impl GaryClient {
             client_id: self.client_id,
             writer: self.writer.try_clone()?,
         })
+    }
+
+    /// Shuts down both halves of the underlying Unix socket so any blocked reader exits cleanly.
+    pub fn shutdown(&self) -> Result<(), ClientError> {
+        self.writer.shutdown(Shutdown::Both)?;
+        Ok(())
     }
 
     /// Configures read timeout on the underlying Unix stream (`None` = blocking).

@@ -27,6 +27,7 @@ pub mod permissions;
 pub mod platform;
 pub mod power;
 pub mod screen_capture;
+pub mod signals;
 pub mod spi;
 pub mod symbols;
 pub mod system;

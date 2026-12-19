@@ -126,7 +126,11 @@ fn main() -> ExitCode {
             run_permissions(&rest, &paths.socket_path, platform.as_ref())
         }
         "plugin" => plugin_cli::run_plugin_cli(&rest, &paths),
-        "daemon" => exit_with(daemon_cli::run_daemon(&rest, &daemon_socket_path)),
+        "daemon" => exit_with(daemon_cli::run_daemon(
+            &rest,
+            &daemon_socket_path,
+            Some(paths.config_dir.as_path()),
+        )),
         "launcher" => exit_with(daemon_cli::run_launcher(&rest, &daemon_socket_path)),
         "theme" => exit_with(daemon_cli::run_theme(&rest, &daemon_socket_path)),
         "emit" => exit_with(daemon_cli::run_emit(&rest, &daemon_socket_path)),

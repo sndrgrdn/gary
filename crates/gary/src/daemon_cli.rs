@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::fmt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -168,7 +169,7 @@ fn run_toggle_action(name: &str, action: &str, args: &[String], socket_path: &Pa
 
 /// Executes `gary daemon [start|status|emit <action>]`.
 #[must_use]
-pub fn run_daemon(args: &[String], socket_path: &Path) -> ProcessExit {
+pub fn run_daemon(args: &[String], socket_path: &Path, config_dir: Option<&Path>) -> ProcessExit {
     let subcmd = match parse_daemon_subcommand(args) {
         Ok(s) => s,
         Err(msg) => {
@@ -207,14 +208,14 @@ pub fn run_daemon(args: &[String], socket_path: &Path) -> ProcessExit {
         DaemonSubcommand::Emit { action } => run_emit_action(socket_path, &action),
         DaemonSubcommand::Start => {
             let bin = locate_garyd_binary();
-            match Command::new(&bin).status() {
-                Ok(status) if status.success() => ProcessExit::Ok,
-                Ok(_) => ProcessExit::Error,
-                Err(err) => {
-                    eprintln!("failed to start garyd ({}): {err}", bin.display());
-                    ProcessExit::Error
-                }
+            let mut cmd = Command::new(&bin);
+            cmd.arg("--socket").arg(socket_path);
+            if let Some(dir) = config_dir {
+                cmd.arg("--config-dir").arg(dir);
             }
+            let err = cmd.exec();
+            eprintln!("failed to start garyd ({}): {err}", bin.display());
+            ProcessExit::Error
         }
     }
 }

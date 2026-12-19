@@ -2,11 +2,12 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
+use std::time::Instant;
 
 use gary::daemon_cli::{
     DaemonSubcommand, LAUNCHER_TOGGLE_ACTION, THEME_TOGGLE_ACTION, emit_action,
@@ -237,5 +238,114 @@ fn cli_daemon_status_launcher_theme_and_emit_work_against_temp_garyd() {
 
     drop(observer);
     drop(daemon);
+    drop(fs::remove_dir_all(&dir));
+}
+
+struct ChildGuard(Child);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if self.0.try_wait().ok().flatten().is_none() {
+            drop(self.0.kill());
+            drop(self.0.wait());
+        }
+    }
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration test polls spawned garyd subprocess startup and SIGTERM exit"
+)]
+fn cli_daemon_start_forwards_socket_and_shuts_down_cleanly_on_sigterm() {
+    let gary_bin = Path::new(env!("CARGO_BIN_EXE_gary"));
+    let garyd_bin = gary_bin
+        .parent()
+        .expect("gary binary parent dir")
+        .join("garyd");
+    assert!(
+        garyd_bin.is_file(),
+        "expected garyd binary beside gary at {}",
+        garyd_bin.display()
+    );
+
+    let dir = temp_dir("daemon-start");
+    let sock = dir.join("garyd.sock");
+
+    let child = Command::new(gary_bin)
+        .arg("--config-dir")
+        .arg(&dir)
+        .arg("--daemon-socket")
+        .arg(&sock)
+        .args(["daemon", "start"])
+        .spawn()
+        .expect("spawn gary daemon start");
+    let mut guard = ChildGuard(child);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let status_out = loop {
+        let out = Command::new(gary_bin)
+            .arg("--daemon-socket")
+            .arg(&sock)
+            .args(["daemon", "status"])
+            .output()
+            .expect("poll daemon status");
+        if out.status.success() {
+            break out;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "garyd did not become ready at {}: {}",
+            sock.display(),
+            String::from_utf8_lossy(&out.stdout)
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
+    let status_json: serde_json::Value =
+        serde_json::from_slice(&status_out.stdout).expect("valid JSON status");
+    assert_eq!(status_json["running"], true);
+    assert!(sock.exists(), "socket should exist while garyd is running");
+
+    let kill_status = Command::new("/bin/kill")
+        .args(["-TERM", &guard.0.id().to_string()])
+        .status()
+        .expect("send SIGTERM to garyd");
+    assert!(kill_status.success(), "kill -TERM failed");
+
+    let stop_deadline = Instant::now() + Duration::from_secs(5);
+    let exit_status = loop {
+        if let Some(status) = guard.0.try_wait().expect("poll garyd exit") {
+            break status;
+        }
+        assert!(
+            Instant::now() < stop_deadline,
+            "garyd did not exit cleanly after SIGTERM"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    };
+
+    assert!(
+        exit_status.success(),
+        "expected clean exit status 0 after SIGTERM, got: {exit_status}"
+    );
+    assert!(
+        !sock.exists(),
+        "garyd should remove {} on clean shutdown",
+        sock.display()
+    );
+
+    let after = Command::new(gary_bin)
+        .arg("--daemon-socket")
+        .arg(&sock)
+        .args(["daemon", "status"])
+        .output()
+        .expect("daemon status after shutdown");
+    assert!(!after.status.success());
+    let after_json: serde_json::Value =
+        serde_json::from_slice(&after.stdout).expect("valid JSON status");
+    assert_eq!(after_json["running"], false);
+
+    drop(guard);
     drop(fs::remove_dir_all(&dir));
 }

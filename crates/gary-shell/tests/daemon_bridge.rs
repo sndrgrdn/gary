@@ -170,8 +170,13 @@ fn daemon_bridge_publishes_and_clears_display_insets() {
         })
     );
 
-    let mut bridge = DaemonBridge::connect_or_standalone(&sock, None, |_, _| {});
+    let reader_alive = Arc::new(());
+    let reader_marker = Arc::clone(&reader_alive);
+    let mut bridge = DaemonBridge::connect_or_standalone(&sock, None, move |_, _| {
+        let _keep = &reader_marker;
+    });
     assert!(bridge.is_connected());
+    assert_eq!(Arc::strong_count(&reader_alive), 2);
 
     let d1 = DisplayId::parse("cg-1").expect("display id");
     let d2 = DisplayId::parse("cg-2").expect("display id");
@@ -207,8 +212,9 @@ fn daemon_bridge_publishes_and_clears_display_insets() {
         })
     );
 
-    // Dropping the bridge closes the writer connection, prompting garyd to clear insets.
+    // Dropping the bridge shuts down the single socket, joins both threads, and clears insets.
     drop(bridge);
+    assert_eq!(Arc::strong_count(&reader_alive), 1);
     let cleared = wm.read_message().expect("read cleared insets on drop");
     assert_eq!(
         cleared,

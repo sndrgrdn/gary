@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
-use gary_client::{BusMode, GaryClient};
+use gary_client::{BusMode, GaryClient, GaryWriter};
 use gary_config::{Palette, Theme};
 use gary_types::DisplayId;
 use garyd_core::{BusMessage, BusTopic, DisplayInsets};
@@ -30,8 +30,9 @@ enum BridgeState {
     Connected {
         insets_tx: mpsc::Sender<BTreeMap<DisplayId, DisplayInsets>>,
         last_insets: Option<BTreeMap<DisplayId, DisplayInsets>>,
+        shutdown_handle: GaryWriter,
         writer_thread: JoinHandle<()>,
-        _reader_thread: JoinHandle<()>,
+        reader_thread: JoinHandle<()>,
     },
     Closed,
 }
@@ -63,20 +64,20 @@ impl DaemonBridge {
     where
         F: Fn(Theme, bool) + Send + Sync + 'static,
     {
-        let mut reader_client =
+        let mut client =
             match GaryClient::connect_or_standalone(socket_path, "gary-bar", palette_path) {
                 BusMode::Connected(client) => client,
                 BusMode::Standalone { theme } => return Self::standalone(theme),
             };
 
-        if reader_client
-            .set_subscriptions(vec![BusTopic::Theme])
-            .is_err()
-        {
+        if client.set_subscriptions(vec![BusTopic::Theme]).is_err() {
             return Self::standalone(load_standalone_theme(palette_path));
         }
 
-        let Ok(mut writer_client) = GaryClient::connect(socket_path, "gary-bar-insets") else {
+        let Ok(mut writer) = client.try_clone_writer() else {
+            return Self::standalone(load_standalone_theme(palette_path));
+        };
+        let Ok(shutdown_handle) = client.try_clone_writer() else {
             return Self::standalone(load_standalone_theme(palette_path));
         };
 
@@ -86,7 +87,7 @@ impl DaemonBridge {
             .name("gary-daemon-writer".to_owned())
             .spawn(move || {
                 while let Ok(insets) = insets_rx.recv() {
-                    if writer_client.update_insets(insets).is_err() {
+                    if writer.update_insets(insets).is_err() {
                         break;
                     }
                 }
@@ -99,7 +100,7 @@ impl DaemonBridge {
             .name("gary-daemon-reader".to_owned())
             .spawn(move || {
                 loop {
-                    match reader_client.read_message() {
+                    match client.read_message() {
                         Ok(Some(BusMessage::Theme { theme, preview })) => {
                             on_theme(theme, preview);
                         }
@@ -118,8 +119,9 @@ impl DaemonBridge {
             state: BridgeState::Connected {
                 insets_tx,
                 last_insets: None,
+                shutdown_handle,
                 writer_thread,
-                _reader_thread: reader_thread,
+                reader_thread,
             },
         }
     }
@@ -177,12 +179,16 @@ impl Drop for DaemonBridge {
         let prev = std::mem::replace(&mut self.state, BridgeState::Closed);
         if let BridgeState::Connected {
             insets_tx,
+            shutdown_handle,
             writer_thread,
+            reader_thread,
             ..
         } = prev
         {
             drop(insets_tx);
             drop(writer_thread.join());
+            drop(shutdown_handle.shutdown());
+            drop(reader_thread.join());
         }
     }
 }
