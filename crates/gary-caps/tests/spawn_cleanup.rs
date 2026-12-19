@@ -299,10 +299,20 @@ export function run() {{
   const defaultOut = defaultProc.wait(2000);
   const overrideProc = execMod.spawn(["gary-path-fixture"], {{ env: {{ PATH: {bin_dir_js} }} }});
   const overrideOut = overrideProc.wait(2000);
+  let missingRejected = false;
+  try {{
+    execMod.spawn(["sh", "-c", "echo should-not-run"], {{ env: {{ PATH: {bin_dir_js} }} }});
+  }} catch (_err) {{
+    missingRejected = true;
+  }}
+  const execOut = execMod.exec(["/bin/sh", "-c", "printf '%s' \"$PATH\""]);
   return {{
     defaultPath: defaultOut.stdout.join(""),
     overrideStatus: overrideOut.status,
     overridePath: overrideOut.stdout.join(""),
+    missingRejected,
+    execStatus: execOut.status,
+    execPath: execOut.stdout,
   }};
 }}
 "#
@@ -311,39 +321,46 @@ export function run() {{
     let (vm, sandbox, _) = start_spawn_vm("path-env", &code);
     let out = vm.call_json("run", &[]).expect("run");
 
-    let default_path = out["defaultPath"].as_str().expect("defaultPath string");
-    let parts: Vec<&str> = default_path.split(':').collect();
-    assert!(
-        parts.contains(&"/opt/homebrew/bin"),
-        "expected /opt/homebrew/bin in {default_path}"
-    );
-    assert!(
-        parts.contains(&"/usr/local/bin"),
-        "expected /usr/local/bin in {default_path}"
-    );
     let exe_dir = std::env::current_exe()
         .expect("current_exe")
         .parent()
         .expect("exe parent")
         .to_string_lossy()
         .into_owned();
-    assert_eq!(
-        parts.first().copied(),
-        Some(exe_dir.as_str()),
-        "expected exe dir first in {default_path}"
-    );
-    let unique: BTreeSet<&str> = parts.iter().copied().collect();
-    assert_eq!(
-        unique.len(),
-        parts.len(),
-        "default PATH should have no duplicates: {default_path}"
-    );
+    for field in ["defaultPath", "execPath"] {
+        let path_val = out[field].as_str().expect("path string");
+        let parts: Vec<&str> = path_val.split(':').collect();
+        assert!(
+            parts.contains(&"/opt/homebrew/bin"),
+            "expected /opt/homebrew/bin in {field}={path_val}"
+        );
+        assert!(
+            parts.contains(&"/usr/local/bin"),
+            "expected /usr/local/bin in {field}={path_val}"
+        );
+        assert_eq!(
+            parts.first().copied(),
+            Some(exe_dir.as_str()),
+            "expected exe dir first in {field}={path_val}"
+        );
+        let unique: BTreeSet<&str> = parts.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            parts.len(),
+            "{field} should have no duplicates: {path_val}"
+        );
+    }
+    assert_eq!(out["execStatus"], 0);
 
     assert_eq!(out["overrideStatus"], 0);
     assert_eq!(
         out["overridePath"].as_str(),
         Some(bin_dir.to_string_lossy().as_ref()),
         "explicit PATH override must be preserved verbatim"
+    );
+    assert_eq!(
+        out["missingRejected"], true,
+        "explicit PATH override must not fall back to parent PATH for missing bare command"
     );
 
     drop(vm);

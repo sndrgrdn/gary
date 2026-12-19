@@ -45,7 +45,8 @@ pub(crate) fn build_augmented_path(
     let mut seen = BTreeSet::new();
     let mut ordered = Vec::new();
     let mut push_unique = |path: PathBuf| {
-        if !path.as_os_str().is_empty() && seen.insert(path.clone()) {
+        let bytes = path.as_os_str().as_encoded_bytes();
+        if !bytes.is_empty() && !bytes.contains(&b':') && seen.insert(path.clone()) {
             ordered.push(path);
         }
     };
@@ -70,20 +71,7 @@ pub(crate) fn build_augmented_path(
     std::env::join_paths(ordered).unwrap_or_default()
 }
 
-/// Returns the caller's explicit `PATH` override unchanged, or the augmented default `PATH`.
-pub(crate) fn resolve_spawn_path(
-    explicit_path: Option<&OsStr>,
-    exe_dir: Option<&Path>,
-    home: Option<&OsStr>,
-    existing_path: Option<&OsStr>,
-) -> OsString {
-    match explicit_path {
-        Some(path) => path.to_os_string(),
-        None => build_augmented_path(exe_dir, home, existing_path),
-    }
-}
-
-fn resolve_spawn_path_from_env(explicit_path: Option<&OsStr>) -> OsString {
+pub(crate) fn resolve_spawn_path_from_env(explicit_path: Option<&OsStr>) -> OsString {
     if let Some(path) = explicit_path {
         return path.to_os_string();
     }
@@ -95,8 +83,7 @@ fn resolve_spawn_path_from_env(explicit_path: Option<&OsStr>) -> OsString {
         reason = "exec.spawn augments minimal LaunchAgent/Finder PATH using process HOME and PATH"
     )]
     let (home, existing_path) = (std::env::var_os("HOME"), std::env::var_os("PATH"));
-    resolve_spawn_path(
-        None,
+    build_augmented_path(
         exe_dir.as_deref(),
         home.as_deref(),
         existing_path.as_deref(),
@@ -105,7 +92,7 @@ fn resolve_spawn_path_from_env(explicit_path: Option<&OsStr>) -> OsString {
 
 /// Resolves a bare command name against `path` so child lookup uses the child's effective `PATH`
 /// rather than the parent process's minimal LaunchAgent/Finder `PATH`.
-fn resolve_program_in_path(prog: &str, path: &OsStr) -> Option<PathBuf> {
+pub(crate) fn resolve_program_in_path(prog: &str, path: &OsStr) -> Option<PathBuf> {
     if prog.is_empty() || prog.contains('/') {
         return None;
     }
@@ -190,8 +177,15 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>, wake: Arc<dyn Fn() + Send + Syn
         }
 
         let effective_path = resolve_spawn_path_from_env(explicit_path.as_deref());
-        let resolved_prog =
-            resolve_program_in_path(&prog, &effective_path).unwrap_or_else(|| PathBuf::from(&prog));
+        let resolved_prog = match resolve_program_in_path(&prog, &effective_path) {
+            Some(path) => path,
+            None if explicit_path.is_some() && !prog.contains('/') => {
+                return Err(ctx.error(&format!(
+                    "exec.spawn failed: command not found in PATH: {prog}"
+                )));
+            }
+            None => PathBuf::from(&prog),
+        };
 
         let mut cmd = Command::new(resolved_prog);
         cmd.args(&rest)
@@ -501,26 +495,31 @@ mod tests {
     }
 
     #[test]
-    fn resolve_spawn_path_preserves_explicit_caller_override() {
-        let explicit = OsStr::new("/custom/bin:/only/here");
-        assert_eq!(
-            resolve_spawn_path(
-                Some(explicit),
-                Some(Path::new("/Applications/Gary.app/Contents/MacOS")),
-                Some(OsStr::new("/Users/tester")),
-                Some(OsStr::new("/usr/bin:/bin")),
-            ),
-            explicit
+    fn augmented_path_skips_entries_containing_colons() {
+        let joined = build_augmented_path(
+            Some(Path::new("/bad:dir")),
+            Some(OsStr::new("/Users/a:b")),
+            Some(OsStr::new("/usr/bin:/bin")),
         );
+        assert_eq!(
+            path_entries(&joined),
+            vec![
+                PathBuf::from("/opt/homebrew/bin"),
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin"),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_spawn_path_from_env_preserves_explicit_caller_override() {
+        let explicit = OsStr::new("/custom/bin:/only/here");
+        assert_eq!(resolve_spawn_path_from_env(Some(explicit)), explicit);
 
         let empty_override = OsStr::new("");
         assert_eq!(
-            resolve_spawn_path(
-                Some(empty_override),
-                Some(Path::new("/Applications/Gary.app/Contents/MacOS")),
-                Some(OsStr::new("/Users/tester")),
-                Some(OsStr::new("/usr/bin:/bin")),
-            ),
+            resolve_spawn_path_from_env(Some(empty_override)),
             empty_override
         );
     }

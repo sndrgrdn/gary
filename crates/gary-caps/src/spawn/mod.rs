@@ -18,7 +18,9 @@ const SUBJECT: &str = "SpawnedChild";
 
 mod bindings;
 
-pub(crate) use bindings::{make_spawn_fn, parse_argv};
+pub(crate) use bindings::{
+    make_spawn_fn, parse_argv, resolve_program_in_path, resolve_spawn_path_from_env,
+};
 
 /// Terminates an entire Unix process group (`-pgid`) so grandchild processes never orphan.
 pub(crate) fn terminate_process_group(pgid: u32) {
