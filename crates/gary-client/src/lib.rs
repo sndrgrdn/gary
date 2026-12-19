@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -291,25 +291,125 @@ impl GaryClient {
 
     /// Reads the next NDJSON [`BusMessage`] pushed by `garyd`, returning `Ok(None)` on clean EOF.
     pub fn read_message(&mut self) -> Result<Option<BusMessage>, ClientError> {
-        self.line_buf.clear();
         loop {
-            let n = self.reader.read_until(b'\n', &mut self.line_buf)?;
-            if n == 0 {
-                if self.line_buf.is_empty() {
-                    return Ok(None);
+            let max_to_read =
+                u64::try_from((MAX_LINE_BYTES + 1).saturating_sub(self.line_buf.len()))
+                    .unwrap_or(u64::MAX);
+            match self
+                .reader
+                .by_ref()
+                .take(max_to_read)
+                .read_until(b'\n', &mut self.line_buf)
+            {
+                Ok(0) => {
+                    if self.line_buf.is_empty() {
+                        return Ok(None);
+                    }
+                    break;
                 }
-                break;
-            }
-            if self.line_buf.len() > MAX_LINE_BYTES {
-                return Err(ClientError::FrameTooLarge {
-                    limit: MAX_LINE_BYTES,
-                });
-            }
-            if self.line_buf.last() == Some(&b'\n') {
-                break;
+                Ok(_) => {
+                    if self.line_buf.len() > MAX_LINE_BYTES {
+                        self.line_buf.clear();
+                        return Err(ClientError::FrameTooLarge {
+                            limit: MAX_LINE_BYTES,
+                        });
+                    }
+                    if self.line_buf.last() == Some(&b'\n') {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                    return Err(ClientError::Io(err));
+                }
+                Err(err) => {
+                    self.line_buf.clear();
+                    return Err(ClientError::Io(err));
+                }
             }
         }
-        let msg: BusMessage = serde_json::from_slice(&self.line_buf)?;
-        Ok(Some(msg))
+        let parsed = serde_json::from_slice(&self.line_buf);
+        self.line_buf.clear();
+        Ok(Some(parsed?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+
+    fn client_from_pair() -> (GaryClient, UnixStream) {
+        let (client_stream, peer_stream) = UnixStream::pair().expect("unix stream pair");
+        let read_clone = client_stream.try_clone().expect("clone stream");
+        let client = GaryClient {
+            client_id: ClientId(1),
+            writer: client_stream,
+            reader: BufReader::new(read_clone),
+            line_buf: Vec::with_capacity(512),
+        };
+        (client, peer_stream)
+    }
+
+    #[test]
+    fn oversized_frame_without_newline_returns_frame_too_large_bounded() {
+        let (mut client, mut peer) = client_from_pair();
+        let writer = thread::spawn(move || {
+            let chunk = vec![b'a'; 64 * 1024];
+            for _ in 0..((MAX_LINE_BYTES * 4) / chunk.len()) {
+                if peer.write_all(&chunk).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let err = client
+            .read_message()
+            .expect_err("oversized frame must error");
+        assert!(matches!(
+            err,
+            ClientError::FrameTooLarge { limit } if limit == MAX_LINE_BYTES
+        ));
+        assert!(client.line_buf.is_empty());
+        assert!(client.line_buf.capacity() <= MAX_LINE_BYTES * 2 + 4096);
+
+        drop(client);
+        writer.join().expect("writer thread join");
+    }
+
+    #[test]
+    fn partial_frame_across_read_timeout_is_reassembled() {
+        let (mut client, mut peer) = client_from_pair();
+        client
+            .set_read_timeout(Some(Duration::from_millis(40)))
+            .expect("set short read timeout");
+
+        let expected = BusMessage::Action {
+            action: "gary-launcher:toggle".to_owned(),
+        };
+        let mut frame = serde_json::to_vec(&expected).expect("serialize message");
+        frame.push(b'\n');
+        let split = frame.len() / 2;
+
+        peer.write_all(&frame[..split]).expect("write first half");
+        peer.flush().expect("flush first half");
+
+        let err = client.read_message().expect_err("first read must time out");
+        assert!(matches!(
+            err,
+            ClientError::Io(ref io_err)
+                if matches!(io_err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
+        ));
+        assert_eq!(client.line_buf.len(), split);
+
+        peer.write_all(&frame[split..]).expect("write second half");
+        peer.flush().expect("flush second half");
+
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("set generous read timeout");
+        let msg = client.read_message().expect("reassembled read");
+        assert_eq!(msg, Some(expected));
+        assert!(client.line_buf.is_empty());
     }
 }

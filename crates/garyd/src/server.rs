@@ -1,7 +1,8 @@
 //! Persistent bidirectional Unix-socket NDJSON bus server driving [`DaemonCore`].
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufReader, Write};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use garyd_core::{
 };
 
 const MAX_LINE_BYTES: usize = 1024 * 1024;
+const CLIENT_OUTBOUND_CAPACITY: usize = 64;
 
 /// Runtime hooks implemented by the OS adapter (or a test double) for [`DaemonHandle`].
 pub trait DaemonEffectsSink: Send + Sync + 'static {
@@ -53,6 +55,9 @@ impl PlatformEffectsSink {
 fn format_palette_toml(theme: &Theme) -> String {
     let mut out = String::new();
     for (name, color) in &theme.colors {
+        if !gary_types::is_valid_color_token(name) {
+            continue;
+        }
         out.push_str(name);
         out.push_str(" = \"");
         out.push_str(&color.to_hex());
@@ -73,10 +78,19 @@ fn write_palette_atomic(path: &Path, theme: &Theme, seq: &AtomicU64) -> std::io:
     let n = seq.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{n}", std::process::id()));
     let content = format_palette_toml(theme);
-    if let Err(err) = std::fs::write(&tmp_path, content) {
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)?;
+    if let Err(err) = file
+        .write_all(content.as_bytes())
+        .and_then(|()| file.sync_all())
+    {
+        drop(file);
         drop(std::fs::remove_file(&tmp_path));
         return Err(err);
     }
+    drop(file);
     if let Err(err) = std::fs::rename(&tmp_path, path) {
         drop(std::fs::remove_file(&tmp_path));
         return Err(err);
@@ -220,10 +234,14 @@ pub fn start_daemon(
 
     let listener = UnixListener::bind(&socket_path)
         .map_err(|e| format!("failed to bind {}: {e}", socket_path.display()))?;
-    drop(std::fs::set_permissions(
-        &socket_path,
-        std::fs::Permissions::from_mode(0o600),
-    ));
+    if let Err(e) = std::fs::set_permissions(&socket_path, std::fs::Permissions::from_mode(0o600)) {
+        drop(listener);
+        drop(std::fs::remove_file(&socket_path));
+        return Err(format!(
+            "failed to set permissions on {}: {e}",
+            socket_path.display()
+        ));
+    }
     listener
         .set_nonblocking(false)
         .map_err(|e| format!("failed to configure listener: {e}"))?;
@@ -275,23 +293,72 @@ pub fn start_daemon(
     })
 }
 
+struct ClientOutbound {
+    tx: mpsc::SyncSender<Vec<u8>>,
+    stream: UnixStream,
+}
+
+impl ClientOutbound {
+    fn spawn(client: ClientId, stream: UnixStream) -> Option<Self> {
+        let Ok(mut write_stream) = stream.try_clone() else {
+            drop(stream.shutdown(Shutdown::Both));
+            return None;
+        };
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(CLIENT_OUTBOUND_CAPACITY);
+        let spawned = thread::Builder::new()
+            .name(format!("garyd-writer-{}", client.0))
+            .spawn(move || {
+                while let Ok(bytes) = rx.recv() {
+                    if write_stream.write_all(&bytes).is_err() || write_stream.flush().is_err() {
+                        drop(write_stream.shutdown(Shutdown::Both));
+                        break;
+                    }
+                }
+            });
+        if spawned.is_err() {
+            drop(stream.shutdown(Shutdown::Both));
+            return None;
+        }
+        Some(Self { tx, stream })
+    }
+
+    fn shutdown(&self) {
+        drop(self.stream.shutdown(Shutdown::Both));
+    }
+}
+
+fn read_bounded_line(reader: &mut BufReader<UnixStream>, buf: &mut Vec<u8>) -> bool {
+    buf.clear();
+    loop {
+        let max_to_read =
+            u64::try_from((MAX_LINE_BYTES + 1).saturating_sub(buf.len())).unwrap_or(u64::MAX);
+        match reader.by_ref().take(max_to_read).read_until(b'\n', buf) {
+            Ok(0) => return !buf.is_empty(),
+            Ok(_) => {
+                if buf.len() > MAX_LINE_BYTES {
+                    return false;
+                }
+                if buf.last() == Some(&b'\n') {
+                    return true;
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+            Err(_) => return false,
+        }
+    }
+}
+
 fn handle_client_reader(client: ClientId, stream: UnixStream, tx: mpsc::Sender<LoopCommand>) {
     drop(stream.set_write_timeout(Some(Duration::from_millis(500))));
     let Ok(writer) = stream.try_clone() else {
         return;
     };
+    let mut writer = Some(writer);
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::with_capacity(512);
     let mut greeted = false;
 
-    loop {
-        buf.clear();
-        let Ok(n) = reader.read_until(b'\n', &mut buf) else {
-            break;
-        };
-        if n == 0 || buf.len() > MAX_LINE_BYTES {
-            break;
-        }
+    while read_bounded_line(&mut reader, &mut buf) {
         let Ok(req) = serde_json::from_slice::<BusRequest>(&buf) else {
             continue;
         };
@@ -300,14 +367,14 @@ fn handle_client_reader(client: ClientId, stream: UnixStream, tx: mpsc::Sender<L
                 BusRequest::Hello { name } => name,
                 other => {
                     greeted = true;
-                    let Ok(w2) = writer.try_clone() else {
+                    let Some(w) = writer.take() else {
                         break;
                     };
                     if tx
                         .send(LoopCommand::ClientConnected {
                             client,
                             name: format!("client-{}", client.0),
-                            writer: w2,
+                            writer: w,
                         })
                         .is_err()
                     {
@@ -326,14 +393,14 @@ fn handle_client_reader(client: ClientId, stream: UnixStream, tx: mpsc::Sender<L
                 }
             };
             greeted = true;
-            let Ok(w2) = writer.try_clone() else {
+            let Some(w) = writer.take() else {
                 break;
             };
             if tx
                 .send(LoopCommand::ClientConnected {
                     client,
                     name,
-                    writer: w2,
+                    writer: w,
                 })
                 .is_err()
             {
@@ -357,26 +424,28 @@ fn handle_client_reader(client: ClientId, stream: UnixStream, tx: mpsc::Sender<L
     }
 }
 
-fn write_message(writer: &mut UnixStream, msg: &BusMessage) -> bool {
-    let Ok(mut bytes) = serde_json::to_vec(msg) else {
-        return false;
-    };
-    bytes.push(b'\n');
-    writer.write_all(&bytes).is_ok() && writer.flush().is_ok()
-}
-
 fn dispatch_effects(
+    core: &mut DaemonCore,
     effects: Vec<DaemonEffect>,
-    writers: &mut BTreeMap<ClientId, UnixStream>,
+    clients: &mut BTreeMap<ClientId, ClientOutbound>,
     sink: &Arc<dyn DaemonEffectsSink>,
 ) {
-    for effect in effects {
+    let mut queue = VecDeque::from(effects);
+    while let Some(effect) = queue.pop_front() {
         match effect {
             DaemonEffect::SendToClient { client, message } => {
-                if let Some(w) = writers.get_mut(&client)
-                    && !write_message(w, &message)
-                {
-                    writers.remove(&client);
+                let Some(outbound) = clients.get(&client) else {
+                    continue;
+                };
+                let Ok(mut bytes) = serde_json::to_vec(&message) else {
+                    continue;
+                };
+                bytes.push(b'\n');
+                if outbound.tx.try_send(bytes).is_err() {
+                    if let Some(outbound) = clients.remove(&client) {
+                        outbound.shutdown();
+                    }
+                    queue.extend(core.step(DaemonEvent::ClientDisconnected { client }));
                 }
             }
             DaemonEffect::SyncHyperKey { spec } => sink.sync_hyperkey(spec),
@@ -394,8 +463,9 @@ fn run_event_loop(
     rx: mpsc::Receiver<LoopCommand>,
 ) {
     let mut core = DaemonCore::new(initial_theme, keys);
-    let mut writers: BTreeMap<ClientId, UnixStream> = BTreeMap::new();
-    dispatch_effects(core.boot_effects(), &mut writers, &sink);
+    let mut clients: BTreeMap<ClientId, ClientOutbound> = BTreeMap::new();
+    let boot_fx = core.boot_effects();
+    dispatch_effects(&mut core, boot_fx, &mut clients, &sink);
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
@@ -404,14 +474,19 @@ fn run_event_loop(
                 name,
                 writer,
             } => {
-                writers.insert(client, writer);
+                let Some(outbound) = ClientOutbound::spawn(client, writer) else {
+                    continue;
+                };
+                clients.insert(client, outbound);
                 let fx = core.step(DaemonEvent::ClientConnected { client, name });
-                dispatch_effects(fx, &mut writers, &sink);
+                dispatch_effects(&mut core, fx, &mut clients, &sink);
             }
             LoopCommand::ClientDisconnected { client } => {
-                writers.remove(&client);
-                let fx = core.step(DaemonEvent::ClientDisconnected { client });
-                dispatch_effects(fx, &mut writers, &sink);
+                if let Some(outbound) = clients.remove(&client) {
+                    outbound.shutdown();
+                    let fx = core.step(DaemonEvent::ClientDisconnected { client });
+                    dispatch_effects(&mut core, fx, &mut clients, &sink);
+                }
             }
             LoopCommand::ClientRequest { client, request } => {
                 let fx = match request {
@@ -447,17 +522,70 @@ fn run_event_loop(
                         })
                     }
                 };
-                dispatch_effects(fx, &mut writers, &sink);
+                dispatch_effects(&mut core, fx, &mut clients, &sink);
             }
             LoopCommand::InjectEvent(event) => {
                 let fx = core.step(event);
-                dispatch_effects(fx, &mut writers, &sink);
+                dispatch_effects(&mut core, fx, &mut clients, &sink);
             }
             LoopCommand::Shutdown => {
+                for (_, outbound) in std::mem::take(&mut clients) {
+                    outbound.shutdown();
+                }
                 sink.sync_hyperkey(None);
                 sink.sync_hotkeys(&BTreeSet::new());
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gary_config::Palette;
+    use gary_types::Rgba;
+
+    #[test]
+    fn format_and_write_palette_skips_invalid_color_tokens() {
+        let mut theme = Theme::from_palette(&Palette::default());
+        let accent = Rgba::from_u8(0x12, 0x34, 0x56, 0xff);
+        theme.colors.insert("accent".to_owned(), accent);
+        theme
+            .colors
+            .insert("bad key".to_owned(), Rgba::from_u8(1, 2, 3, 255));
+        theme
+            .colors
+            .insert("bad\"quote".to_owned(), Rgba::from_u8(4, 5, 6, 255));
+        theme
+            .colors
+            .insert("bad=val\ninjected".to_owned(), Rgba::from_u8(7, 8, 9, 255));
+        theme
+            .colors
+            .insert(String::new(), Rgba::from_u8(10, 11, 12, 255));
+        theme
+            .colors
+            .insert("x".repeat(65), Rgba::from_u8(13, 14, 15, 255));
+
+        let dir = std::env::temp_dir().join(format!(
+            "garyd-palette-validate-test-{}",
+            std::process::id()
+        ));
+        drop(std::fs::remove_dir_all(&dir));
+        let path = dir.join("palette.toml");
+        let seq = AtomicU64::new(0);
+
+        write_palette_atomic(&path, &theme, &seq).expect("write palette");
+        let raw = std::fs::read_to_string(&path).expect("read palette");
+        let parsed = Palette::parse_toml(&raw).expect("palette.toml parses cleanly");
+
+        assert_eq!(parsed.get("accent"), Some(accent));
+        assert_eq!(parsed.get("bad key"), None);
+        assert_eq!(parsed.get("bad\"quote"), None);
+        assert_eq!(parsed.get("bad=val\ninjected"), None);
+        assert_eq!(parsed.get(""), None);
+        assert_eq!(parsed.get(&"x".repeat(65)), None);
+
+        drop(std::fs::remove_dir_all(&dir));
     }
 }

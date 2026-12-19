@@ -258,3 +258,78 @@ fn platform_sink_wires_global_hotkey_tap_and_persists_palette_atomically() {
 
     drop(std::fs::remove_dir_all(&palette_dir));
 }
+
+#[test]
+fn stalled_client_does_not_block_healthy_client_and_shutdown_sends_eof() {
+    let sock = temp_socket("stalled-and-eof");
+    let sink = Arc::new(RecordingSink::default());
+    let committed = Theme::from_palette(&Palette::default());
+    let handle = start_daemon(
+        sock.clone(),
+        committed.clone(),
+        KeysConfig::default(),
+        Arc::clone(&sink) as Arc<dyn DaemonEffectsSink>,
+    )
+    .expect("start daemon");
+
+    let mut healthy = GaryClient::connect(&sock, "healthy").expect("connect healthy");
+    healthy
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .expect("timeout");
+    healthy
+        .set_subscriptions(vec![BusTopic::Theme])
+        .expect("subscribe healthy");
+    assert!(matches!(
+        healthy.read_message().expect("initial theme replay"),
+        Some(BusMessage::Theme { preview: false, .. })
+    ));
+
+    let mut stalled = GaryClient::connect(&sock, "stalled").expect("connect stalled");
+    stalled
+        .set_subscriptions(vec![BusTopic::Actions, BusTopic::Theme])
+        .expect("subscribe stalled");
+    let cmd_k = Hotkey::parse("cmd+k").expect("cmd+k");
+    stalled
+        .set_hotkeys(vec![HotkeyBinding::new("stalled-hk", cmd_k)])
+        .expect("set stalled hotkey");
+    let mut preview = committed.clone();
+    preview.bar.height = 55.0;
+    stalled.theme_preview(preview).expect("stalled preview");
+
+    assert!(matches!(
+        healthy.read_message().expect("read stalled preview"),
+        Some(BusMessage::Theme { theme, preview: true })
+            if (theme.bar.height - 55.0).abs() < 1e-6
+    ));
+    assert!(sink.hotkeys.lock().expect("lock").contains(&cmd_k));
+
+    let big_action = "x".repeat(4096);
+    #[allow(clippy::disallowed_methods)]
+    let flood_start = Instant::now();
+    for _ in 0..256 {
+        healthy.emit_action(&big_action).expect("emit action");
+    }
+
+    assert!(matches!(
+        healthy.read_message().expect("read auto-revert"),
+        Some(BusMessage::Theme { theme, preview: false })
+            if (theme.bar.height - committed.bar.height).abs() < 1e-6
+    ));
+    healthy.ping().expect("ping healthy");
+    assert_eq!(
+        healthy.read_message().expect("pong healthy"),
+        Some(BusMessage::Pong)
+    );
+    assert!(
+        flood_start.elapsed() < Duration::from_secs(2),
+        "healthy client took too long: {:?}",
+        flood_start.elapsed()
+    );
+    assert!(!sink.hotkeys.lock().expect("lock").contains(&cmd_k));
+
+    handle.shutdown();
+    assert_eq!(healthy.read_message().expect("eof after shutdown"), None);
+
+    drop(stalled);
+    drop(healthy);
+}
