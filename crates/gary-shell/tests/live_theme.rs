@@ -271,16 +271,21 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
         "missing menu console log in:\n{log_text}"
     );
 
+    drop(rt);
     cleanup_paths(&paths);
 }
 
 #[test]
-fn palette_newer_than_theme_wins_colors_and_reload_avoids_double_reload_races() {
+fn palette_newer_than_theme_wins_explicit_keys_and_preview_vs_commit_authority() {
     let paths = temp_paths("precedence");
     fs::write(
         paths.theme_config(),
         r##"{
-            "colors": { "accent": "#ff0000" },
+            "colors": {
+                "background": "#222222",
+                "accent": "#ff0000",
+                "pillBg": "#333333"
+            },
             "bar": { "height": 36, "paddingX": 14, "background": "solid", "glassyAlpha": 0.25 }
         }"##,
     )
@@ -292,11 +297,7 @@ fn palette_newer_than_theme_wins_colors_and_reload_avoids_double_reload_races() 
     theme_file
         .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(100))
         .expect("set theme mtime");
-    fs::write(
-        paths.palette_config(),
-        "background = \"#0b0e14\"\nforeground = \"#e6e6e6\"\naccent = \"#00ff88\"\n",
-    )
-    .expect("write palette.toml");
+    fs::write(paths.palette_config(), "accent = \"#00ff88\"\n").expect("write palette.toml");
     let palette_file = fs::File::options()
         .write(true)
         .open(paths.palette_config())
@@ -306,13 +307,18 @@ fn palette_newer_than_theme_wins_colors_and_reload_avoids_double_reload_races() 
         .expect("set palette mtime");
 
     let mut driver = boot_driver(&paths);
-    let expected_accent = Palette::parse_toml("accent = \"#00ff88\"")
-        .expect("palette")
-        .get("accent")
-        .expect("accent");
+    let parse_color = |hex: &str| gary_types::Rgba::parse_hex(hex).expect("valid hex");
     assert_eq!(
         driver.shell().theme().colors.get("accent"),
-        Some(&expected_accent)
+        Some(&parse_color("#00ff88"))
+    );
+    assert_eq!(
+        driver.shell().theme().colors.get("background"),
+        Some(&parse_color("#222222"))
+    );
+    assert_eq!(
+        driver.shell().theme().colors.get("pillBg"),
+        Some(&parse_color("#333333"))
     );
     assert_eq!(driver.shell().theme().bar.height, 36.0);
     assert_eq!(driver.shell().theme().bar.padding_x, 14.0);
@@ -326,42 +332,170 @@ fn palette_newer_than_theme_wins_colors_and_reload_avoids_double_reload_races() 
     assert!(!driver.take_dirty_overlays().bar_dirty);
     assert!(driver.drain_overlay_commands().is_empty());
 
-    // Live daemon theme prevents background watcher reload_from_disk from clobbering it.
-    let mut daemon_theme = driver.shell().theme().clone();
-    let preview_accent = Palette::parse_toml("accent = \"#aa55ff\"")
-        .expect("palette")
-        .get("accent")
-        .expect("accent");
-    daemon_theme
-        .colors
-        .insert("accent".to_owned(), preview_accent);
-    driver.apply_live_theme(
-        daemon_theme.clone(),
+    // Live daemon preview (preview == true) blocks background watcher from clobbering it,
+    // while preserving theme.json's bar/font/spacing/radius when the daemon theme uses defaults.
+    let preview_theme_raw = r##"background = "#222222"
+accent = "#aa55ff"
+pillBg = "#333333"
+"##;
+    let preview_palette = Palette::parse_toml(preview_theme_raw).expect("preview palette");
+    let preview_theme = Theme::from_palette(&preview_palette);
+    driver.apply_live_theme_with_preview(
+        preview_theme,
+        true,
         Instant::from_millis(200),
         WallTime::EPOCH,
     );
+    assert_eq!(
+        driver.shell().theme().colors.get("accent"),
+        Some(&parse_color("#aa55ff"))
+    );
+    assert_eq!(driver.shell().theme().bar.height, 36.0);
     drop(driver.take_dirty_overlays());
     drop(driver.drain_overlay_commands());
 
     driver
         .reload_from_disk(Instant::from_millis(300), WallTime::EPOCH)
-        .expect("reload under daemon theme");
-    assert_eq!(driver.shell().theme(), &daemon_theme);
+        .expect("reload under daemon preview");
+    assert_eq!(
+        driver.shell().theme().colors.get("accent"),
+        Some(&parse_color("#aa55ff"))
+    );
     assert!(!driver.take_dirty_overlays().bar_dirty);
     assert!(driver.drain_overlay_commands().is_empty());
 
-    // Explicit ReloadConfig resets theme authority back to disk (still honoring newer palette.toml).
-    let reload_req = Request::ReloadConfig.encode_line().expect("encode");
-    let reply = driver.handle_ipc_line(Instant::from_millis(400), WallTime::EPOCH, &reload_req);
-    assert!(matches!(
-        Response::decode_line(&reply).expect("decode"),
-        Response::Ok { .. }
-    ));
+    // Commit (preview == false) releases back to disk authority; matching palette.toml write
+    // deduplicates as a no-op while preserving theme.json layout fields.
+    let mut committed_theme = driver.shell().theme().clone();
+    committed_theme.bar = gary_config::BarTheme::default();
+    committed_theme.font = gary_config::FontTheme::default();
+    committed_theme.spacing = gary_config::SpacingTheme::default();
+    committed_theme.radius = gary_config::RadiusTheme::default();
+    committed_theme
+        .colors
+        .insert("accent".to_owned(), parse_color("#00cc88"));
+    driver.apply_live_theme_with_preview(
+        committed_theme,
+        false,
+        Instant::from_millis(350),
+        WallTime::EPOCH,
+    );
     assert_eq!(
         driver.shell().theme().colors.get("accent"),
-        Some(&expected_accent)
+        Some(&parse_color("#00cc88"))
     );
     assert_eq!(driver.shell().theme().bar.height, 36.0);
 
+    // Build a palette.toml matching the committed theme colors so disk matches live theme.
+    let mut toml_lines = String::new();
+    for (k, v) in &driver.shell().theme().colors {
+        let hex = format!(
+            "#{:02x}{:02x}{:02x}",
+            (v.r().clamp(0.0, 1.0) * 255.0).round() as u8,
+            (v.g().clamp(0.0, 1.0) * 255.0).round() as u8,
+            (v.b().clamp(0.0, 1.0) * 255.0).round() as u8,
+        );
+        toml_lines.push_str(&format!("{k} = \"{hex}\"\n"));
+    }
+    fs::write(paths.palette_config(), toml_lines).expect("write committed palette.toml");
+    let committed_file = fs::File::options()
+        .write(true)
+        .open(paths.palette_config())
+        .expect("open palette.toml");
+    committed_file
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(300))
+        .expect("set committed palette mtime");
+    drop(driver.take_dirty_overlays());
+    drop(driver.drain_overlay_commands());
+
+    driver
+        .reload_from_disk(Instant::from_millis(400), WallTime::EPOCH)
+        .expect("matching palette reload is noop");
+    assert!(!driver.take_dirty_overlays().bar_dirty);
+    assert!(driver.drain_overlay_commands().is_empty());
+
+    // Subsequent theme.json edit hot-reloads cleanly now that preview == false released authority.
+    fs::write(
+        paths.theme_config(),
+        r##"{
+            "colors": {
+                "background": "#222222",
+                "accent": "#00cc88",
+                "pillBg": "#333333"
+            },
+            "bar": { "height": 44, "paddingX": 14, "background": "solid", "glassyAlpha": 0.25 }
+        }"##,
+    )
+    .expect("update theme.json");
+    let updated_theme_file = fs::File::options()
+        .write(true)
+        .open(paths.theme_config())
+        .expect("open updated theme.json");
+    updated_theme_file
+        .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(400))
+        .expect("set updated theme mtime");
+    driver
+        .reload_from_disk(Instant::from_millis(500), WallTime::EPOCH)
+        .expect("reload updated theme.json");
+    assert_eq!(driver.shell().theme().bar.height, 44.0);
+    assert!(driver.take_dirty_overlays().bar_dirty);
+
+    drop(driver);
+    cleanup_paths(&paths);
+}
+
+#[test]
+fn reload_from_disk_updates_bridge_theme_before_booting_new_plugin_vm() {
+    let paths = temp_paths("boot-theme-order");
+    let plugin_dir = paths.user_plugins_dir().join("user.init-theme");
+    fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
+    fs::write(
+        plugin_dir.join("manifest.json"),
+        r#"{
+            "schemaVersion": 2,
+            "id": "user.init-theme",
+            "kinds": ["bar-widget"],
+            "entryPoints": { "bar-widget": "widget.tsx" }
+        }"#,
+    )
+    .expect("write manifest");
+    fs::write(
+        plugin_dir.join("widget.tsx"),
+        r#"
+const theme = require("@gary/theme");
+const bootAccent: string = theme.tokens().accent;
+export function getBootAccent() { return bootAccent; }
+export function render(view: any) { return <text>{bootAccent}</text>; }
+"#,
+    )
+    .expect("write widget");
+    fs::write(paths.shell_config(), r#"{ "enabled": [] }"#).expect("write initial shell.json");
+    fs::write(paths.palette_config(), "accent = \"#111111\"\n").expect("write initial palette");
+
+    let mut driver = boot_driver(&paths);
+
+    // Update palette AND enable the plugin in one reload_from_disk call.
+    fs::write(paths.palette_config(), "accent = \"#ee44aa\"\n").expect("write updated palette");
+    fs::write(
+        paths.shell_config(),
+        r#"{ "enabled": ["user.init-theme"], "bar": { "left": ["user.init-theme"] } }"#,
+    )
+    .expect("enable plugin");
+
+    driver
+        .reload_from_disk(Instant::from_millis(100), WallTime::EPOCH)
+        .expect("reload enabling plugin with new theme");
+
+    let slot = SlotKey::new(
+        PluginId::parse("user.init-theme").expect("id"),
+        PluginKind::BarWidget,
+    );
+    assert_eq!(
+        driver.call_slot_json(&slot, "getBootAccent", &[]),
+        Some(serde_json::json!("#ee44aa")),
+        "newly booted VM must observe updated @gary/theme during module init"
+    );
+
+    drop(driver);
     cleanup_paths(&paths);
 }

@@ -1,7 +1,7 @@
 //! Disk config loading, user + managed package plugin discovery, and process-cached `.psbc`
 //! precompilation for built-in plugins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -58,12 +58,16 @@ pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDrive
     let palette_path = paths.palette_config();
     let theme_path = paths.theme_config();
 
-    let palette = match fs::read_to_string(&palette_path) {
-        Ok(raw) => {
-            Palette::parse_toml(&raw).map_err(|e| ShellDriverError::Config(e.to_string()))?
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Palette::default(),
+    let palette_raw = match fs::read_to_string(&palette_path) {
+        Ok(raw) => Some(raw),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(ShellDriverError::Io(e)),
+    };
+    let palette = match &palette_raw {
+        Some(raw) => {
+            Palette::parse_toml(raw).map_err(|e| ShellDriverError::Config(e.to_string()))?
+        }
+        None => Palette::default(),
     };
 
     let mut theme = match fs::read_to_string(&theme_path) {
@@ -73,8 +77,14 @@ pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDrive
         Err(e) => return Err(ShellDriverError::Io(e)),
     };
 
-    if palette_is_newer_than_theme(&palette_path, &theme_path) {
-        theme.colors = palette.colors().clone();
+    if let Some(raw) = &palette_raw
+        && palette_is_newer_than_theme(&palette_path, &theme_path)
+    {
+        for key in explicit_palette_keys(raw) {
+            if let Some(color) = palette.get(&key) {
+                theme.colors.insert(key, color);
+            }
+        }
     }
 
     let config = match fs::read_to_string(paths.shell_config()) {
@@ -115,6 +125,20 @@ pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDrive
         plugin_roots,
         catalog: catalog.into_values().collect(),
     })
+}
+
+fn explicit_palette_keys(raw: &str) -> BTreeSet<String> {
+    raw.lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                return None;
+            }
+            let (raw_key, _) = trimmed.split_once('=')?;
+            let key = raw_key.trim().trim_matches('"').trim_matches('\'');
+            (key != "mode" && !key.is_empty()).then(|| key.to_owned())
+        })
+        .collect()
 }
 
 fn palette_is_newer_than_theme(palette_path: &Path, theme_path: &Path) -> bool {

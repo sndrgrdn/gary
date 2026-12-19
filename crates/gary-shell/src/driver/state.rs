@@ -91,7 +91,7 @@ impl ProcessPhase {
 pub(crate) enum ThemeSource {
     #[default]
     Disk,
-    Daemon,
+    DaemonPreview,
 }
 
 /// Bar-widget toggle guard armed by a click inside the bar band.

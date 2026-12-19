@@ -14,9 +14,9 @@ use crate::driver::{ShellDriver, ShellDriverError};
 impl ShellDriver {
     /// Reloads config, theme, palette, and discovered plugins from disk into `Shell`.
     ///
-    /// When `ThemeSource::Daemon` is active, keeps the live daemon theme so background file
-    /// watches never fight `garyd` previews or commits. Skips redundant `ConfigReloaded` work
-    /// when disk state matches what is already applied, and uses lightweight
+    /// When `ThemeSource::DaemonPreview` is active, keeps the live preview theme so background
+    /// file watches never clobber uncommitted `garyd` previews. Skips redundant `ConfigReloaded`
+    /// work when disk state matches what is already applied, and uses lightweight
     /// [`Event::ThemeApplied`] when only the theme changed.
     pub fn reload_from_disk(
         &mut self,
@@ -25,7 +25,7 @@ impl ShellDriver {
     ) -> Result<(), ShellDriverError> {
         let disk = load_disk_state(&self.paths)?;
         let effective_theme = match self.theme_source {
-            ThemeSource::Daemon => self.shell.theme().clone(),
+            ThemeSource::DaemonPreview => self.shell.theme().clone(),
             ThemeSource::Disk => disk.theme,
         };
         let theme_changed = effective_theme != *self.shell.theme();
@@ -43,6 +43,7 @@ impl ShellDriver {
 
         if !config_changed && !catalog_changed && !roots_changed {
             if theme_changed {
+                self.bridge.set_theme(&effective_theme);
                 self.dispatch(
                     now,
                     wall,
@@ -85,6 +86,9 @@ impl ShellDriver {
         self.bar_slots = build_bar_slots(&disk.config);
         self.bridge
             .set_all_plugin_settings(merge_plugin_settings(&disk.catalog, &disk.config.settings));
+        if theme_changed {
+            self.bridge.set_theme(&effective_theme);
+        }
         self.dirty.bar_dirty = true;
         self.dispatch(
             now,
