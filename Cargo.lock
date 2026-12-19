@@ -228,6 +228,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gary-launcher"
+version = "0.10.0-alpha.1"
+dependencies = [
+ "gary-client",
+ "gary-config",
+ "gary-types",
+ "gary-ui",
+ "garyd-core",
+ "rune",
+ "tear-pbt",
+]
+
+[[package]]
 name = "gary-macos"
 version = "0.10.0-alpha.1"
 dependencies = [
