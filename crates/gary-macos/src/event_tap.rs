@@ -248,10 +248,11 @@ pub(crate) fn spawn_event_tap<State: Send + Sync + 'static>(
             CGEvent::tap_enable(&port, false);
             detach_stop_observer(&rl, &observer);
             set_port(&state_thread, None);
-            let _keep_observer = observer;
-            let _keep_port: CFRetained<CFMachPort> = port;
-            let _keep_phase = phase;
-            let _keep_state = state_thread;
+            drop(observer);
+            drop(port);
+            drop(source);
+            drop(phase);
+            drop(state_thread);
         })
         .map_err(|e| format!("failed to spawn {name} thread: {e}"))?;
 

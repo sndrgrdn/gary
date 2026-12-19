@@ -43,8 +43,12 @@ struct RecordingSink {
 }
 
 impl DaemonEffectsSink for RecordingSink {
-    fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) {}
-    fn sync_hotkeys(&self, _hotkeys: &BTreeSet<Hotkey>) {}
+    fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) -> Result<(), String> {
+        Ok(())
+    }
+    fn sync_hotkeys(&self, _hotkeys: &BTreeSet<Hotkey>) -> Result<(), String> {
+        Ok(())
+    }
     fn activate_app(&self, _target: &str) {}
     fn persist_theme(&self, theme: &Theme) {
         if let Ok(mut guard) = self.persisted.lock() {
@@ -537,11 +541,11 @@ fn end_to_end_garyd_preview_under_8ms_and_reverts_on_esc_and_disconnect() {
     );
     assert!(ghostty_path.exists());
     assert!(neovim_path.exists());
-    assert_eq!(sink.persisted.lock().expect("sink lock").len(), 1);
 
     drop(theme_client2);
     drop(bar);
     handle.shutdown();
+    assert_eq!(sink.persisted.lock().expect("sink lock").len(), 1);
     drop(fs::remove_dir_all(&dir));
 }
 

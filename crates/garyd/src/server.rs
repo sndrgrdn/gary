@@ -376,14 +376,12 @@ impl ClientOutbound {
         if q.closed {
             return false;
         }
-        if q.pending_theme.is_some()
-            && q.items.len() + 1 < CLIENT_OUTBOUND_CAPACITY
-            && let Some(theme_bytes) = q.pending_theme.take()
-        {
-            q.items.push_back(theme_bytes);
-        }
-        if q.items.len() >= CLIENT_OUTBOUND_CAPACITY {
+        let needed = 1 + usize::from(q.pending_theme.is_some());
+        if q.items.len() + needed > CLIENT_OUTBOUND_CAPACITY {
             return false;
+        }
+        if let Some(theme_bytes) = q.pending_theme.take() {
+            q.items.push_back(theme_bytes);
         }
         q.items.push_back(bytes);
         cv.notify_one();

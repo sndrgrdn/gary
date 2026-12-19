@@ -36,8 +36,12 @@ fn temp_dir(label: &str) -> PathBuf {
 struct NoopSink;
 
 impl DaemonEffectsSink for NoopSink {
-    fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) {}
-    fn sync_hotkeys(&self, _hotkeys: &BTreeSet<Hotkey>) {}
+    fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) -> Result<(), String> {
+        Ok(())
+    }
+    fn sync_hotkeys(&self, _hotkeys: &BTreeSet<Hotkey>) -> Result<(), String> {
+        Ok(())
+    }
     fn activate_app(&self, _target: &str) {}
     fn persist_theme(&self, _theme: &Theme) {}
 }
