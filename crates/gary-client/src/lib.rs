@@ -15,7 +15,30 @@ use gary_config::{Palette, Theme};
 use gary_types::DisplayId;
 use garyd_core::{BusMessage, BusRequest, BusTopic, ClientId, DisplayInsets, HotkeyBinding};
 
+mod state;
+mod supervisor;
+
+pub use state::{
+    ConnectionEffect, ConnectionEvent, ConnectionState, HEALTHY_RESET_THRESHOLD, INITIAL_BACKOFF,
+    MAX_BACKOFF, ReconnectStateMachine, backoff_for_attempt,
+};
+pub use supervisor::{
+    ClientSender, ClientSupervisor, HOTKEY_RETRY_DELAY, MAX_HOTKEY_RETRIES, SupervisorConfig,
+    SupervisorEvent,
+};
+
 const MAX_LINE_BYTES: usize = 1024 * 1024;
+
+/// Loads `palette.toml` from `palette_path` (falling back to [`Palette::default`]) and returns
+/// the derived [`Theme`] for standalone mode.
+#[must_use]
+pub fn load_standalone_theme(palette_path: Option<&Path>) -> Theme {
+    let palette = palette_path
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|raw| Palette::parse_toml(&raw).ok())
+        .unwrap_or_default();
+    Theme::from_palette(&palette)
+}
 
 /// Default `garyd` Unix socket path (`$TMPDIR/garyd.sock`).
 #[must_use]
@@ -98,6 +121,76 @@ fn write_request(writer: &mut UnixStream, req: &BusRequest) -> Result<(), Client
     Ok(())
 }
 
+struct LineReader {
+    reader: BufReader<UnixStream>,
+    line_buf: Vec<u8>,
+}
+
+impl fmt::Debug for LineReader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LineReader")
+            .field("buffered_bytes", &self.line_buf.len())
+            .finish()
+    }
+}
+
+impl LineReader {
+    fn new(stream: UnixStream) -> Self {
+        Self {
+            reader: BufReader::new(stream),
+            line_buf: Vec::with_capacity(512),
+        }
+    }
+
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<(), ClientError> {
+        self.reader.get_ref().set_read_timeout(timeout)?;
+        Ok(())
+    }
+
+    fn read_message(&mut self) -> Result<Option<BusMessage>, ClientError> {
+        loop {
+            let max_to_read =
+                u64::try_from((MAX_LINE_BYTES + 1).saturating_sub(self.line_buf.len()))
+                    .unwrap_or(u64::MAX);
+            match self
+                .reader
+                .by_ref()
+                .take(max_to_read)
+                .read_until(b'\n', &mut self.line_buf)
+            {
+                Ok(0) => {
+                    if self.line_buf.is_empty() {
+                        return Ok(None);
+                    }
+                    break;
+                }
+                Ok(_) => {
+                    if self.line_buf.len() > MAX_LINE_BYTES {
+                        self.line_buf.clear();
+                        return Err(ClientError::FrameTooLarge {
+                            limit: MAX_LINE_BYTES,
+                        });
+                    }
+                    if self.line_buf.last() == Some(&b'\n') {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                    return Err(ClientError::Io(err));
+                }
+                Err(err) => {
+                    self.line_buf.clear();
+                    return Err(ClientError::Io(err));
+                }
+            }
+        }
+        let parsed = serde_json::from_slice(&self.line_buf);
+        self.line_buf.clear();
+        Ok(Some(parsed?))
+    }
+}
+
 impl GaryWriter {
     /// Returns the monotonic [`ClientId`] assigned by `garyd`.
     #[must_use]
@@ -150,10 +243,8 @@ impl GaryWriter {
 /// Persistent bidirectional client connected to `garyd.sock`.
 #[derive(Debug)]
 pub struct GaryClient {
-    client_id: ClientId,
-    writer: UnixStream,
-    reader: BufReader<UnixStream>,
-    line_buf: Vec<u8>,
+    writer: GaryWriter,
+    reader: LineReader,
 }
 
 impl GaryClient {
@@ -164,15 +255,16 @@ impl GaryClient {
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         let read_clone = stream.try_clone()?;
         let mut client = Self {
-            client_id: ClientId(0),
-            writer: stream,
-            reader: BufReader::new(read_clone),
-            line_buf: Vec::with_capacity(512),
+            writer: GaryWriter {
+                client_id: ClientId(0),
+                writer: stream,
+            },
+            reader: LineReader::new(read_clone),
         };
         client.send(&BusRequest::Hello { name: name.into() })?;
         match client.read_message()? {
             Some(BusMessage::Welcome { client: id }) => {
-                client.client_id = id;
+                client.writer.client_id = id;
                 client.set_read_timeout(None)?;
                 Ok(client)
             }
@@ -191,45 +283,39 @@ impl GaryClient {
         if let Ok(client) = Self::connect(socket_path, name) {
             return BusMode::Connected(client);
         }
-        let palette = palette_path
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|raw| Palette::parse_toml(&raw).ok())
-            .unwrap_or_default();
         BusMode::Standalone {
-            theme: Theme::from_palette(&palette),
+            theme: load_standalone_theme(palette_path),
         }
     }
 
     /// Returns the monotonic [`ClientId`] assigned by `garyd`.
     #[must_use]
     pub const fn client_id(&self) -> ClientId {
-        self.client_id
+        self.writer.client_id()
     }
 
     /// Clones the write half of this connection so another thread can send requests while
     /// this client blocks in [`Self::read_message`].
     pub fn try_clone_writer(&self) -> Result<GaryWriter, ClientError> {
         Ok(GaryWriter {
-            client_id: self.client_id,
-            writer: self.writer.try_clone()?,
+            client_id: self.writer.client_id(),
+            writer: self.writer.writer.try_clone()?,
         })
     }
 
     /// Shuts down both halves of the underlying Unix socket so any blocked reader exits cleanly.
     pub fn shutdown(&self) -> Result<(), ClientError> {
-        self.writer.shutdown(Shutdown::Both)?;
-        Ok(())
+        self.writer.shutdown()
     }
 
     /// Configures read timeout on the underlying Unix stream (`None` = blocking).
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> Result<(), ClientError> {
-        self.reader.get_ref().set_read_timeout(timeout)?;
-        Ok(())
+        self.reader.set_read_timeout(timeout)
     }
 
     /// Sends one NDJSON [`BusRequest`] frame to `garyd`.
     pub fn send(&mut self, req: &BusRequest) -> Result<(), ClientError> {
-        write_request(&mut self.writer, req)
+        self.writer.send(req)
     }
 
     /// Replaces this client's active topic subscriptions.
@@ -244,17 +330,17 @@ impl GaryClient {
 
     /// Broadcasts a connection-scoped live theme preview to all `Theme` subscribers.
     pub fn theme_preview(&mut self, theme: Theme) -> Result<(), ClientError> {
-        self.send(&BusRequest::ThemePreview { theme })
+        self.writer.theme_preview(theme)
     }
 
     /// Commits a theme persistently and broadcasts it to all `Theme` subscribers.
     pub fn theme_commit(&mut self, theme: Theme) -> Result<(), ClientError> {
-        self.send(&BusRequest::ThemeCommit { theme })
+        self.writer.theme_commit(theme)
     }
 
     /// Reverts an active preview owned by this client.
     pub fn theme_revert(&mut self) -> Result<(), ClientError> {
-        self.send(&BusRequest::ThemeRevert)
+        self.writer.theme_revert()
     }
 
     /// Publishes per-display reserved bar insets.
@@ -262,14 +348,12 @@ impl GaryClient {
         &mut self,
         insets: BTreeMap<DisplayId, DisplayInsets>,
     ) -> Result<(), ClientError> {
-        self.send(&BusRequest::UpdateInsets { insets })
+        self.writer.update_insets(insets)
     }
 
     /// Broadcasts a named action (e.g. `"gary-launcher:toggle"`) on the `Actions` topic.
     pub fn emit_action(&mut self, action: impl Into<String>) -> Result<(), ClientError> {
-        self.send(&BusRequest::EmitAction {
-            action: action.into(),
-        })
+        self.writer.emit_action(action)
     }
 
     /// Publishes a JSON payload on a custom topic.
@@ -291,46 +375,7 @@ impl GaryClient {
 
     /// Reads the next NDJSON [`BusMessage`] pushed by `garyd`, returning `Ok(None)` on clean EOF.
     pub fn read_message(&mut self) -> Result<Option<BusMessage>, ClientError> {
-        loop {
-            let max_to_read =
-                u64::try_from((MAX_LINE_BYTES + 1).saturating_sub(self.line_buf.len()))
-                    .unwrap_or(u64::MAX);
-            match self
-                .reader
-                .by_ref()
-                .take(max_to_read)
-                .read_until(b'\n', &mut self.line_buf)
-            {
-                Ok(0) => {
-                    if self.line_buf.is_empty() {
-                        return Ok(None);
-                    }
-                    break;
-                }
-                Ok(_) => {
-                    if self.line_buf.len() > MAX_LINE_BYTES {
-                        self.line_buf.clear();
-                        return Err(ClientError::FrameTooLarge {
-                            limit: MAX_LINE_BYTES,
-                        });
-                    }
-                    if self.line_buf.last() == Some(&b'\n') {
-                        break;
-                    }
-                }
-                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
-                Err(err) if matches!(err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                    return Err(ClientError::Io(err));
-                }
-                Err(err) => {
-                    self.line_buf.clear();
-                    return Err(ClientError::Io(err));
-                }
-            }
-        }
-        let parsed = serde_json::from_slice(&self.line_buf);
-        self.line_buf.clear();
-        Ok(Some(parsed?))
+        self.reader.read_message()
     }
 }
 
@@ -343,10 +388,11 @@ mod tests {
         let (client_stream, peer_stream) = UnixStream::pair().expect("unix stream pair");
         let read_clone = client_stream.try_clone().expect("clone stream");
         let client = GaryClient {
-            client_id: ClientId(1),
-            writer: client_stream,
-            reader: BufReader::new(read_clone),
-            line_buf: Vec::with_capacity(512),
+            writer: GaryWriter {
+                client_id: ClientId(1),
+                writer: client_stream,
+            },
+            reader: LineReader::new(read_clone),
         };
         (client, peer_stream)
     }
@@ -370,8 +416,8 @@ mod tests {
             err,
             ClientError::FrameTooLarge { limit } if limit == MAX_LINE_BYTES
         ));
-        assert!(client.line_buf.is_empty());
-        assert!(client.line_buf.capacity() <= MAX_LINE_BYTES * 2 + 4096);
+        assert!(client.reader.line_buf.is_empty());
+        assert!(client.reader.line_buf.capacity() <= MAX_LINE_BYTES * 2 + 4096);
 
         drop(client);
         writer.join().expect("writer thread join");
@@ -400,7 +446,7 @@ mod tests {
             ClientError::Io(ref io_err)
                 if matches!(io_err.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock)
         ));
-        assert_eq!(client.line_buf.len(), split);
+        assert_eq!(client.reader.line_buf.len(), split);
 
         peer.write_all(&frame[split..]).expect("write second half");
         peer.flush().expect("flush second half");
@@ -410,6 +456,6 @@ mod tests {
             .expect("set generous read timeout");
         let msg = client.read_message().expect("reassembled read");
         assert_eq!(msg, Some(expected));
-        assert!(client.line_buf.is_empty());
+        assert!(client.reader.line_buf.is_empty());
     }
 }
