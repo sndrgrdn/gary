@@ -280,3 +280,73 @@ fn popover_surface_aligns_inset_and_rows_at_x16() {
         );
     }
 }
+
+#[test]
+fn list_row_truncates_long_labels_and_meta_without_overflow_or_icon_crush() {
+    let long_label =
+        "A very long application entry name that must truncate cleanly inside a compact panel";
+    let long_meta =
+        "/Users/example/Documents/Projects/really/deep/nested/directory/output-report.txt";
+
+    for (theme, dark) in [(dark_theme(), true), (light_theme(), false)] {
+        let tokens = ThemeTokens::from_theme(&theme);
+        let (elements, warnings) = render_headless((360.0, 240.0), dark, move |_| {
+            glass_surface_with_kind(
+                &tokens,
+                GlassKind::Glass,
+                220.0,
+                14.0,
+                8.0,
+                8.0,
+                4.0,
+                [
+                    list_row(
+                        &tokens,
+                        ListRowProps {
+                            label: long_label,
+                            icon: Some(el().key("row.icon.long").size(14.0, 14.0).fill(tokens.fg)),
+                            meta: Some("⌘1"),
+                            key: Some("row.long_label"),
+                            ..ListRowProps::default()
+                        },
+                    ),
+                    list_row(
+                        &tokens,
+                        ListRowProps {
+                            label: "Settings",
+                            meta: Some(long_meta),
+                            key: Some("row.long_meta"),
+                            ..ListRowProps::default()
+                        },
+                    ),
+                    list_row(
+                        &tokens,
+                        ListRowProps {
+                            label: long_label,
+                            icon: Some(el().key("row.icon.both").size(14.0, 14.0).fill(tokens.fg)),
+                            meta: Some(long_meta),
+                            key: Some("row.both_long"),
+                            ..ListRowProps::default()
+                        },
+                    ),
+                ],
+            )
+        });
+
+        assert!(
+            warnings.is_empty(),
+            "long row overflow warnings (dark={dark}): {warnings:?}"
+        );
+
+        let icon_long = find_by_key(&elements, "row.icon.long");
+        assert_near(icon_long.map(|e| e.rect[2]), 14.0, "long label icon width");
+        let icon_both = find_by_key(&elements, "row.icon.both");
+        assert_near(icon_both.map(|e| e.rect[2]), 14.0, "both long icon width");
+
+        let short_meta = find_by_text(&elements, "⌘1");
+        assert!(
+            short_meta.is_some_and(|e| e.rect[2] >= 12.0),
+            "short meta hint should remain visible beside long label: {short_meta:?}"
+        );
+    }
+}
