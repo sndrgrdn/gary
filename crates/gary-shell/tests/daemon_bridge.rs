@@ -38,8 +38,12 @@ struct RecordingSink {
 }
 
 impl DaemonEffectsSink for RecordingSink {
-    fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) {}
-    fn sync_hotkeys(&self, _hotkeys: &BTreeSet<Hotkey>) {}
+    fn sync_hyperkey(&self, _spec: Option<HyperKeySpec>) -> Result<(), String> {
+        Ok(())
+    }
+    fn sync_hotkeys(&self, _hotkeys: &BTreeSet<Hotkey>) -> Result<(), String> {
+        Ok(())
+    }
     fn activate_app(&self, _target: &str) {}
     fn persist_theme(&self, theme: &Theme) {
         if let Ok(mut guard) = self.persisted.lock() {
@@ -136,13 +140,13 @@ fn daemon_bridge_receives_live_theme_previews_reverts_and_commits_with_zero_disk
         .expect("commit received");
     assert_eq!(got_commit, committed);
     assert!(!is_commit_preview);
+
+    drop(bridge);
+    drop(_daemon);
     assert_eq!(
         sink.persisted.lock().expect("lock").as_slice(),
         &[committed]
     );
-
-    drop(bridge);
-    drop(_daemon);
     drop(fs::remove_dir_all(&dir));
 }
 
