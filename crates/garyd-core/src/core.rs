@@ -142,8 +142,7 @@ pub struct DaemonCore {
     keys: KeysConfig,
     theme: ThemeState,
     displays: Vec<DisplayInfo>,
-    insets: BTreeMap<DisplayId, DisplayInsets>,
-    insets_owner: Option<ClientId>,
+    insets: Option<(ClientId, BTreeMap<DisplayId, DisplayInsets>)>,
     clients: BTreeMap<ClientId, ClientSession>,
     hotkey_owners: BTreeMap<Hotkey, HotkeyOwner>,
 }
@@ -156,8 +155,7 @@ impl DaemonCore {
             keys,
             theme: ThemeState::Committed { theme },
             displays: Vec::new(),
-            insets: BTreeMap::new(),
-            insets_owner: None,
+            insets: None,
             clients: BTreeMap::new(),
             hotkey_owners: BTreeMap::new(),
         };
@@ -203,9 +201,12 @@ impl DaemonCore {
                 format!("theme preview owner {owner:?} is not connected")
             })?;
         }
-        if let Some(owner) = self.insets_owner {
-            ensure(self.clients.contains_key(&owner), "DaemonCore", || {
+        if let Some((owner, map)) = &self.insets {
+            ensure(self.clients.contains_key(owner), "DaemonCore", || {
                 format!("insets owner {owner:?} is not connected")
+            })?;
+            ensure(!map.is_empty(), "DaemonCore", || {
+                "insets entry must be None when empty".to_owned()
             })?;
         }
         let mut expected_owners: BTreeMap<Hotkey, HotkeyOwner> = BTreeMap::new();
@@ -280,18 +281,15 @@ impl DaemonCore {
                         &mut effects,
                     );
                 }
-                if self.insets_owner == Some(client) {
-                    self.insets_owner = None;
-                    if !self.insets.is_empty() {
-                        self.insets.clear();
-                        self.broadcast_topic(
-                            &BusTopic::Insets,
-                            BusMessage::Insets {
-                                insets: BTreeMap::new(),
-                            },
-                            &mut effects,
-                        );
-                    }
+                if matches!(&self.insets, Some((owner, _)) if *owner == client) {
+                    self.insets = None;
+                    self.broadcast_topic(
+                        &BusTopic::Insets,
+                        BusMessage::Insets {
+                            insets: BTreeMap::new(),
+                        },
+                        &mut effects,
+                    );
                 }
             }
             DaemonEvent::SetSubscriptions { client, topics } => {
@@ -327,7 +325,10 @@ impl DaemonCore {
                             effects.push(DaemonEffect::SendToClient {
                                 client,
                                 message: BusMessage::Insets {
-                                    insets: self.insets.clone(),
+                                    insets: self
+                                        .insets
+                                        .as_ref()
+                                        .map_or_else(BTreeMap::new, |(_, map)| map.clone()),
                                 },
                             });
                         }
@@ -344,14 +345,18 @@ impl DaemonCore {
                 for binding in bindings {
                     let conflict = match self.hotkey_owners.get(&binding.hotkey) {
                         Some(HotkeyOwner::Builtin) => Some("built-in keys.toml".to_owned()),
-                        Some(HotkeyOwner::Client { client: other, .. }) if *other != client => {
-                            let other_name = self
-                                .clients
-                                .get(other)
-                                .map_or("another client", |c| c.name.as_str());
-                            Some(other_name.to_owned())
+                        Some(HotkeyOwner::Client { client: other, .. }) => {
+                            if *other != client {
+                                let other_name = self
+                                    .clients
+                                    .get(other)
+                                    .map_or("another client", |c| c.name.as_str());
+                                Some(other_name.to_owned())
+                            } else {
+                                None
+                            }
                         }
-                        _ => None,
+                        None => None,
                     };
                     if let Some(holder) = conflict {
                         effects.push(DaemonEffect::SendToClient {
@@ -510,13 +515,16 @@ impl DaemonCore {
                 if !self.clients.contains_key(&client) {
                     return effects;
                 }
-                self.insets_owner = if insets.is_empty() {
+                let changed = match &self.insets {
+                    Some((_, current)) => current != &insets,
+                    None => !insets.is_empty(),
+                };
+                self.insets = if insets.is_empty() {
                     None
                 } else {
-                    Some(client)
+                    Some((client, insets.clone()))
                 };
-                if insets != self.insets {
-                    self.insets = insets.clone();
+                if changed {
                     self.broadcast_topic(
                         &BusTopic::Insets,
                         BusMessage::Insets { insets },

@@ -115,21 +115,44 @@ fn parse_args() -> Result<Option<CliConfig>, String> {
     }))
 }
 
+fn reap_child(mut child: std::process::Child, label: &'static str) {
+    if let Err(err) = std::thread::Builder::new()
+        .name(format!("gary-launcher-reap-{label}"))
+        .spawn(move || {
+            drop(child.wait());
+        })
+    {
+        eprintln!("gary-launcher: failed to spawn reaper thread for {label}: {err}");
+    }
+}
+
 fn execute_side_effects(effects: &[LauncherEffect]) {
     for effect in effects {
         match effect {
             LauncherEffect::ShowWindow | LauncherEffect::HideWindow => {}
             LauncherEffect::LaunchApp { target } => {
-                if let Err(err) = Command::new("open").arg(target).spawn() {
-                    eprintln!("gary-launcher: failed to open {}: {err}", target.display());
+                match Command::new("open").arg(target).spawn() {
+                    Ok(child) => reap_child(child, "open"),
+                    Err(err) => {
+                        eprintln!("gary-launcher: failed to open {}: {err}", target.display());
+                    }
                 }
             }
             LauncherEffect::CopyText { text } => {
-                if let Ok(mut child) = Command::new("pbcopy").stdin(Stdio::piped()).spawn()
-                    && let Some(mut stdin) = child.stdin.take()
-                    && let Err(err) = stdin.write_all(text.as_bytes())
-                {
-                    eprintln!("gary-launcher: failed to write to pbcopy: {err}");
+                match Command::new("pbcopy").stdin(Stdio::piped()).spawn() {
+                    Ok(mut child) => {
+                        if let Some(mut stdin) = child.stdin.take()
+                            && let Err(err) = stdin.write_all(text.as_bytes())
+                        {
+                            eprintln!("gary-launcher: failed to write to pbcopy: {err}");
+                        }
+                        if let Err(err) = child.wait() {
+                            eprintln!("gary-launcher: failed to wait for pbcopy: {err}");
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("gary-launcher: failed to spawn pbcopy: {err}");
+                    }
                 }
             }
         }

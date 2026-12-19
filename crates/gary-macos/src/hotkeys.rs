@@ -76,6 +76,8 @@ unsafe extern "C-unwind" fn tap_callback(
     let keycode =
         CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode) as u16;
     let modifiers = cgflags_to_modifiers(CGEvent::flags(Some(event)));
+    let is_autorepeat =
+        CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventAutorepeat) != 0;
 
     let matched = {
         let Ok(st) = state_mutex.lock() else {
@@ -91,8 +93,10 @@ unsafe extern "C-unwind" fn tap_callback(
         return event_ptr.as_ptr();
     };
 
-    if let Some(cb) = callback {
-        cb(hotkey);
+    if !is_autorepeat && let Some(cb) = callback {
+        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || cb(hotkey),
+        )));
     }
     std::ptr::null_mut()
 }

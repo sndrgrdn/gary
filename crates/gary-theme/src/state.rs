@@ -114,32 +114,34 @@ impl ThemePickerState {
                 },
                 ThemePickerEvent::Open,
             ) => {
-                let bounded = if catalog.is_empty() {
-                    0
-                } else {
-                    selected.min(catalog.len() - 1)
-                };
-                (
-                    Self::Open {
-                        active_id,
-                        selected: bounded,
-                        previewing: if catalog.is_empty() {
-                            false
-                        } else {
-                            previewing
+                if catalog.is_empty() {
+                    (
+                        Self::Open {
+                            active_id,
+                            selected: 0,
+                            previewing: false,
                         },
-                    },
-                    Vec::new(),
-                )
+                        Self::revert_if(previewing),
+                    )
+                } else {
+                    (
+                        Self::Open {
+                            active_id,
+                            selected: selected.min(catalog.len() - 1),
+                            previewing,
+                        },
+                        Vec::new(),
+                    )
+                }
             }
             (
                 Self::Open {
                     active_id,
                     selected,
-                    previewing: _,
+                    previewing,
                 },
                 ThemePickerEvent::ArrowDown,
-            ) => Self::step_preview(active_id, catalog, |len| {
+            ) => Self::step_preview(active_id, previewing, catalog, |len| {
                 if selected >= len {
                     0
                 } else {
@@ -150,10 +152,10 @@ impl ThemePickerState {
                 Self::Open {
                     active_id,
                     selected,
-                    previewing: _,
+                    previewing,
                 },
                 ThemePickerEvent::ArrowUp,
-            ) => Self::step_preview(active_id, catalog, |len| {
+            ) => Self::step_preview(active_id, previewing, catalog, |len| {
                 if selected == 0 || selected >= len {
                     len - 1
                 } else {
@@ -164,7 +166,7 @@ impl ThemePickerState {
                 Self::Open {
                     active_id,
                     selected,
-                    previewing: _,
+                    previewing,
                 },
                 ThemePickerEvent::Confirm,
             ) => match catalog.get(selected) {
@@ -177,7 +179,7 @@ impl ThemePickerState {
                         ThemePickerEffect::SyncExternalTargets(chosen.clone()),
                     ],
                 ),
-                None => (Self::Hidden { active_id }, Vec::new()),
+                None => (Self::Hidden { active_id }, Self::revert_if(previewing)),
             },
             (
                 Self::Open {
@@ -186,21 +188,23 @@ impl ThemePickerState {
                     previewing,
                 },
                 ThemePickerEvent::Cancel | ThemePickerEvent::Toggle,
-            ) => {
-                let fx = if previewing {
-                    vec![ThemePickerEffect::SendRevert]
-                } else {
-                    Vec::new()
-                };
-                (Self::Hidden { active_id }, fx)
-            }
+            ) => (Self::Hidden { active_id }, Self::revert_if(previewing)),
         };
         *self = next;
         effects
     }
 
+    fn revert_if(previewing: bool) -> Vec<ThemePickerEffect> {
+        if previewing {
+            vec![ThemePickerEffect::SendRevert]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn step_preview(
         active_id: String,
+        previewing: bool,
         catalog: &[NamedPalette],
         next_index: impl FnOnce(usize) -> usize,
     ) -> (Self, Vec<ThemePickerEffect>) {
@@ -211,7 +215,7 @@ impl ThemePickerState {
                     selected: 0,
                     previewing: false,
                 },
-                Vec::new(),
+                Self::revert_if(previewing),
             );
         }
         let idx = next_index(catalog.len());
