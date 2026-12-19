@@ -90,9 +90,14 @@ pub(crate) fn resolve_spawn_path_from_env(explicit_path: Option<&OsStr>) -> OsSt
     )
 }
 
-/// Resolves a bare command name against `path` so child lookup uses the child's effective `PATH`
-/// rather than the parent process's minimal LaunchAgent/Finder `PATH`.
-pub(crate) fn resolve_program_in_path(prog: &str, path: &OsStr) -> Option<PathBuf> {
+/// Resolves a bare command name against `path` (anchoring relative `PATH` entries against `cwd`
+/// when provided) so child lookup uses the child's effective `PATH` rather than the parent
+/// process's minimal LaunchAgent/Finder `PATH`.
+pub(crate) fn resolve_program_in_path(
+    prog: &str,
+    path: &OsStr,
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
     if prog.is_empty() || prog.contains('/') {
         return None;
     }
@@ -100,7 +105,19 @@ pub(crate) fn resolve_program_in_path(prog: &str, path: &OsStr) -> Option<PathBu
         if dir.as_os_str().is_empty() {
             continue;
         }
-        let candidate = dir.join(prog);
+        let resolved_dir = if dir.is_relative()
+            && let Some(base) = cwd
+        {
+            if base.is_relative() {
+                std::env::current_dir()
+                    .map_or_else(|_| base.join(&dir), |cur| cur.join(base).join(&dir))
+            } else {
+                base.join(&dir)
+            }
+        } else {
+            dir
+        };
+        let candidate = resolved_dir.join(prog);
         if let Ok(meta) = candidate.metadata()
             && meta.is_file()
             && meta.permissions().mode() & 0o111 != 0
@@ -176,8 +193,12 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>, wake: Arc<dyn Fn() + Send + Syn
             });
         }
 
+        let cwd = ctx.obj_get_str(opts, "cwd").and_then(|cwd_val| {
+            ctx.with_str(cwd_val, |s| (!s.is_empty()).then(|| PathBuf::from(s)))
+                .flatten()
+        });
         let effective_path = resolve_spawn_path_from_env(explicit_path.as_deref());
-        let resolved_prog = match resolve_program_in_path(&prog, &effective_path) {
+        let resolved_prog = match resolve_program_in_path(&prog, &effective_path, cwd.as_deref()) {
             Some(path) => path,
             None if explicit_path.is_some() && !prog.contains('/') => {
                 return Err(ctx.error(&format!(
@@ -194,12 +215,8 @@ pub(crate) fn make_spawn_fn(host: &mut Host<'_>, wake: Arc<dyn Fn() + Send + Syn
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        if let Some(cwd_val) = ctx.obj_get_str(opts, "cwd") {
-            ctx.with_str(cwd_val, |cwd| {
-                if !cwd.is_empty() {
-                    cmd.current_dir(cwd);
-                }
-            });
+        if let Some(dir) = cwd {
+            cmd.current_dir(dir);
         }
         for (key, value) in custom_env {
             cmd.env(key, value);

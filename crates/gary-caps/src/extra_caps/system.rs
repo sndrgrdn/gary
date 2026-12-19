@@ -188,7 +188,7 @@ pub(crate) fn bind_exec(host: &mut Host<'_>, wake: Arc<dyn Fn() + Send + Sync>) 
             .clamp(50, 60_000);
 
         let effective_path = crate::spawn::resolve_spawn_path_from_env(None);
-        let resolved_prog = crate::spawn::resolve_program_in_path(&prog, &effective_path)
+        let resolved_prog = crate::spawn::resolve_program_in_path(&prog, &effective_path, None)
             .unwrap_or_else(|| std::path::PathBuf::from(&prog));
 
         let mut cmd = Command::new(resolved_prog);

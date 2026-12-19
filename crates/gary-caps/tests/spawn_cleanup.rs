@@ -299,6 +299,8 @@ export function run() {{
   const defaultOut = defaultProc.wait(2000);
   const overrideProc = execMod.spawn(["gary-path-fixture"], {{ env: {{ PATH: {bin_dir_js} }} }});
   const overrideOut = overrideProc.wait(2000);
+  const relProc = execMod.spawn(["gary-path-fixture"], {{ cwd: {bin_dir_js}, env: {{ PATH: "." }} }});
+  const relOut = relProc.wait(2000);
   let missingRejected = false;
   try {{
     execMod.spawn(["sh", "-c", "echo should-not-run"], {{ env: {{ PATH: {bin_dir_js} }} }});
@@ -310,6 +312,8 @@ export function run() {{
     defaultPath: defaultOut.stdout.join(""),
     overrideStatus: overrideOut.status,
     overridePath: overrideOut.stdout.join(""),
+    relStatus: relOut.status,
+    relPath: relOut.stdout.join(""),
     missingRejected,
     execStatus: execOut.status,
     execPath: execOut.stdout,
@@ -358,6 +362,11 @@ export function run() {{
         Some(bin_dir.to_string_lossy().as_ref()),
         "explicit PATH override must be preserved verbatim"
     );
+    assert_eq!(
+        out["relStatus"], 0,
+        "relative PATH entry '.' must resolve against opts.cwd"
+    );
+    assert_eq!(out["relPath"].as_str(), Some("."));
     assert_eq!(
         out["missingRejected"], true,
         "explicit PATH override must not fall back to parent PATH for missing bare command"
