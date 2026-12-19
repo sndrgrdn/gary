@@ -13,6 +13,8 @@ use objc2_core_foundation::{CFRunLoop, CFRunLoopSource, kCFRunLoopCommonModes};
 use crate::event_tap::{self, RunLoopPhase, SendRunLoop};
 use crate::spi;
 
+pub use crate::event_tap::MainLoopTrigger;
+
 pub(crate) const K_IO_MESSAGE_CAN_SYSTEM_SLEEP: u32 = 0xE000_0270;
 pub(crate) const K_IO_MESSAGE_SYSTEM_WILL_SLEEP: u32 = 0xE000_0280;
 pub(crate) const K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON: u32 = 0xE000_0300;
@@ -144,7 +146,11 @@ unsafe extern "C" fn power_callback(
             }
         }
         PowerMessageAction::PoweredOn => {
-            (ctx.on_event)(SystemWakeEvent::PoweredOn);
+            drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || {
+                    (ctx.on_event)(SystemWakeEvent::PoweredOn);
+                },
+            )));
         }
         PowerMessageAction::Ignore => {}
     }
@@ -176,7 +182,11 @@ unsafe extern "C" fn hid_matched_callback(refcon: *mut c_void, iterator: u32) {
     // SAFETY: `refcon` points to `WakeContext` kept alive until after the iterator is released and
     // `IONotificationPortDestroy` completes on the same runloop thread.
     let ctx = unsafe { &*(refcon.cast::<WakeContext>()) };
-    (ctx.on_event)(SystemWakeEvent::HidDeviceAttached);
+    drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || {
+            (ctx.on_event)(SystemWakeEvent::HidDeviceAttached);
+        },
+    )));
 }
 
 /// RAII observer for macOS system wake (`IORegisterForSystemPower`) and HID device attachment
@@ -343,6 +353,8 @@ impl SystemWakeObserver {
                 })));
 
                 event_tap::run_until_stopped(&phase);
+                // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
+                unsafe { rl.remove_source(Some(source), kCFRunLoopCommonModes) };
                 event_tap::detach_stop_observer(&rl, &observer);
                 drop(observer);
                 drop(phase);
@@ -377,12 +389,17 @@ impl Drop for SystemWakeObserver {
     }
 }
 
-/// Runs the current thread's `CFRunLoop` until `wait_for_stop` returns.
+/// Runs the current thread's `CFRunLoop` until `wait_for_stop` returns, executing `on_refresh`
+/// on this thread inside an autorelease pool whenever `trigger.signal()` is called.
 ///
 /// Headless daemons use this on the main thread so CoreGraphics delivers display reconfiguration
-/// callbacks while waiting for shutdown signals off-thread.
-pub fn run_main_runloop_until(wait_for_stop: impl FnOnce() + Send + 'static) {
-    event_tap::run_current_until(wait_for_stop);
+/// callbacks and AppKit `NSScreen` queries run with a valid `MainThreadMarker`.
+pub fn run_main_runloop_until(
+    trigger: MainLoopTrigger,
+    on_refresh: impl Fn() + Send + 'static,
+    wait_for_stop: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
+    event_tap::run_current_until(trigger, on_refresh, wait_for_stop)
 }
 
 #[cfg(test)]

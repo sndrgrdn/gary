@@ -39,11 +39,13 @@ pub trait DaemonEffectsSink: Send + Sync + 'static {
 }
 
 type EventSender = Arc<dyn Fn(DaemonEvent) + Send + Sync>;
+type RefreshHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 /// Default sink backed by `Arc<dyn Platform>`.
 pub struct PlatformEffectsSink {
     platform: Arc<dyn Platform>,
     palette_path: Option<PathBuf>,
+    refresh_hook: Option<RefreshHook>,
     event_sender: Mutex<Option<EventSender>>,
     tmp_seq: AtomicU64,
 }
@@ -55,9 +57,18 @@ impl PlatformEffectsSink {
         Self {
             platform,
             palette_path,
+            refresh_hook: None,
             event_sender: Mutex::new(None),
             tmp_seq: AtomicU64::new(0),
         }
+    }
+
+    /// Attaches an optional callback invoked by [`DaemonEffectsSink::refresh_input`] after
+    /// sleep/wake or keyboard attach.
+    #[must_use]
+    pub fn with_refresh_hook(mut self, hook: RefreshHook) -> Self {
+        self.refresh_hook = Some(hook);
+        self
     }
 }
 
@@ -107,7 +118,10 @@ impl DaemonEffectsSink for PlatformEffectsSink {
     }
 
     fn refresh_input(&self) -> Result<(), String> {
-        gary_macos::hyperkey::refresh_after_wake()
+        match &self.refresh_hook {
+            Some(hook) => hook(),
+            None => Ok(()),
+        }
     }
 }
 

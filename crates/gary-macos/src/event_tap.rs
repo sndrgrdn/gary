@@ -4,13 +4,14 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use gary_types::Modifiers;
 use objc2_core_foundation::{
     CFMachPort, CFRetained, CFRunLoop, CFRunLoopActivity, CFRunLoopObserver,
-    CFRunLoopObserverContext, kCFRunLoopCommonModes,
+    CFRunLoopObserverContext, CFRunLoopSource, CFRunLoopSourceContext, kCFRunLoopCommonModes,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
@@ -66,13 +67,14 @@ impl SendRunLoop {
 }
 
 pub(crate) struct TapPort {
-    port: Mutex<Option<NonNull<CFMachPort>>>,
+    port: Mutex<Option<CFRetained<CFMachPort>>>,
 }
 
-// SAFETY: `TapPort` stores only the event-tap port handle; the pointer is dereferenced only on the
-// event-tap thread while `CFRunLoop::run()` keeps the port alive.
+// SAFETY: `CFRetain`/`CFRelease` on `CFMachPort` and `CGEventTapEnable` are thread-safe on macOS;
+// access to the `Option` slot is serialized by `Mutex`.
 unsafe impl Send for TapPort {}
-// SAFETY: `port` is guarded by a `Mutex` and dereferenced strictly on the event-tap thread.
+// SAFETY: `port` is guarded by a `Mutex` and callers clone the retained handle before calling
+// `CGEvent::tap_enable` outside the lock.
 unsafe impl Sync for TapPort {}
 
 impl TapPort {
@@ -82,19 +84,19 @@ impl TapPort {
         }
     }
 
-    pub(crate) fn set(&self, port: Option<NonNull<CFMachPort>>) {
+    pub(crate) fn set(&self, port: Option<CFRetained<CFMachPort>>) {
         let mut guard = self.port.lock().unwrap_or_else(PoisonError::into_inner);
         *guard = port;
     }
 
     pub(crate) fn enable(&self) {
-        let guard = self.port.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(ptr) = *guard else {
-            return;
+        let port = {
+            let guard = self.port.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.clone()
         };
-        // SAFETY: `spawn_event_tap` clears `self.port` under this mutex before dropping `port`.
-        let port = unsafe { ptr.as_ref() };
-        CGEvent::tap_enable(port, true);
+        if let Some(port) = port {
+            CGEvent::tap_enable(&port, true);
+        }
     }
 }
 
@@ -172,20 +174,138 @@ pub(crate) fn run_until_stopped(phase: &Mutex<RunLoopPhase>) {
     *guard = RunLoopPhase::Stopped;
 }
 
-extern "C-unwind" fn keepalive_perform(_info: *mut c_void) {}
+struct SendSourceTarget {
+    runloop: CFRetained<CFRunLoop>,
+    source: CFRetained<CFRunLoopSource>,
+}
 
-/// Runs the current thread's `CFRunLoop` until `wait_for_stop` returns, keeping a dummy source
-/// installed so `CFRunLoop::run()` never exits prematurely before shutdown is requested.
-pub(crate) fn run_current_until(wait_for_stop: impl FnOnce() + Send + 'static) {
-    use objc2_core_foundation::{CFRunLoopSource, CFRunLoopSourceContext};
+// SAFETY: `CFRetain`/`CFRelease`, `CFRunLoopSourceSignal`, and `CFRunLoopWakeUp` are thread-safe
+// on retained CoreFoundation handles.
+unsafe impl Send for SendSourceTarget {}
+// SAFETY: Shared only via cloned retained handles outside the `Mutex`.
+unsafe impl Sync for SendSourceTarget {}
 
-    let Some(rl) = CFRunLoop::current() else {
-        wait_for_stop();
+impl Clone for SendSourceTarget {
+    fn clone(&self) -> Self {
+        Self {
+            runloop: self.runloop.clone(),
+            source: self.source.clone(),
+        }
+    }
+}
+
+struct MainLoopTriggerState {
+    target: Mutex<Option<SendSourceTarget>>,
+    pending: AtomicBool,
+}
+
+/// Cloneable, non-blocking trigger that schedules a refresh callback on the main `CFRunLoop`.
+#[derive(Clone)]
+pub struct MainLoopTrigger {
+    state: Arc<MainLoopTriggerState>,
+}
+
+impl Default for MainLoopTrigger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MainLoopTrigger {
+    /// Creates an unbound trigger; any signal emitted before [`run_current_until`] attaches the
+    /// source is coalesced and delivered once the runloop starts.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            state: Arc::new(MainLoopTriggerState {
+                target: Mutex::new(None),
+                pending: AtomicBool::new(false),
+            }),
+        }
+    }
+
+    /// Signals the attached `CFRunLoop` asynchronously without blocking the caller.
+    pub fn signal(&self) {
+        self.state.pending.store(true, Ordering::Release);
+        let target = {
+            let guard = self
+                .state
+                .target
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            guard.clone()
+        };
+        if let Some(target) = target {
+            target.source.signal();
+            target.runloop.wake_up();
+        }
+    }
+
+    fn bind(&self, target: SendSourceTarget) {
+        let should_wake = self.state.pending.load(Ordering::Acquire);
+        {
+            let mut guard = self
+                .state
+                .target
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            *guard = Some(target.clone());
+        }
+        if should_wake {
+            target.source.signal();
+            target.runloop.wake_up();
+        }
+    }
+
+    fn unbind(&self) {
+        let mut guard = self
+            .state
+            .target
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = None;
+    }
+}
+
+struct RefreshCallbackCtx {
+    pending: Arc<MainLoopTriggerState>,
+    on_refresh: Box<dyn Fn() + Send + 'static>,
+}
+
+unsafe extern "C-unwind" fn refresh_perform(info: *mut c_void) {
+    if info.is_null() {
         return;
-    };
+    }
+    // SAFETY: `info` points to `RefreshCallbackCtx` kept alive until after `remove_source` and
+    // `source.invalidate()` complete on this runloop thread.
+    let ctx = unsafe { &*(info.cast::<RefreshCallbackCtx>()) };
+    if !ctx.pending.pending.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    objc2::rc::autoreleasepool(|_| {
+        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || {
+                (ctx.on_refresh)();
+            },
+        )));
+    });
+}
+
+/// Runs the current thread's `CFRunLoop` until `wait_for_stop` returns, executing `on_refresh` on
+/// this thread whenever `trigger.signal()` is called.
+pub(crate) fn run_current_until(
+    trigger: MainLoopTrigger,
+    on_refresh: impl Fn() + Send + 'static,
+    wait_for_stop: impl FnOnce() + Send + 'static,
+) -> Result<(), String> {
+    let rl = CFRunLoop::current().ok_or_else(|| "CFRunLoopGetCurrent returned null".to_owned())?;
+    let refresh_ctx = Box::new(RefreshCallbackCtx {
+        pending: Arc::clone(&trigger.state),
+        on_refresh: Box::new(on_refresh),
+    });
     let mut src_ctx = CFRunLoopSourceContext {
         version: 0,
-        info: std::ptr::null_mut(),
+        info: (&raw const *refresh_ctx).cast_mut().cast::<c_void>(),
         retain: None,
         release: None,
         copyDescription: None,
@@ -193,46 +313,58 @@ pub(crate) fn run_current_until(wait_for_stop: impl FnOnce() + Send + 'static) {
         hash: None,
         schedule: None,
         cancel: None,
-        perform: Some(keepalive_perform),
+        perform: Some(refresh_perform),
     };
-    // SAFETY: Static noop perform callback with no external references.
-    let Some(source) = (unsafe { CFRunLoopSource::new(None, 0, &mut src_ctx) }) else {
-        wait_for_stop();
-        return;
-    };
+    // SAFETY: `refresh_ctx` outlives `source`, which is removed and invalidated on this thread
+    // before `refresh_ctx` is dropped.
+    let source = unsafe { CFRunLoopSource::new(None, 0, &mut src_ctx) }
+        .ok_or_else(|| "CFRunLoopSourceCreate failed".to_owned())?;
     let phase = Arc::new(Mutex::new(RunLoopPhase::Starting));
-    let Some(observer) = attach_stop_observer(&rl, &phase) else {
-        wait_for_stop();
-        return;
-    };
+    let observer = attach_stop_observer(&rl, &phase)
+        .ok_or_else(|| "CFRunLoopObserverCreate failed".to_owned())?;
     // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
     unsafe { rl.add_source(Some(&source), kCFRunLoopCommonModes) };
+    trigger.bind(SendSourceTarget {
+        runloop: rl.clone(),
+        source: source.clone(),
+    });
 
     let stopper = SendRunLoop {
         runloop: rl.clone(),
         phase: Arc::clone(&phase),
     };
-    let waiter = std::thread::Builder::new()
+    let waiter = match std::thread::Builder::new()
         .name("gary-runloop-wait".to_owned())
         .spawn(move || {
             wait_for_stop();
             stopper.stop();
-        });
-    let Ok(waiter) = waiter else {
-        // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
-        unsafe { rl.remove_source(Some(&source), kCFRunLoopCommonModes) };
-        detach_stop_observer(&rl, &observer);
-        return;
+        }) {
+        Ok(handle) => handle,
+        Err(e) => {
+            trigger.unbind();
+            // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
+            unsafe { rl.remove_source(Some(&source), kCFRunLoopCommonModes) };
+            source.invalidate();
+            detach_stop_observer(&rl, &observer);
+            drop(observer);
+            drop(source);
+            drop(refresh_ctx);
+            return Err(format!("failed to spawn runloop waiter thread: {e}"));
+        }
     };
 
     run_until_stopped(&phase);
+    trigger.unbind();
     // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
     unsafe { rl.remove_source(Some(&source), kCFRunLoopCommonModes) };
+    source.invalidate();
     detach_stop_observer(&rl, &observer);
     drop(observer);
     drop(source);
     drop(phase);
+    drop(refresh_ctx);
     drop(waiter.join());
+    Ok(())
 }
 
 pub(crate) struct TapConfig {
@@ -255,7 +387,7 @@ pub(crate) fn spawn_event_tap<State: Send + Sync + 'static>(
     config: TapConfig,
     callback: TapCallback,
     state: Arc<State>,
-    set_port: impl Fn(&State, Option<NonNull<CFMachPort>>) + Send + 'static,
+    set_port: impl Fn(&State, Option<CFRetained<CFMachPort>>) + Send + 'static,
 ) -> Result<(SendRunLoop, JoinHandle<()>), String> {
     let state_thread = Arc::clone(&state);
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<SendRunLoop, String>>(1);
@@ -278,10 +410,7 @@ pub(crate) fn spawn_event_tap<State: Send + Sync + 'static>(
                 drop(ready_tx.send(Err(config.create_error.to_owned())));
                 return;
             };
-            set_port(
-                &state_thread,
-                NonNull::new((&*port as *const CFMachPort).cast_mut()),
-            );
+            set_port(&state_thread, Some(port.clone()));
             let Some(source) = CFMachPort::new_run_loop_source(None, Some(&port), 0) else {
                 set_port(&state_thread, None);
                 drop(ready_tx.send(Err("CFMachPortCreateRunLoopSource failed".to_owned())));
@@ -306,9 +435,9 @@ pub(crate) fn spawn_event_tap<State: Send + Sync + 'static>(
                 phase: Arc::clone(&phase),
             })));
             run_until_stopped(&phase);
+            set_port(&state_thread, None);
             CGEvent::tap_enable(&port, false);
             detach_stop_observer(&rl, &observer);
-            set_port(&state_thread, None);
             drop(observer);
             drop(port);
             drop(source);
@@ -392,5 +521,49 @@ mod tests {
             "CFRunLoop::run deadlocked after early stop()"
         );
         joiner.join().expect("joiner");
+    }
+
+    #[test]
+    fn run_current_until_dispatches_trigger_and_exits_cleanly() {
+        let trigger = MainLoopTrigger::new();
+        // Pre-bind signal must coalesce and fire once the runloop attaches the source.
+        trigger.signal();
+
+        let (fired_tx, fired_rx) = std::sync::mpsc::sync_channel::<()>(2);
+        let (stop_tx, stop_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+
+        let runner_trigger = trigger.clone();
+        let runner = std::thread::spawn(move || {
+            let res = run_current_until(
+                runner_trigger,
+                move || {
+                    fired_tx.send(()).expect("send fired");
+                },
+                move || {
+                    stop_rx.recv().expect("receive stop");
+                },
+            );
+            done_tx.send(res).expect("send result");
+        });
+
+        assert!(
+            fired_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "pre-bind signal did not fire on runloop"
+        );
+        trigger.signal();
+        assert!(
+            fired_rx.recv_timeout(Duration::from_secs(2)).is_ok(),
+            "live signal did not fire on runloop"
+        );
+
+        stop_tx.send(()).expect("release waiter");
+        assert_eq!(
+            done_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("run_current_until finished"),
+            Ok(())
+        );
+        runner.join().expect("join runner");
     }
 }
