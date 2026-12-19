@@ -86,16 +86,18 @@ impl Supervisor {
                 self.state = SupervisorState::Running;
                 SupervisorAction::SpawnChild
             }
-            _ => match self.budget.record(now) {
-                RestartOutcome::Allow { .. } => {
-                    self.state = SupervisorState::PausedForRestart;
-                    SupervisorAction::WaitAndSpawn(CRASH_PAUSE)
+            Some(ProcessExit::Error | ProcessExit::Usage | ProcessExit::NoInput) | None => {
+                match self.budget.record(now) {
+                    RestartOutcome::Allow { .. } => {
+                        self.state = SupervisorState::PausedForRestart;
+                        SupervisorAction::WaitAndSpawn(CRASH_PAUSE)
+                    }
+                    RestartOutcome::Exhausted { .. } => {
+                        self.state = SupervisorState::Terminated(ProcessExit::Error);
+                        SupervisorAction::RestoreDesktopAndExit(ProcessExit::Error)
+                    }
                 }
-                RestartOutcome::Exhausted { .. } => {
-                    self.state = SupervisorState::Terminated(ProcessExit::Error);
-                    SupervisorAction::RestoreDesktopAndExit(ProcessExit::Error)
-                }
-            },
+            }
         }
     }
 

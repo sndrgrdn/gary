@@ -8,7 +8,7 @@ use gary_core::{Event, Shell, ShellPhase, SlotPhase, Tokens};
 use gary_protocol::{ProcessExit, Request, TopicRecord};
 use gary_types::{
     CapabilityName, DisplayId, DisplayInfo, DockEdge, Pid, PluginId, PluginKind, PluginOrigin,
-    Rect, Rgba, SlotKey, SurfaceAddress, Topic, TopicCapability,
+    Rect, Rgba, SlotKey, SurfaceAddress, Topic, TopicCapability, TopicPayload,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -262,7 +262,10 @@ impl DeepApp {
                     ),
                     None => None,
                 };
-                let id = self.tokens.issue_request();
+                let id = self
+                    .tokens
+                    .issue_request()
+                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
                 self.sim.drive(
                     &mut self.shell,
                     Event::IpcRequest {
@@ -292,7 +295,10 @@ impl DeepApp {
             DeepAction::Summon { plugin, surface } => {
                 let target = SurfaceAddress::parse(&format!("{plugin}:{surface}"))
                     .map_err(|e| Failure::assert("addr", e.to_string()))?;
-                let id = self.tokens.issue_request();
+                let id = self
+                    .tokens
+                    .issue_request()
+                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
                 self.sim.drive(
                     &mut self.shell,
                     Event::IpcRequest {
@@ -371,7 +377,10 @@ impl DeepApp {
                 );
             }
             DeepAction::ApplyTheme { bg } => {
-                let id = self.tokens.issue_request();
+                let id = self
+                    .tokens
+                    .issue_request()
+                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
                 let theme_json = format!(
                     r#"{{ "bar": {{ "height": 32, "paddingX": 10, "background": "{bg}", "glassyAlpha": 0.28 }} }}"#
                 );
@@ -411,7 +420,7 @@ impl DeepApp {
                     &mut self.shell,
                     Event::TopicPublished {
                         topic: t,
-                        value: Arc::new(json!({ "seq": seq })),
+                        value: TopicPayload::Json(Arc::new(json!({ "seq": seq }))),
                     },
                 );
             }

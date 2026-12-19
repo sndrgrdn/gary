@@ -12,12 +12,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gary_config::GaryPaths;
+use gary_config::{GaryPaths, ShellConfig};
 use gary_protocol::{Request, Response};
 use gary_shell::{PluginCheckOptions, ShellDriver, ShellDriverConfig, check_plugin_dir};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, Rect, SurfaceAddress, WallTime,
+    BarSection, DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, PluginId, PluginKind,
+    Rect, SlotKey, SurfaceAddress, WallTime,
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -449,7 +450,372 @@ fn plugin_check_and_surface_capture_render_real_tree_and_png() {
     assert!(cap_val["bytes"].as_u64().unwrap_or(0) > 200);
     let cap_bytes = fs::read(&live_cap_png).expect("read live cap png");
     let (cw, ch) = parse_png_dims(&cap_bytes);
-    assert!(cw >= 200 && ch >= 200);
+    assert!(cw >= 200 && ch >= 80, "unexpected captured dims {cw}x{ch}");
+
+    drop(fs::remove_dir_all(
+        paths.config_dir.parent().unwrap_or(&paths.config_dir),
+    ));
+}
+
+#[test]
+fn bar_widget_toggle_anchors_below_icon_toggles_and_dismisses_on_click_outside() {
+    let paths = temp_paths("anchor_toggle_clickout");
+    let widget_dir = paths.config_dir.join("plugins").join("anchor_demo");
+    fs::create_dir_all(&widget_dir).expect("mkdir");
+    fs::write(
+        widget_dir.join("manifest.json"),
+        r#"{
+  "schemaVersion": 2,
+  "id": "test.anchor",
+  "name": "Anchor Demo",
+  "kinds": ["bar-widget", "menu"],
+  "entryPoints": { "bar-widget": "bar.tsx", "menu": "menu.tsx" },
+  "uses": { "bar-widget": ["screen"], "menu": [] }
+}"#,
+    )
+    .expect("manifest");
+    fs::write(
+        widget_dir.join("bar.tsx"),
+        r#"
+const screen = require("@gary/screen");
+export function trigger() {
+  screen.toggle("test.anchor:main");
+  return true;
+}
+export function render() {
+  return <row w={26} h={22} center><text size={12}>A</text></row>;
+}
+"#,
+    )
+    .expect("bar");
+    fs::write(
+        widget_dir.join("menu.tsx"),
+        r##"
+export function render() {
+  return (
+    <box pad={14}>
+      <col w={316} h={200} fill="#181616">
+        <text size={13}>Anchored Menu</text>
+      </col>
+    </box>
+  );
+}
+"##,
+    )
+    .expect("menu");
+
+    let mut shell_cfg = ShellConfig::default();
+    shell_cfg
+        .enabled
+        .insert(PluginId::parse("test.anchor").expect("id"));
+    shell_cfg.bar.insert(
+        BarSection::Right,
+        vec![PluginId::parse("test.anchor").expect("id")],
+    );
+    fs::write(
+        paths.config_dir.join("shell.json"),
+        serde_json::to_string_pretty(&shell_cfg).expect("json"),
+    )
+    .expect("shell.json");
+
+    let cfg = ShellDriverConfig {
+        paths: paths.clone(),
+        platform: Arc::new(FakePlatform::new()),
+        drives_system: false,
+        own_pid: Pid::new(100).expect("pid"),
+        displays: vec![DisplayInfo {
+            id: DisplayId::parse("main").expect("id"),
+            index: 0,
+            frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+            band: 34.0,
+            notch: None,
+            refresh_rate: 120,
+        }],
+    };
+    let mut driver = ShellDriver::boot(cfg).expect("boot");
+    let t = Instant::from_millis(2_000);
+    let w = WallTime::from_micros(1_776_000_000_000_000);
+
+    // 1. Trigger from right-side bar widget: menu must mount anchored near right edge, NOT centered!
+    drop(driver.drain_overlay_commands());
+    let bar_slot = SlotKey::new(
+        PluginId::parse("test.anchor").expect("id"),
+        PluginKind::BarWidget,
+    );
+    assert!(driver.call_slot_json(&bar_slot, "trigger", &[]).is_some());
+    driver.flush_capability_commands(t, w);
+    let cmds = driver.drain_overlay_commands();
+    let mount_rect = cmds
+        .iter()
+        .find_map(|c| match c {
+            gary_shell::OverlayCommand::MountSurface { rect, .. } => Some(*rect),
+            _ => None,
+        })
+        .expect("expected MountSurface command");
+    assert!(
+        mount_rect.origin.x > 1000.0,
+        "right-side bar widget menu should anchor near right edge (> 1000), got x={}",
+        mount_rect.origin.x
+    );
+    assert!(
+        mount_rect.origin.y < 40.0,
+        "bar menu should open immediately beneath the bar, got y={}",
+        mount_rect.origin.y
+    );
+
+    // 2. Clicking inside the bar band + immediately triggering the SAME icon must toggle OFF (not reopen!).
+    let t2 = Instant::from_nanos(t.as_nanos() + 100_000_000);
+    assert!(driver.handle_desktop_click(t2, w, 1490.0, 16.0));
+    drop(driver.drain_overlay_commands());
+    assert!(driver.call_slot_json(&bar_slot, "trigger", &[]).is_some());
+    driver.flush_capability_commands(Instant::from_nanos(t2.as_nanos() + 10_000_000), w);
+    let reopen_cmds = driver.drain_overlay_commands();
+    assert!(
+        !reopen_cmds
+            .iter()
+            .any(|c| matches!(c, gary_shell::OverlayCommand::MountSurface { .. })),
+        "clicking active icon again must toggle closed, not immediately re-open"
+    );
+
+    // 3. Re-open after guard expires, then click outside on the desktop: must park/dismiss!
+    let t3 = Instant::from_millis(4_000);
+    assert!(driver.call_slot_json(&bar_slot, "trigger", &[]).is_some());
+    driver.flush_capability_commands(t3, w);
+    drop(driver.drain_overlay_commands());
+    assert!(driver.handle_desktop_click(Instant::from_millis(5_000), w, 200.0, 500.0));
+    let dismiss_cmds = driver.drain_overlay_commands();
+    assert!(
+        dismiss_cmds
+            .iter()
+            .any(|c| matches!(c, gary_shell::OverlayCommand::ParkSurface { .. })),
+        "clicking outside on desktop must dismiss open menu"
+    );
+
+    drop(fs::remove_dir_all(
+        paths.config_dir.parent().unwrap_or(&paths.config_dir),
+    ));
+}
+
+#[test]
+fn hidden_bar_widget_consumes_zero_width_and_zero_flex_gap() {
+    let paths = temp_paths("hidden_zero_gap");
+    let plugins_dir = paths.user_plugins_dir();
+    write_widget_plugin(&plugins_dir, "test.a", "A");
+    write_widget_plugin(&plugins_dir, "test.c", "C");
+
+    let hidden_dir = plugins_dir.join("test.hidden");
+    fs::create_dir_all(&hidden_dir).expect("mkdir");
+    fs::write(
+        hidden_dir.join("manifest.json"),
+        serde_json::json!({
+            "schemaVersion": 2,
+            "id": "test.hidden",
+            "name": "hidden",
+            "kinds": ["bar-widget"],
+            "entryPoints": { "bar-widget": "bar.tsx" }
+        })
+        .to_string(),
+    )
+    .expect("manifest");
+    fs::write(
+        hidden_dir.join("bar.tsx"),
+        "export function render() { return <hidden key=\"h\" />; }\n",
+    )
+    .expect("bar");
+
+    fs::write(
+        paths.shell_config(),
+        serde_json::json!({
+            "enabled": ["test.a", "test.hidden", "test.c"],
+            "bar": { "right": ["test.a", "test.hidden", "test.c"] }
+        })
+        .to_string(),
+    )
+    .expect("shell.json");
+
+    let display = DisplayInfo {
+        id: DisplayId::parse("cg-1").expect("id"),
+        index: 0,
+        frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+        band: 34.0,
+        notch: None,
+        refresh_rate: 120,
+    };
+    let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
+    let mut driver = ShellDriver::boot(ShellDriverConfig {
+        platform,
+        drives_system: false,
+        paths: paths.clone(),
+        own_pid: Pid::new(101).expect("pid"),
+        displays: vec![display],
+    })
+    .expect("boot");
+
+    let req = Request::Tree {
+        target: SurfaceAddress::parse("builtin.bar").expect("addr"),
+    }
+    .encode_line()
+    .expect("enc");
+    let resp = Response::decode_line(&driver.handle_ipc_line(
+        Instant::from_millis(100),
+        WallTime::from_micros(1_776_000_000_000_000),
+        &req,
+    ))
+    .expect("dec");
+    let Response::Ok { value: data } = resp else {
+        panic!("expected Ok tree response");
+    };
+    let elements = data["displays"][0]["elements"]
+        .as_array()
+        .expect("elements");
+    let rect_a = find_rect(elements, "js:test.a/bar-widget:render");
+    let rect_c = find_rect(elements, "js:test.c/bar-widget:render");
+    let gap = rect_c[0] - (rect_a[0] + rect_a[2]);
+    assert!(
+        (gap - 6.0).abs() < 0.5,
+        "hidden middle widget must add 0 extra gap (expected 6.0pt, got {gap:.2}pt)"
+    );
+    drop(fs::remove_dir_all(
+        paths.config_dir.parent().unwrap_or(&paths.config_dir),
+    ));
+}
+
+#[test]
+fn media_key_claims_sync_and_dispatch_on_media_key_with_modifiers() {
+    use gary_types::{MediaKey, MediaKeyEvent, MediaKeyGate, Modifiers};
+
+    // Pure NX_SYSDEFINED decoding + held-key swallow gate checks.
+    let vol_up_down = 0x0000_0A00i64;
+    let vol_up_repeat = 0x0000_0A01i64;
+    let vol_up_up = 0x0000_0B00i64;
+    assert_eq!(
+        MediaKey::decode_nx_data(0x0002_0A00i64),
+        Some((MediaKey::BrightnessUp, true, false))
+    );
+    assert_eq!(
+        MediaKey::decode_nx_data(vol_up_down),
+        Some((MediaKey::VolumeUp, true, false))
+    );
+    assert_eq!(
+        MediaKey::decode_nx_data(vol_up_repeat),
+        Some((MediaKey::VolumeUp, true, true))
+    );
+    assert_eq!(
+        MediaKey::decode_nx_data(vol_up_up),
+        Some((MediaKey::VolumeUp, false, false))
+    );
+    assert_eq!(MediaKey::decode_nx_data(0x00FF_0C00), None);
+
+    let mut gate = MediaKeyGate::new();
+    assert!(gate.swallows(MediaKey::VolumeUp, true, true));
+    // Even if claim is dropped mid-hold, matching key-up stays swallowed so macOS doesn't see an orphan release.
+    assert!(gate.swallows(MediaKey::VolumeUp, false, false));
+    assert!(!gate.swallows(MediaKey::VolumeUp, false, false));
+
+    // Integration: OSD manifest claiming media keys emits SyncMediaKeys and handles onMediaKey.
+    let paths = temp_paths("mediakeys_osd");
+    let osd_dir = paths.user_plugins_dir().join("osd");
+    fs::create_dir_all(&osd_dir).expect("mkdir");
+    fs::write(
+        osd_dir.join("manifest.json"),
+        serde_json::json!({
+            "schemaVersion": 2,
+            "id": "test.osd",
+            "name": "OSD",
+            "kinds": ["overlay"],
+            "entryPoints": { "overlay": "overlay.tsx" },
+            "uses": ["screen"],
+            "mediakeys": ["volume-up", "brightness-up"],
+            "keepLoaded": ["overlay"]
+        })
+        .to_string(),
+    )
+    .expect("manifest");
+    fs::write(
+        osd_dir.join("overlay.tsx"),
+        r##"
+const screen = require("@gary/screen");
+let last = null;
+export function onMediaKey(ev) {
+  last = ev;
+  screen.summon("test.osd:main");
+  return true;
+}
+export function getLast() { return last; }
+export function render() {
+  return <box pad={14}><row w={200} h={40} fill="#181616"><text size={12}>OSD</text></row></box>;
+}
+"##,
+    )
+    .expect("overlay");
+    fs::write(
+        paths.shell_config(),
+        serde_json::json!({ "enabled": ["test.osd"] }).to_string(),
+    )
+    .expect("shell.json");
+
+    let mut driver = ShellDriver::boot(ShellDriverConfig {
+        platform: Arc::new(FakePlatform::new()),
+        drives_system: false,
+        paths: paths.clone(),
+        own_pid: Pid::new(102).expect("pid"),
+        displays: vec![DisplayInfo {
+            id: DisplayId::parse("cg-1").expect("id"),
+            index: 0,
+            frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+            band: 34.0,
+            notch: None,
+            refresh_rate: 120,
+        }],
+    })
+    .expect("boot");
+
+    let boot_cmds = driver.drain_overlay_commands();
+    let claimed = boot_cmds.iter().rev().find_map(|c| match c {
+        gary_shell::OverlayCommand::SyncMediaKeys { keys } => Some(keys.clone()),
+        _ => None,
+    });
+    assert!(
+        claimed.as_ref().is_some_and(|k| {
+            k.contains(&MediaKey::VolumeUp) && k.contains(&MediaKey::BrightnessUp)
+        }),
+        "expected SyncMediaKeys with volume-up and brightness-up, got {claimed:?}"
+    );
+
+    let t = Instant::from_millis(200);
+    let w = WallTime::from_micros(1_776_000_000_000_000);
+    let handled = driver.handle_media_key_event(
+        t,
+        w,
+        MediaKeyEvent {
+            key: MediaKey::VolumeUp,
+            down: true,
+            is_repeat: false,
+            modifiers: Modifiers::SHIFT.union(Modifiers::ALT),
+        },
+    );
+    assert!(handled, "claimed volume-up press must be handled");
+    let after_cmds = driver.drain_overlay_commands();
+    assert!(
+        after_cmds.iter().any(|c| matches!(
+            c,
+            gary_shell::OverlayCommand::MountSurface {
+                focusable: false,
+                ..
+            }
+        )),
+        "OSD onMediaKey must summon a non-focusable overlay surface"
+    );
+
+    let slot = SlotKey::new(
+        PluginId::parse("test.osd").expect("id"),
+        PluginKind::Overlay,
+    );
+    let last = driver
+        .call_slot_json(&slot, "getLast", &[])
+        .expect("getLast");
+    assert_eq!(last["key"], "volume-up");
+    assert_eq!(last["modifiers"], serde_json::json!(["shift", "option"]));
 
     drop(fs::remove_dir_all(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),

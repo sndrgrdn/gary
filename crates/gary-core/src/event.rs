@@ -1,12 +1,10 @@
 //! Pure inputs delivered to `Shell::step`.
 
-use std::sync::Arc;
-
 use gary_config::{PluginManifest, ShellConfig, Theme};
 use gary_protocol::{ProcessExit, Request, TopicRecord};
 use gary_types::{
-    DisplayId, DisplayInfo, DockEdge, Hotkey, Instant, MediaKey, Pid, PluginId, Point, Rect, Rgba,
-    SlotKey, SurfaceAddress, SurfaceLayer, SurfaceName, Topic, WallTime,
+    DisplayId, DisplayInfo, DockEdge, Hotkey, Instant, MediaKey, Modifiers, Pid, PluginId, Rect,
+    Rgba, SlotKey, SurfaceAddress, SurfaceLayer, SurfaceName, Topic, TopicPayload, WallTime,
 };
 
 use crate::timer::{RequestId, TimerId, VmId};
@@ -67,9 +65,7 @@ pub enum Event {
         surface: SurfaceName,
         display: DisplayId,
     },
-    ClickOutside {
-        at: Point,
-    },
+    ClickOutside,
     UnhandledKey {
         slot: SlotKey,
         surface: SurfaceName,
@@ -87,7 +83,7 @@ pub enum Event {
     },
     TopicPublished {
         topic: Topic,
-        value: Arc<serde_json::Value>,
+        value: TopicPayload,
     },
     BeginReplay {
         records: Vec<TopicRecord>,
@@ -111,13 +107,23 @@ pub enum Event {
     HotkeyPressed {
         hotkey: Hotkey,
     },
+    RegisterPluginHotkey {
+        slot: SlotKey,
+        id: String,
+        hotkey: Hotkey,
+    },
+    UnregisterPluginHotkey {
+        slot: SlotKey,
+        id: String,
+    },
     MediaKeyPressed {
         key: MediaKey,
         down: bool,
+        repeat: bool,
+        modifiers: Modifiers,
     },
     FrameRecorded {
         duration_ns: u64,
-        interval_ns: u64,
     },
     IpcRequest {
         id: RequestId,

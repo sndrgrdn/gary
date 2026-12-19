@@ -12,6 +12,7 @@ gary-config = { workspace = true }
 gary-types = { workspace = true }
 rune = { workspace = true }
 rune-psychoscript = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [lints]

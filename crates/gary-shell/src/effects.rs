@@ -1,18 +1,18 @@
 //! Effect execution, plugin VM lifecycle, and capability command dispatch for [`ShellDriver`].
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gary_caps::CapCommand;
 use gary_config::SystemRestoreFile;
-use gary_core::{Effect, Event, TimerCommand, VmId};
-use gary_script::{CapabilityBinder, HostBinder, PluginVm, PluginVmConfig};
-use gary_types::{Instant, RestoreState, SlotKey, SurfaceLayer};
-use rune_psychoscript::{Data, Sources};
+use gary_core::{Effect, Event, TimerCommand};
+use gary_types::{
+    Instant, Modifiers, PluginKind, RestoreState, SlotKey, Topic, TopicPayload, WallTime,
+};
+use rune_psychoscript::Data;
 
-use crate::disk::cached_builtin_sources;
-use crate::driver::{LoadedVm, ShellDriver};
+use crate::driver::{DockAutohide, ProcessPhase, ShellDriver, SyncState};
 use crate::ipc::{OverlayCommand, ToastItem};
 
 const MAX_TOASTS: usize = 32;
@@ -35,7 +35,7 @@ impl ShellDriver {
         &mut self,
         now: Instant,
         effect: Effect,
-        preconverted_topic: Option<&(gary_types::Topic, Arc<Data>)>,
+        delivered: &mut Option<(Topic, TopicPayload, Arc<Data>)>,
         next: &mut VecDeque<Event>,
     ) {
         match effect {
@@ -54,16 +54,28 @@ impl ShellDriver {
                 if self.vms.get(&slot).is_some_and(|l| l.vm_id == vm) {
                     self.vms.remove(&slot);
                     self.release_slot_input_holds(&slot);
+                    if !self.has_plugin_vm(&slot.plugin) {
+                        self.platform
+                            .stop_plugin_resources(&slot.plugin.to_string());
+                    }
                     self.mark_slot_dirty(&slot);
                 }
             }
             Effect::DeliverTopic { slot, topic, value } => {
-                let data = match preconverted_topic {
-                    Some((t, d)) if t == &topic => Arc::clone(d),
+                let data = match delivered {
+                    Some((cached_topic, cached_value, cached_data))
+                        if cached_topic == &topic && topic_payload_same(cached_value, &value) =>
+                    {
+                        Arc::clone(cached_data)
+                    }
                     _ => {
-                        let d = Arc::new(Data::from_json(&value));
-                        self.bridge.set_latest_topic(topic.clone(), Arc::clone(&d));
-                        d
+                        let converted = gary_script::serialize_to_data(&value)
+                            .unwrap_or_else(|_| Data::from_json(&value.to_json()));
+                        let shared = Arc::new(converted);
+                        self.bridge
+                            .set_latest_topic(topic.clone(), Arc::clone(&shared));
+                        *delivered = Some((topic.clone(), value.clone(), Arc::clone(&shared)));
+                        shared
                     }
                 };
                 if let Some(loaded) = self.vms.get(&slot)
@@ -76,32 +88,34 @@ impl ShellDriver {
                 let _ok = self.platform.set_menubar_hidden(hidden);
             }
             Effect::ApplyDockReserve(reserve) => {
-                if reserve.is_some() {
-                    if self.dock_autohide_prior.is_none() {
-                        self.dock_autohide_prior = self.platform.get_dock_autohide();
+                if let Some(reserve) = reserve {
+                    if matches!(self.dock_autohide, DockAutohide::NotOwned) {
+                        let prior = self.platform.get_dock_autohide();
+                        let _ok = self.platform.set_dock_reserve(Some(reserve));
+                        self.dock_autohide = DockAutohide::Owned { prior };
+                    } else {
+                        let _ok = self.platform.set_dock_reserve(Some(reserve));
                     }
-                    let _ok = self.platform.set_dock_reserve(reserve);
                 } else {
                     let _ok = self.platform.set_dock_reserve(None);
-                    if let Some(prior) = self.dock_autohide_prior.take() {
-                        let _restored = self.platform.set_dock_autohide(prior);
+                    if let DockAutohide::Owned { prior } = self.dock_autohide {
+                        if let Some(prior) = prior {
+                            let _restored = self.platform.set_dock_autohide(prior);
+                        }
+                        self.dock_autohide = DockAutohide::NotOwned;
                     }
                 }
             }
             Effect::PersistSystemRestore(active) => {
                 let path = self.paths.system_restore_file();
                 if active {
-                    if self.dock_autohide_prior.is_none() {
-                        self.dock_autohide_prior = self.platform.get_dock_autohide();
-                    }
                     let state = RestoreState {
                         pid: self.own_pid.get(),
                         menubar_hidden: self.shell.claims().menubar_hidden(),
-                        dock_autohide_prior: self.dock_autohide_prior,
+                        dock_autohide_prior: self.dock_autohide.prior(),
                     };
                     let _ignored = SystemRestoreFile::write(&path, &state);
                 } else {
-                    self.dock_autohide_prior = None;
                     let _ignored = SystemRestoreFile::clear(&path);
                 }
             }
@@ -109,7 +123,8 @@ impl ShellDriver {
                 self.last_ipc_reply = Some(response);
             }
             Effect::Exit(code) => {
-                self.exited = Some(code);
+                self.process_phase = ProcessPhase::Exiting(code);
+                self.flush_storage_logging();
             }
             Effect::StartTopicFeed(topic) => {
                 self.feeds.start(topic, now);
@@ -122,15 +137,7 @@ impl ShellDriver {
                     next.push_back(Event::WallpaperBandSampled { display, average });
                 }
             }
-            Effect::SetBarContrastForeground { display, color } => {
-                match color {
-                    Some(c) => {
-                        self.bar_contrast_fg.insert(display, c);
-                    }
-                    None => {
-                        self.bar_contrast_fg.remove(&display);
-                    }
-                }
+            Effect::SetBarContrastForeground { .. } => {
                 self.dirty.bar_dirty = true;
             }
             Effect::RestoreAppFocus(pid) => {
@@ -141,13 +148,18 @@ impl ShellDriver {
                 displays,
                 background,
             } => {
-                self.dirty.bar_dirty = true;
-                self.overlay_commands
-                    .push_back(OverlayCommand::SyncBuiltinBar {
-                        enabled,
-                        displays,
-                        background,
-                    });
+                let signature = (enabled, displays.clone(), background);
+                if self.bar_sync.as_ref() != Some(&signature) {
+                    self.bar_sync = Some(signature);
+                    self.dirty.bar_dirty = true;
+                    self.bar_anchor_cache.clear();
+                    self.overlay_commands
+                        .push_back(OverlayCommand::SyncBuiltinBar {
+                            enabled,
+                            displays,
+                            background,
+                        });
+                }
             }
             Effect::SetBarOverlayReveal { display, aside } => {
                 self.overlay_commands
@@ -161,6 +173,9 @@ impl ShellDriver {
                 focusable,
                 rect,
             } => {
+                let effective_rect = self.fit_surface_rect(&slot, surface.as_str(), &display, rect);
+                self.measured_surface_rects
+                    .insert((slot.clone(), surface.as_str().to_owned()), effective_rect);
                 self.dirty.dirty_surfaces.insert(slot.clone());
                 self.overlay_commands
                     .push_back(OverlayCommand::MountSurface {
@@ -169,7 +184,7 @@ impl ShellDriver {
                         display,
                         layer,
                         focusable,
-                        rect,
+                        rect: effective_rect,
                     });
             }
             Effect::ParkSurface {
@@ -199,123 +214,47 @@ impl ShellDriver {
                         display,
                     });
             }
+            Effect::RegisterHotkey { slot, id, hotkey } => {
+                self.overlay_commands
+                    .push_back(OverlayCommand::RegisterHotkey { slot, id, hotkey });
+            }
+            Effect::UnregisterHotkey { slot, id } => {
+                self.overlay_commands
+                    .push_back(OverlayCommand::UnregisterHotkey { slot, id });
+            }
+            Effect::SyncMediaKeys { keys } => {
+                self.overlay_commands
+                    .push_back(OverlayCommand::SyncMediaKeys { keys });
+            }
+            Effect::DispatchHotkey { slot, id, hotkey } => {
+                if let Some(loaded) = self.vms.get(&slot) {
+                    let args = vec![Data::String(id), Data::String(hotkey.to_string())];
+                    match loaded.vm.call_data("onHotkey", args) {
+                        Ok(_) => self.mark_slot_dirty(&slot),
+                        Err(err) => eprintln!("gary: onHotkey ({slot}): {}", err.message),
+                    }
+                }
+            }
+            Effect::DispatchMediaKey {
+                slot,
+                key,
+                down,
+                repeat,
+                modifiers,
+            } => {
+                if let Some(loaded) = self.vms.get(&slot) {
+                    let arg = media_key_payload(key, down, repeat, modifiers);
+                    match loaded.vm.call_data("onMediaKey", vec![arg]) {
+                        Ok(_) => self.mark_slot_dirty(&slot),
+                        Err(err) => eprintln!("gary: onMediaKey ({slot}): {}", err.message),
+                    }
+                }
+            }
             Effect::NotifyPluginDisabled { plugin, reason } => {
                 self.push_toast(format!("Disabled {plugin}"), Some(reason), now, 5_000);
             }
-            Effect::DispatchHotkey { slot, hotkey } => {
-                if let Some(loaded) = self.vms.get(&slot) {
-                    let arg = serde_json::Value::String(hotkey.to_string());
-                    let _ignored = loaded.vm.call_json("onHotkey", &[arg]);
-                }
-            }
-            Effect::SetClickOutsideMonitor(_)
-            | Effect::DispatchMediaKey { .. }
-            | Effect::Log { .. } => {}
+            Effect::SetClickOutsideMonitor(_) | Effect::Log { .. } => {}
         }
-    }
-
-    fn start_vm(
-        &mut self,
-        slot: SlotKey,
-        vm_id: VmId,
-        entry_point: &str,
-        next: &mut VecDeque<Event>,
-    ) {
-        let Some(manifest) = self.shell.catalog().get(&slot.plugin).cloned() else {
-            next.push_back(Event::VmFailed {
-                slot,
-                vm: vm_id,
-                reason: "manifest missing".to_owned(),
-            });
-            return;
-        };
-
-        let sources = if let Some(cached) = cached_builtin_sources(&slot.plugin) {
-            cached
-        } else if let Some(root) = self.plugin_roots.get(&slot.plugin) {
-            match Sources::from_dir(root) {
-                Ok(s) => s.entry(entry_point),
-                Err(e) => {
-                    next.push_back(Event::VmFailed {
-                        slot,
-                        vm: vm_id,
-                        reason: e.to_string(),
-                    });
-                    return;
-                }
-            }
-        } else {
-            next.push_back(Event::VmFailed {
-                slot,
-                vm: vm_id,
-                reason: "plugin source directory not found".to_owned(),
-            });
-            return;
-        };
-
-        // Fast-path keep-last-good in-place reload when this slot already has a live VM:
-        // preserves saveHotState/loadHotState and avoids allocating a fresh Script runtime.
-        if let Some(existing) = self.vms.get_mut(&slot) {
-            match existing.vm.reload(sources) {
-                Ok(_outcome) => {
-                    existing.vm_id = vm_id;
-                    existing.vm.trim_idle();
-                    // Release v1 hotkeys/HyperKey holds before draining any new registrations v2 emitted.
-                    self.release_slot_input_holds(&slot);
-                    self.mark_slot_dirty(&slot);
-                    next.push_back(Event::VmLoaded { slot, vm: vm_id });
-                }
-                Err(err) => {
-                    next.push_back(Event::VmFailed {
-                        slot,
-                        vm: vm_id,
-                        reason: err.message,
-                    });
-                }
-            }
-            return;
-        }
-
-        let allowed_uses = manifest.uses.get(&slot.kind).cloned().unwrap_or_default();
-        let subscribed_topics = manifest
-            .subscribes
-            .get(&slot.kind)
-            .cloned()
-            .unwrap_or_default();
-        let caps_dyn: Arc<dyn CapabilityBinder> =
-            Arc::clone(&self.capabilities) as Arc<dyn CapabilityBinder>;
-        let binder = HostBinder {
-            slot: slot.clone(),
-            allowed_uses,
-            subscribed_topics,
-            bridge: Arc::clone(&self.bridge),
-            capabilities: Some(caps_dyn),
-        };
-
-        let vm = PluginVm::start(
-            slot.clone(),
-            sources,
-            binder,
-            Some(Arc::clone(&self.symbols)),
-            PluginVmConfig::default(),
-        );
-        if let Some(err) = vm.error() {
-            next.push_back(Event::VmFailed {
-                slot,
-                vm: vm_id,
-                reason: err.message,
-            });
-            return;
-        }
-        self.vms.insert(
-            slot.clone(),
-            LoadedVm {
-                vm_id,
-                vm: std::rc::Rc::new(vm),
-            },
-        );
-        self.mark_slot_dirty(&slot);
-        next.push_back(Event::VmLoaded { slot, vm: vm_id });
     }
 
     pub(crate) fn handle_capability_command(
@@ -337,6 +276,20 @@ impl ShellDriver {
             CapCommand::ReleaseDockReserve { owner } => {
                 next.push_back(Event::ReleaseDockReserve { owner });
             }
+            CapCommand::DockSetAutohide { hidden, .. } => {
+                if hidden {
+                    if matches!(self.dock_autohide, DockAutohide::NotOwned) {
+                        let prior = self.platform.get_dock_autohide();
+                        if self.platform.set_dock_autohide(true) {
+                            self.dock_autohide = DockAutohide::Owned { prior };
+                        }
+                    } else {
+                        let _ok = self.platform.set_dock_autohide(true);
+                    }
+                } else {
+                    let _ok = self.platform.set_dock_autohide(false);
+                }
+            }
             CapCommand::ShowToast {
                 title,
                 body,
@@ -345,68 +298,169 @@ impl ShellDriver {
             } => {
                 self.push_toast(title, body, now, duration_ms);
             }
-            CapCommand::SummonSurface { address, .. } => {
-                next.push_back(Event::ShowSurface {
+            CapCommand::SummonSurface { owner, address } => {
+                self.handle_surface_request(
+                    now,
+                    &owner,
                     address,
-                    origin: None,
-                    layer: SurfaceLayer::Overlay,
-                    focusable: true,
-                });
+                    owner.kind == PluginKind::BarWidget,
+                    next,
+                );
+            }
+            CapCommand::ToggleSurface { owner, address } => {
+                self.handle_surface_request(now, &owner, address, true, next);
             }
             CapCommand::HideSurface { address, .. } => {
                 next.push_back(Event::HideSurface { address });
             }
             CapCommand::RegisterHotkey { owner, id, hotkey } => {
-                self.plugin_hotkeys
-                    .insert((owner.clone(), id.clone()), hotkey);
-                self.overlay_commands
-                    .push_back(OverlayCommand::RegisterHotkey {
-                        slot: owner,
-                        id,
-                        hotkey,
-                    });
+                next.push_back(Event::RegisterPluginHotkey {
+                    slot: owner,
+                    id,
+                    hotkey,
+                });
             }
             CapCommand::UnregisterHotkey { owner, id } => {
-                if self
-                    .plugin_hotkeys
-                    .remove(&(owner.clone(), id.clone()))
-                    .is_some()
-                {
-                    self.overlay_commands
-                        .push_back(OverlayCommand::UnregisterHotkey { slot: owner, id });
-                }
+                next.push_back(Event::UnregisterPluginHotkey { slot: owner, id });
             }
             CapCommand::SetHyperKey { owner, spec } => {
-                self.hyperkey_holds.insert(owner, spec);
-                let _ignored = self.platform.set_hyperkey(Some(spec));
+                self.hyperkey_seq = self.hyperkey_seq.saturating_add(1);
+                self.hyperkey_holds.insert(owner, (self.hyperkey_seq, spec));
+                self.sync_hyperkey_platform();
             }
             CapCommand::ReleaseHyperKey { owner } => {
                 if self.hyperkey_holds.remove(&owner).is_some() {
-                    let active = self.hyperkey_holds.values().last().copied();
-                    let _ignored = self.platform.set_hyperkey(active);
+                    self.sync_hyperkey_platform();
                 }
             }
         }
     }
 
-    pub(crate) fn release_slot_input_holds(&mut self, slot: &SlotKey) {
-        if self.hyperkey_holds.remove(slot).is_some() {
-            let active = self.hyperkey_holds.values().last().copied();
-            let _ignored = self.platform.set_hyperkey(active);
+    pub(crate) fn active_hyperkey_spec(&self) -> Option<gary_types::HyperKeySpec> {
+        self.hyperkey_holds
+            .values()
+            .max_by_key(|(seq, _)| *seq)
+            .map(|(_, spec)| *spec)
+    }
+
+    pub(crate) fn sync_hyperkey_platform(&mut self) {
+        let desired = self.active_hyperkey_spec();
+        if self.hyperkey_state.applied() == Some(&desired) {
+            return;
         }
-        let ids: Vec<String> = self
-            .plugin_hotkeys
-            .keys()
-            .filter(|(s, _)| s == slot)
-            .map(|(_, id)| id.clone())
-            .collect();
-        for id in ids {
-            self.plugin_hotkeys.remove(&(slot.clone(), id.clone()));
-            self.overlay_commands
-                .push_back(OverlayCommand::UnregisterHotkey {
-                    slot: slot.clone(),
-                    id,
-                });
+        match self.platform.set_hyperkey(desired) {
+            Ok(()) => {
+                self.hyperkey_state = SyncState::InSync { applied: desired };
+            }
+            Err(err) => {
+                let is_new = match &self.hyperkey_state {
+                    SyncState::Failed { error, .. } => error != &err,
+                    SyncState::InSync { .. } => true,
+                };
+                if is_new {
+                    eprintln!("gary: hyperkey: {err}");
+                }
+                self.hyperkey_state = SyncState::Failed {
+                    desired,
+                    error: err,
+                };
+            }
         }
     }
+
+    #[must_use]
+    pub(crate) fn needs_hyperkey_retry(&self) -> bool {
+        self.hyperkey_state.is_failed()
+    }
+
+    pub(crate) fn retry_hyperkey_if_needed(&mut self) {
+        if self.needs_hyperkey_retry() {
+            self.sync_hyperkey_platform();
+        }
+    }
+
+    pub(crate) fn release_slot_input_holds(&mut self, slot: &SlotKey) {
+        if self.hyperkey_holds.remove(slot).is_some() {
+            self.sync_hyperkey_platform();
+        }
+    }
+
+    /// Delivers a hardware media-key event from the native OS tap to all claiming plugin slots.
+    pub fn handle_media_key_event(
+        &mut self,
+        now: Instant,
+        wall: WallTime,
+        ev: gary_types::MediaKeyEvent,
+    ) -> bool {
+        if self
+            .shell
+            .input_gates()
+            .media_key_targets(ev.key)
+            .is_empty()
+        {
+            return false;
+        }
+        self.dispatch(
+            now,
+            wall,
+            Event::MediaKeyPressed {
+                key: ev.key,
+                down: ev.down,
+                repeat: ev.is_repeat,
+                modifiers: ev.modifiers,
+            },
+        );
+        true
+    }
+}
+
+fn topic_payload_same(a: &TopicPayload, b: &TopicPayload) -> bool {
+    match (a, b) {
+        (TopicPayload::Apps(x), TopicPayload::Apps(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Audio(x), TopicPayload::Audio(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Battery(x), TopicPayload::Battery(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Bluetooth(x), TopicPayload::Bluetooth(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Brightness(x), TopicPayload::Brightness(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Calendar(x), TopicPayload::Calendar(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Clipboard(x), TopicPayload::Clipboard(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Clock(x), TopicPayload::Clock(y)) => x == y,
+        (TopicPayload::Dock(x), TopicPayload::Dock(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Focus(x), TopicPayload::Focus(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::NotificationsEmpty, TopicPayload::NotificationsEmpty) => true,
+        (TopicPayload::NowPlaying(x), TopicPayload::NowPlaying(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Screen(x), TopicPayload::Screen(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Session(x), TopicPayload::Session(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::System(x), TopicPayload::System(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Tray(x), TopicPayload::Tray(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Wifi(x), TopicPayload::Wifi(y)) => Arc::ptr_eq(x, y),
+        (TopicPayload::Json(x), TopicPayload::Json(y)) => Arc::ptr_eq(x, y),
+        _ => false,
+    }
+}
+
+fn media_key_payload(
+    key: gary_types::MediaKey,
+    down: bool,
+    repeat: bool,
+    modifiers: Modifiers,
+) -> Data {
+    let mut names = Vec::new();
+    if modifiers.contains(Modifiers::SHIFT) {
+        names.push(Data::String("shift".to_owned()));
+    }
+    if modifiers.contains(Modifiers::CTRL) {
+        names.push(Data::String("control".to_owned()));
+    }
+    if modifiers.contains(Modifiers::ALT) {
+        names.push(Data::String("option".to_owned()));
+    }
+    if modifiers.contains(Modifiers::CMD) {
+        names.push(Data::String("command".to_owned()));
+    }
+    let mut map = BTreeMap::new();
+    map.insert("key".to_owned(), Data::String(key.as_str().to_owned()));
+    map.insert("down".to_owned(), Data::Bool(down));
+    map.insert("repeat".to_owned(), Data::Bool(repeat));
+    map.insert("modifiers".to_owned(), Data::List(names));
+    Data::Map(map)
 }

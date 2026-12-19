@@ -3,13 +3,16 @@
 //! Permissions are handled in their own dedicated flat layer (`PermissionsPort`), completely
 //! decoupled from `Shell` and plugin catalogs.
 
+mod ipc;
+
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
-use gary_protocol::{ProcessExit, Request, Response};
+use gary_protocol::{ProcessExit, TopicRecord};
 use gary_types::{
-    BarBackground, Instant, InvariantViolation, Pid, PluginId, PluginKind, Rect, Rgba,
-    ScreenSelector, SlotKey, SurfaceAddress, SurfaceLayer, ensure,
+    BarBackground, InvariantViolation, Pid, PluginId, PluginKind, Rect, Rgba, ScreenSelector,
+    SlotKey, SurfaceAddress, SurfaceLayer, Topic, TopicPayload, ensure,
 };
 
 use crate::bar::{BarController, MenuBarReveal};
@@ -97,30 +100,27 @@ impl Shell {
         let mut effects = Vec::new();
         match event {
             Event::Started {
-                own_pid,
-                drives_system,
                 displays,
                 config,
                 theme,
                 catalog,
+                ..
             } => {
                 if self.phase != ShellPhase::Booting {
                     return effects;
                 }
                 self.phase = ShellPhase::Running;
-                self.surfaces = SurfaceManager::new(own_pid);
-                effects.extend(self.claims.set_drives_system(drives_system));
                 if self.claims.menubar_hidden() {
-                    effects.extend(self.reveal.restore_all());
+                    self.reveal.restore_all(&mut effects);
                 }
-                effects.extend(self.surfaces.set_displays(displays, None));
-                effects.extend(self.reveal.retain_displays(&self.surfaces.display_ids()));
+                self.surfaces.set_displays(displays, None, &mut effects);
                 self.apply_config_and_catalog(config, theme, catalog, &mut effects);
                 self.diagnostics.record_trace(now, "shell.started");
             }
             Event::DisplaysChanged { displays, focused } => {
-                effects.extend(self.surfaces.set_displays(displays, focused));
-                effects.extend(self.reveal.retain_displays(&self.surfaces.display_ids()));
+                self.surfaces.set_displays(displays, focused, &mut effects);
+                self.reveal
+                    .retain_displays(&self.surfaces.display_ids(), &mut effects);
                 self.sync_bar(&mut effects);
                 self.diagnostics.record_trace(now, "displays.changed");
             }
@@ -133,30 +133,31 @@ impl Shell {
                 self.diagnostics.record_trace(now, "config.reloaded");
             }
             Event::WallpaperChanged => {
-                effects.extend(self.bar.on_wallpaper_changed(&mut self.tokens));
+                self.bar
+                    .on_wallpaper_changed(&mut self.tokens, &mut effects);
             }
             Event::WallpaperBandSampled { display, average } => {
-                effects.extend(self.bar.on_wallpaper_sampled(&display, average));
+                self.bar
+                    .on_wallpaper_sampled(&display, average, &mut effects);
             }
             Event::VmLoaded { slot, vm } => {
-                let (slot_effects, accepted) = self.slots.on_vm_loaded(&slot, vm);
-                effects.extend(slot_effects);
+                let accepted = self.slots.on_vm_loaded(&slot, vm, &mut effects);
                 if accepted {
                     self.sync_slot_subscriptions(&slot, &mut effects);
-                    self.sync_input_gates();
+                    self.sync_input_gates(&mut effects);
                     self.sync_bar(&mut effects);
                 }
             }
             Event::VmFailed { slot, vm, reason } => {
-                let (slot_effects, took_down) =
+                let took_down =
                     self.slots
-                        .on_vm_failed(&slot, vm, reason, now, &mut self.tokens);
-                effects.extend(slot_effects);
+                        .on_vm_failed(&slot, vm, reason, now, &mut self.tokens, &mut effects);
                 if took_down {
-                    effects.extend(self.surfaces.unmount_slot(&slot));
-                    effects.extend(self.hub.unsubscribe_all(&slot));
-                    effects.extend(self.claims.release_slot(&slot));
-                    self.sync_input_gates();
+                    self.surfaces.unmount_slot(&slot, &mut effects);
+                    self.hub.unsubscribe_all(&slot, &mut effects);
+                    self.claims.release_slot(&slot, &mut effects);
+                    self.input_gates.remove_slot(&slot, &mut effects);
+                    self.sync_input_gates(&mut effects);
                     self.sync_bar(&mut effects);
                 }
             }
@@ -182,11 +183,12 @@ impl Shell {
                         surface,
                         display,
                     };
-                    effects.extend(self.surfaces.park(&key, &mut self.tokens));
+                    self.surfaces.park(&key, &mut self.tokens, &mut effects);
                 }
             }
-            Event::ClickOutside { .. } => {
-                effects.extend(self.surfaces.on_click_outside(&mut self.tokens));
+            Event::ClickOutside => {
+                self.surfaces
+                    .on_click_outside(&mut self.tokens, &mut effects);
             }
             Event::UnhandledKey {
                 slot,
@@ -194,25 +196,26 @@ impl Shell {
                 display,
                 key,
             } => {
-                let mk = MountKey {
+                let mount_key = MountKey {
                     slot,
                     surface,
                     display,
                 };
-                effects.extend(self.surfaces.on_unhandled_key(&mk, &key, &mut self.tokens));
+                self.surfaces
+                    .on_unhandled_key(&mount_key, &key, &mut self.tokens, &mut effects);
             }
             Event::TopEdgeEntered {
                 display,
                 native_menu_bar_shown,
             } => {
                 if self.surfaces.display_ids().contains(&display) {
-                    effects.extend(self.reveal.on_top_edge_entered(
+                    self.reveal.on_top_edge_entered(
                         display,
                         native_menu_bar_shown,
                         self.config.reveal_menu_bar,
                         self.claims.menubar_hidden(),
-                        &mut self.tokens,
-                    ));
+                        &mut effects,
+                    );
                 }
             }
             Event::MenuBarRevealSampled {
@@ -220,61 +223,69 @@ impl Shell {
                 pointer_in_band,
                 native_menu_bar_revealed,
             } => {
-                effects.extend(self.reveal.on_sample(
+                self.reveal.on_sample(
                     &display,
                     pointer_in_band,
                     native_menu_bar_revealed,
-                ));
+                    &mut effects,
+                );
             }
             Event::TopicPublished { topic, value } => {
-                effects.extend(self.hub.publish_live(topic, value));
+                self.hub.publish_live(topic, value, &mut effects);
             }
             Event::BeginReplay {
                 records,
                 scoped_plugin,
             } => {
-                let topics = records.iter().map(|r| r.topic.clone()).collect();
-                effects.extend(self.hub.begin_replay(topics, scoped_plugin));
-                for rec in records {
-                    effects.extend(
-                        self.hub
-                            .publish_replay(rec.topic, std::sync::Arc::new(rec.value)),
-                    );
-                }
+                self.run_replay(records, scoped_plugin, false, &mut effects);
             }
             Event::EndReplay => {
-                effects.extend(self.hub.end_replay());
+                self.hub.end_replay(&mut effects);
             }
             Event::ClaimMenuBarHide { owner } => {
                 if self.slots.is_running(&owner) {
-                    effects.extend(self.claims.claim_menubar_hide(owner));
+                    self.claims.claim_menubar_hide(owner, &mut effects);
                     if self.claims.menubar_hidden() {
-                        effects.extend(self.reveal.restore_all());
+                        self.reveal.restore_all(&mut effects);
                     }
                 }
             }
             Event::ReleaseMenuBarHide { owner } => {
-                effects.extend(self.claims.release_menubar_hide(&owner));
+                self.claims.release_menubar_hide(&owner, &mut effects);
             }
             Event::ClaimDockReserve { owner, edge, size } => {
                 if self.slots.is_running(&owner) {
-                    effects.extend(self.claims.claim_dock_reserve(owner, edge, size));
+                    self.claims
+                        .claim_dock_reserve(owner, edge, size, &mut effects);
                 }
             }
             Event::ReleaseDockReserve { owner } => {
-                effects.extend(self.claims.release_dock_reserve(&owner));
+                self.claims.release_dock_reserve(&owner, &mut effects);
             }
             Event::HotkeyPressed { hotkey } => {
-                effects.extend(self.input_gates.on_hotkey(hotkey));
+                self.input_gates.on_hotkey(hotkey, &mut effects);
             }
-            Event::MediaKeyPressed { key, down } => {
-                effects.extend(self.input_gates.on_media_key(key, down));
+            Event::RegisterPluginHotkey { slot, id, hotkey } => {
+                if self.slots.is_running(&slot) {
+                    self.input_gates
+                        .register_plugin_hotkey(slot, id, hotkey, &mut effects);
+                }
             }
-            Event::FrameRecorded {
-                duration_ns,
-                interval_ns,
+            Event::UnregisterPluginHotkey { slot, id } => {
+                self.input_gates
+                    .unregister_plugin_hotkey(&slot, &id, &mut effects);
+            }
+            Event::MediaKeyPressed {
+                key,
+                down,
+                repeat,
+                modifiers,
             } => {
-                self.diagnostics.record_frame(now, duration_ns, interval_ns);
+                self.input_gates
+                    .on_media_key(key, down, repeat, modifiers, &mut effects);
+            }
+            Event::FrameRecorded { duration_ns } => {
+                self.diagnostics.record_frame(duration_ns);
             }
             Event::IpcRequest { id, request } => {
                 self.handle_ipc(id, request, now, &mut effects);
@@ -300,48 +311,46 @@ impl Shell {
         self.theme = theme;
         self.catalog = catalog.into_iter().map(|m| (m.id.clone(), m)).collect();
 
-        let (slot_effects, stopped) =
-            self.slots
-                .sync_catalog(&self.config.enabled, &self.catalog, &mut self.tokens);
-        effects.extend(slot_effects);
+        let stopped = self.slots.sync_catalog(
+            &self.config.enabled,
+            &self.catalog,
+            &mut self.tokens,
+            effects,
+        );
         for slot in stopped {
-            effects.extend(self.surfaces.unmount_slot(&slot));
-            effects.extend(self.hub.unsubscribe_all(&slot));
-            effects.extend(self.claims.release_slot(&slot));
+            self.surfaces.unmount_slot(&slot, effects);
+            self.hub.unsubscribe_all(&slot, effects);
+            self.claims.release_slot(&slot, effects);
+            self.input_gates.remove_slot(&slot, effects);
         }
 
-        // Unmount any surface whose name was removed from its plugin's manifest while staying enabled.
         let catalog = &self.catalog;
-        effects.extend(self.surfaces.retain_declared(|key| {
-            catalog
-                .get(&key.slot.plugin)
-                .and_then(|m| m.surfaces.get(&key.slot.kind))
-                .is_some_and(|names| names.contains(&key.surface))
-        }));
+        self.surfaces.retain_declared(
+            |key| {
+                catalog
+                    .get(&key.slot.plugin)
+                    .and_then(|manifest| manifest.surfaces.get(&key.slot.kind))
+                    .is_some_and(|names| names.contains(&key.surface))
+            },
+            effects,
+        );
 
-        // Resync StateHub subscriptions for already-running slots whose manifest subscribes changed.
-        let running_slots: Vec<SlotKey> = self
-            .slots
-            .slots()
-            .iter()
-            .filter(|(_, rec)| matches!(rec.phase, crate::plugin_slots::SlotPhase::Running { .. }))
-            .map(|(k, _)| k.clone())
-            .collect();
-        for slot in running_slots {
-            self.sync_slot_subscriptions(&slot, effects);
+        let running_slots = self.slots.running_slots();
+        for slot in &running_slots {
+            self.sync_slot_subscriptions(slot, effects);
         }
 
-        self.sync_input_gates();
+        self.sync_input_gates(effects);
         if !self.config.reveal_menu_bar {
-            effects.extend(self.reveal.restore_all());
+            self.reveal.restore_all(effects);
         }
         self.sync_bar(effects);
     }
 
-    fn sync_input_gates(&mut self) {
-        let disabled = self.slots.disabled_slots();
+    fn sync_input_gates(&mut self, effects: &mut Vec<Effect>) {
+        let running = self.slots.running_slots();
         self.input_gates
-            .sync_catalog(&self.config.enabled, &self.catalog, &disabled);
+            .sync_catalog(&self.config.enabled, &self.catalog, &running, effects);
     }
 
     fn sync_slot_subscriptions(&mut self, slot: &SlotKey, effects: &mut Vec<Effect>) {
@@ -351,7 +360,7 @@ impl Shell {
                 .get(&slot.kind)
                 .cloned()
                 .unwrap_or_default();
-            effects.extend(self.hub.set_subscriptions(slot, &wanted));
+            self.hub.set_subscriptions(slot, &wanted, effects);
         }
     }
 
@@ -368,13 +377,14 @@ impl Shell {
             .iter()
             .map(|d| d.id.clone())
             .collect();
-        effects.extend(self.bar.sync(
+        self.bar.sync(
             self.slots.custom_bar_running(),
             self.theme.bar.background,
             fg,
             displays,
             &mut self.tokens,
-        ));
+            effects,
+        );
     }
 
     fn find_surface_slot(&self, addr: &SurfaceAddress) -> Option<SlotKey> {
@@ -398,8 +408,6 @@ impl Shell {
         let Some(slot) = self.find_surface_slot(addr) else {
             return Err(format!("unknown surface {}:{}", addr.plugin, addr.surface));
         };
-        let load_effects = self.slots.ensure_loaded(&slot, &mut self.tokens)?;
-        effects.extend(load_effects);
         let targets = ScreenSelector::Focused
             .select(self.surfaces.displays(), self.surfaces.focused_display());
         let Some(display) = targets.first() else {
@@ -412,12 +420,16 @@ impl Shell {
             let y = display.frame.origin.y + display.band + 16.0;
             Rect::new(x, y, w, h)
         });
+        if !rect.is_valid() {
+            return Err("surface rect is invalid".into());
+        }
         let key = MountKey {
-            slot,
+            slot: slot.clone(),
             surface: addr.surface.clone(),
             display: display.id.clone(),
         };
-        effects.extend(self.surfaces.mount(key, layer, focusable, rect));
+        self.slots.ensure_loaded(&slot, &mut self.tokens, effects)?;
+        self.surfaces.mount(key, layer, focusable, rect, effects);
         Ok(())
     }
 
@@ -425,25 +437,42 @@ impl Shell {
         let Some(slot) = self.find_surface_slot(addr) else {
             return;
         };
-        let matching: Vec<MountKey> = self
+        let matching: Vec<Arc<MountKey>> = self
             .surfaces
             .mounts()
             .keys()
-            .filter(|k| k.slot == slot && k.surface == addr.surface)
+            .filter(|key| key.slot == slot && key.surface == addr.surface)
             .cloned()
             .collect();
         for key in matching {
-            effects.extend(self.surfaces.park(&key, &mut self.tokens));
+            self.surfaces.park(key.as_ref(), &mut self.tokens, effects);
+        }
+    }
+
+    fn run_replay(
+        &mut self,
+        records: Vec<TopicRecord>,
+        scoped_plugin: Option<PluginId>,
+        end: bool,
+        effects: &mut Vec<Effect>,
+    ) {
+        let topics: std::collections::BTreeSet<Topic> =
+            records.iter().map(|record| record.topic.clone()).collect();
+        self.hub.begin_replay(topics, scoped_plugin, effects);
+        for record in records {
+            self.hub
+                .publish_replay(record.topic, TopicPayload::from(record.value), effects);
+        }
+        if end {
+            self.hub.end_replay(effects);
         }
     }
 
     fn handle_timer(&mut self, timer: TimerId, effects: &mut Vec<Effect>) {
         match timer.kind {
             TimerKind::PluginRestart(slot) => {
-                effects.extend(
-                    self.slots
-                        .on_restart_timer(&slot, timer.token, &mut self.tokens),
-                );
+                self.slots
+                    .on_restart_timer(&slot, timer.token, &mut self.tokens, effects);
             }
             TimerKind::SurfacePark {
                 slot,
@@ -455,236 +484,28 @@ impl Shell {
                     surface,
                     display,
                 };
-                effects.extend(self.surfaces.on_park_expired(&key, timer.token));
+                self.surfaces.on_park_expired(&key, timer.token, effects);
             }
-            TimerKind::BarContrastResample(display) => {
-                effects.extend(self.bar.on_resample_timer(&display, timer.token));
+            TimerKind::WallpaperResample(display) => {
+                self.bar.on_resample_timer(&display, timer.token, effects);
             }
-            TimerKind::MenuBarRevealPoll => {
-                effects.extend(self.reveal.on_poll_timer(timer.token, &mut self.tokens));
-            }
-            TimerKind::PluginIdle(_)
-            | TimerKind::DockReapply
-            | TimerKind::ConfigDebounce
-            | TimerKind::DragTileTimeout
-            | TimerKind::TraceIdle
-            | TimerKind::SupervisorPause => {}
-        }
-    }
-
-    fn handle_ipc(
-        &mut self,
-        id: crate::timer::RequestId,
-        request: Request,
-        now: Instant,
-        effects: &mut Vec<Effect>,
-    ) {
-        if !matches!(request, Request::Trace { .. }) {
-            self.diagnostics.record_trace(now, "ipc.request");
-        }
-        // Exhaustive match over every Request variant — zero silent wildcard catch-alls.
-        match request {
-            Request::Ping => {
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_text("pong"),
-                });
-            }
-            Request::Quit => {
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_text("quitting"),
-                });
-                self.shutdown(ProcessExit::Ok, effects);
-            }
-            Request::Summon { target } => {
-                let response =
-                    match self.show_surface(&target, None, SurfaceLayer::Overlay, true, effects) {
-                        Ok(()) => Response::ok_text("ok"),
-                        Err(msg) => Response::err(msg),
-                    };
-                effects.push(Effect::IpcReply { id, response });
-            }
-            Request::Hide { target } => {
-                if self.find_surface_slot(&target).is_none() {
-                    effects.push(Effect::IpcReply {
-                        id,
-                        response: Response::err(format!(
-                            "unknown surface {}:{}",
-                            target.plugin, target.surface
-                        )),
-                    });
-                } else {
-                    self.hide_surface(&target, effects);
-                    effects.push(Effect::IpcReply {
-                        id,
-                        response: Response::ok_text("ok"),
-                    });
-                }
-            }
-            Request::Toggle { target } => {
-                let Some(slot) = self.find_surface_slot(&target) else {
-                    effects.push(Effect::IpcReply {
-                        id,
-                        response: Response::err(format!(
-                            "unknown surface {}:{}",
-                            target.plugin, target.surface
-                        )),
-                    });
-                    return;
-                };
-                let is_mounted = self.surfaces.mounts().iter().any(|(k, v)| {
-                    k.slot == slot
-                        && k.surface == target.surface
-                        && matches!(v, crate::surfaces::MountState::Mounted { .. })
-                });
-                let response = if is_mounted {
-                    self.hide_surface(&target, effects);
-                    Response::ok_text("ok")
-                } else {
-                    match self.show_surface(&target, None, SurfaceLayer::Overlay, true, effects) {
-                        Ok(()) => Response::ok_text("ok"),
-                        Err(msg) => Response::err(msg),
-                    }
-                };
-                effects.push(Effect::IpcReply { id, response });
-            }
-            Request::ReloadPlugins { plugin } => {
-                effects.extend(self.slots.request_reload(plugin.as_ref(), &mut self.tokens));
-                self.sync_input_gates();
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_text("reloading"),
-                });
-            }
-            Request::ListPlugins => {
-                let list: Vec<serde_json::Value> = self
-                    .slots
-                    .slots()
-                    .iter()
-                    .map(|(k, rec)| {
-                        serde_json::json!({
-                            "plugin": k.plugin.as_str(),
-                            "kind": k.kind.as_str(),
-                            "phase": format!("{:?}", rec.phase),
-                        })
-                    })
-                    .collect();
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_json(serde_json::Value::Array(list)),
-                });
-            }
-            Request::Stats => {
-                let st = self.diagnostics.frame_stats();
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_json(serde_json::json!({
-                        "frames": st.count,
-                        "p50Ns": st.p50_ns,
-                        "p95Ns": st.p95_ns,
-                        "p99Ns": st.p99_ns,
-                        "maxNs": st.max_ns,
-                        "slots": self.slots.slots().len(),
-                        "mounts": self.surfaces.mounts().len(),
-                    })),
-                });
-            }
-            Request::Trace { cursor } => {
-                let entries: Vec<serde_json::Value> = self
-                    .diagnostics
-                    .trace_since(cursor)
-                    .into_iter()
-                    .map(|e| {
-                        serde_json::json!({
-                            "seq": e.seq,
-                            "at": e.at.as_nanos(),
-                            "summary": e.summary,
-                        })
-                    })
-                    .collect();
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_json(serde_json::Value::Array(entries)),
-                });
-            }
-            Request::Replay { jsonl, plugin, .. } => {
-                match gary_protocol::parse_replay_jsonl(&jsonl) {
-                    Ok(records) => {
-                        let topics = records.iter().map(|r| r.topic.clone()).collect();
-                        effects.extend(self.hub.begin_replay(topics, plugin));
-                        for rec in records {
-                            effects.extend(
-                                self.hub
-                                    .publish_replay(rec.topic, std::sync::Arc::new(rec.value)),
-                            );
-                        }
-                        effects.extend(self.hub.end_replay());
-                        effects.push(Effect::IpcReply {
-                            id,
-                            response: Response::ok_text("replayed"),
-                        });
-                    }
-                    Err(e) => {
-                        effects.push(Effect::IpcReply {
-                            id,
-                            response: Response::err(e.to_string()),
-                        });
-                    }
-                }
-            }
-            Request::ApplyTheme { theme_json } => {
-                match Theme::parse_json(&theme_json, &self.palette) {
-                    Ok(theme) => {
-                        self.theme = theme;
-                        self.sync_bar(effects);
-                        effects.push(Effect::IpcReply {
-                            id,
-                            response: Response::ok_text("applied"),
-                        });
-                    }
-                    Err(e) => {
-                        effects.push(Effect::IpcReply {
-                            id,
-                            response: Response::err(e.to_string()),
-                        });
-                    }
-                }
-            }
-            Request::RescanPlugins
-            | Request::ReloadConfig
-            | Request::Doctor
-            | Request::Permissions
-            | Request::RequestPermission { .. }
-            | Request::Call { .. }
-            | Request::Frames { .. }
-            | Request::Action { .. }
-            | Request::Key { .. }
-            | Request::Scroll { .. }
-            | Request::Hover { .. }
-            | Request::Click { .. }
-            | Request::Tree { .. }
-            | Request::Capture { .. } => {
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::err("request must be handled by the host shell driver"),
-                });
-            }
+            TimerKind::ReplayStep => {}
         }
     }
 
     fn shutdown(&mut self, exit: ProcessExit, effects: &mut Vec<Effect>) {
         self.phase = ShellPhase::ShuttingDown;
-        effects.extend(self.reveal.restore_all());
-        effects.extend(self.claims.release_all());
-        effects.extend(self.bar.shutdown());
-        effects.extend(self.surfaces.unmount_all());
+        self.reveal.restore_all(effects);
+        self.claims.release_all(effects);
+        self.bar.shutdown(effects);
+        self.surfaces.unmount_all(effects);
         let all_slots: Vec<SlotKey> = self.slots.slots().keys().cloned().collect();
         for slot in &all_slots {
-            effects.extend(self.hub.unsubscribe_all(slot));
+            self.hub.unsubscribe_all(slot, effects);
         }
-        effects.extend(self.hub.end_replay());
-        effects.extend(self.slots.stop_all());
+        self.hub.end_replay(effects);
+        self.input_gates.clear(effects);
+        self.slots.stop_all(effects);
         effects.push(Effect::Exit(exit));
     }
 
@@ -743,9 +564,13 @@ impl Shell {
         &self.reveal
     }
 
+    #[must_use]
+    pub const fn input_gates(&self) -> &InputGates {
+        &self.input_gates
+    }
+
     /// Checks every sub-machine's invariants and cross-machine invariants.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        self.tokens.check_invariants()?;
         self.slots.check_invariants()?;
         self.surfaces.check_invariants()?;
         self.bar.check_invariants()?;
@@ -761,15 +586,15 @@ impl Shell {
             })?;
         }
         let valid_displays = self.surfaces.display_ids();
-        for d in self.reveal.aside_displays().keys() {
-            ensure(valid_displays.contains(d), "Shell", || {
-                format!("MenuBarReveal tracks vanished display {d}")
+        for display in self.reveal.aside_displays().keys() {
+            ensure(valid_displays.contains(display), "Shell", || {
+                format!("MenuBarReveal tracks vanished display {display}")
             })?;
         }
         for subs in self.hub.subscribers().values() {
             for slot in subs {
-                ensure(self.slots.get(slot).is_some(), "Shell", || {
-                    format!("StateHub subscriber {slot} not in PluginSlots")
+                ensure(self.slots.is_running(slot), "Shell", || {
+                    format!("StateHub subscriber {slot} is not a running slot")
                 })?;
             }
         }
@@ -777,6 +602,50 @@ impl Shell {
             ensure(self.slots.is_running(&owner), "Shell", || {
                 format!("SystemClaims owner {owner} is not a running slot")
             })?;
+        }
+        for slot in self.input_gates.target_slots() {
+            ensure(self.catalog.contains_key(&slot.plugin), "Shell", || {
+                format!("InputGates target {slot} is not in the catalog")
+            })?;
+            ensure(self.slots.is_running(&slot), "Shell", || {
+                format!("InputGates target {slot} is not a running slot")
+            })?;
+        }
+        let surface_displays = self.surfaces.display_ids();
+        ensure(self.bar.displays() == &surface_displays, "Shell", || {
+            "BarController displays disagree with SurfaceManager displays".into()
+        })?;
+        for key in self.surfaces.mounts().keys() {
+            let Some(manifest) = self.catalog.get(&key.slot.plugin) else {
+                return Err(InvariantViolation::new(
+                    "Shell",
+                    format!("mounted surface slot {} is not in the catalog", key.slot),
+                ));
+            };
+            ensure(
+                self.config.enabled.contains(&key.slot.plugin),
+                "Shell",
+                || format!("mounted surface plugin {} is not enabled", key.slot.plugin),
+            )?;
+            ensure(self.slots.get(&key.slot).is_some(), "Shell", || {
+                format!("mounted surface slot {} is not in PluginSlots", key.slot)
+            })?;
+            ensure(manifest.kinds.contains(&key.slot.kind), "Shell", || {
+                format!("mounted surface kind {} is not declared", key.slot.kind)
+            })?;
+            ensure(
+                manifest
+                    .surfaces
+                    .get(&key.slot.kind)
+                    .is_some_and(|names| names.contains(&key.surface)),
+                "Shell",
+                || {
+                    format!(
+                        "mounted surface {}:{} is not declared",
+                        key.slot, key.surface
+                    )
+                },
+            )?;
         }
         Ok(())
     }

@@ -13,3 +13,10 @@ mod spawn;
 
 pub use commands::{CapCommand, ToastLevel};
 pub use registry::{CapabilityInfo, CapabilityRegistry};
+
+pub(crate) fn serialize_to_js<T: serde::Serialize + ?Sized>(
+    ctx: &mut rune_psychoscript::HostCtx<'_>,
+    value: &T,
+) -> Result<rune_psychoscript::Val, rune_psychoscript::Val> {
+    gary_script::serialize_to_val(ctx, value).map_err(|err| err.to_val(ctx))
+}

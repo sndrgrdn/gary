@@ -27,7 +27,7 @@ pub enum SlotPhase {
     },
     Failed {
         reason: String,
-        restart_timer: Option<Token>,
+        restart_timer: Token,
     },
     Disabled {
         reason: String,
@@ -49,6 +49,19 @@ pub struct PluginSlots {
     slots: BTreeMap<SlotKey, SlotRecord>,
 }
 
+enum LoadedAction {
+    Accept,
+    Replace(VmId),
+    Ignore,
+    Stop,
+}
+
+enum FailedAction {
+    Ignore,
+    KeepRunning(VmId),
+    Down(Option<VmId>),
+}
+
 impl PluginSlots {
     #[must_use]
     pub fn new() -> Self {
@@ -63,8 +76,8 @@ impl PluginSlots {
         enabled: &BTreeSet<PluginId>,
         catalog: &BTreeMap<PluginId, PluginManifest>,
         tokens: &mut Tokens,
-    ) -> (Vec<Effect>, Vec<SlotKey>) {
-        let mut effects = Vec::new();
+        effects: &mut Vec<Effect>,
+    ) -> Vec<SlotKey> {
         let mut stopped_slots = Vec::new();
         let mut desired: BTreeMap<SlotKey, (String, bool)> = BTreeMap::new();
 
@@ -84,12 +97,12 @@ impl PluginSlots {
         let removed: Vec<SlotKey> = self
             .slots
             .keys()
-            .filter(|k| !desired.contains_key(*k))
+            .filter(|key| !desired.contains_key(*key))
             .cloned()
             .collect();
         for key in removed {
             if let Some(rec) = self.slots.remove(&key) {
-                emit_stop_effects(&key, &rec.phase, &mut effects);
+                emit_stop_effects(&key, &rec.phase, effects);
                 stopped_slots.push(key);
             }
         }
@@ -98,8 +111,10 @@ impl PluginSlots {
             if let Some(existing) = self.slots.get_mut(&key) {
                 existing.entry_point = entry_point;
                 existing.keep_loaded = keep_loaded;
-                if keep_loaded && matches!(existing.phase, SlotPhase::Stopped) {
-                    let vm = tokens.issue_vm();
+                if keep_loaded
+                    && matches!(existing.phase, SlotPhase::Stopped)
+                    && let Some(vm) = tokens.issue_vm()
+                {
                     existing.phase = SlotPhase::Loading { vm };
                     effects.push(Effect::StartVm {
                         slot: key,
@@ -109,13 +124,18 @@ impl PluginSlots {
                 }
             } else {
                 let phase = if keep_loaded {
-                    let vm = tokens.issue_vm();
-                    effects.push(Effect::StartVm {
-                        slot: key.clone(),
-                        vm,
-                        entry_point: entry_point.clone(),
-                    });
-                    SlotPhase::Loading { vm }
+                    if let Some(vm) = tokens.issue_vm() {
+                        effects.push(Effect::StartVm {
+                            slot: key.clone(),
+                            vm,
+                            entry_point: entry_point.clone(),
+                        });
+                        SlotPhase::Loading { vm }
+                    } else {
+                        SlotPhase::Disabled {
+                            reason: "token space exhausted".into(),
+                        }
+                    }
                 } else {
                     SlotPhase::Stopped
                 };
@@ -131,7 +151,7 @@ impl PluginSlots {
             }
         }
 
-        (effects, stopped_slots)
+        stopped_slots
     }
 
     /// Ensures a surface or stopped slot is loaded (rejecting disabled slots).
@@ -139,7 +159,8 @@ impl PluginSlots {
         &mut self,
         slot: &SlotKey,
         tokens: &mut Tokens,
-    ) -> Result<Vec<Effect>, String> {
+        effects: &mut Vec<Effect>,
+    ) -> Result<(), String> {
         let Some(rec) = self.slots.get_mut(slot) else {
             return Err(format!("plugin slot {slot} is not enabled"));
         };
@@ -147,27 +168,31 @@ impl PluginSlots {
             SlotPhase::Disabled { reason } => {
                 Err(format!("plugin slot {slot} is disabled: {reason}"))
             }
-            SlotPhase::Running { .. } | SlotPhase::Loading { .. } => Ok(Vec::new()),
+            SlotPhase::Running { .. } | SlotPhase::Loading { .. } => Ok(()),
             SlotPhase::Stopped | SlotPhase::Failed { .. } => {
-                let mut effects = Vec::new();
-                if let SlotPhase::Failed {
-                    restart_timer: Some(tok),
-                    ..
-                } = rec.phase
-                {
+                let Some(vm) = tokens.issue_vm() else {
+                    return Err("token space exhausted".into());
+                };
+                let cancel = match &rec.phase {
+                    SlotPhase::Failed { restart_timer, .. } => Some(*restart_timer),
+                    SlotPhase::Stopped
+                    | SlotPhase::Loading { .. }
+                    | SlotPhase::Running { .. }
+                    | SlotPhase::Disabled { .. } => None,
+                };
+                if let Some(token) = cancel {
                     effects.push(Effect::Timer(TimerCommand::Cancel(TimerId {
                         kind: TimerKind::PluginRestart(slot.clone()),
-                        token: tok,
+                        token,
                     })));
                 }
-                let vm = tokens.issue_vm();
                 rec.phase = SlotPhase::Loading { vm };
                 effects.push(Effect::StartVm {
                     slot: slot.clone(),
                     vm,
                     entry_point: rec.entry_point.clone(),
                 });
-                Ok(effects)
+                Ok(())
             }
         }
     }
@@ -177,111 +202,156 @@ impl PluginSlots {
         &mut self,
         plugin: Option<&PluginId>,
         tokens: &mut Tokens,
-    ) -> Vec<Effect> {
-        let mut effects = Vec::new();
+        effects: &mut Vec<Effect>,
+    ) {
         for (key, rec) in &mut self.slots {
             if plugin.is_some_and(|p| &key.plugin != p) {
                 continue;
             }
-            match &mut rec.phase {
+            enum ReloadAction {
+                None,
+                Running {
+                    candidate: VmId,
+                    previous: Option<VmId>,
+                },
+                Restart {
+                    vm: VmId,
+                    cancel: Token,
+                },
+                Load {
+                    vm: VmId,
+                },
+            }
+            let action = match &rec.phase {
                 SlotPhase::Running { reloading, .. } => {
-                    if let Some(prev_cand) = reloading.take() {
-                        effects.push(Effect::StopVm {
-                            slot: key.clone(),
-                            vm: prev_cand,
-                        });
+                    let Some(candidate) = tokens.issue_vm() else {
+                        continue;
+                    };
+                    ReloadAction::Running {
+                        candidate,
+                        previous: *reloading,
                     }
-                    let cand = tokens.issue_vm();
-                    *reloading = Some(cand);
-                    effects.push(Effect::StartVm {
-                        slot: key.clone(),
-                        vm: cand,
-                        entry_point: rec.entry_point.clone(),
-                    });
                 }
                 SlotPhase::Failed { restart_timer, .. } => {
-                    if let Some(tok) = restart_timer.take() {
-                        effects.push(Effect::Timer(TimerCommand::Cancel(TimerId {
-                            kind: TimerKind::PluginRestart(key.clone()),
-                            token: tok,
-                        })));
-                    }
-                    rec.budget.reset();
-                    let vm = tokens.issue_vm();
-                    rec.phase = SlotPhase::Loading { vm };
-                    effects.push(Effect::StartVm {
-                        slot: key.clone(),
+                    let Some(vm) = tokens.issue_vm() else {
+                        continue;
+                    };
+                    ReloadAction::Restart {
                         vm,
-                        entry_point: rec.entry_point.clone(),
-                    });
+                        cancel: *restart_timer,
+                    }
                 }
                 SlotPhase::Disabled { .. } => {
+                    let Some(vm) = tokens.issue_vm() else {
+                        continue;
+                    };
+                    ReloadAction::Load { vm }
+                }
+                SlotPhase::Stopped | SlotPhase::Loading { .. } => ReloadAction::None,
+            };
+            let entry_point = rec.entry_point.clone();
+            match action {
+                ReloadAction::None => {}
+                ReloadAction::Running {
+                    candidate,
+                    previous,
+                } => {
+                    if let Some(previous) = previous {
+                        effects.push(Effect::StopVm {
+                            slot: key.clone(),
+                            vm: previous,
+                        });
+                    }
+                    if let SlotPhase::Running { reloading, .. } = &mut rec.phase {
+                        *reloading = Some(candidate);
+                    }
+                    effects.push(Effect::StartVm {
+                        slot: key.clone(),
+                        vm: candidate,
+                        entry_point,
+                    });
+                }
+                ReloadAction::Restart { vm, cancel } => {
+                    effects.push(Effect::Timer(TimerCommand::Cancel(TimerId {
+                        kind: TimerKind::PluginRestart(key.clone()),
+                        token: cancel,
+                    })));
                     rec.budget.reset();
-                    let vm = tokens.issue_vm();
                     rec.phase = SlotPhase::Loading { vm };
                     effects.push(Effect::StartVm {
                         slot: key.clone(),
                         vm,
-                        entry_point: rec.entry_point.clone(),
+                        entry_point,
                     });
                 }
-                SlotPhase::Stopped | SlotPhase::Loading { .. } => {}
+                ReloadAction::Load { vm } => {
+                    rec.budget.reset();
+                    rec.phase = SlotPhase::Loading { vm };
+                    effects.push(Effect::StartVm {
+                        slot: key.clone(),
+                        vm,
+                        entry_point,
+                    });
+                }
             }
         }
-        effects
     }
 
-    /// Handles a VM becoming ready. Returns `(effects, accepted_as_running)`.
+    /// Handles a VM becoming ready. Returns whether the load was accepted as running.
     /// Duplicate `VmLoaded` for an already-running VM is a harmless no-op (never kills the live VM).
-    pub fn on_vm_loaded(&mut self, slot: &SlotKey, vm: VmId) -> (Vec<Effect>, bool) {
+    pub fn on_vm_loaded(&mut self, slot: &SlotKey, vm: VmId, effects: &mut Vec<Effect>) -> bool {
         let Some(rec) = self.slots.get_mut(slot) else {
-            return (
-                vec![Effect::StopVm {
-                    slot: slot.clone(),
-                    vm,
-                }],
-                false,
-            );
+            effects.push(Effect::StopVm {
+                slot: slot.clone(),
+                vm,
+            });
+            return false;
         };
-        match &rec.phase {
-            SlotPhase::Loading { vm: expected } if *expected == vm => {
-                rec.phase = SlotPhase::Running {
-                    vm,
-                    reloading: None,
-                };
-                (Vec::new(), true)
-            }
+        let action = match &rec.phase {
+            SlotPhase::Loading { vm: expected } if *expected == vm => LoadedAction::Accept,
             SlotPhase::Running {
                 vm: old_vm,
-                reloading: Some(cand),
-            } if *cand == vm => {
-                let old = *old_vm;
+                reloading: Some(candidate),
+            } if *candidate == vm => LoadedAction::Replace(*old_vm),
+            SlotPhase::Running { vm: current, .. } if *current == vm => LoadedAction::Ignore,
+            SlotPhase::Loading { .. }
+            | SlotPhase::Running { .. }
+            | SlotPhase::Failed { .. }
+            | SlotPhase::Disabled { .. }
+            | SlotPhase::Stopped => LoadedAction::Stop,
+        };
+        match action {
+            LoadedAction::Accept => {
                 rec.phase = SlotPhase::Running {
                     vm,
                     reloading: None,
                 };
-                (
-                    vec![Effect::StopVm {
-                        slot: slot.clone(),
-                        vm: old,
-                    }],
-                    true,
-                )
+                true
             }
-            // Duplicate VmLoaded for the currently active VM: ignore without stopping it.
-            SlotPhase::Running { vm: cur, .. } if *cur == vm => (Vec::new(), false),
-            _ => (
-                vec![Effect::StopVm {
+            LoadedAction::Replace(old_vm) => {
+                rec.phase = SlotPhase::Running {
+                    vm,
+                    reloading: None,
+                };
+                effects.push(Effect::StopVm {
+                    slot: slot.clone(),
+                    vm: old_vm,
+                });
+                true
+            }
+            LoadedAction::Ignore => false,
+            LoadedAction::Stop => {
+                effects.push(Effect::StopVm {
                     slot: slot.clone(),
                     vm,
-                }],
-                false,
-            ),
+                });
+                false
+            }
         }
     }
 
     /// Handles VM startup/runtime failure with keep-last-good preservation and `RestartBudget`.
-    /// Returns `(effects, took_down_active_slot)`.
+    /// Returns whether the active slot was taken down.
     pub fn on_vm_failed(
         &mut self,
         slot: &SlotKey,
@@ -289,53 +359,83 @@ impl PluginSlots {
         reason: String,
         now: Instant,
         tokens: &mut Tokens,
-    ) -> (Vec<Effect>, bool) {
+        effects: &mut Vec<Effect>,
+    ) -> bool {
         let Some(rec) = self.slots.get_mut(slot) else {
-            return (Vec::new(), false);
+            return false;
         };
-        match &mut rec.phase {
+        let action = match &rec.phase {
             SlotPhase::Running {
                 vm: running_vm,
-                reloading: Some(cand),
-            } if *cand == vm && *running_vm != vm => {
+                reloading: Some(candidate),
+            } if *candidate == vm && *running_vm != vm => FailedAction::KeepRunning(*running_vm),
+            SlotPhase::Loading { vm: current } | SlotPhase::Running { vm: current, .. }
+                if *current == vm =>
+            {
+                let candidate = match &rec.phase {
+                    SlotPhase::Running {
+                        reloading: Some(candidate),
+                        ..
+                    } => Some(*candidate),
+                    SlotPhase::Running {
+                        reloading: None, ..
+                    }
+                    | SlotPhase::Loading { .. }
+                    | SlotPhase::Failed { .. }
+                    | SlotPhase::Disabled { .. }
+                    | SlotPhase::Stopped => None,
+                };
+                FailedAction::Down(candidate)
+            }
+            SlotPhase::Loading { .. }
+            | SlotPhase::Running { .. }
+            | SlotPhase::Failed { .. }
+            | SlotPhase::Disabled { .. }
+            | SlotPhase::Stopped => FailedAction::Ignore,
+        };
+        match action {
+            FailedAction::Ignore => false,
+            FailedAction::KeepRunning(running_vm) => {
                 rec.phase = SlotPhase::Running {
-                    vm: *running_vm,
+                    vm: running_vm,
                     reloading: None,
                 };
-                (
-                    vec![Effect::Log {
-                        level: "warn",
-                        message: format!("reload failed for {slot}, keeping running VM: {reason}"),
-                    }],
-                    false,
-                )
+                effects.push(Effect::Log {
+                    level: "warn",
+                    message: format!("reload failed for {slot}, keeping running VM: {reason}"),
+                });
+                false
             }
-            SlotPhase::Loading { vm: cur } | SlotPhase::Running { vm: cur, .. } if *cur == vm => {
-                let mut effects = Vec::new();
-                if let SlotPhase::Running {
-                    reloading: Some(cand),
-                    ..
-                } = rec.phase
-                {
+            FailedAction::Down(candidate) => {
+                if let Some(candidate_vm) = candidate {
                     effects.push(Effect::StopVm {
                         slot: slot.clone(),
-                        vm: cand,
+                        vm: candidate_vm,
                     });
                 }
                 match rec.budget.record(now) {
                     RestartOutcome::Allow { .. } => {
-                        let token = tokens.issue();
-                        rec.phase = SlotPhase::Failed {
-                            reason: reason.clone(),
-                            restart_timer: Some(token),
-                        };
-                        effects.push(Effect::Timer(TimerCommand::Arm {
-                            id: TimerId {
-                                kind: TimerKind::PluginRestart(slot.clone()),
-                                token,
-                            },
-                            after: RESTART_DELAY,
-                        }));
+                        if let Some(token) = tokens.issue() {
+                            rec.phase = SlotPhase::Failed {
+                                reason: reason.clone(),
+                                restart_timer: token,
+                            };
+                            effects.push(Effect::Timer(TimerCommand::Arm {
+                                id: TimerId {
+                                    kind: TimerKind::PluginRestart(slot.clone()),
+                                    token,
+                                },
+                                after: RESTART_DELAY,
+                            }));
+                        } else {
+                            rec.phase = SlotPhase::Disabled {
+                                reason: format!("{reason} (token space exhausted)"),
+                            };
+                            effects.push(Effect::NotifyPluginDisabled {
+                                plugin: slot.plugin.clone(),
+                                reason,
+                            });
+                        }
                     }
                     RestartOutcome::Exhausted { .. } => {
                         rec.phase = SlotPhase::Disabled {
@@ -347,9 +447,8 @@ impl PluginSlots {
                         });
                     }
                 }
-                (effects, true)
+                true
             }
-            _ => (Vec::new(), false),
         }
     }
 
@@ -359,46 +458,55 @@ impl PluginSlots {
         slot: &SlotKey,
         token: Token,
         tokens: &mut Tokens,
-    ) -> Vec<Effect> {
+        effects: &mut Vec<Effect>,
+    ) {
         let Some(rec) = self.slots.get_mut(slot) else {
-            return Vec::new();
+            return;
         };
-        if matches!(
-            rec.phase,
-            SlotPhase::Failed {
-                restart_timer: Some(expected),
-                ..
-            } if expected == token
-        ) {
-            let vm = tokens.issue_vm();
-            rec.phase = SlotPhase::Loading { vm };
-            vec![Effect::StartVm {
-                slot: slot.clone(),
-                vm,
-                entry_point: rec.entry_point.clone(),
-            }]
-        } else {
-            Vec::new()
+        match &rec.phase {
+            SlotPhase::Failed { restart_timer, .. } if *restart_timer == token => {}
+            SlotPhase::Failed { .. }
+            | SlotPhase::Stopped
+            | SlotPhase::Loading { .. }
+            | SlotPhase::Running { .. }
+            | SlotPhase::Disabled { .. } => return,
         }
+        let Some(vm) = tokens.issue_vm() else {
+            return;
+        };
+        rec.phase = SlotPhase::Loading { vm };
+        effects.push(Effect::StartVm {
+            slot: slot.clone(),
+            vm,
+            entry_point: rec.entry_point.clone(),
+        });
     }
 
     /// Stops every VM and cancels every restart timer on shell shutdown.
-    pub fn stop_all(&mut self) -> Vec<Effect> {
-        let mut effects = Vec::new();
+    pub fn stop_all(&mut self, effects: &mut Vec<Effect>) {
         let all = std::mem::take(&mut self.slots);
         for (key, rec) in all {
-            emit_stop_effects(&key, &rec.phase, &mut effects);
+            emit_stop_effects(&key, &rec.phase, effects);
         }
-        effects
     }
 
     /// True when `slot` exists and currently has a live running VM.
     #[must_use]
     pub fn is_running(&self, slot: &SlotKey) -> bool {
         matches!(
-            self.slots.get(slot).map(|r| &r.phase),
+            self.slots.get(slot).map(|rec| &rec.phase),
             Some(SlotPhase::Running { .. })
         )
+    }
+
+    /// Set of currently running slots.
+    #[must_use]
+    pub fn running_slots(&self) -> BTreeSet<SlotKey> {
+        self.slots
+            .iter()
+            .filter(|(_, rec)| matches!(rec.phase, SlotPhase::Running { .. }))
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     /// Set of currently disabled slots.
@@ -406,16 +514,16 @@ impl PluginSlots {
     pub fn disabled_slots(&self) -> BTreeSet<SlotKey> {
         self.slots
             .iter()
-            .filter(|(_, r)| matches!(r.phase, SlotPhase::Disabled { .. }))
-            .map(|(k, _)| k.clone())
+            .filter(|(_, rec)| matches!(rec.phase, SlotPhase::Disabled { .. }))
+            .map(|(key, _)| key.clone())
             .collect()
     }
 
     /// True if any custom `bar` plugin currently has a live running VM.
     #[must_use]
     pub fn custom_bar_running(&self) -> bool {
-        self.slots.iter().any(|(k, rec)| {
-            k.kind == PluginKind::Bar && matches!(rec.phase, SlotPhase::Running { .. })
+        self.slots.iter().any(|(key, rec)| {
+            key.kind == PluginKind::Bar && matches!(rec.phase, SlotPhase::Running { .. })
         })
     }
 
@@ -431,6 +539,7 @@ impl PluginSlots {
 
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         let mut active_vms = BTreeSet::new();
+        let mut restart_timers = BTreeSet::new();
         for (key, rec) in &self.slots {
             rec.budget.check_invariants()?;
             match &rec.phase {
@@ -448,16 +557,31 @@ impl PluginSlots {
                     ensure(active_vms.insert(*vm), "PluginSlots", || {
                         format!("duplicate VmId {vm}")
                     })?;
-                    if let Some(cand) = reloading {
-                        ensure(cand != vm, "PluginSlots", || {
+                    if let Some(candidate) = reloading {
+                        ensure(candidate != vm, "PluginSlots", || {
                             format!("slot {key} reloading same vm {vm}")
                         })?;
-                        ensure(active_vms.insert(*cand), "PluginSlots", || {
-                            format!("duplicate candidate VmId {cand}")
+                        ensure(active_vms.insert(*candidate), "PluginSlots", || {
+                            format!("duplicate candidate VmId {candidate}")
                         })?;
                     }
                 }
-                SlotPhase::Failed { .. } | SlotPhase::Disabled { .. } => {}
+                SlotPhase::Failed {
+                    reason,
+                    restart_timer,
+                } => {
+                    ensure(!reason.is_empty(), "PluginSlots", || {
+                        format!("slot {key} Failed with empty reason")
+                    })?;
+                    ensure(restart_timers.insert(*restart_timer), "PluginSlots", || {
+                        format!("duplicate restart timer token {restart_timer}")
+                    })?;
+                }
+                SlotPhase::Disabled { reason } => {
+                    ensure(!reason.is_empty(), "PluginSlots", || {
+                        format!("slot {key} Disabled with empty reason")
+                    })?;
+                }
             }
         }
         Ok(())
@@ -477,22 +601,19 @@ fn emit_stop_effects(key: &SlotKey, phase: &SlotPhase, effects: &mut Vec<Effect>
                 slot: key.clone(),
                 vm: *vm,
             });
-            if let Some(cand) = reloading {
+            if let Some(candidate) = reloading {
                 effects.push(Effect::StopVm {
                     slot: key.clone(),
-                    vm: *cand,
+                    vm: *candidate,
                 });
             }
         }
-        SlotPhase::Failed {
-            restart_timer: Some(tok),
-            ..
-        } => {
+        SlotPhase::Failed { restart_timer, .. } => {
             effects.push(Effect::Timer(TimerCommand::Cancel(TimerId {
                 kind: TimerKind::PluginRestart(key.clone()),
-                token: *tok,
+                token: *restart_timer,
             })));
         }
-        SlotPhase::Stopped | SlotPhase::Failed { .. } | SlotPhase::Disabled { .. } => {}
+        SlotPhase::Stopped | SlotPhase::Disabled { .. } => {}
     }
 }

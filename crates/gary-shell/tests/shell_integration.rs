@@ -90,7 +90,7 @@ fn hermetic_shell_boots_builtins_renders_bar_in_rune_and_serves_ipc() {
         WallTime::EPOCH,
         Event::TopicPublished {
             topic: clock_topic,
-            value: Arc::new(serde_json::json!({ "text": "18:45" })),
+            value: gary_types::TopicPayload::Json(Arc::new(serde_json::json!({ "text": "18:45" }))),
         },
     );
     assert_eq!(
@@ -149,9 +149,9 @@ fn hermetic_shell_boots_builtins_renders_bar_in_rune_and_serves_ipc() {
 
     let (ping, list, perms, req_perm, call, quit) = client_thread.join().expect("client thread");
     assert_eq!(ping, Response::ok_text("pong"));
-    assert!(list.is_ok());
-    assert!(perms.is_ok());
-    assert!(req_perm.is_ok());
+    assert!(matches!(list, Response::Ok { .. }));
+    assert!(matches!(perms, Response::Ok { .. }));
+    assert!(matches!(req_perm, Response::Ok { .. }));
     assert_eq!(call, Response::ok_text("18:45"));
     assert_eq!(quit, Response::ok_text("quitting"));
     assert_eq!(rt.state.driver.exited(), Some(ProcessExit::Ok));

@@ -321,3 +321,386 @@ export function activate() {
         paths.config_dir.parent().unwrap_or(&paths.config_dir),
     ));
 }
+
+#[test]
+fn per_plugin_settings_wire_hyperkey_and_app_shortcuts_with_live_config_reload() {
+    let paths = temp_paths();
+    let hk_dir = paths.user_plugins_dir().join("sndrgrdn.hyper-key");
+    let as_dir = paths.user_plugins_dir().join("sndrgrdn.app-shortcuts");
+    fs::create_dir_all(&hk_dir).expect("mkdir hyper-key");
+    fs::create_dir_all(&as_dir).expect("mkdir app-shortcuts");
+
+    fs::write(
+        hk_dir.join("manifest.json"),
+        r#"{
+  "schemaVersion": 2,
+  "id": "sndrgrdn.hyper-key",
+  "name": "Hyper Key",
+  "kinds": ["service"],
+  "entryPoints": { "service": "service.ts" },
+  "uses": { "service": ["hyperkey"] }
+}"#,
+    )
+    .expect("write hyper manifest");
+    fs::write(
+        hk_dir.join("service.ts"),
+        r#"
+const config = require("@gary/config");
+const hyperkey = require("@gary/hyperkey");
+const opts: Record<string, any> = {};
+const key = config.get("key");
+const shift = config.get("shift");
+const tap = config.get("tap");
+if (typeof key === "string") opts.key = key;
+if (typeof shift === "boolean") opts.shift = shift;
+if (typeof tap === "string" || tap === null) opts.tap = tap;
+hyperkey.start(opts);
+"#,
+    )
+    .expect("write hyper service");
+
+    fs::write(
+        as_dir.join("manifest.json"),
+        r#"{
+  "schemaVersion": 2,
+  "id": "sndrgrdn.app-shortcuts",
+  "name": "App Shortcuts",
+  "kinds": ["service"],
+  "entryPoints": { "service": "service.ts" },
+  "uses": { "service": ["hotkeys", "apps"] }
+}"#,
+    )
+    .expect("write shortcuts manifest");
+    fs::write(
+        as_dir.join("service.ts"),
+        r#"
+const config = require("@gary/config");
+const hotkeys = require("@gary/hotkeys");
+const apps = require("@gary/apps");
+const shortcuts = config.get("shortcuts") || {};
+for (const [keys] of Object.entries(shortcuts)) {
+  hotkeys.register(keys, keys);
+}
+export function onHotkey(id: string) {
+  const target = shortcuts[id];
+  if (typeof target === "string") {
+    apps.activate(target);
+  }
+}
+"#,
+    )
+    .expect("write shortcuts service");
+
+    fs::write(
+        paths.shell_config(),
+        r#"{
+  "enabled": ["sndrgrdn.hyper-key", "sndrgrdn.app-shortcuts"],
+  "settings": {
+    "sndrgrdn.hyper-key": { "key": "rightCommand", "shift": true, "tap": "escape" },
+    "sndrgrdn.app-shortcuts": {
+      "shortcuts": {
+        "hyper+return": "com.superlogical.rex",
+        "hyper+shift+\\": "com.1password.1password",
+        "hyper+shift+[": "~/Applications/Chromium Apps.localized/YouTube.app"
+      }
+    }
+  }
+}"#,
+    )
+    .expect("write shell.json");
+
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = fake.clone();
+    let mut driver = ShellDriver::boot(ShellDriverConfig {
+        platform,
+        drives_system: true,
+        paths: paths.clone(),
+        own_pid: Pid::new(4242).expect("pid"),
+        displays: sample_displays(),
+    })
+    .expect("boot");
+
+    let muts = fake.take_mutations();
+    assert!(
+        muts.iter().any(|m| matches!(
+            m,
+            FakeMutation::SetHyperKey(Some(spec))
+                if spec.trigger == gary_types::HyperKeyTrigger::Side(gary_types::ModifierSide::RightCommand)
+                    && spec.modifiers == gary_types::Modifiers::HYPER.union(gary_types::Modifiers::SHIFT)
+                    && spec.tap == Some(gary_types::HyperKeyTap::Key(gary_types::KeyName::parse("escape").expect("esc")))
+        )),
+        "expected HyperKeySpec from per-plugin shell.json settings, got: {muts:?}"
+    );
+
+    let cmds = driver.drain_overlay_commands();
+    let reg_ids: Vec<String> = cmds
+        .iter()
+        .filter_map(|c| match c {
+            OverlayCommand::RegisterHotkey { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        reg_ids.contains(&"hyper+return".to_owned()),
+        "got {reg_ids:?}"
+    );
+    assert!(
+        reg_ids.contains(&"hyper+shift+\\".to_owned()),
+        "got {reg_ids:?}"
+    );
+    assert!(
+        reg_ids.contains(&"hyper+shift+[".to_owned()),
+        "got {reg_ids:?}"
+    );
+
+    // Dispatch onHotkey for `hyper+shift+\` and verify `apps.activate` fires with exact bundle id.
+    let slot = gary_types::SlotKey::new(
+        gary_types::PluginId::parse("sndrgrdn.app-shortcuts").expect("id"),
+        gary_types::PluginKind::Service,
+    );
+    let _ = driver
+        .call_slot_json(
+            &slot,
+            "onHotkey",
+            &[serde_json::Value::String("hyper+shift+\\".to_owned())],
+        )
+        .expect("onHotkey");
+    driver.flush_capability_commands(Instant::from_millis(500), WallTime::EPOCH);
+    let act_muts = fake.take_mutations();
+    assert!(
+        act_muts
+            .iter()
+            .any(|m| matches!(m, FakeMutation::ActivateApp(a) if a == "com.1password.1password")),
+        "expected ActivateApp(com.1password.1password), got {act_muts:?}"
+    );
+
+    // Edit shell.json settings and verify reload_from_disk reloads affected plugins automatically.
+    fs::write(
+        paths.shell_config(),
+        r#"{
+  "enabled": ["sndrgrdn.hyper-key", "sndrgrdn.app-shortcuts"],
+  "settings": {
+    "sndrgrdn.hyper-key": { "key": "capsLock", "shift": false },
+    "sndrgrdn.app-shortcuts": {
+      "shortcuts": {
+        "hyper+m": "com.apple.Music"
+      }
+    }
+  }
+}"#,
+    )
+    .expect("update shell.json");
+
+    driver
+        .reload_from_disk(Instant::from_millis(1_000), WallTime::EPOCH)
+        .expect("reload_from_disk");
+
+    let muts2 = fake.take_mutations();
+    assert!(
+        muts2.iter().any(|m| matches!(
+            m,
+            FakeMutation::SetHyperKey(Some(spec))
+                if spec.trigger == gary_types::HyperKeyTrigger::CapsLock
+                    && spec.modifiers == gary_types::Modifiers::HYPER
+                    && spec.tap.is_none()
+        )),
+        "expected updated CapsLock HyperKeySpec after settings reload, got {muts2:?}"
+    );
+    let cmds2 = driver.drain_overlay_commands();
+    assert!(
+        cmds2.iter().any(
+            |c| matches!(c, OverlayCommand::UnregisterHotkey { id, .. } if id == "hyper+return")
+        ),
+        "expected old shortcut unregistered on settings reload, got {cmds2:?}"
+    );
+    assert!(
+        cmds2
+            .iter()
+            .any(|c| matches!(c, OverlayCommand::RegisterHotkey { id, .. } if id == "hyper+m")),
+        "expected new shortcut registered on settings reload, got {cmds2:?}"
+    );
+
+    drop(fs::remove_dir_all(
+        paths.config_dir.parent().unwrap_or(&paths.config_dir),
+    ));
+}
+
+#[test]
+fn state_call_rpc_routes_same_plugin_cross_plugin_errors_and_releases_resources_on_stop() {
+    let paths = temp_paths();
+    let svc_dir = paths.user_plugins_dir().join("user.backend");
+    let cli_dir = paths.user_plugins_dir().join("user.caller");
+    fs::create_dir_all(&svc_dir).expect("mkdir backend");
+    fs::create_dir_all(&cli_dir).expect("mkdir caller");
+
+    fs::write(
+        svc_dir.join("manifest.json"),
+        r#"{
+  "schemaVersion": 2,
+  "id": "user.backend",
+  "name": "Backend",
+  "kinds": ["service", "bar-widget"],
+  "entryPoints": { "service": "svc.ts", "bar-widget": "widget.tsx" },
+  "uses": { "service": ["bluetooth"] }
+}"#,
+    )
+    .expect("write backend manifest");
+    fs::write(
+        svc_dir.join("svc.ts"),
+        r#"
+const bt = require("@gary/bluetooth");
+let counter = 0;
+export function add(a: number, b: number) {
+  counter += a + b;
+  return { sum: a + b, counter };
+}
+export function startScan() {
+  bt.discover(true);
+  return "scanning";
+}
+export function explode() {
+  throw new Error("boom from backend");
+}
+"#,
+    )
+    .expect("write backend svc");
+    fs::write(
+        svc_dir.join("widget.tsx"),
+        r#"
+const state = require("@gary/state");
+let lastResult: any = null;
+export function triggerLocal() {
+  state.call("add", 2, 5).then((res: any) => {
+    lastResult = res;
+  });
+  return true;
+}
+export function readLast() {
+  return lastResult;
+}
+export function render() {
+  return <text>ok</text>;
+}
+"#,
+    )
+    .expect("write backend widget");
+
+    fs::write(
+        cli_dir.join("manifest.json"),
+        r#"{
+  "schemaVersion": 2,
+  "id": "user.caller",
+  "name": "Caller",
+  "kinds": ["service"],
+  "entryPoints": { "service": "svc.ts" }
+}"#,
+    )
+    .expect("write caller manifest");
+    fs::write(
+        cli_dir.join("svc.ts"),
+        r#"
+const state = require("@gary/state");
+let crossResult: any = null;
+let crossError: string | null = null;
+let badKindError: string | null = null;
+
+export function runCross() {
+  state.call({ plugin: "user.backend", kind: "service" }, "add", 10, 20).then((r: any) => {
+    crossResult = r;
+  });
+  state.call({ plugin: "user.backend" }, "explode").catch((e: any) => {
+    crossError = String(e?.message ?? e);
+  });
+  state.call({ plugin: "user.backend", kind: "nope" }, "add", 1, 1).catch((e: any) => {
+    badKindError = String(e?.message ?? e);
+  });
+  state.call({ plugin: "user.backend" }, "startScan");
+  return true;
+}
+
+export function results() {
+  return { crossResult, crossError, badKindError };
+}
+"#,
+    )
+    .expect("write caller svc");
+
+    fs::write(
+        paths.shell_config(),
+        r#"{ "enabled": ["user.backend", "user.caller"] }"#,
+    )
+    .expect("write shell.json");
+
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = fake.clone();
+    let mut driver = ShellDriver::boot(ShellDriverConfig {
+        platform,
+        drives_system: true,
+        paths: paths.clone(),
+        own_pid: Pid::new(4242).expect("pid"),
+        displays: sample_displays(),
+    })
+    .expect("boot");
+
+    let backend_widget = gary_types::SlotKey::new(
+        gary_types::PluginId::parse("user.backend").expect("id"),
+        gary_types::PluginKind::BarWidget,
+    );
+    let caller_svc = gary_types::SlotKey::new(
+        gary_types::PluginId::parse("user.caller").expect("id"),
+        gary_types::PluginKind::Service,
+    );
+
+    // 1. Trigger same-plugin widget -> service call and cross-plugin service -> service calls.
+    let _ = driver
+        .call_slot_json(&backend_widget, "triggerLocal", &[])
+        .expect("triggerLocal");
+    let _ = driver
+        .call_slot_json(&caller_svc, "runCross", &[])
+        .expect("runCross");
+    driver.flush_capability_commands(Instant::from_millis(100), WallTime::EPOCH);
+
+    // Poll VMs once to settle JS Promise microtasks from Completers.
+    let mut tx = rune::Tx::default();
+    let _ = driver.poll_vms(0.1, &mut tx);
+    driver.flush_capability_commands(Instant::from_millis(200), WallTime::EPOCH);
+
+    let local_out = driver
+        .call_slot_json(&backend_widget, "readLast", &[])
+        .expect("readLast");
+    assert_eq!(local_out["sum"], 7);
+
+    let cross_out = driver
+        .call_slot_json(&caller_svc, "results", &[])
+        .expect("results");
+    assert_eq!(cross_out["crossResult"]["sum"], 30);
+    assert_eq!(cross_out["crossResult"]["counter"], 37);
+    assert!(
+        cross_out["crossError"]
+            .as_str()
+            .is_some_and(|s| s.contains("boom from backend")),
+        "expected propagated error, got {cross_out:?}"
+    );
+    assert!(
+        cross_out["badKindError"]
+            .as_str()
+            .is_some_and(|s| s.contains("unknown kind nope")),
+        "expected unknown kind error, got {cross_out:?}"
+    );
+
+    // 2. Disable user.backend and verify stop_plugin_resources fires cleanly.
+    fs::write(paths.shell_config(), r#"{ "enabled": ["user.caller"] }"#).expect("disable backend");
+    driver
+        .reload_from_disk(Instant::from_millis(500), WallTime::EPOCH)
+        .expect("reload");
+    let muts = fake.take_mutations();
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::StopPluginResources(h) if h == "user.backend")),
+        "expected StopPluginResources(user.backend), got {muts:?}"
+    );
+
+    drop(fs::remove_dir_all(
+        paths.config_dir.parent().unwrap_or(&paths.config_dir),
+    ));
+}

@@ -1,11 +1,11 @@
 //! Pure effect values returned from `Shell::step` for the host shell or simulator to execute.
 
-use std::sync::Arc;
+use std::collections::BTreeSet;
 
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    BarBackground, DisplayId, DockEdge, Hotkey, MediaKey, Pid, PluginId, Rect, Rgba, SlotKey,
-    SurfaceLayer, SurfaceName, Topic,
+    BarBackground, DisplayId, DockEdge, Hotkey, MediaKey, Modifiers, Pid, PluginId, Rect, Rgba,
+    SlotKey, SurfaceLayer, SurfaceName, Topic, TopicPayload,
 };
 
 use crate::timer::{RequestId, TimerCommand, VmId};
@@ -65,19 +65,34 @@ pub enum Effect {
     DeliverTopic {
         slot: SlotKey,
         topic: Topic,
-        value: Arc<serde_json::Value>,
+        value: TopicPayload,
     },
     ApplyMenuBarHidden(bool),
     ApplyDockReserve(Option<(DockEdge, f64)>),
     PersistSystemRestore(bool),
+    RegisterHotkey {
+        slot: SlotKey,
+        id: String,
+        hotkey: Hotkey,
+    },
+    UnregisterHotkey {
+        slot: SlotKey,
+        id: String,
+    },
+    SyncMediaKeys {
+        keys: BTreeSet<MediaKey>,
+    },
     DispatchHotkey {
         slot: SlotKey,
+        id: String,
         hotkey: Hotkey,
     },
     DispatchMediaKey {
         slot: SlotKey,
         key: MediaKey,
         down: bool,
+        repeat: bool,
+        modifiers: Modifiers,
     },
     IpcReply {
         id: RequestId,

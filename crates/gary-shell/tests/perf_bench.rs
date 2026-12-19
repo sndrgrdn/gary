@@ -14,7 +14,7 @@ use gary_shell::{ShellDriver, ShellDriverConfig, builtin_plugins};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     CapabilityName, DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, PluginId,
-    PluginKind, Rect, SlotKey, SurfaceAddress, Topic, TopicCapability, WallTime,
+    PluginKind, Rect, SlotKey, SurfaceAddress, Topic, TopicCapability, TopicPayload, WallTime,
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -106,7 +106,7 @@ fn bench_shell_hot_paths() {
             wall: WallTime::EPOCH,
             event: Event::TopicPublished {
                 topic: apps_topic.clone(),
-                value: payload,
+                value: TopicPayload::Json(payload),
             },
         }));
     });
@@ -122,7 +122,7 @@ fn bench_shell_hot_paths() {
             wall: WallTime::EPOCH,
             event: Event::TopicPublished {
                 topic: apps_topic.clone(),
-                value: payload,
+                value: TopicPayload::Json(payload),
             },
         }));
     });

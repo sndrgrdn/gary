@@ -10,7 +10,7 @@ use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, Theme};
 use gary_pkg::discover_plugins;
 use gary_script::precompile_sources;
 use gary_types::{PluginId, PluginOrigin};
-use rune_psychoscript::Sources;
+use rune_psychoscript::{Compiled, Sources};
 
 use crate::builtins::builtin_plugins;
 use crate::driver::ShellDriverError;
@@ -23,16 +23,30 @@ pub(crate) struct DiskState {
     pub catalog: Vec<PluginManifest>,
 }
 
-static PRECOMPILED_BUILTINS: OnceLock<BTreeMap<PluginId, Sources>> = OnceLock::new();
+/// Process-cached precompiled sources and compiled module bundle for one built-in plugin.
+#[derive(Clone)]
+pub(crate) struct CachedBuiltin {
+    pub sources: Sources,
+    pub compiled: Compiled,
+}
 
-/// Returns process-cached precompiled `.psbc` [`Sources`] for a built-in plugin (0 OXC parses
-/// after the first boot in this process).
-pub(crate) fn cached_builtin_sources(id: &PluginId) -> Option<Sources> {
+static PRECOMPILED_BUILTINS: OnceLock<BTreeMap<PluginId, CachedBuiltin>> = OnceLock::new();
+
+/// Returns the process-cached [`Sources`] plus pre-compiled bundle for a built-in plugin.
+pub(crate) fn cached_builtin(id: &PluginId) -> Option<CachedBuiltin> {
     let map = PRECOMPILED_BUILTINS.get_or_init(|| {
         let mut out = BTreeMap::new();
         for bp in builtin_plugins() {
-            if let Ok(src) = precompile_sources(bp.entry_file, &[(bp.entry_file, bp.source)]) {
-                out.insert(bp.manifest.id, src);
+            if let Ok(src) = precompile_sources(bp.entry_file, &[(bp.entry_file, bp.source)])
+                && let Ok(compiled) = src.compile()
+            {
+                out.insert(
+                    bp.manifest.id,
+                    CachedBuiltin {
+                        sources: src,
+                        compiled,
+                    },
+                );
             }
         }
         out

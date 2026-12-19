@@ -4,8 +4,11 @@
 //! setup, zero WindowServer, and zero Screen Recording permission. Shared by `gary tree`,
 //! `gary capture`, `gary plugin check`, and headless layout regression tests.
 
+use std::rc::Rc;
+
+use gary_script::PluginVm;
 use rune::render::cpu_boot::{CpuPainter, Scene, Target, attach_text};
-use rune::{Color, Cx, El, ElementInfo, Env, Runtime, encode_png_rgba8};
+use rune::{Color, Cx, El, ElementInfo, Env, Runtime, col, encode_png_rgba8, row};
 
 /// Resolved typography for a rendered text element.
 #[derive(Debug, Clone, PartialEq)]
@@ -145,21 +148,22 @@ pub struct HeadlessFrame {
     pub logical_size: (f32, f32),
     pub pixel_size: (u32, u32),
     pub scale: f32,
+    pub element_count: usize,
     pub elements: Vec<HeadlessElement>,
     pub overflow_warnings: Vec<String>,
     pub png: Option<Vec<u8>>,
 }
 
-/// Renders one Rune view headlessly, returning the laid-out element tree, overflow warnings, and
-/// optionally a CPU-rasterized sRGB PNG buffer.
-pub fn render_headless<S: 'static>(
-    state: S,
-    view: fn(&S, &mut Cx<S>) -> El,
-    logical_size: (f32, f32),
-    scale: f32,
-    dark: bool,
-    render_png: bool,
-) -> Result<HeadlessFrame, String> {
+/// Renders one plugin surface child element using the exact `main`/named surface routing.
+pub(crate) fn surface_el<S: 'static>(vm: &PluginVm, surface: &str, cx: &Cx<S>) -> El {
+    if surface == "main" {
+        vm.view(cx)
+    } else {
+        vm.surface(cx, surface)
+    }
+}
+
+fn normalize_frame_size(logical_size: (f32, f32), scale: f32) -> ((f32, f32), f32, (u32, u32)) {
     let w = if logical_size.0.is_finite() {
         logical_size.0.max(1.0)
     } else {
@@ -177,6 +181,242 @@ pub fn render_headless<S: 'static>(
     };
     let wp = (w * scale).round().max(1.0) as u32;
     let hp = (h * scale).round().max(1.0) as u32;
+    ((w, h), scale, (wp, hp))
+}
+
+type HeadlessViewBuilder = Box<dyn Fn(&mut Cx<CachedHeadlessState>) -> El>;
+
+struct CachedHeadlessState {
+    builder: Option<HeadlessViewBuilder>,
+}
+
+fn cached_headless_view(state: &CachedHeadlessState, cx: &mut Cx<CachedHeadlessState>) -> El {
+    state
+        .builder
+        .as_ref()
+        .map_or_else(rune::el, |build| build(cx))
+}
+
+struct CachedRuntime {
+    rt: Runtime<CachedHeadlessState>,
+    text_attached: bool,
+}
+
+/// Reusable single-threaded headless Rune engine owned by [`crate::driver::ShellDriver`] or a
+/// local check invocation (avoids TLS teardown ordering hazards and ~400 KB `Runtime::new` allocs).
+#[derive(Default)]
+pub(crate) struct HeadlessEngine {
+    cached: Option<CachedRuntime>,
+}
+
+impl HeadlessEngine {
+    pub(crate) const fn new() -> Self {
+        Self { cached: None }
+    }
+
+    fn with_runtime<R>(
+        &mut self,
+        logical_size: (f32, f32),
+        scale: f32,
+        dark: bool,
+        need_text_atlas: bool,
+        builder: HeadlessViewBuilder,
+        f: impl FnOnce(&mut Runtime<CachedHeadlessState>) -> R,
+    ) -> R {
+        let entry = self.cached.get_or_insert_with(|| {
+            let mut rt = Runtime::new(
+                CachedHeadlessState { builder: None },
+                cached_headless_view,
+                logical_size,
+                Env::new(dark, scale),
+            );
+            rt.transparent = true;
+            CachedRuntime {
+                rt,
+                text_attached: false,
+            }
+        });
+        if need_text_atlas && !entry.text_attached {
+            attach_text(&mut entry.rt.text.atlas);
+            entry.text_attached = true;
+        }
+        entry.rt.set_viewport(logical_size, scale);
+        entry.rt.set_system_dark(dark);
+        entry.rt.state.builder = Some(builder);
+        entry.rt.invalidate();
+        let _ = entry.rt.step_headless(0.0);
+        entry.rt.settle_all();
+        if need_text_atlas {
+            let _ = entry.rt.frame(0.0);
+        }
+        let out = f(&mut entry.rt);
+        // Drop captured state immediately so no `Rc<PluginVm>` or `BarSnapshot` is retained.
+        entry.rt.state.builder = None;
+        out
+    }
+
+    fn render_el(
+        &mut self,
+        logical_size: (f32, f32),
+        scale: f32,
+        dark: bool,
+        render_png: bool,
+        collect_elements: bool,
+        build: impl Fn(&mut Cx<CachedHeadlessState>) -> El + 'static,
+    ) -> Result<HeadlessFrame, String> {
+        let ((w, h), scale, pixel_size) = normalize_frame_size(logical_size, scale);
+        let (wp, hp) = pixel_size;
+        self.with_runtime((w, h), scale, dark, render_png, Box::new(build), |rt| {
+            let element_count = rt.elements().len();
+            let elements: Vec<HeadlessElement> = if collect_elements {
+                rt.elements()
+                    .iter()
+                    .map(HeadlessElement::from_rune)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let overflow_warnings: Vec<String> = rt
+                .overflow_warnings()
+                .into_iter()
+                .map(|w| w.message)
+                .collect();
+            let png = if render_png {
+                Some(rasterize_runtime_png(rt, (wp, hp))?)
+            } else {
+                None
+            };
+            Ok(HeadlessFrame {
+                logical_size: (w, h),
+                pixel_size: (wp, hp),
+                scale,
+                element_count,
+                elements,
+                overflow_warnings,
+                png,
+            })
+        })
+    }
+
+    pub(crate) fn render_bar(
+        &mut self,
+        bar: crate::bar_layout::BarSnapshot,
+        scale: f32,
+        dark: bool,
+        render_png: bool,
+        collect_elements: bool,
+    ) -> Result<HeadlessFrame, String> {
+        let size = (bar.display.frame.size.width as f32, bar.height);
+        self.render_el(size, scale, dark, render_png, collect_elements, move |cx| {
+            bar.render(cx)
+        })
+    }
+
+    pub(crate) fn render_surface(
+        &mut self,
+        vm: Rc<PluginVm>,
+        surface: &str,
+        logical_size: (f32, f32),
+        scale: f32,
+        render_png: bool,
+        collect_elements: bool,
+    ) -> Result<HeadlessFrame, String> {
+        let surface_name = surface.to_owned();
+        self.render_el(
+            logical_size,
+            scale,
+            true,
+            render_png,
+            collect_elements,
+            move |cx| {
+                col()
+                    .w_full()
+                    .h_full()
+                    .child(surface_el(&vm, &surface_name, cx))
+            },
+        )
+    }
+
+    pub(crate) fn measure_bar_widget_rects(
+        &mut self,
+        bar: crate::bar_layout::BarSnapshot,
+    ) -> Vec<(String, [f32; 4])> {
+        let size = ((bar.display.frame.size.width as f32).max(1.0), bar.height);
+        let ((w, h), scale, _) = normalize_frame_size(size, 1.0);
+        self.with_runtime(
+            (w, h),
+            scale,
+            true,
+            false,
+            Box::new(move |cx| bar.render(cx)),
+            |rt| {
+                rt.elements()
+                    .iter()
+                    .filter_map(|elem| {
+                        let key = elem.key.as_deref()?;
+                        if key.starts_with("js:") && key.ends_with("/bar-widget:render") {
+                            Some((key.to_owned(), elem.rect))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    pub(crate) fn measure_surface_size(
+        &mut self,
+        vm: Rc<PluginVm>,
+        surface: &str,
+        max_size: (f32, f32),
+    ) -> Option<(f32, f32)> {
+        let bound_w = max_size.0.clamp(120.0, 1440.0);
+        let bound_h = max_size.1.clamp(60.0, 1080.0);
+        let surface_name = surface.to_owned();
+        self.with_runtime(
+            (bound_w, bound_h),
+            1.0,
+            true,
+            false,
+            Box::new(move |cx| {
+                let child = surface_el(&vm, &surface_name, cx);
+                row().w_full().h_full().child(col().child(child))
+            }),
+            |rt| {
+                let elements = rt.elements();
+                let root = elements.get(2)?;
+                let mut max_r = root.rect[0] + root.rect[2];
+                let mut max_b = root.rect[1] + root.rect[3];
+                for elem in elements.iter().skip(3) {
+                    let r = elem.rect[0] + elem.rect[2];
+                    let b = elem.rect[1] + elem.rect[3];
+                    if r.is_finite() && r > max_r {
+                        max_r = r;
+                    }
+                    if b.is_finite() && b > max_b {
+                        max_b = b;
+                    }
+                }
+                let w = max_r.ceil().clamp(120.0, bound_w);
+                let h = max_b.ceil().clamp(60.0, bound_h);
+                Some((w, h))
+            },
+        )
+    }
+}
+
+fn render_headless_inner<S: 'static>(
+    state: S,
+    view: fn(&S, &mut Cx<S>) -> El,
+    logical_size: (f32, f32),
+    scale: f32,
+    dark: bool,
+    render_png: bool,
+    collect_elements: bool,
+) -> Result<HeadlessFrame, String> {
+    let ((w, h), scale, pixel_size) = normalize_frame_size(logical_size, scale);
+    let (wp, hp) = pixel_size;
 
     let mut rt = Runtime::new(state, view, (w, h), Env::new(dark, scale));
     rt.transparent = true;
@@ -185,11 +425,15 @@ pub fn render_headless<S: 'static>(
     }
     let _ = rt.frame(0.0);
 
-    let elements: Vec<HeadlessElement> = rt
-        .elements()
-        .iter()
-        .map(HeadlessElement::from_rune)
-        .collect();
+    let element_count = rt.elements().len();
+    let elements: Vec<HeadlessElement> = if collect_elements {
+        rt.elements()
+            .iter()
+            .map(HeadlessElement::from_rune)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let overflow_warnings: Vec<String> = rt
         .overflow_warnings()
         .into_iter()
@@ -206,12 +450,53 @@ pub fn render_headless<S: 'static>(
         logical_size: (w, h),
         pixel_size: (wp, hp),
         scale,
+        element_count,
         elements,
         overflow_warnings,
         png,
     })
 }
 
+/// Renders a closure-built Rune element tree on the persistent thread-local headless runtime.
+/// Renders a plugin surface headlessly using a temporary [`HeadlessEngine`].
+pub(crate) fn render_surface_headless(
+    vm: Rc<PluginVm>,
+    surface: &str,
+    logical_size: (f32, f32),
+    scale: f32,
+    dark: bool,
+    render_png: bool,
+    collect_elements: bool,
+) -> Result<HeadlessFrame, String> {
+    let mut engine = HeadlessEngine::new();
+    let surface_name = surface.to_owned();
+    engine.render_el(
+        logical_size,
+        scale,
+        dark,
+        render_png,
+        collect_elements,
+        move |cx| {
+            col()
+                .w_full()
+                .h_full()
+                .child(surface_el(&vm, &surface_name, cx))
+        },
+    )
+}
+
+/// Renders one Rune view headlessly, returning the laid-out element tree, overflow warnings, and
+/// optionally a CPU-rasterized sRGB PNG buffer.
+pub fn render_headless<S: 'static>(
+    state: S,
+    view: fn(&S, &mut Cx<S>) -> El,
+    logical_size: (f32, f32),
+    scale: f32,
+    dark: bool,
+    render_png: bool,
+) -> Result<HeadlessFrame, String> {
+    render_headless_inner(state, view, logical_size, scale, dark, render_png, true)
+}
 fn rasterize_runtime_png<S: 'static>(
     rt: &mut Runtime<S>,
     (wp, hp): (u32, u32),
@@ -241,8 +526,8 @@ fn rasterize_runtime_png<S: 'static>(
     .effect_backdrops(core.effect_backdrops())
     .font_smoothing(core.font_smoothing());
 
-    let mut bgra = vec![0u8; byte_len];
-    let mut target = Target::new(&mut bgra, wp, hp);
+    let mut pixels = vec![0u8; byte_len];
+    let mut target = Target::new(&mut pixels, wp, hp);
     match painter.paint(&scene, &mut target) {
         Ok(_) => {}
         Err(why) if why.is_degradable() => {
@@ -256,30 +541,31 @@ fn rasterize_runtime_png<S: 'static>(
         }
     }
 
-    let rgba = bgra_premul_to_straight_rgba(&bgra);
-    encode_png_rgba8(wp, hp, &rgba).map_err(|e| format!("PNG encode failed: {e}"))
+    bgra_premul_to_straight_rgba_in_place(&mut pixels);
+    encode_png_rgba8(wp, hp, &pixels).map_err(|e| format!("PNG encode failed: {e}"))
+}
+
+fn bgra_premul_to_straight_rgba_in_place(pixels: &mut [u8]) {
+    for px in pixels.as_chunks_mut::<4>().0 {
+        let [b, g, r, a] = *px;
+        *px = if a == 0 {
+            [0, 0, 0, 0]
+        } else if a == 255 {
+            [r, g, b, 255]
+        } else {
+            let a32 = u32::from(a);
+            let half = a32 / 2;
+            let unpremul = |c: u8| -> u8 { ((u32::from(c) * 255 + half) / a32).min(255) as u8 };
+            [unpremul(r), unpremul(g), unpremul(b), a]
+        };
+    }
 }
 
 /// Converts premultiplied sRGB BGRA8 pixels from `CpuPainter` to straight sRGB RGBA8.
 #[must_use]
 pub fn bgra_premul_to_straight_rgba(bgra: &[u8]) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(bgra.len());
-    for px in bgra.as_chunks::<4>().0 {
-        let b = px[0];
-        let g = px[1];
-        let r = px[2];
-        let a = px[3];
-        if a == 0 {
-            rgba.extend_from_slice(&[0, 0, 0, 0]);
-        } else if a == 255 {
-            rgba.extend_from_slice(&[r, g, b, 255]);
-        } else {
-            let a32 = u32::from(a);
-            let half = a32 / 2;
-            let unpremul = |c: u8| -> u8 { ((u32::from(c) * 255 + half) / a32).min(255) as u8 };
-            rgba.extend_from_slice(&[unpremul(r), unpremul(g), unpremul(b), a]);
-        }
-    }
+    let mut rgba = bgra.to_vec();
+    bgra_premul_to_straight_rgba_in_place(&mut rgba);
     rgba
 }
 
@@ -313,4 +599,15 @@ pub fn linear_color_to_hex(color: Color) -> String {
     } else {
         format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
     }
+}
+
+/// Measures the intrinsic logical `(width, height)` of a plugin surface using a fresh engine.
+#[must_use]
+pub fn measure_surface_size(
+    vm: Rc<PluginVm>,
+    surface: &str,
+    max_size: (f32, f32),
+) -> Option<(f32, f32)> {
+    let mut engine = HeadlessEngine::new();
+    engine.measure_surface_size(vm, surface, max_size)
 }

@@ -30,6 +30,10 @@ pub enum CapCommand {
     ReleaseDockReserve {
         owner: SlotKey,
     },
+    DockSetAutohide {
+        owner: SlotKey,
+        hidden: bool,
+    },
     ShowToast {
         owner: SlotKey,
         title: String,
@@ -38,6 +42,10 @@ pub enum CapCommand {
         duration_ms: u64,
     },
     SummonSurface {
+        owner: SlotKey,
+        address: SurfaceAddress,
+    },
+    ToggleSurface {
         owner: SlotKey,
         address: SurfaceAddress,
     },

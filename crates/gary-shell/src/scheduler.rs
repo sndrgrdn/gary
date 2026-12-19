@@ -8,11 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gary_types::{Hotkey, Instant, WallTime};
 
-pub(crate) const NO_WAKE_DEADLINE: u64 = u64::MAX;
-
-pub(crate) struct SchedulerState {
-    pub next_wake_ns: u64,
-    pub shutdown: bool,
+/// Explicit scheduler phase; once `Shutdown`, deadlines are never mutated again.
+pub(crate) enum SchedulerState {
+    Running { next_wake: Option<Instant> },
+    Shutdown,
 }
 
 pub(crate) struct SchedulerSignal {
@@ -21,29 +20,31 @@ pub(crate) struct SchedulerSignal {
 }
 
 impl SchedulerSignal {
-    pub fn new(initial_wake_ns: u64) -> Self {
+    pub fn new(initial_wake: Option<Instant>) -> Self {
         Self {
-            state: Mutex::new(SchedulerState {
-                next_wake_ns: initial_wake_ns,
-                shutdown: false,
+            state: Mutex::new(SchedulerState::Running {
+                next_wake: initial_wake,
             }),
             cvar: Condvar::new(),
         }
     }
 
-    pub fn set_deadline(&self, deadline_ns: u64) {
+    pub fn set_deadline(&self, deadline: Option<Instant>) {
         if let Ok(mut st) = self.state.lock()
-            && st.next_wake_ns != deadline_ns
+            && let SchedulerState::Running { next_wake } = &mut *st
+            && *next_wake != deadline
         {
-            st.next_wake_ns = deadline_ns;
+            *next_wake = deadline;
             self.cvar.notify_one();
         }
     }
 
     pub fn shutdown(&self) {
-        if let Ok(mut st) = self.state.lock() {
-            st.shutdown = true;
-            self.cvar.notify_one();
+        if let Ok(mut st) = self.state.lock()
+            && !matches!(*st, SchedulerState::Shutdown)
+        {
+            *st = SchedulerState::Shutdown;
+            self.cvar.notify_all();
         }
     }
 }
@@ -92,23 +93,40 @@ pub(crate) fn config_dir_fingerprint(dir: &Path) -> u64 {
 pub(crate) fn hotkey_to_rune_shortcut(
     hotkey: Hotkey,
 ) -> Result<rune::Shortcut, rune::ShortcutError> {
-    rune::Shortcut::parse_on(&hotkey.to_string(), rune::KeyPlatform::Mac)
+    let key = match hotkey.key().as_str() {
+        "leftbracket" => "bracketleft",
+        "rightbracket" => "bracketright",
+        "grave" => "backquote",
+        "forwarddelete" => "delete",
+        "return" => "enter",
+        other => other,
+    };
+    let accel = format!("{}+{key}", hotkey.modifiers());
+    rune::Shortcut::parse_on(&accel, rune::KeyPlatform::Mac)
 }
 
 #[cfg(test)]
 mod tests {
     use super::hotkey_to_rune_shortcut;
-    use gary_types::Hotkey;
+    use gary_types::{Hotkey, KeyName};
 
     #[test]
-    fn hotkey_to_rune_shortcut_accepts_hyper_and_standard_mac_chords() {
+    fn hotkey_to_rune_shortcut_accepts_every_key_name_and_punctuation_chord() {
         for raw in [
             "hyper+m",
+            "hyper+return",
+            "hyper+shift+\\",
+            "hyper+shift+[",
+            "hyper+shift+]",
+            "hyper+`",
+            "hyper+;",
+            "hyper+/",
             "hyper+shift+space",
             "cmd+k",
             "ctrl+alt+return",
             "cmd+escape",
             "cmd+backspace",
+            "cmd+forwarddelete",
             "cmd+left",
             "cmd+f1",
         ] {
@@ -116,6 +134,13 @@ mod tests {
             assert!(
                 hotkey_to_rune_shortcut(hk).is_ok(),
                 "Rune should parse translated hotkey {raw} -> {hk}"
+            );
+        }
+        for &name in KeyName::ALL_NAMES {
+            let hk = Hotkey::parse(&format!("hyper+{name}")).expect("valid key name");
+            assert!(
+                hotkey_to_rune_shortcut(hk).is_ok(),
+                "Rune should parse hyper+{name} -> {hk}"
             );
         }
     }

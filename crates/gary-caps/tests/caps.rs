@@ -66,6 +66,8 @@ const wifi = require("@gary/wifi");
 
 export function run() {
   menubar.hide();
+  dock.hide();
+  dock.show();
   dock.reserve("bottom", 52);
   let badEdge = false;
   try { dock.reserve("top", 52); } catch (e) { badEdge = true; }
@@ -166,6 +168,14 @@ export function run() {
         owner: slot.clone(),
         edge: DockEdge::Bottom,
         size: 52.0,
+    }));
+    assert!(cmds.contains(&CapCommand::DockSetAutohide {
+        owner: slot.clone(),
+        hidden: true,
+    }));
+    assert!(cmds.contains(&CapCommand::DockSetAutohide {
+        owner: slot.clone(),
+        hidden: false,
     }));
     assert!(cmds.contains(&CapCommand::ShowToast {
         owner: slot.clone(),
@@ -491,6 +501,166 @@ export function spawnAndKill() {
     let killed = vm.call_json("spawnAndKill", &[]).expect("spawnAndKill");
     assert_eq!(killed["beforeExited"], false);
     assert_eq!(killed["afterExited"], true);
+
+    drop(fs::remove_dir_all(sandbox));
+}
+
+#[test]
+fn audio_wifi_bluetooth_screen_and_clipboard_extended_bindings_wire_end_to_end() {
+    let id = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+    let sandbox = std::env::temp_dir().join(format!("gary-caps-ext-{}-{id}", std::process::id()));
+    assert!(fs::create_dir_all(&sandbox).is_ok());
+
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = fake.clone();
+    let reg = Arc::new(CapabilityRegistry::new(platform, &sandbox));
+    let slot = SlotKey::new(
+        PluginId::parse("user.extended").expect("id"),
+        PluginKind::Service,
+    );
+    let allowed: BTreeSet<CapabilityName> = [
+        CapabilityName::Audio,
+        CapabilityName::WiFi,
+        CapabilityName::Bluetooth,
+        CapabilityName::Screen,
+        CapabilityName::Clipboard,
+    ]
+    .into_iter()
+    .collect();
+    let bridge = HostBinder::new_bridge(&Theme::from_palette(&Palette::default()), BTreeMap::new());
+    let binder = HostBinder {
+        slot: slot.clone(),
+        allowed_uses: allowed,
+        subscribed_topics: BTreeSet::new(),
+        bridge,
+        capabilities: Some(reg.clone()),
+    };
+
+    let code = r#"
+const audio = require("@gary/audio");
+const wifi = require("@gary/wifi");
+const bt = require("@gary/bluetooth");
+const screen = require("@gary/screen");
+const clip = require("@gary/clipboard");
+
+export function run() {
+  audio.setAppVolume(1234, 0.5);
+  audio.setEqualizer({
+    preamp: -2,
+    bands: [{ type: "peak", frequency: 1000, gain: 3.5, q: 1.4 }],
+  });
+  const ap = audio.airplay();
+  audio.selectAirPlay("Living Room");
+
+  wifi.setPower(true);
+  const nets = wifi.scan();
+  const joined = wifi.join("GaryLab", "secret");
+  const forgot = wifi.forget("GaryLab");
+  const loc = wifi.requestLocation();
+
+  const conn = bt.connect("aa-bb-cc-dd-ee-ff");
+  const disc = bt.disconnect("aa-bb-cc-dd-ee-ff");
+  const paired = bt.pair("11-22-33-44-55-66");
+  bt.discover(true);
+  const access = bt.requestAccess();
+
+  const sel = screen.select();
+  const cap = screen.capture({ x: 10, y: 20, width: 100, height: 80 }, { clipboard: true });
+  const rec = screen.record({ display: "cg-1" }, "clip.mov", { audio: true });
+  const stopped = screen.stopRecording();
+
+  clip.writeText("secret", true);
+  const imgRes = clip.writeImage("shot.png");
+  const filesRes = clip.writeFiles(["a.txt", "b.txt"]);
+  const readRes = clip.read();
+
+  let badEq = false;
+  try {
+    audio.setEqualizer({ bands: [{ type: "peak", frequency: 5 }] });
+  } catch {
+    badEq = true;
+  }
+
+  let badRec = false;
+  try {
+    screen.record({ display: "cg-1" }, "bad.avi");
+  } catch {
+    badRec = true;
+  }
+
+  return {
+    apLen: ap.length,
+    netsLen: nets.length,
+    joined,
+    forgot,
+    loc,
+    conn,
+    disc,
+    paired,
+    access,
+    selWidth: sel.width,
+    cap,
+    recEndsMov: rec.endsWith("clip.mov"),
+    stopped,
+    imgCount: imgRes.count,
+    filesCount: filesRes.count,
+    readCount: readRes.count,
+    badEq,
+    badRec,
+  };
+}
+"#;
+
+    let sources = precompile_sources("ext.ts", &[("ext.ts", code)]).expect("precompile");
+    let vm = PluginVm::start(slot, sources, binder, None, PluginVmConfig::default());
+    assert!(vm.error().is_none(), "boot error: {:?}", vm.error());
+    let out = vm.call_json("run", &[]).expect("run");
+    assert_eq!(out["apLen"], 1);
+    assert_eq!(out["netsLen"], 1);
+    assert_eq!(out["joined"], "joined");
+    assert_eq!(out["forgot"], "forgotten");
+    assert_eq!(out["loc"], "authorized");
+    assert_eq!(out["conn"], "connected");
+    assert_eq!(out["disc"], "disconnected");
+    assert_eq!(out["paired"], "paired");
+    assert_eq!(out["access"], "allowed");
+    assert_eq!(out["selWidth"], 200.0);
+    assert_eq!(out["recEndsMov"], true);
+    assert_eq!(out["badEq"], true);
+    assert_eq!(out["badRec"], true);
+
+    let muts = fake.take_mutations();
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::SetAppVolume(1234, _)))
+    );
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::SetEqualizer(Some(_))))
+    );
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::SelectAirPlay(n) if n == "Living Room"))
+    );
+    assert!(muts.iter().any(
+        |m| matches!(m, FakeMutation::WifiJoin(s, Some(p)) if s == "GaryLab" && p == "secret")
+    ));
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::BluetoothDiscover(h, true) if h == "user.extended"))
+    );
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::ScreenRecord(h, _, _, _) if h == "user.extended"))
+    );
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::WriteClipboardImage(_)))
+    );
+    assert!(
+        muts.iter()
+            .any(|m| matches!(m, FakeMutation::WriteClipboardFiles(v) if v.len() == 2))
+    );
 
     drop(fs::remove_dir_all(sandbox));
 }

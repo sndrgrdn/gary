@@ -14,10 +14,16 @@ pub(crate) struct BarSnapshot {
     pub(crate) height: f32,
     pub(crate) theme: Theme,
     pub(crate) sections: BTreeMap<BarSection, Vec<Rc<PluginVm>>>,
+    pub(crate) contrast_fg: Option<Rgba>,
 }
 
 impl BarSnapshot {
-    pub(crate) fn render<S: 'static>(&self, cx: &rune::Cx<S>) -> rune::El {
+    pub(crate) fn render<S: 'static>(&self, cx: &mut rune::Cx<S>) -> rune::El {
+        if matches!(self.theme.bar.background, BarBackground::None)
+            && let Some(color) = self.contrast_fg
+        {
+            cx.foreground(rgba_to_rune_color(color));
+        }
         let render_sec = |section: BarSection, item_gap: f32| {
             let mut group = rune::row()
                 .key(bar_section_key(section))
@@ -45,9 +51,19 @@ pub(crate) const fn default_size_for_kind(kind: PluginKind, bar_height: f32) -> 
         PluginKind::BarWidget => (320.0, bar_height.max(32.0)),
         PluginKind::Bar => (1512.0, bar_height.max(32.0)),
         PluginKind::Panel | PluginKind::Overlay | PluginKind::Menu | PluginKind::Service => {
-            (520.0, 420.0)
+            (640.0, 560.0)
         }
     }
+}
+
+/// Converts a resolved Gary color into a Rune render color.
+pub(crate) fn rgba_to_rune_color(color: Rgba) -> rune::Color {
+    rune::Color::srgba_u8(
+        (color.r().clamp(0.0, 1.0) * 255.0).round() as u8,
+        (color.g().clamp(0.0, 1.0) * 255.0).round() as u8,
+        (color.b().clamp(0.0, 1.0) * 255.0).round() as u8,
+        (color.a().clamp(0.0, 1.0) * 255.0).round() as u8,
+    )
 }
 
 pub(crate) const fn bar_section_key(section: BarSection) -> &'static str {

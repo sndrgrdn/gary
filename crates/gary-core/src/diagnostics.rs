@@ -1,5 +1,6 @@
 //! M10 `Diagnostics`: bounded frame timing profiler and deterministic event trace ring.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use gary_types::{Instant, InvariantViolation, ensure};
@@ -10,9 +11,7 @@ const MAX_TRACE: usize = 256;
 /// One recorded frame measurement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameSample {
-    pub at: Instant,
     pub duration_ns: u64,
-    pub interval_ns: u64,
 }
 
 /// Summary percentiles computed over the frame ring.
@@ -30,7 +29,7 @@ pub struct FrameStats {
 pub struct TraceEntry {
     pub seq: u64,
     pub at: Instant,
-    pub summary: String,
+    pub summary: Cow<'static, str>,
 }
 
 /// M10: Bounded diagnostic telemetry rings.
@@ -47,18 +46,14 @@ impl Diagnostics {
         Self::default()
     }
 
-    pub fn record_frame(&mut self, at: Instant, duration_ns: u64, interval_ns: u64) {
+    pub fn record_frame(&mut self, duration_ns: u64) {
         if self.frames.len() == MAX_FRAMES {
             self.frames.pop_front();
         }
-        self.frames.push_back(FrameSample {
-            at,
-            duration_ns,
-            interval_ns,
-        });
+        self.frames.push_back(FrameSample { duration_ns });
     }
 
-    pub fn record_trace(&mut self, at: Instant, summary: impl Into<String>) {
+    pub fn record_trace(&mut self, at: Instant, summary: impl Into<Cow<'static, str>>) {
         if self.trace.len() == MAX_TRACE {
             self.trace.pop_front();
         }
@@ -73,19 +68,25 @@ impl Diagnostics {
 
     #[must_use]
     pub fn frame_stats(&self) -> FrameStats {
-        if self.frames.is_empty() {
+        let len = self.frames.len();
+        if len == 0 {
             return FrameStats::default();
         }
-        let mut durations: Vec<u64> = self.frames.iter().map(|f| f.duration_ns).collect();
-        durations.sort_unstable();
-        let len = durations.len();
-        let idx = |pct: usize| -> usize { ((len.saturating_sub(1)) * pct) / 100 };
+        let mut durations = [0_u64; MAX_FRAMES];
+        for (slot, frame) in durations.iter_mut().zip(self.frames.iter()) {
+            *slot = frame.duration_ns;
+        }
+        let Some(sorted) = durations.get_mut(..len) else {
+            return FrameStats::default();
+        };
+        sorted.sort_unstable();
+        let idx = |pct: usize| -> usize { (len.saturating_sub(1).saturating_mul(pct)) / 100 };
         FrameStats {
             count: len,
-            p50_ns: durations[idx(50)],
-            p95_ns: durations[idx(95)],
-            p99_ns: durations[idx(99)],
-            max_ns: durations[len - 1],
+            p50_ns: sorted.get(idx(50)).copied().unwrap_or(0),
+            p95_ns: sorted.get(idx(95)).copied().unwrap_or(0),
+            p99_ns: sorted.get(idx(99)).copied().unwrap_or(0),
+            max_ns: sorted.get(len.saturating_sub(1)).copied().unwrap_or(0),
         }
     }
 
@@ -109,6 +110,11 @@ impl Diagnostics {
                     format!("trace seq out of order: {a} >= {b}")
                 })?;
             }
+        }
+        if let Some(last) = self.trace.back() {
+            ensure(last.seq < self.next_seq, "Diagnostics", || {
+                format!("last trace seq {} >= next_seq {}", last.seq, self.next_seq)
+            })?;
         }
         Ok(())
     }

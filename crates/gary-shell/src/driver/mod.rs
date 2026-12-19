@@ -2,31 +2,39 @@
 //! `CapabilityRegistry`, `gary_types::Platform`, active timers, ref-counted topic feeds, and
 //! channel-bridged `gary-socket` IPC.
 
+mod invariants;
+mod render;
+mod state;
+mod surface;
+mod vm;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gary_caps::{CapCommand, CapabilityRegistry};
-use gary_config::GaryPaths;
-use gary_core::{Event, Input, Shell, TimerId, Tokens, VmId};
+use gary_config::{GaryPaths, PluginManifest, ShellConfig};
+use gary_core::{Event, Input, Shell, TimerId, Tokens};
 use gary_protocol::{ProcessExit, Request, Response};
-use gary_script::{PluginVm, SharedHostBridge, SymbolProvider};
+use gary_script::{SharedHostBridge, SymbolProvider};
 use gary_types::{
-    BarSection, DisplayId, DisplayInfo, HyperKeySpec, Instant, Pid, Platform, PluginId, PluginKind,
-    Rgba, SlotKey, WallTime,
+    BarBackground, BarSection, DisplayId, DisplayInfo, HyperKeySpec, Instant, Pid, Platform,
+    PluginId, PluginKind, Rgba, SlotKey, Topic, TopicPayload, WallTime,
 };
 use rune::Tx;
 use rune_psychoscript::Data;
 
-use crate::bar_layout::{BarSnapshot, bar_section_key, build_bar_el, default_size_for_kind};
 use crate::disk::load_disk_state;
 use crate::feeds::TopicFeedScheduler;
 use crate::inspect;
 use crate::symbols::PlatformSymbolProvider;
+
+pub(crate) use state::{
+    BarDismiss, DockAutohide, LoadedVm, ManifestBindings, ProcessPhase, SyncState,
+};
 
 const FRAME_POLL_BUDGET: Duration = Duration::from_millis(4);
 
@@ -64,11 +72,6 @@ pub use crate::ipc::{
     start_ipc_server, start_ipc_server_with_wake,
 };
 
-pub(crate) struct LoadedVm {
-    pub(crate) vm_id: VmId,
-    pub(crate) vm: Rc<PluginVm>,
-}
-
 /// Single-threaded UI-thread host driver coordinating `gary-core::Shell`, live `PluginVm`s,
 /// capabilities, timers, ref-counted topic feeds, and Rune views strictly through `gary_types::Platform`.
 pub struct ShellDriver {
@@ -78,7 +81,6 @@ pub struct ShellDriver {
     pub(crate) shell: Shell,
     pub(crate) plugin_roots: BTreeMap<PluginId, PathBuf>,
     pub(crate) bar_slots: BTreeMap<BarSection, Vec<SlotKey>>,
-    pub(crate) bar_contrast_fg: BTreeMap<DisplayId, Rgba>,
     pub(crate) bridge: SharedHostBridge,
     pub(crate) capabilities: Arc<CapabilityRegistry>,
     pub(crate) symbols: Arc<dyn SymbolProvider>,
@@ -86,17 +88,26 @@ pub struct ShellDriver {
     pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
     pub(crate) feeds: TopicFeedScheduler,
     pub(crate) overlay_commands: VecDeque<OverlayCommand>,
+    pub(crate) measured_surface_rects: BTreeMap<(SlotKey, String), gary_types::Rect>,
+    pub(crate) surface_anchors: BTreeMap<(PluginId, String), gary_types::Rect>,
+    pub(crate) bar_anchor_cache: BTreeMap<(DisplayId, PluginId), gary_types::Rect>,
+    pub(crate) bar_dismiss: BarDismiss,
+    pub(crate) bar_sync: Option<(bool, Vec<DisplayId>, BarBackground)>,
     pub(crate) dirty: DirtyOverlays,
     pub(crate) poll_cursor: usize,
     pub(crate) req_tokens: Tokens,
     pub(crate) last_ipc_reply: Option<Response>,
     pub(crate) cmd_scratch: Vec<CapCommand>,
-    pub(crate) dock_autohide_prior: Option<bool>,
-    pub(crate) hyperkey_holds: BTreeMap<SlotKey, HyperKeySpec>,
-    pub(crate) plugin_hotkeys: BTreeMap<(SlotKey, String), gary_types::Hotkey>,
+    pub(crate) dock_autohide: DockAutohide,
+    pub(crate) hyperkey_seq: u64,
+    pub(crate) hyperkey_holds: BTreeMap<SlotKey, (u64, HyperKeySpec)>,
+    pub(crate) hyperkey_state: SyncState<Option<HyperKeySpec>>,
     pub(crate) toasts: VecDeque<ToastItem>,
     pub(crate) overlay_metrics: Vec<OverlaySurfaceMetrics>,
-    pub(crate) exited: Option<ProcessExit>,
+    pub(crate) headless: crate::headless::HeadlessEngine,
+    pub(crate) metrics_sampler: Option<Box<dyn Fn() -> Vec<OverlaySurfaceMetrics>>>,
+    pub(crate) process_phase: ProcessPhase,
+    pub(crate) event_queue: VecDeque<Event>,
 }
 
 impl ShellDriver {
@@ -109,6 +120,7 @@ impl ShellDriver {
             BTreeMap::new(),
             Some(cfg.paths.storage_dir()),
         );
+        bridge.set_all_plugin_settings(merge_plugin_settings(&disk.catalog, &disk.config.settings));
         let capabilities = Arc::new(CapabilityRegistry::new(
             Arc::clone(&cfg.platform),
             &cfg.paths.config_dir,
@@ -125,7 +137,6 @@ impl ShellDriver {
             shell,
             plugin_roots: disk.plugin_roots,
             bar_slots,
-            bar_contrast_fg: BTreeMap::new(),
             bridge,
             capabilities,
             symbols,
@@ -133,6 +144,11 @@ impl ShellDriver {
             armed_timers: BTreeMap::new(),
             feeds: TopicFeedScheduler::new(),
             overlay_commands: VecDeque::new(),
+            measured_surface_rects: BTreeMap::new(),
+            surface_anchors: BTreeMap::new(),
+            bar_anchor_cache: BTreeMap::new(),
+            bar_dismiss: BarDismiss::Idle,
+            bar_sync: None,
             dirty: DirtyOverlays {
                 bar_dirty: true,
                 toasts_dirty: false,
@@ -142,12 +158,16 @@ impl ShellDriver {
             req_tokens: Tokens::new(),
             last_ipc_reply: None,
             cmd_scratch: Vec::new(),
-            dock_autohide_prior: None,
+            dock_autohide: DockAutohide::NotOwned,
+            hyperkey_seq: 0,
             hyperkey_holds: BTreeMap::new(),
-            plugin_hotkeys: BTreeMap::new(),
+            hyperkey_state: SyncState::InSync { applied: None },
             toasts: VecDeque::new(),
             overlay_metrics: Vec::new(),
-            exited: None,
+            headless: crate::headless::HeadlessEngine::new(),
+            metrics_sampler: None,
+            process_phase: ProcessPhase::Running,
+            event_queue: VecDeque::new(),
         };
 
         driver.dispatch(
@@ -168,53 +188,169 @@ impl ShellDriver {
     /// Drains any capability commands queued by plugin VM calls outside `dispatch` (such as
     /// `Request::Call`, UI inspection handlers, `onHotkey`, or `poll_vms`).
     pub fn flush_capability_commands(&mut self, now: Instant, wall: WallTime) {
-        let mut queue = VecDeque::new();
+        let mut queue = std::mem::take(&mut self.event_queue);
         self.drain_capability_commands_into(now, &mut queue);
         if !queue.is_empty() {
-            self.drain_event_queue(now, wall, &mut queue);
+            self.process_event_queue(now, wall, &mut queue);
         }
+        queue.clear();
+        self.event_queue = queue;
     }
 
     fn drain_capability_commands_into(&mut self, now: Instant, queue: &mut VecDeque<Event>) {
-        let mut cmds = std::mem::take(&mut self.cmd_scratch);
-        self.capabilities.drain_commands_into(&mut cmds);
-        for cmd in cmds.drain(..) {
-            self.handle_capability_command(now, cmd, queue);
+        let mut call_budget = 64usize;
+        loop {
+            let mut progressed = false;
+            for (plugin, value) in self.bridge.drain_published() {
+                progressed = true;
+                queue.push_back(Event::TopicPublished {
+                    topic: Topic::Plugin(plugin),
+                    value: TopicPayload::Json(Arc::new(value.to_json())),
+                });
+            }
+            let calls = self.bridge.drain_calls();
+            if !calls.is_empty() {
+                progressed = true;
+                for req in calls {
+                    if call_budget == 0 {
+                        req.completer
+                            .reject("state.call exceeded per-turn recursion limit (64)");
+                        continue;
+                    }
+                    call_budget -= 1;
+                    match self.dispatch_call_data(&req.plugin, req.kind, &req.method, req.args) {
+                        Ok(data) => req.completer.complete(data),
+                        Err(err) => req.completer.reject(err),
+                    }
+                }
+            }
+            let mut cmds = std::mem::take(&mut self.cmd_scratch);
+            self.capabilities.drain_commands_into(&mut cmds);
+            if !cmds.is_empty() {
+                progressed = true;
+            }
+            for cmd in cmds.drain(..) {
+                self.handle_capability_command(now, cmd, queue);
+            }
+            self.cmd_scratch = cmds;
+            if !progressed {
+                break;
+            }
         }
-        self.cmd_scratch = cmds;
+    }
+
+    fn dispatch_call_data(
+        &mut self,
+        plugin: &PluginId,
+        kind: Option<PluginKind>,
+        method: &str,
+        args: Vec<Data>,
+    ) -> Result<Data, String> {
+        if let Some(k) = kind {
+            let key = SlotKey::new(plugin.clone(), k);
+            let Some(loaded) = self.vms.get(&key) else {
+                return Err(format!("slot {key} is not loaded"));
+            };
+            let res = loaded.vm.call_data(method, args).map_err(|e| e.message);
+            if res.is_ok() {
+                self.mark_slot_dirty(&key);
+            }
+            return res;
+        }
+        let mut first_err: Option<String> = None;
+        for k in PluginKind::HANDLER_ORDER {
+            let key = SlotKey::new(plugin.clone(), k);
+            let Some(loaded) = self.vms.get(&key) else {
+                continue;
+            };
+            match loaded.vm.call_data(method, args.clone()) {
+                Ok(val) => {
+                    self.mark_slot_dirty(&key);
+                    return Ok(val);
+                }
+                Err(e) if e.message.starts_with("no function ") => {
+                    first_err.get_or_insert(e.message);
+                }
+                Err(e) => return Err(e.message),
+            }
+        }
+        Err(first_err.unwrap_or_else(|| format!("no running VM for plugin {plugin}")))
+    }
+
+    /// Invokes an exported method on a running plugin VM (targeting `kind` or searching `HANDLER_ORDER`).
+    pub fn dispatch_call(
+        &mut self,
+        plugin: &PluginId,
+        kind: Option<PluginKind>,
+        method: &str,
+        args: &[serde_json::Value],
+    ) -> Result<serde_json::Value, String> {
+        if let Some(k) = kind {
+            let key = SlotKey::new(plugin.clone(), k);
+            let Some(loaded) = self.vms.get(&key) else {
+                return Err(format!("slot {key} is not loaded"));
+            };
+            let res = loaded.vm.call_json(method, args).map_err(|e| e.message);
+            if res.is_ok() {
+                self.mark_slot_dirty(&key);
+            }
+            return res;
+        }
+        let mut first_err: Option<String> = None;
+        for k in PluginKind::HANDLER_ORDER {
+            let key = SlotKey::new(plugin.clone(), k);
+            let Some(loaded) = self.vms.get(&key) else {
+                continue;
+            };
+            match loaded.vm.call_json(method, args) {
+                Ok(val) => {
+                    self.mark_slot_dirty(&key);
+                    return Ok(val);
+                }
+                Err(e) if e.message.starts_with("no function ") => {
+                    first_err.get_or_insert(e.message);
+                }
+                Err(e) => return Err(e.message),
+            }
+        }
+        Err(first_err.unwrap_or_else(|| format!("no running VM for plugin {plugin}")))
     }
 
     /// Steps `Shell` with `event`, executes every emitted [`Effect`], and drains queued capability commands.
     pub fn dispatch(&mut self, now: Instant, wall: WallTime, event: Event) {
-        let mut queue = VecDeque::new();
-        queue.push_back(event);
-        self.drain_event_queue(now, wall, &mut queue);
+        self.event_queue.push_back(event);
+        self.drain_event_queue(now, wall);
     }
 
-    fn drain_event_queue(&mut self, now: Instant, wall: WallTime, queue: &mut VecDeque<Event>) {
-        while let Some(ev) = queue.pop_front() {
-            let mut preconverted_topic: Option<(gary_types::Topic, Arc<Data>)> = None;
-            if let Event::TopicPublished {
-                ref topic,
-                ref value,
-            } = ev
-            {
-                let data = Arc::new(Data::from_json(value));
-                self.bridge
-                    .set_latest_topic(topic.clone(), Arc::clone(&data));
-                preconverted_topic = Some((topic.clone(), data));
-            }
+    fn drain_event_queue(&mut self, now: Instant, wall: WallTime) {
+        let mut queue = std::mem::take(&mut self.event_queue);
+        self.process_event_queue(now, wall, &mut queue);
+        queue.clear();
+        self.event_queue = queue;
+    }
 
+    fn process_event_queue(&mut self, now: Instant, wall: WallTime, queue: &mut VecDeque<Event>) {
+        while let Some(ev) = queue.pop_front() {
+            if matches!(ev, Event::ShutdownRequested { .. }) {
+                self.flush_storage_logging();
+            }
             let effects = self.shell.step(Input {
                 now,
                 wall,
                 event: ev,
             });
+            let mut delivered: Option<(Topic, TopicPayload, Arc<Data>)> = None;
             for effect in effects {
-                self.execute_effect(now, effect, preconverted_topic.as_ref(), queue);
+                self.execute_effect(now, effect, &mut delivered, queue);
             }
             self.drain_capability_commands_into(now, queue);
         }
+    }
+
+    /// Installs an immediate wake callback fired whenever any plugin queues a host command.
+    pub fn set_command_wake(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+        self.capabilities.set_on_command(Arc::clone(&cb));
+        self.bridge.set_on_publish(cb);
     }
 
     /// Returns the earliest deadline among all armed `gary-core` timers.
@@ -242,9 +378,15 @@ impl ShellDriver {
         let mut count = self.expire_toasts(now);
         let updates = self.feeds.sample_due(self.platform.as_ref(), now, wall);
         count += updates.len();
-        for (topic, value) in updates {
-            self.dispatch(now, wall, Event::TopicPublished { topic, value });
+        if !updates.is_empty() {
+            self.event_queue.extend(
+                updates
+                    .into_iter()
+                    .map(|(topic, value)| Event::TopicPublished { topic, value }),
+            );
+            self.drain_event_queue(now, wall);
         }
+        self.flush_storage_logging();
         count
     }
 
@@ -258,6 +400,14 @@ impl ShellDriver {
         removed
     }
 
+    pub(crate) fn flush_storage_logging(&mut self) {
+        if let Err(errors) = self.bridge.flush_storage() {
+            for (plugin, err) in errors {
+                eprintln!("gary: storage flush ({plugin}): {err}");
+            }
+        }
+    }
+
     /// Reloads config, theme, palette, and discovered plugins from disk into `Shell`.
     pub fn reload_from_disk(
         &mut self,
@@ -265,10 +415,43 @@ impl ShellDriver {
         wall: WallTime,
     ) -> Result<(), ShellDriverError> {
         let disk = load_disk_state(&self.paths)?;
+        let prev_settings = self.shell.config().settings.clone();
+        let next_settings = disk.config.settings.clone();
+        let next_enabled = disk.config.enabled.clone();
+        let next_catalog: BTreeMap<PluginId, PluginManifest> = disk
+            .catalog
+            .iter()
+            .map(|manifest| (manifest.id.clone(), manifest.clone()))
+            .collect();
+        let prev_catalog = self.shell.catalog();
+        let changed_plugins: Vec<PluginId> = next_enabled
+            .iter()
+            .filter(|id| {
+                if !self.has_plugin_vm(id) {
+                    return false;
+                }
+                let settings_changed = prev_settings.get(*id) != next_settings.get(*id);
+                let bindings_changed = match (prev_catalog.get(*id), next_catalog.get(*id)) {
+                    (Some(prev), Some(next)) => {
+                        prev.uses != next.uses
+                            || prev.subscribes != next.subscribes
+                            || prev.entry_points != next.entry_points
+                            || prev.kinds != next.kinds
+                    }
+                    (None, Some(_)) | (Some(_), None) => true,
+                    (None, None) => false,
+                };
+                settings_changed || bindings_changed
+            })
+            .cloned()
+            .collect();
+
         self.plugin_roots = disk.plugin_roots;
         self.bar_slots = build_bar_slots(&disk.config);
         self.shell.set_palette(disk.palette);
         self.bridge.set_theme(&disk.theme);
+        self.bridge
+            .set_all_plugin_settings(merge_plugin_settings(&disk.catalog, &disk.config.settings));
         self.dirty.bar_dirty = true;
         self.dispatch(
             now,
@@ -279,6 +462,21 @@ impl ShellDriver {
                 catalog: disk.catalog,
             },
         );
+        for plugin_id in changed_plugins {
+            let Some(req_id) = self.req_tokens.issue_request() else {
+                break;
+            };
+            self.dispatch(
+                now,
+                wall,
+                Event::IpcRequest {
+                    id: req_id,
+                    request: Request::ReloadPlugins {
+                        plugin: Some(plugin_id),
+                    },
+                },
+            );
+        }
         Ok(())
     }
 
@@ -304,6 +502,16 @@ impl ShellDriver {
     #[must_use]
     pub fn has_plugin_vm(&self, plugin: &PluginId) -> bool {
         self.vms.keys().any(|k| &k.plugin == plugin)
+    }
+
+    /// Returns whether any display currently has a mounted surface.
+    #[must_use]
+    pub(crate) fn has_any_surface_mounted(&self) -> bool {
+        self.shell
+            .surfaces()
+            .mounts()
+            .values()
+            .any(|state| matches!(state, gary_core::MountState::Mounted { .. }))
     }
 
     /// Fires every armed timer whose deadline is `<= now`.
@@ -363,36 +571,18 @@ impl ShellDriver {
             } => {
                 let json_args: Vec<serde_json::Value> =
                     args.into_iter().map(serde_json::Value::String).collect();
-                let mut result: Option<Result<serde_json::Value, String>> = None;
-                for kind in PluginKind::HANDLER_ORDER {
-                    let key = SlotKey::new(plugin.clone(), kind);
-                    let Some(loaded) = self.vms.get(&key) else {
-                        continue;
-                    };
-                    match loaded.vm.call_json(&method, &json_args) {
-                        Ok(val) => {
-                            result = Some(Ok(val));
-                            break;
-                        }
-                        Err(e) if e.message.starts_with("no function ") => {
-                            result.get_or_insert(Err(e.message));
-                        }
-                        Err(e) => {
-                            result = Some(Err(e.message));
-                            break;
-                        }
-                    }
-                }
+                let result = self.dispatch_call(&plugin, None, &method, &json_args);
                 self.flush_capability_commands(now, wall);
                 match result {
-                    Some(Ok(val)) => Response::ok_json(val),
-                    Some(Err(msg)) => Response::err(msg),
-                    None => Response::err(format!("no running VM for plugin {plugin}")),
+                    Ok(val) => Response::ok_json(val),
+                    Err(msg) => Response::err(msg),
                 }
             }
             other => {
                 let is_theme = matches!(other, Request::ApplyTheme { .. });
-                let req_id = self.req_tokens.issue_request();
+                let Some(req_id) = self.req_tokens.issue_request() else {
+                    return encode_response(&Response::err("request token space exhausted"));
+                };
                 self.last_ipc_reply = None;
                 self.dispatch(
                     now,
@@ -419,7 +609,7 @@ impl ShellDriver {
         let mut handled = 0usize;
         while let Ok(env) = inbox.rx.try_recv() {
             let reply = self.handle_ipc_line(now, wall, &env.line);
-            let _ignored = env.reply_tx.send(reply);
+            let _sent = env.reply.send(reply);
             handled += 1;
         }
         handled
@@ -436,7 +626,7 @@ impl ShellDriver {
         let mut handled = 0usize;
         if let Ok(env) = inbox.rx.recv_timeout(timeout) {
             let reply = self.handle_ipc_line(now, wall, &env.line);
-            let _ignored = env.reply_tx.send(reply);
+            let _sent = env.reply.send(reply);
             handled += 1;
             handled += self.drain_ipc(inbox, now, wall);
         }
@@ -491,151 +681,6 @@ impl ShellDriver {
         }
     }
 
-    /// Returns the bar height in points for `display` (matches `display.band` on notched panels).
-    #[must_use]
-    pub fn bar_height_for(&self, display: &DisplayInfo) -> f32 {
-        let theme_h = self.shell.theme().bar.height as f32;
-        if display.notch.is_some() {
-            (display.band as f32).max(theme_h)
-        } else {
-            theme_h
-        }
-    }
-
-    /// Builds an owned snapshot of display `display_index`'s bar layout and live widget VMs for
-    /// headless Rune tree inspection and PNG capture.
-    pub(crate) fn bar_snapshot(&self, display_index: usize) -> Option<BarSnapshot> {
-        let display = self.shell.surfaces().displays().get(display_index)?.clone();
-        let height = self.bar_height_for(&display);
-        let theme = self.shell.theme().clone();
-        let mut sections: BTreeMap<BarSection, Vec<Rc<PluginVm>>> = BTreeMap::new();
-        for section in BarSection::ALL {
-            let vms: Vec<Rc<PluginVm>> = self
-                .bar_slots
-                .get(&section)
-                .map(|slots| {
-                    slots
-                        .iter()
-                        .filter_map(|k| self.vms.get(k).map(|loaded| Rc::clone(&loaded.vm)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            sections.insert(section, vms);
-        }
-        Some(BarSnapshot {
-            display,
-            height,
-            theme,
-            sections,
-        })
-    }
-
-    /// Resolves the live VM and logical capture dimensions for `plugin` + `surface`.
-    pub(crate) fn resolve_surface_vm(
-        &self,
-        plugin: &PluginId,
-        surface: &str,
-    ) -> Option<(SlotKey, Rc<PluginVm>, (f32, f32))> {
-        // Prefer an actively mounted surface matching `plugin:surface`.
-        for (key, state) in self.shell.surfaces().mounts() {
-            if &key.slot.plugin == plugin
-                && key.surface.as_str() == surface
-                && let Some(loaded) = self.vms.get(&key.slot)
-            {
-                let size = match state {
-                    gary_core::MountState::Mounted { rect, .. } => (
-                        (rect.size.width as f32).max(1.0),
-                        (rect.size.height as f32).max(1.0),
-                    ),
-                    gary_core::MountState::Parked { .. } => {
-                        default_size_for_kind(key.slot.kind, self.shell.theme().bar.height as f32)
-                    }
-                };
-                return Some((key.slot.clone(), Rc::clone(&loaded.vm), size));
-            }
-        }
-        // Fallback: any loaded UI VM belonging to `plugin` (prefer surface kinds over bar widgets).
-        const PREFERRED_ORDER: [PluginKind; 5] = [
-            PluginKind::Panel,
-            PluginKind::Overlay,
-            PluginKind::Menu,
-            PluginKind::Bar,
-            PluginKind::BarWidget,
-        ];
-        for kind in PREFERRED_ORDER {
-            let slot = SlotKey::new(plugin.clone(), kind);
-            if let Some(loaded) = self.vms.get(&slot) {
-                let size = default_size_for_kind(kind, self.shell.theme().bar.height as f32);
-                return Some((slot, Rc::clone(&loaded.vm), size));
-            }
-        }
-        None
-    }
-
-    /// Renders the built-in 5-section bar for `display_index` into a Rune `El` (0 `SlotKey` clones).
-    pub fn render_bar<S: 'static>(&self, display_index: usize, cx: &rune::Cx<S>) -> rune::El {
-        let Some(display) = self.shell.surfaces().displays().get(display_index) else {
-            return rune::el();
-        };
-        let theme = self.shell.theme();
-        let height = self.bar_height_for(display);
-        let render_sec = |section: BarSection, item_gap: f32| {
-            let mut group = rune::row()
-                .key(bar_section_key(section))
-                .h_full()
-                .center_y()
-                .gap(item_gap);
-            if let Some(slots) = self.bar_slots.get(&section) {
-                for key in slots {
-                    if let Some(loaded) = self.vms.get(key) {
-                        group = group.child(loaded.vm.view(cx));
-                    }
-                }
-            }
-            group
-        };
-        let has_vms = |section: BarSection| {
-            self.bar_slots
-                .get(&section)
-                .is_some_and(|slots| slots.iter().any(|k| self.vms.contains_key(k)))
-        };
-        build_bar_el(display, theme, height, render_sec, has_vms)
-    }
-
-    /// Renders a named plugin surface into a Rune `El` (`"main"` maps to `render(view)`).
-    pub fn render_surface<S: 'static>(
-        &self,
-        slot: &SlotKey,
-        surface: &str,
-        cx: &rune::Cx<S>,
-    ) -> rune::El {
-        self.vms.get(slot).map_or_else(rune::el, |loaded| {
-            if surface == "main" {
-                loaded.vm.view(cx)
-            } else {
-                loaded.vm.surface(cx, surface)
-            }
-        })
-    }
-
-    /// Renders currently queued toasts into a Rune `El`.
-    pub fn render_toasts<S: 'static>(&self, _cx: &rune::Cx<S>) -> rune::El {
-        let mut stack = rune::col().gap(6.0);
-        for item in &self.toasts {
-            let mut card = rune::col().gap(2.0).child(rune::text(&item.title));
-            if let Some(ref detail) = item.body {
-                card = card.child(rune::text(detail));
-            }
-            stack = stack.child(card);
-        }
-        stack
-    }
-
-    #[must_use]
-    pub const fn shell(&self) -> &Shell {
-        &self.shell
-    }
-
     #[must_use]
     pub fn platform(&self) -> &dyn Platform {
         self.platform.as_ref()
@@ -665,12 +710,27 @@ impl ShellDriver {
 
     #[must_use]
     pub fn bar_contrast_foreground(&self, display: &DisplayId) -> Option<Rgba> {
-        self.bar_contrast_fg.get(display).copied()
+        self.shell.bar().contrast_fg(display)
     }
 
     /// Stores live compositor frame/present counters sampled from active Rune overlays.
     pub fn set_overlay_metrics(&mut self, metrics: Vec<OverlaySurfaceMetrics>) {
         self.overlay_metrics = metrics;
+    }
+
+    /// Installs the lazy overlay-metrics sampler invoked only when handling `Request::Frames`.
+    pub(crate) fn set_overlay_metrics_sampler(
+        &mut self,
+        sampler: Box<dyn Fn() -> Vec<OverlaySurfaceMetrics>>,
+    ) {
+        self.metrics_sampler = Some(sampler);
+    }
+
+    /// Samples live overlay metrics on demand when handling `Request::Frames`.
+    pub(crate) fn refresh_overlay_metrics(&mut self) {
+        if let Some(sampler) = &self.metrics_sampler {
+            self.overlay_metrics = sampler();
+        }
     }
 
     #[must_use]
@@ -679,12 +739,37 @@ impl ShellDriver {
     }
 
     #[must_use]
-    pub const fn exited(&self) -> Option<ProcessExit> {
-        self.exited
+    pub fn exited(&self) -> Option<ProcessExit> {
+        self.process_phase.exit()
     }
 }
 
-fn build_bar_slots(config: &gary_config::ShellConfig) -> BTreeMap<BarSection, Vec<SlotKey>> {
+impl Drop for ShellDriver {
+    fn drop(&mut self) {
+        self.flush_storage_logging();
+    }
+}
+
+fn merge_plugin_settings(
+    catalog: &[PluginManifest],
+    user_settings: &BTreeMap<PluginId, BTreeMap<String, serde_json::Value>>,
+) -> BTreeMap<PluginId, BTreeMap<String, serde_json::Value>> {
+    let mut merged: BTreeMap<PluginId, BTreeMap<String, serde_json::Value>> = BTreeMap::new();
+    for manifest in catalog {
+        if !manifest.default_settings.is_empty() {
+            merged.insert(manifest.id.clone(), manifest.default_settings.clone());
+        }
+    }
+    for (plugin, overrides) in user_settings {
+        let entry = merged.entry(plugin.clone()).or_default();
+        for (k, v) in overrides {
+            entry.insert(k.clone(), v.clone());
+        }
+    }
+    merged
+}
+
+fn build_bar_slots(config: &ShellConfig) -> BTreeMap<BarSection, Vec<SlotKey>> {
     let mut out = BTreeMap::new();
     for section in BarSection::ALL {
         let slots = config

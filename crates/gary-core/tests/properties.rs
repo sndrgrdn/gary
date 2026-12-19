@@ -2,7 +2,6 @@
 #![allow(clippy::expect_used)]
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::time::Duration;
 
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
@@ -14,8 +13,8 @@ use gary_core::{
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_types::{
     BarBackground, CapabilityName, DisplayId, DisplayInfo, DockEdge, Instant, Pid, PluginId,
-    PluginKind, PluginOrigin, Point, Rect, Rgba, SlotKey, SurfaceAddress, SurfaceLayer, Topic,
-    TopicCapability, WallTime,
+    PluginKind, PluginOrigin, Rect, Rgba, SlotKey, SurfaceAddress, SurfaceLayer, Topic,
+    TopicCapability, TopicPayload, WallTime,
 };
 use tear_pbt::prelude::*;
 
@@ -109,7 +108,7 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
         &mut shell,
         Event::VmLoaded {
             slot: bogus,
-            vm: toks.issue_vm(),
+            vm: toks.issue_vm().expect("vm"),
         },
     );
     shell.check_invariants().expect("ghost VmLoaded invariant");
@@ -137,7 +136,7 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
         .check_invariants()
         .expect("focusable toggle invariant");
 
-    let req_id = toks.issue_request();
+    let req_id = toks.issue_request().expect("req");
     let _ = sim.drive(
         &mut shell,
         Event::IpcRequest {
@@ -174,7 +173,7 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
     let bar_timers = sim
         .armed_timers
         .keys()
-        .filter(|t| matches!(t.kind, gary_core::TimerKind::BarContrastResample(_)))
+        .filter(|t| matches!(t.kind, gary_core::TimerKind::WallpaperResample(_)))
         .count();
     assert_eq!(bar_timers, 1);
 
@@ -291,7 +290,7 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
                             layer: SurfaceLayer::Top,
                             focusable: true,
                         },
-                        4 => Event::ClickOutside { at: Point::ZERO },
+                        4 => Event::ClickOutside,
                         5 => Event::ClaimMenuBarHide {
                             owner: slot_a.clone(),
                         },
@@ -309,7 +308,7 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
                         },
                         9 => Event::TopicPublished {
                             topic: clock_topic.clone(),
-                            value: Arc::new(serde_json::json!({ "tick": dt_ms })),
+                            value: TopicPayload::from(serde_json::json!({ "tick": dt_ms })),
                         },
                         10 => Event::ClaimDockReserve {
                             owner: slot_b.clone(),
@@ -454,7 +453,7 @@ fn trace_request_does_not_self_echo() {
         },
     );
 
-    let id1 = toks.issue_request();
+    let id1 = toks.issue_request().expect("req1");
     let _ = sim.drive(
         &mut shell,
         Event::IpcRequest {
@@ -463,7 +462,7 @@ fn trace_request_does_not_self_echo() {
         },
     );
     let first = sim.ipc_replies.get(&id1).cloned();
-    let id2 = toks.issue_request();
+    let id2 = toks.issue_request().expect("req2");
     let _ = sim.drive(
         &mut shell,
         Event::IpcRequest {
@@ -506,7 +505,7 @@ fn unknown_surface_summon_hide_toggle_always_return_error() {
             now: Instant::from_millis(10),
             wall: WallTime::EPOCH,
             event: Event::IpcRequest {
-                id: Tokens::new().issue_request(),
+                id: Tokens::new().issue_request().expect("req"),
                 request,
             },
         });
@@ -548,23 +547,26 @@ fn state_hub_refcount_replay_isolation_and_dedup_invariants() {
         ];
 
         for (step, (action, s_idx, t_idx, val_num)) in steps.into_iter().enumerate() {
+            let mut effects = Vec::new();
             match action {
                 0 => {
                     let wanted: BTreeSet<Topic> = [topics[t_idx].clone()].into_iter().collect();
-                    drop(hub.set_subscriptions(&slots[s_idx], &wanted));
+                    hub.set_subscriptions(&slots[s_idx], &wanted, &mut effects);
                 }
                 1 => {
-                    drop(hub.unsubscribe_all(&slots[s_idx]));
+                    hub.unsubscribe_all(&slots[s_idx], &mut effects);
                 }
                 2 => {
-                    let payload = Arc::new(serde_json::json!({ "v": val_num }));
-                    let eff1 = hub.publish_live(topics[t_idx].clone(), Arc::clone(&payload));
-                    let eff2 = hub.publish_live(topics[t_idx].clone(), payload);
+                    let payload = TopicPayload::from(serde_json::json!({ "v": val_num }));
+                    let mut first = Vec::new();
+                    hub.publish_live(topics[t_idx].clone(), payload.clone(), &mut first);
+                    let mut second = Vec::new();
+                    hub.publish_live(topics[t_idx].clone(), payload, &mut second);
                     prop_assert!(
-                        eff2.is_empty(),
+                        second.is_empty(),
                         "step {step}: duplicate publish must deduplicate"
                     );
-                    drop(eff1);
+                    effects = first;
                 }
                 3 => {
                     let replay_topics: BTreeSet<Topic> =
@@ -574,16 +576,17 @@ fn state_hub_refcount_replay_isolation_and_dedup_invariants() {
                     } else {
                         Some(slots[1].plugin.clone())
                     };
-                    drop(hub.begin_replay(replay_topics, scoped));
+                    hub.begin_replay(replay_topics, scoped, &mut effects);
                 }
                 4 => {
-                    let payload = Arc::new(serde_json::json!({ "replay": val_num }));
-                    drop(hub.publish_replay(topics[t_idx].clone(), payload));
+                    let payload = TopicPayload::from(serde_json::json!({ "replay": val_num }));
+                    hub.publish_replay(topics[t_idx].clone(), payload, &mut effects);
                 }
                 _ => {
-                    drop(hub.end_replay());
+                    hub.end_replay(&mut effects);
                 }
             }
+            drop(effects);
             prop_assert!(
                 hub.check_invariants().is_ok(),
                 "StateHub invariant failed at step {step}"

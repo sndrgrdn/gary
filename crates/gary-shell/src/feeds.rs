@@ -1,16 +1,17 @@
 //! Ref-counted live topic feed scheduler pulling from [`gary_types::Platform`] only for active
-//! subscribers, with per-topic cadence, local-time wall-aligned `clock`, and zero-copy `Arc` dedup.
+//! subscribers, with per-topic cadence, local-time wall-aligned `clock`, and typed payload dedup.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gary_types::{CapabilityName, Instant, Platform, Topic, WallTime};
+use gary_types::topic_payload::ClockSnapshot;
+use gary_types::{CapabilityName, Instant, Platform, Topic, TopicPayload, WallTime};
 
 struct FeedEntry {
     cadence: Duration,
     next_due: Instant,
-    last_value: Option<Arc<serde_json::Value>>,
+    last_value: Option<TopicPayload>,
 }
 
 /// Manages active live topic feeds driven by `Effect::StartTopicFeed` / `Effect::StopTopicFeed`.
@@ -48,6 +49,11 @@ impl TopicFeedScheduler {
         self.active.len()
     }
 
+    /// Returns the active feed topics in deterministic order.
+    pub(crate) fn active_keys(&self) -> impl Iterator<Item = &Topic> {
+        self.active.keys()
+    }
+
     /// Earliest instant at which any active topic feed is next due.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Instant> {
@@ -60,7 +66,7 @@ impl TopicFeedScheduler {
         platform: &dyn Platform,
         now: Instant,
         wall: WallTime,
-    ) -> Vec<(Topic, Arc<serde_json::Value>)> {
+    ) -> Vec<(Topic, TopicPayload)> {
         let mut updates = Vec::new();
         for (topic, entry) in &mut self.active {
             if entry.next_due > now {
@@ -74,13 +80,10 @@ impl TopicFeedScheduler {
             } else {
                 entry.next_due = now.saturating_add(entry.cadence);
             }
-            let Some(value) = sample_topic(platform, topic, wall) else {
-                continue;
-            };
-            if entry.last_value.as_deref() != Some(&value) {
-                let shared = Arc::new(value);
-                entry.last_value = Some(Arc::clone(&shared));
-                updates.push((topic.clone(), shared));
+            if let Some(changed) =
+                sample_topic_if_changed(platform, topic, wall, &mut entry.last_value)
+            {
+                updates.push((topic.clone(), changed));
             }
         }
         updates
@@ -105,27 +108,86 @@ impl TopicFeedScheduler {
     }
 }
 
-macro_rules! json_of {
-    ($v:expr) => {
-        serde_json::to_value($v).unwrap_or(serde_json::Value::Null)
-    };
+fn update_arc_variant<T: PartialEq>(
+    slot: &mut Option<TopicPayload>,
+    fresh: T,
+    extract: fn(&TopicPayload) -> Option<&T>,
+    wrap: fn(Arc<T>) -> TopicPayload,
+) -> Option<TopicPayload> {
+    if let Some(prev) = slot.as_ref().and_then(extract)
+        && prev == &fresh
+    {
+        return None;
+    }
+    let payload = wrap(Arc::new(fresh));
+    *slot = Some(payload.clone());
+    Some(payload)
 }
 
-fn sample_topic(
+fn sample_topic_if_changed(
     platform: &dyn Platform,
     topic: &Topic,
     wall: WallTime,
-) -> Option<serde_json::Value> {
+    slot: &mut Option<TopicPayload>,
+) -> Option<TopicPayload> {
     let Topic::Capability(tc) = topic else {
         return None;
     };
-    let val = match tc.get() {
-        CapabilityName::Apps => json_of!(platform.apps_snapshot()),
-        CapabilityName::Audio => json_of!(platform.audio_snapshot()),
-        CapabilityName::Battery => json_of!(platform.battery_snapshot()),
-        CapabilityName::Bluetooth => json_of!(platform.bluetooth_snapshot()),
-        CapabilityName::Brightness => json_of!(platform.brightness_snapshot()),
-        CapabilityName::Clipboard => json_of!(platform.clipboard_snapshot()),
+    match tc.get() {
+        CapabilityName::Apps => update_arc_variant(
+            slot,
+            platform.apps_snapshot(),
+            |p| match p {
+                TopicPayload::Apps(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Apps,
+        ),
+        CapabilityName::Audio => update_arc_variant(
+            slot,
+            platform.audio_snapshot(),
+            |p| match p {
+                TopicPayload::Audio(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Audio,
+        ),
+        CapabilityName::Battery => update_arc_variant(
+            slot,
+            platform.battery_snapshot(),
+            |p| match p {
+                TopicPayload::Battery(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Battery,
+        ),
+        CapabilityName::Bluetooth => update_arc_variant(
+            slot,
+            platform.bluetooth_snapshot(),
+            |p| match p {
+                TopicPayload::Bluetooth(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Bluetooth,
+        ),
+        CapabilityName::Brightness => update_arc_variant(
+            slot,
+            platform.brightness_snapshot(),
+            |p| match p {
+                TopicPayload::Brightness(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Brightness,
+        ),
+        CapabilityName::Clipboard => update_arc_variant(
+            slot,
+            platform.clipboard_snapshot(),
+            |p| match p {
+                TopicPayload::Clipboard(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Clipboard,
+        ),
         CapabilityName::Clock => {
             let utc_secs = wall.as_micros().div_euclid(1_000_000);
             let local_secs = utc_secs.saturating_add(i64::from(platform.local_utc_offset_secs()));
@@ -133,26 +195,122 @@ fn sample_topic(
             let hour = day_secs / 3_600;
             let minute = (day_secs % 3_600) / 60;
             let second = day_secs % 60;
-            let formatted = format!("{hour:02}:{minute:02}");
-            serde_json::json!({
-                "unix": utc_secs,
-                "hour": hour,
-                "minute": minute,
-                "second": second,
-                "text": formatted,
-                "formatted": formatted,
-            })
+            if let Some(TopicPayload::Clock(prev)) = slot.as_ref()
+                && prev.unix == utc_secs
+                && prev.hour == hour
+                && prev.minute == minute
+                && prev.second == second
+            {
+                return None;
+            }
+            let (text, formatted) = match slot.as_ref() {
+                Some(TopicPayload::Clock(prev)) if prev.hour == hour && prev.minute == minute => {
+                    (Arc::clone(&prev.text), Arc::clone(&prev.formatted))
+                }
+                _ => {
+                    let formatted_text: Arc<str> = Arc::from(format!("{hour:02}:{minute:02}"));
+                    (Arc::clone(&formatted_text), formatted_text)
+                }
+            };
+            let payload = TopicPayload::Clock(ClockSnapshot {
+                unix: utc_secs,
+                hour,
+                minute,
+                second,
+                text,
+                formatted,
+            });
+            *slot = Some(payload.clone());
+            Some(payload)
         }
-        CapabilityName::Dock => json_of!(platform.dock_snapshot()),
-        CapabilityName::Focus => json_of!(platform.focus_snapshot()),
-        CapabilityName::NowPlaying => json_of!(platform.now_playing_snapshot()),
-        CapabilityName::Screen => json_of!(platform.snapshot_displays()),
-        CapabilityName::Session => json_of!(platform.session_snapshot()),
-        CapabilityName::System => json_of!(platform.system_snapshot()),
-        CapabilityName::WiFi => json_of!(platform.wifi_snapshot()),
-        CapabilityName::Calendar => json_of!(platform.calendar_snapshot()),
-        CapabilityName::Tray => json_of!(platform.tray_snapshot()),
-        CapabilityName::Notifications => serde_json::json!({ "items": [] }),
+        CapabilityName::Dock => update_arc_variant(
+            slot,
+            platform.dock_snapshot(),
+            |p| match p {
+                TopicPayload::Dock(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Dock,
+        ),
+        CapabilityName::Focus => update_arc_variant(
+            slot,
+            platform.focus_snapshot(),
+            |p| match p {
+                TopicPayload::Focus(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Focus,
+        ),
+        CapabilityName::NowPlaying => update_arc_variant(
+            slot,
+            platform.now_playing_snapshot(),
+            |p| match p {
+                TopicPayload::NowPlaying(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::NowPlaying,
+        ),
+        CapabilityName::Screen => update_arc_variant(
+            slot,
+            platform.snapshot_displays(),
+            |p| match p {
+                TopicPayload::Screen(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Screen,
+        ),
+        CapabilityName::Session => update_arc_variant(
+            slot,
+            platform.session_snapshot(),
+            |p| match p {
+                TopicPayload::Session(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Session,
+        ),
+        CapabilityName::System => update_arc_variant(
+            slot,
+            platform.system_snapshot(),
+            |p| match p {
+                TopicPayload::System(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::System,
+        ),
+        CapabilityName::WiFi => update_arc_variant(
+            slot,
+            platform.wifi_snapshot(),
+            |p| match p {
+                TopicPayload::Wifi(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Wifi,
+        ),
+        CapabilityName::Calendar => update_arc_variant(
+            slot,
+            platform.calendar_snapshot(),
+            |p| match p {
+                TopicPayload::Calendar(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Calendar,
+        ),
+        CapabilityName::Tray => update_arc_variant(
+            slot,
+            platform.tray_snapshot(),
+            |p| match p {
+                TopicPayload::Tray(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Tray,
+        ),
+        CapabilityName::Notifications => {
+            if matches!(slot.as_ref(), Some(TopicPayload::NotificationsEmpty)) {
+                return None;
+            }
+            *slot = Some(TopicPayload::NotificationsEmpty);
+            Some(TopicPayload::NotificationsEmpty)
+        }
         CapabilityName::ColorPicker
         | CapabilityName::Exec
         | CapabilityName::Files
@@ -167,7 +325,6 @@ fn sample_topic(
         | CapabilityName::Power
         | CapabilityName::Toast
         | CapabilityName::Vision
-        | CapabilityName::Wallpaper => return None,
-    };
-    Some(val)
+        | CapabilityName::Wallpaper => None,
+    }
 }

@@ -108,7 +108,10 @@ impl BootApp {
                 },
             ),
             BootAction::Ping => {
-                let id = self.tokens.issue_request();
+                let id = self
+                    .tokens
+                    .issue_request()
+                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
                 self.sim.drive(
                     &mut self.shell,
                     Event::IpcRequest {

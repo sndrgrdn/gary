@@ -21,6 +21,7 @@ rune-psychoscript = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+tear-pbt = { workspace = true }
 gary-types = { path = "../gary-types", features = ["test-support"] }
 
 [lints]

@@ -1,15 +1,20 @@
 //! Per-slot `PluginVm` wrapping `rune_psychoscript::Script` with cooperative `PollBudget`,
 //! 80 ms runaway watchdog, off-thread `.psbc` precompilation, and keep-last-good hot reload.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gary_types::{PluginKind, SlotKey, Topic};
 use rune::{Cx, El, Tx};
-use rune_psychoscript::{Data, PollBudget, Script, ScriptOptions, Sources, precompile_module};
+use rune_psychoscript::{
+    Compiled, Data, LogLevel, PollBudget, Reload, Script, ScriptOptions, Sources, precompile_module,
+};
 
-use crate::host_nodes::{SymbolProvider, build_host_nodes};
+use crate::host_nodes::{SymbolProvider, build_host_nodes, build_shadows};
 use crate::modules::{HostBinder, topic_signal_name};
+use crate::serde_bridge::serialize_to_data;
 
 pub use rune_psychoscript::ScriptError;
 
@@ -55,10 +60,19 @@ pub fn precompile_sources(entry: &str, files: &[(&str, &str)]) -> Result<Sources
     Ok(sources.entry(entry))
 }
 
+#[derive(Default)]
+struct HotStateTracker {
+    has_save: AtomicBool,
+    has_load: AtomicBool,
+    save_failed: AtomicBool,
+}
+
 /// Running `rune-psychoscript` VM owned by one `(PluginId, PluginKind)` slot.
 pub struct PluginVm {
     slot: SlotKey,
     script: Script,
+    signal_names: BTreeMap<Topic, String>,
+    hot_state: Arc<HotStateTracker>,
 }
 
 impl PluginVm {
@@ -72,6 +86,14 @@ impl PluginVm {
         cfg: PluginVmConfig,
     ) -> Self {
         let with_ui = slot.kind != PluginKind::Service;
+        let signal_names: BTreeMap<Topic, String> = binder
+            .subscribed_topics
+            .iter()
+            .map(|topic| (topic.clone(), topic_signal_name(topic)))
+            .collect();
+        let hot_state = Arc::new(HotStateTracker::default());
+        let start_tracker = Arc::clone(&hot_state);
+        let log_tracker = Arc::clone(&hot_state);
         let mut opts = ScriptOptions::new()
             .with_ui(with_ui)
             .time_limit(cfg.time_limit)
@@ -79,9 +101,26 @@ impl PluginVm {
             .poll_budget(
                 PollBudget::callbacks(cfg.poll_max_callbacks).with_duration(cfg.poll_max_duration),
             )
+            .on_log(move |level, message| {
+                if level == LogLevel::Warn && message.starts_with("saveHotState:") {
+                    log_tracker.save_failed.store(true, Ordering::Relaxed);
+                }
+            })
+            .start(move |ctx, module, _vm_id| {
+                let has_save = ctx
+                    .obj_get_str(module, "saveHotState")
+                    .is_some_and(|value| ctx.is_fn(value));
+                let has_load = ctx
+                    .obj_get_str(module, "loadHotState")
+                    .is_some_and(|value| ctx.is_fn(value));
+                start_tracker.has_save.store(has_save, Ordering::Relaxed);
+                start_tracker.has_load.store(has_load, Ordering::Relaxed);
+                Ok(())
+            })
             .setup(move |host| binder.install(host));
 
         if with_ui {
+            opts = opts.shadows(build_shadows());
             for node in build_host_nodes(symbols) {
                 opts = opts.node(node);
             }
@@ -89,7 +128,12 @@ impl PluginVm {
 
         let name = slot.to_string();
         let script = Script::with_options(&name, sources, opts);
-        Self { slot, script }
+        Self {
+            slot,
+            script,
+            signal_names,
+            hot_state,
+        }
     }
 
     #[must_use]
@@ -118,22 +162,63 @@ impl PluginVm {
         self.script.prewarm();
     }
 
-    /// Hot-reloads the VM from precompiled or source [`Sources`], preserving `saveHotState` /
-    /// `loadHotState` when exported. On failure, `rune-psychoscript` keeps the previous VM live.
-    pub fn reload(&self, sources: Sources) -> Result<ReloadOutcome, ScriptError> {
-        let saved = self.script.query("saveHotState", []).ok();
-        let timing = self.script.reload(sources)?;
-        let mut preserved = false;
-        if let Some(state) = saved
-            && self.script.query("loadHotState", [state]).is_ok()
-        {
-            preserved = true;
-        }
-        Ok(ReloadOutcome {
+    fn reload_outcome(&self, timing: Reload, prev_has_save: bool) -> ReloadOutcome {
+        let preserved = prev_has_save
+            && !self.hot_state.save_failed.load(Ordering::Relaxed)
+            && self.hot_state.has_load.load(Ordering::Relaxed);
+        ReloadOutcome {
             compile: timing.compile,
             swap: timing.swap,
             hot_state_preserved: preserved,
-        })
+        }
+    }
+
+    /// Hot-reloads the VM from precompiled or source [`Sources`], preserving `saveHotState` /
+    /// `loadHotState` when exported. On failure, `rune-psychoscript` keeps the previous VM live.
+    ///
+    /// `Script::reload` runs both hot-state hooks internally exactly once per successful swap.
+    pub fn reload(&self, sources: Sources) -> Result<ReloadOutcome, ScriptError> {
+        let prev_has_save = self.hot_state.has_save.load(Ordering::Relaxed);
+        let prev_has_load = self.hot_state.has_load.load(Ordering::Relaxed);
+        self.hot_state.save_failed.store(false, Ordering::Relaxed);
+        let timing = match self.script.reload(sources) {
+            Ok(timing) => timing,
+            Err(error) => {
+                self.hot_state
+                    .has_save
+                    .store(prev_has_save, Ordering::Relaxed);
+                self.hot_state
+                    .has_load
+                    .store(prev_has_load, Ordering::Relaxed);
+                return Err(error);
+            }
+        };
+        Ok(self.reload_outcome(timing, prev_has_save))
+    }
+
+    /// Hot-reloads the VM from a precompiled [`Compiled`] bundle validated off the UI thread.
+    pub fn reload_compiled(
+        &self,
+        sources: Sources,
+        compiled: Compiled,
+        compile: Duration,
+    ) -> Result<ReloadOutcome, ScriptError> {
+        let prev_has_save = self.hot_state.has_save.load(Ordering::Relaxed);
+        let prev_has_load = self.hot_state.has_load.load(Ordering::Relaxed);
+        self.hot_state.save_failed.store(false, Ordering::Relaxed);
+        let timing = match self.script.reload_compiled(sources, compiled, compile) {
+            Ok(timing) => timing,
+            Err(error) => {
+                self.hot_state
+                    .has_save
+                    .store(prev_has_save, Ordering::Relaxed);
+                self.hot_state
+                    .has_load
+                    .store(prev_has_load, Ordering::Relaxed);
+                return Err(error);
+            }
+        };
+        Ok(self.reload_outcome(timing, prev_has_save))
     }
 
     /// Advances cooperative timers, completions, and deferred tasks under `PollBudget`.
@@ -157,10 +242,32 @@ impl PluginVm {
         self.deliver_topic_data(topic, &Data::from_json(value))
     }
 
+    /// Delivers a typed state-hub payload without an intermediate `serde_json::Value`.
+    pub fn deliver_topic_payload(&self, topic: &Topic, payload: &gary_types::TopicPayload) -> bool {
+        let Some(name) = self.signal_names.get(topic) else {
+            return false;
+        };
+        match serialize_to_data(payload) {
+            Ok(data) => self.fire_signal(name, &data),
+            Err(_) => false,
+        }
+    }
+
     /// Delivers a pre-converted [`Data`] payload without re-parsing JSON per subscriber.
     pub fn deliver_topic_data(&self, topic: &Topic, data: &Data) -> bool {
-        let name = topic_signal_name(topic);
-        self.script.fire(&name, [data.clone()])
+        let Some(name) = self.signal_names.get(topic) else {
+            return false;
+        };
+        self.fire_signal(name, data)
+    }
+
+    fn fire_signal(&self, name: &str, data: &Data) -> bool {
+        self.script.fire(name, std::iter::once(data).cloned())
+    }
+
+    /// Invokes an exported plugin function and returns its [`Data`] result.
+    pub fn call_data(&self, method: &str, args: Vec<Data>) -> Result<Data, ScriptError> {
+        self.script.query(method, args)
     }
 
     /// Invokes an exported plugin function and decodes its return value as JSON.

@@ -5,9 +5,7 @@ use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::sim::SimHost;
 use gary_core::{Event, Shell, ShellPhase, SlotPhase, Tokens};
 use gary_protocol::{ProcessExit, Request};
-use gary_types::{
-    DisplayId, DisplayInfo, Pid, PluginId, PluginOrigin, Point, Rect, SurfaceAddress,
-};
+use gary_types::{DisplayId, DisplayInfo, Pid, PluginId, PluginOrigin, Rect, SurfaceAddress};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
@@ -121,7 +119,10 @@ impl SurfaceApp {
             SurfaceAction::Summon { plugin, surface } => {
                 let target = SurfaceAddress::parse(&format!("{plugin}:{surface}"))
                     .map_err(|e| Failure::assert("addr", e.to_string()))?;
-                let id = self.tokens.issue_request();
+                let id = self
+                    .tokens
+                    .issue_request()
+                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
                 self.sim.drive(
                     &mut self.shell,
                     Event::IpcRequest {
@@ -133,7 +134,10 @@ impl SurfaceApp {
             SurfaceAction::Hide { plugin, surface } => {
                 let target = SurfaceAddress::parse(&format!("{plugin}:{surface}"))
                     .map_err(|e| Failure::assert("addr", e.to_string()))?;
-                let id = self.tokens.issue_request();
+                let id = self
+                    .tokens
+                    .issue_request()
+                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
                 self.sim.drive(
                     &mut self.shell,
                     Event::IpcRequest {
@@ -145,7 +149,10 @@ impl SurfaceApp {
             SurfaceAction::Toggle { plugin, surface } => {
                 let target = SurfaceAddress::parse(&format!("{plugin}:{surface}"))
                     .map_err(|e| Failure::assert("addr", e.to_string()))?;
-                let id = self.tokens.issue_request();
+                let id = self
+                    .tokens
+                    .issue_request()
+                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
                 self.sim.drive(
                     &mut self.shell,
                     Event::IpcRequest {
@@ -155,8 +162,7 @@ impl SurfaceApp {
                 );
             }
             SurfaceAction::ClickOutside => {
-                self.sim
-                    .drive(&mut self.shell, Event::ClickOutside { at: Point::ZERO });
+                self.sim.drive(&mut self.shell, Event::ClickOutside);
             }
             SurfaceAction::SetDisplays { ids } => {
                 let mut displays = Vec::with_capacity(ids.len());

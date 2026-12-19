@@ -39,21 +39,28 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
         short_name: "state",
         kind: ModuleKind::Core,
         summary: "Subscribed topic signals and latest cached values (always available).",
-        exports: &["latest", "signals"],
+        exports: &["call", "latest", "publish", "signals"],
         dts_body: r#"  export interface HostSignal<T = any> {
     Connect(cb: (value: T) => void): { Disconnect(): void };
     Once(cb: (value: T) => void): { Disconnect(): void };
     Wait(): Promise<T>;
   }
+  export interface CallTarget {
+    plugin?: string;
+    kind?: string;
+  }
   export const signals: Record<string, HostSignal<any>>;
-  export function latest<T = any>(topic: string): T | undefined;"#,
+  export function latest<T = any>(topic: string): T | undefined;
+  export function publish(value: any): void;
+  export function call<T = any>(method: string, ...args: any[]): Promise<T>;
+  export function call<T = any>(target: CallTarget, method: string, ...args: any[]): Promise<T>;"#,
     },
     ModuleSpec {
         specifier: "@gary/theme",
         short_name: "theme",
         kind: ModuleKind::Core,
         summary: "Live resolved Gary theme colors, typography, and bar settings.",
-        exports: &["get"],
+        exports: &["get", "tokens"],
         dts_body: r#"  export interface ThemeSnapshot {
     colors: Record<string, { r: number; g: number; b: number; a: number }>;
     bar: {
@@ -64,13 +71,47 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
     };
     [key: string]: any;
   }
-  export function get(): ThemeSnapshot;"#,
+  export interface ThemeTokens {
+    isDark: boolean;
+    bg: string;
+    surface: string;
+    surfaceTop: string;
+    surfaceBottom: string;
+    surfaceElevated: string;
+    well: string;
+    hover: string;
+    press: string;
+    selected: string;
+    selectedHover: string;
+    borderSubtle: string;
+    border: string;
+    borderStrong: string;
+    borderAccent: string;
+    fg: string;
+    fgSecondary: string;
+    fgMuted: string;
+    fgFaint: string;
+    accent: string;
+    accentSoft: string;
+    accentHover: string;
+    accentText: string;
+    good: string;
+    warn: string;
+    bad: string;
+    goodSoft: string;
+    warnSoft: string;
+    badSoft: string;
+    thumb: string;
+    thumbBorder: string;
+  }
+  export function get(): ThemeSnapshot;
+  export function tokens(): ThemeTokens;"#,
     },
     ModuleSpec {
         specifier: "@gary/config",
         short_name: "config",
         kind: ModuleKind::Core,
-        summary: "Per-plugin settings from shell.json merged with manifest defaultSettings.",
+        summary: "Per-plugin settings from shell.json merged with manifest settings.",
         exports: &["get", "getAll"],
         dts_body: r#"  export function get<T = any>(key: string): T | undefined;
   export function getAll(): Record<string, any>;"#,
@@ -123,21 +164,57 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
         short_name: "audio",
         kind: ModuleKind::Capability(CapabilityName::Audio),
         summary: "CoreAudio output/input volume, mute, and default device selection.",
-        exports: &["setDefaultDevice", "setMuted", "setVolume", "snapshot"],
+        exports: &[
+            "airplay",
+            "selectAirPlay",
+            "setAppVolume",
+            "setDefaultDevice",
+            "setEqualizer",
+            "setMuted",
+            "setVolume",
+            "snapshot",
+        ],
         dts_body: r#"  export type AudioScope = "output" | "input";
+  export interface EqualizerBand {
+    type: "peak" | "lowShelf" | "highShelf";
+    frequency: number;
+    gain?: number;
+    q?: number;
+  }
+  export interface Equalizer {
+    preamp?: number;
+    bands: EqualizerBand[];
+  }
   export function snapshot(): Record<string, any>;
   export function setVolume(level: number, scope?: AudioScope): boolean;
   export function setMuted(muted: boolean, scope?: AudioScope): boolean;
-  export function setDefaultDevice(deviceId: string, scope?: AudioScope): boolean;"#,
+  export function setDefaultDevice(deviceId: string, scope?: AudioScope): boolean;
+  export function setAppVolume(pid: number, volume: number): null;
+  export function setEqualizer(equalizer: Equalizer | null): null;
+  export function airplay(): Array<{ name: string; selected: boolean }>;
+  export function selectAirPlay(name: string): null;"#,
     },
     ModuleSpec {
         specifier: "@gary/bluetooth",
         short_name: "bluetooth",
         kind: ModuleKind::Capability(CapabilityName::Bluetooth),
         summary: "Bluetooth radio state, paired devices, and power toggle.",
-        exports: &["setPower", "snapshot"],
+        exports: &[
+            "connect",
+            "disconnect",
+            "discover",
+            "pair",
+            "requestAccess",
+            "setPower",
+            "snapshot",
+        ],
         dts_body: r#"  export function snapshot(): Record<string, any>;
-  export function setPower(on: boolean): boolean;"#,
+  export function setPower(on: boolean): boolean;
+  export function connect(address: string): string;
+  export function disconnect(address: string): string;
+  export function pair(address: string): string;
+  export function discover(on: boolean): null;
+  export function requestAccess(): string;"#,
     },
     ModuleSpec {
         specifier: "@gary/brightness",
@@ -164,9 +241,25 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
         short_name: "clipboard",
         kind: ModuleKind::Capability(CapabilityName::Clipboard),
         summary: "System pasteboard text read/write and snapshot.",
-        exports: &["readText", "snapshot", "writeText"],
-        dts_body: r#"  export function readText(): string | null;
-  export function writeText(text: string): boolean;
+        exports: &[
+            "read",
+            "readText",
+            "snapshot",
+            "writeFiles",
+            "writeImage",
+            "writeText",
+        ],
+        dts_body: r#"  export interface ClipboardContents {
+    count: number;
+    text: string | null;
+    image: string | null;
+    files: string[];
+  }
+  export function readText(): string | null;
+  export function read(): ClipboardContents;
+  export function writeText(text: string, concealed?: boolean): boolean;
+  export function writeImage(path: string): { count: number };
+  export function writeFiles(paths: string[]): { count: number };
   export function snapshot(): Record<string, any>;"#,
     },
     ModuleSpec {
@@ -250,9 +343,10 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
         specifier: "@gary/hyperkey",
         short_name: "hyperkey",
         kind: ModuleKind::Capability(CapabilityName::HyperKey),
-        summary: "Caps Lock to Hyper Key remapping and tap-key configuration.",
+        summary: "Hyper Key remapping (Caps Lock, modifier side, or key) with optional tap key.",
         exports: &["start", "stop"],
         dts_body: r#"  export interface HyperKeyOptions {
+    key?: string;
     shift?: boolean;
     tap?: string | null;
     tapThresholdMs?: number;
@@ -368,10 +462,28 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
         short_name: "screen",
         kind: ModuleKind::Capability(CapabilityName::Screen),
         summary: "Summon/hide plugin surfaces and query display geometry.",
-        exports: &["displays", "hide", "summon"],
-        dts_body: r#"  export function summon(surfaceAddress: string): void;
+        exports: &[
+            "capture",
+            "displays",
+            "hide",
+            "record",
+            "select",
+            "stopRecording",
+            "summon",
+            "toggle",
+        ],
+        dts_body: r#"  export type ScreenArea =
+    | { display?: string }
+    | { window: number }
+    | { x: number; y: number; width: number; height: number };
+  export function summon(surfaceAddress: string): void;
+  export function toggle(surfaceAddress: string): void;
   export function hide(surfaceAddress: string): void;
-  export function displays(): Array<Record<string, any>>;"#,
+  export function displays(): Array<Record<string, any>>;
+  export function select(): ScreenArea | null;
+  export function capture(area: ScreenArea, opts?: { path?: string; clipboard?: boolean }): string;
+  export function record(area: ScreenArea, path: string, opts?: { audio?: boolean }): string;
+  export function stopRecording(): string | null;"#,
     },
     ModuleSpec {
         specifier: "@gary/toast",
@@ -418,8 +530,20 @@ pub const MODULE_SPECS: &[ModuleSpec] = &[
         short_name: "wifi",
         kind: ModuleKind::Capability(CapabilityName::WiFi),
         summary: "Current Wi-Fi interface and network snapshot.",
-        exports: &["info"],
-        dts_body: r#"  export function info(): Record<string, any>;"#,
+        exports: &[
+            "forget",
+            "info",
+            "join",
+            "requestLocation",
+            "scan",
+            "setPower",
+        ],
+        dts_body: r#"  export function info(): Record<string, any>;
+  export function setPower(on: boolean): null;
+  export function scan(): Array<Record<string, any>>;
+  export function join(ssid: string, password?: string | null): string;
+  export function forget(ssid: string): string;
+  export function requestLocation(): string;"#,
     },
 ];
 
@@ -439,174 +563,8 @@ pub fn find_module_spec(name: &str) -> Option<&'static ModuleSpec> {
         .find(|m| m.specifier == trimmed || m.short_name == short)
 }
 
-const RUNTIME_PREAMBLE_DTS: &str = r#"// Auto-generated from the installed `gary` binary. Do not commit into plugin folders.
-
-declare function require(specifier: string): any;
-
-declare function setTimeout(cb: () => void, ms?: number): number;
-declare function clearTimeout(id: number): void;
-declare function setInterval(cb: () => void, ms?: number): number;
-declare function clearInterval(id: number): void;
-
-declare namespace task {
-  function spawn<T>(fn: () => T | Promise<T>): any;
-  function defer(fn: () => void): any;
-  function delay(seconds: number, fn: () => void): any;
-  function wait(seconds: number): Promise<void>;
-  function cancel(handle: any): void;
-}
-
-declare namespace JSX {
-  type Element = any;
-  type Child = Element | string | number | boolean | null | undefined | Child[];
-
-  interface BaseProps {
-    key?: string;
-    children?: Child;
-    w?: number | string;
-    h?: number | string;
-    minW?: number;
-    minH?: number;
-    maxW?: number;
-    maxH?: number;
-    grow?: number | boolean;
-    shrink?: number | boolean;
-    pad?: number;
-    px?: number;
-    py?: number;
-    pt?: number;
-    pr?: number;
-    pb?: number;
-    pl?: number;
-    m?: number;
-    mx?: number;
-    my?: number;
-    mt?: number;
-    mr?: number;
-    mb?: number;
-    ml?: number;
-    gap?: number;
-    align?: string;
-    justify?: string;
-    center?: boolean;
-    wrap?: boolean;
-    opacity?: number;
-    fill?: string | number;
-    hover?: string | number;
-    press?: string | number;
-    border?: string | number;
-    borderWidth?: number;
-    outline?: string | number;
-    outlineWidth?: number;
-    radius?: number;
-    corners?: [number, number, number, number];
-    clip?: boolean | string | number;
-    scrollY?: boolean;
-    scrollX?: boolean;
-    stickBottom?: boolean;
-    role?: string;
-    label?: string;
-    help?: string;
-    selected?: boolean;
-    focusable?: boolean;
-    disabled?: boolean;
-    cursor?: string;
-    color?: string | number;
-    size?: number;
-    weight?: string | number;
-    lineHeight?: number;
-    tracking?: number;
-    mono?: boolean;
-    tabular?: boolean;
-    noWrap?: boolean;
-    truncate?: boolean;
-    selectable?: boolean;
-    textAlign?: string;
-    maxLines?: number;
-    fadeOut?: boolean;
-    onPress?: () => void;
-    onHover?: (hovered: boolean) => void;
-    onMiddlePress?: () => void;
-    onDrag?: (ev: any) => void;
-    onScroll?: (ev: any) => void;
-    [prop: string]: any;
-  }
-
-  interface SfSymbolProps extends BaseProps {
-    name: string;
-    size?: number;
-    color?: string;
-  }
-
-  interface MaterialProps extends BaseProps {
-    kind?: "glass" | "sidebar" | "popover" | "blur" | "backdrop";
-    radius?: number;
-  }
-
-  interface DividerProps extends BaseProps {
-    vertical?: boolean;
-    thickness?: number;
-  }
-
-  interface IntrinsicElements {
-    row: BaseProps;
-    col: BaseProps;
-    box: BaseProps;
-    spacer: BaseProps;
-    text: BaseProps;
-    rich: BaseProps;
-    virtualList: BaseProps & {
-      count: number;
-      estimatedRowHeight: number;
-      renderRow: (index: number) => Element;
-      version?: number;
-      rowKey?: (index: number) => string;
-    };
-    "sf-symbol": SfSymbolProps;
-    material: MaterialProps;
-    divider: DividerProps;
-  }
-}
-
-declare module "@rune/ui" {
-  export function row(props?: JSX.BaseProps, children?: JSX.Child): JSX.Element;
-  export function col(props?: JSX.BaseProps, children?: JSX.Child): JSX.Element;
-  export function box(props?: JSX.BaseProps, children?: JSX.Child): JSX.Element;
-  export function spacer(props?: JSX.BaseProps): JSX.Element;
-  export function text(propsOrText?: JSX.BaseProps | string, children?: JSX.Child): JSX.Element;
-  export function rich(props?: JSX.BaseProps, children?: JSX.Child): JSX.Element;
-  export function virtualList(props: JSX.IntrinsicElements["virtualList"]): JSX.Element;
-  export function hex(value: string): number;
-  export const [key: string]: any;
-}
-"#;
-
-const MANIFEST_DOC: &str = r#"# manifest.json (schemaVersion: 2)
-
-Required fields:
-  schemaVersion : 2
-  id            : "<namespace>.<name>" (lowercase ASCII, digits, hyphens; "gary." reserved)
-  kinds         : non-empty array of "bar-widget" | "bar" | "panel" | "overlay" | "menu" | "service"
-  entryPoints   : { [kind]: "<relative .ts|.tsx|.js|.jsx path>" }
-
-Optional fields:
-  name            : display name string
-  uses            : string[] or { [kind]: string[] } — capability host modules (@gary/<cap>)
-  subscribes      : string[] or { [kind]: string[] } — StateHub topics
-  surfaces        : { [panel|overlay|menu]: string[] } — named surfaces (export function <name>(view))
-  hotkeys         : { [id]: "cmd+shift+k" } — global accelerators (delivered to export function onHotkey)
-  mediakeys       : ("play-pause" | "next" | "previous" | "volume-up" | "volume-down" | "mute")[]
-  keepLoaded      : ("panel" | "overlay" | "menu")[]
-  defaultSettings : { [key]: any }
-
-Plugin exports:
-  export function render(view)          // primary view (bar-widget, bar, or surface "main")
-  export function <surfaceName>(view)   // named surface listed in manifest.surfaces
-  export function saveHotState()        // optional state preserved across hot reloads
-  export function loadHotState(state)   // optional state restored after hot reload
-  export function onHotkey(hotkey)      // global hotkey callback
-  export function <anyMethod>(...args)  // callable via `gary call <plugin> <anyMethod> ...`
-"#;
+mod preamble;
+use preamble::{MANIFEST_DOC, RUNTIME_PREAMBLE_DTS};
 
 /// Emits a complete ambient TypeScript `.d.ts` file.
 ///

@@ -265,6 +265,10 @@ export function clear() { storage.clear(); }
         serde_json::Value::Null
     );
 
+    // Coalesced writes flush atomically on demand; a fresh bridge then reloads from disk.
+    assert_eq!(bridge.flush_storage().expect("flush"), 1);
+    assert_eq!(bridge.flush_storage().expect("second flush is clean"), 0);
+
     // Fresh HostBridge against the same directory reloads persisted JSON from disk.
     let bridge2 = gary_script::HostBridge::new_with_storage(
         &Theme::from_palette(&Palette::default()),
@@ -281,7 +285,7 @@ export function clear() { storage.clear(); }
             ),
             allowed_uses: BTreeSet::new(),
             subscribed_topics: BTreeSet::new(),
-            bridge: bridge2,
+            bridge: bridge2.clone(),
             capabilities: None,
         },
         None,
@@ -309,6 +313,7 @@ export function clear() { storage.clear(); }
             .expect("keys after del"),
         serde_json::json!([])
     );
+    assert_eq!(bridge2.flush_storage().expect("flush del"), 1);
 
     drop(std::fs::remove_dir_all(tmp));
 }
