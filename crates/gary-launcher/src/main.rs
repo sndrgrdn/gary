@@ -305,7 +305,6 @@ fn spawn_catalog_rescan(
             wake.send(BusEvent::CatalogUpdated(apps));
         })
     {
-        in_flight.store(false, Ordering::Release);
         eprintln!("gary-launcher: failed to spawn catalog rescan thread: {err}");
     }
 }

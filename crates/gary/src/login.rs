@@ -306,7 +306,7 @@ pub fn run_login(args: &[String], log_path: &Path) -> ProcessExit {
             };
             let plist = render_launch_agent_plist(&exe, log_path);
             let existing = fs::read_to_string(&plist_path).ok();
-            let existed = existing.is_some();
+            let existed = is_launch_agent_installed(&plist_path);
             let loaded = is_service_loaded(&uid);
             let plan = plan_login_on(existing.as_deref(), &plist, loaded);
 
@@ -319,13 +319,13 @@ pub fn run_login(args: &[String], log_path: &Path) -> ProcessExit {
                     }
                 }
                 LoginOnPlan::WriteAndBootstrap | LoginOnPlan::WriteReloadAndBootstrap => {
-                    if let Err(msg) = write_launch_agent_plist(&plist_path, &plist) {
-                        eprintln!("{msg}");
-                        return ProcessExit::Error;
-                    }
                     if plan == LoginOnPlan::WriteReloadAndBootstrap
                         && let Err(msg) = bootout_agent(&uid)
                     {
+                        eprintln!("{msg}");
+                        return ProcessExit::Error;
+                    }
+                    if let Err(msg) = write_launch_agent_plist(&plist_path, &plist) {
                         eprintln!("{msg}");
                         return ProcessExit::Error;
                     }
