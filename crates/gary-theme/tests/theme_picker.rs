@@ -946,3 +946,27 @@ fn confirm_with_shrunk_or_empty_catalog_after_preview_emits_send_revert() {
     );
     assert_eq!(state_empty, ThemePickerState::new(&catalog[0].id));
 }
+
+#[test]
+fn target_sync_worker_isolates_per_target_write_failures() {
+    let dir = make_temp_dir("target-isolation");
+    let blocker = dir.join("not-a-dir");
+    fs::write(&blocker, "blocker").expect("create blocking file");
+    let ghostty_path = blocker.join("ghostty.conf");
+    let neovim_path = dir.join("neovim.lua");
+
+    let palette = builtin_palettes().into_iter().next().unwrap();
+    let targets = ExternalTargetPaths {
+        ghostty: Some(ghostty_path.clone()),
+        neovim: Some(neovim_path.clone()),
+    };
+
+    let worker = TargetSyncWorker::spawn(targets, false).expect("spawn worker");
+    assert!(worker.submit(palette.clone()));
+    drop(worker);
+
+    assert!(!ghostty_path.exists());
+    let lua = fs::read_to_string(&neovim_path).expect("neovim target should still be written");
+    assert!(lua.contains(&format!("id = \"{}\"", palette.id)));
+    drop(fs::remove_dir_all(&dir));
+}

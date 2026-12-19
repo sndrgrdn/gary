@@ -12,11 +12,13 @@ gary-caps = { workspace = true }
 gary-client = { workspace = true }
 gary-config = { workspace = true }
 gary-core = { workspace = true }
+gary-launcher = { workspace = true }
 gary-macos = { workspace = true }
 gary-pkg = { workspace = true }
 gary-protocol = { workspace = true }
 gary-shell = { workspace = true }
 gary-socket = { workspace = true }
+gary-theme = { workspace = true }
 gary-types = { workspace = true }
 garyd-core = { workspace = true }
 serde_json = { workspace = true }

@@ -296,7 +296,9 @@ fn run_app(
     let displays = platform.snapshot_displays();
 
     if !headless {
-        return match gary_shell::run_live_shell_with_daemon(
+        let daemon_socket_for_overlays = daemon_socket.clone();
+        let paths_for_overlays = paths.clone();
+        return match gary_shell::run_live_shell_with_overlays(
             ShellDriverConfig {
                 platform,
                 drives_system: true,
@@ -305,6 +307,32 @@ fn run_app(
                 displays,
             },
             Some(daemon_socket),
+            move |app| {
+                let mut launcher_cfg =
+                    gary_launcher::EmbeddedLauncherConfig::new(daemon_socket_for_overlays.clone());
+                launcher_cfg.palette_path = Some(paths_for_overlays.palette_config());
+                launcher_cfg.frecency_path = Some(
+                    paths_for_overlays
+                        .support_dir
+                        .join("launcher-frecency.json"),
+                );
+                let launcher_guard = gary_launcher::attach_embedded_launcher(app, launcher_cfg);
+
+                let mut theme_cfg =
+                    gary_theme::EmbeddedThemeConfig::new(daemon_socket_for_overlays);
+                theme_cfg.palette_path = Some(paths_for_overlays.palette_config());
+                theme_cfg.theme_dirs = Some(vec![
+                    paths_for_overlays
+                        .support_dir
+                        .join("theme")
+                        .join("pristine"),
+                    paths_for_overlays.config_dir.join("themes"),
+                ]);
+                theme_cfg.support_dir = Some(paths_for_overlays.support_dir);
+                let theme_guard = gary_theme::attach_embedded_theme(app, theme_cfg);
+
+                vec![Box::new(launcher_guard), Box::new(theme_guard)]
+            },
         ) {
             Ok(code) => exit_with(code),
             Err(ShellDriverError::AlreadyRunning(_)) => exit_with(ProcessExit::AlreadyRunning),

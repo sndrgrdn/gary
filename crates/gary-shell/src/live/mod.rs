@@ -160,7 +160,8 @@ impl OverlayMetricHandles {
     }
 }
 
-pub(super) struct LiveAppState {
+/// Opaque root state for Gary's live Rune shell application.
+pub struct LiveAppState {
     driver: Rc<RefCell<ShellDriver>>,
     inbox: IpcInbox,
     bg_tx: mpsc::Sender<BackgroundSignal>,
@@ -554,20 +555,67 @@ fn update_toast_overlay(state: &mut LiveAppState, has_toasts: bool, toasts_dirty
     }
 }
 
+fn run_scheduler_loop(
+    sched_bg: &SchedulerSignal,
+    start_instant: std::time::Instant,
+    handle_bg: &AppHandle<LiveAppState>,
+) {
+    let Ok(mut guard) = sched_bg.state.lock() else {
+        return;
+    };
+    let mut fired_deadline: Option<Instant> = None;
+    while let SchedulerState::Running { next_wake } = *guard {
+        let now = monotonic_since(start_instant);
+        let next = match next_wake {
+            None => {
+                fired_deadline = None;
+                sched_bg.cvar.wait(guard).ok()
+            }
+            Some(deadline) if deadline <= now && fired_deadline != Some(deadline) => {
+                fired_deadline = Some(deadline);
+                drop(guard);
+                handle_bg.wake();
+                sched_bg.state.lock().ok()
+            }
+            Some(deadline) if deadline <= now => sched_bg.cvar.wait(guard).ok(),
+            Some(deadline) => {
+                fired_deadline = None;
+                let wait = Duration::from_nanos(deadline.as_nanos().saturating_sub(now.as_nanos()));
+                sched_bg.cvar.wait_timeout(guard, wait).ok().map(|(g, _)| g)
+            }
+        };
+        let Some(next_guard) = next else { break };
+        guard = next_guard;
+    }
+}
+
 /// Runs Gary's live native macOS Rune shell (`App::windowless().keep_running()`) in standalone mode.
 pub fn run_live_shell(cfg: ShellDriverConfig) -> Result<ProcessExit, ShellDriverError> {
     run_live_shell_with_daemon(cfg, None)
 }
 
-/// Runs Gary's live native macOS Rune shell, optionally bridging live theme updates and bar insets
-/// over `daemon_socket` (`garyd.sock`) with automatic standalone fallback when `garyd` is absent.
-///
-/// Acquires the exclusive `gary-socket` BEFORE booting `ShellDriver` so a duplicate `gary app`
-/// instance never mutates desktop claims and immediately returns [`ShellDriverError::AlreadyRunning`].
+/// Runs Gary's live native macOS Rune shell, optionally bridging theme updates and bar insets
+/// over `daemon_socket` (`garyd.sock`).
 pub fn run_live_shell_with_daemon(
     cfg: ShellDriverConfig,
     daemon_socket: Option<PathBuf>,
 ) -> Result<ProcessExit, ShellDriverError> {
+    run_live_shell_with_overlays(cfg, daemon_socket, |_| Vec::new())
+}
+
+/// Runs Gary's live native macOS Rune shell with additional overlays attached to the shared
+/// `rune::App<LiveAppState>`, dropping returned overlay guards after `app.run()` returns.
+///
+/// Acquires the exclusive `gary-socket` BEFORE booting `ShellDriver` so duplicate instances return
+/// [`ShellDriverError::AlreadyRunning`] without mutating desktop claims.
+pub fn run_live_shell_with_overlays<F>(
+    cfg: ShellDriverConfig,
+    daemon_socket: Option<PathBuf>,
+    attach_overlays: F,
+) -> Result<ProcessExit, ShellDriverError>
+where
+    F: FnOnce(&mut App<LiveAppState>) -> Vec<Box<dyn Any>>,
+{
     let platform_for_cleanup = Arc::clone(&cfg.platform);
     let socket_path = cfg.paths.socket_path.clone();
     let config_dir: PathBuf = cfg.paths.config_dir.clone();
@@ -649,7 +697,7 @@ pub fn run_live_shell_with_daemon(
         None => DaemonBridge::standalone(driver.borrow().shell().theme().clone()),
     };
 
-    let app = App::new_with(spec, move || {
+    let mut app = App::new_with(spec, move || {
         UI_DRIVER.with(|slot| {
             *slot.borrow_mut() = Some(Rc::clone(&driver_for_init));
         });
@@ -681,6 +729,7 @@ pub fn run_live_shell_with_daemon(
     .windowless()
     .keep_running();
 
+    let overlay_guards = attach_overlays(&mut app);
     let handle = app.handle();
     drop(app_handle_once.set(handle.clone()));
 
@@ -689,55 +738,7 @@ pub fn run_live_shell_with_daemon(
     let handle_bg = handle.clone();
     let bg_thread = std::thread::Builder::new()
         .name("gary-scheduler".to_owned())
-        .spawn(move || {
-            let Ok(mut guard) = sched_bg.state.lock() else {
-                return;
-            };
-            let mut fired_deadline: Option<Instant> = None;
-            loop {
-                let next_wake = match &*guard {
-                    SchedulerState::Shutdown => break,
-                    SchedulerState::Running { next_wake } => *next_wake,
-                };
-                let now = monotonic_since(start_instant);
-                match next_wake {
-                    None => {
-                        fired_deadline = None;
-                        guard = match sched_bg.cvar.wait(guard) {
-                            Ok(next_guard) => next_guard,
-                            Err(_) => break,
-                        };
-                    }
-                    Some(deadline) if deadline <= now => {
-                        if fired_deadline != Some(deadline) {
-                            fired_deadline = Some(deadline);
-                            drop(guard);
-                            handle_bg.wake();
-                            guard = match sched_bg.state.lock() {
-                                Ok(next_guard) => next_guard,
-                                Err(_) => break,
-                            };
-                        } else {
-                            guard = match sched_bg.cvar.wait(guard) {
-                                Ok(next_guard) => next_guard,
-                                Err(_) => break,
-                            };
-                        }
-                    }
-                    Some(deadline) => {
-                        fired_deadline = None;
-                        let wait_ns = deadline.as_nanos().saturating_sub(now.as_nanos());
-                        guard = match sched_bg
-                            .cvar
-                            .wait_timeout(guard, Duration::from_nanos(wait_ns))
-                        {
-                            Ok((next_guard, _)) => next_guard,
-                            Err(_) => break,
-                        };
-                    }
-                }
-            }
-        });
+        .spawn(move || run_scheduler_loop(&sched_bg, start_instant, &handle_bg));
 
     // Isolated config-dir watcher thread; never blocks or polls the main scheduler.
     let (watch_stop_tx, watch_stop_rx) = mpsc::channel::<()>();
@@ -763,7 +764,10 @@ pub fn run_live_shell_with_daemon(
     handle.wake();
     app.run();
 
-    drop(platform_for_cleanup.set_hyperkey(None));
+    drop(overlay_guards);
+    if driver.borrow().active_hyperkey_spec().is_some() {
+        drop(platform_for_cleanup.set_hyperkey(None));
+    }
     drop(platform_for_cleanup.set_media_key_claims(std::collections::BTreeSet::new(), None));
     UI_DRIVER.with(|slot| {
         *slot.borrow_mut() = None;

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod host;
 pub mod state;
 pub mod targets;
 pub mod view;
@@ -17,6 +18,10 @@ use garyd_core::{BusMessage, BusRequest};
 pub use catalog::{
     NamedPalette, builtin_palettes, is_dark_palette, load_catalog, load_catalog_from_dirs,
     match_palette_id, parse_named_palette,
+};
+pub use host::{
+    EmbeddedOverlayGuard, EmbeddedThemeConfig, attach_embedded_theme, run_headless_theme,
+    run_standalone_theme,
 };
 pub use state::{ThemePickerEffect, ThemePickerEvent, ThemePickerState};
 pub use targets::{

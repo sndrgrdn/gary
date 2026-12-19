@@ -655,26 +655,20 @@ impl<D: OverlayDelegate> OverlayApp<D> {
         &self.delegate
     }
 
-    /// Runs the resident accessory Rune event loop, invoking `setup_background` with an
-    /// [`OverlayWake`] handle before entering the native event loop.
-    pub fn run_with<F>(self, setup_background: F)
-    where
+    /// Attaches this overlay panel onto an existing [`rune::App`] so multiple overlays share one
+    /// Metal GPU device and event loop.
+    ///
+    /// Invokes `setup_background` with an [`OverlayWake`] handle whose quit callback delegates to
+    /// `on_quit`.
+    pub fn attach_to_app<Root: 'static, F>(
+        self,
+        app: &mut App<Root>,
+        on_quit: Arc<dyn Fn() + Send + Sync>,
+        setup_background: F,
+    ) where
         F: FnOnce(OverlayWake<D::Message>),
     {
         let (msg_tx, msg_rx) = mpsc::channel::<D::Message>();
-        let root_spec = AppSpec::without_init(self.spec.name, (1.0, 1.0), host_root_view);
-
-        let mut app = App::new_with(root_spec, || ())
-            .accessory()
-            .windowless()
-            .keep_running();
-
-        let app_handle = app.handle();
-        let quit_handle = app_handle.clone();
-        let quit_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            quit_handle.quit();
-        });
-
         let start_visible = self.delegate.is_visible();
         let dismiss_on_blur = self.spec.dismiss_on_blur;
         let overlay_slot: Arc<OnceLock<OverlayHandle<PanelHost<D>>>> = Arc::new(OnceLock::new());
@@ -690,7 +684,7 @@ impl<D: OverlayDelegate> OverlayApp<D> {
             PanelHost {
                 controller: PanelController::new(self.delegate, dismiss_on_blur),
                 overlay_handle: Arc::clone(&overlay_slot),
-                quit_fn: Arc::clone(&quit_fn),
+                quit_fn: Arc::clone(&on_quit),
             },
         );
         drop(overlay_slot.set(overlay_handle.clone()));
@@ -723,10 +717,31 @@ impl<D: OverlayDelegate> OverlayApp<D> {
         let wake = OverlayWake {
             tx: msg_tx,
             wake_fn,
-            quit_fn,
+            quit_fn: on_quit,
         };
 
         setup_background(wake);
+    }
+
+    /// Runs the resident accessory Rune event loop, invoking `setup_background` with an
+    /// [`OverlayWake`] handle before entering the native event loop.
+    pub fn run_with<F>(self, setup_background: F)
+    where
+        F: FnOnce(OverlayWake<D::Message>),
+    {
+        let root_spec = AppSpec::without_init(self.spec.name, (1.0, 1.0), host_root_view);
+
+        let mut app = App::new_with(root_spec, || ())
+            .accessory()
+            .windowless()
+            .keep_running();
+
+        let quit_handle = app.handle();
+        let quit_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            quit_handle.quit();
+        });
+
+        self.attach_to_app(&mut app, quit_fn, setup_background);
         app.run();
     }
 }
