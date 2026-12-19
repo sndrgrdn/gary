@@ -1,23 +1,27 @@
 //! Resident `gary-theme` client hosting a zero-animation floating Tinted Glass Rune picker
-//! connected to `garyd` over `BusTopic::Theme` and `BusTopic::Actions` (with standalone and
-//! `--headless` fallbacks).
+//! supervised against `garyd` over `BusTopic::Theme` and `BusTopic::Actions`.
 
 #![forbid(unsafe_code)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Arc, OnceLock, mpsc};
 
-use gary_client::{BusMode, GaryClient, GaryWriter, default_socket_path};
+use gary_client::{
+    ClientError, ClientSender, ClientSupervisor, SupervisorConfig, SupervisorEvent,
+    default_socket_path, load_standalone_theme,
+};
 use gary_config::{Palette, Theme};
 use gary_theme::{
-    ExternalTargetPaths, NamedPalette, PICKER_WIDTH, TOGGLE_ACTION, ThemePickerEffect,
-    ThemePickerEvent, ThemePickerState, dispatch_effects, dispatch_effects_with_writer,
-    handle_bus_message, handle_overlay_key, load_catalog, render_theme_picker,
+    ExternalTargetPaths, NamedPalette, PICKER_WIDTH, TOGGLE_ACTION, TargetSyncWorker,
+    ThemePickerEffect, ThemePickerEvent, ThemePickerState, handle_bus_message, handle_overlay_key,
+    load_catalog_from_dirs, match_palette_id, render_theme_picker, render_theme_picker_interactive,
+    row_key, send_theme_effect,
 };
 use gary_types::Hotkey;
 use gary_ui::{
     OverlayAnchor, OverlayApp, OverlayDelegate, OverlayKey, OverlayOutcome, OverlaySpec,
-    ThemeTokens,
+    OverlayWake, ThemeTokens,
 };
 use garyd_core::{BusMessage, BusTopic, HotkeyBinding};
 use rune::El;
@@ -27,8 +31,8 @@ const PICKER_MAX_HEIGHT: f32 = 600.0;
 
 struct RuntimeConfig {
     socket_path: PathBuf,
-    themes_dir: Option<PathBuf>,
-    palette_path: Option<PathBuf>,
+    theme_dirs: Vec<PathBuf>,
+    palette_path: PathBuf,
     targets: ExternalTargetPaths,
     hotkey: Option<Hotkey>,
     open: bool,
@@ -47,13 +51,32 @@ impl RuntimeConfig {
                 .map(PathBuf::from)
         };
 
+        let home = env_path("HOME").unwrap_or_else(|| PathBuf::from("/tmp"));
+        let config_dir = home.join(".config").join("gary");
+        let support_dir = home
+            .join("Library")
+            .join("Application Support")
+            .join("Gary");
+
         let mut socket_path = env_path("GARYD_SOCKET").unwrap_or_else(default_socket_path);
-        let themes_dir = env_path("GARY_THEMES_DIR");
-        let palette_path = env_path("GARY_PALETTE_PATH");
-        let targets = ExternalTargetPaths {
-            ghostty: env_path("GARY_THEME_GHOSTTY_PATH"),
-            neovim: env_path("GARY_THEME_NEOVIM_PATH"),
+        let theme_dirs = match env_path("GARY_THEMES_DIR") {
+            Some(override_dir) => vec![override_dir],
+            None => vec![
+                support_dir.join("theme").join("pristine"),
+                config_dir.join("themes"),
+            ],
         };
+        let palette_path =
+            env_path("GARY_PALETTE_PATH").unwrap_or_else(|| config_dir.join("palette.toml"));
+
+        let mut targets = ExternalTargetPaths::discover_defaults(&home, &support_dir);
+        if let Some(ghostty_override) = env_path("GARY_THEME_GHOSTTY_PATH") {
+            targets.ghostty = Some(ghostty_override);
+        }
+        if let Some(neovim_override) = env_path("GARY_THEME_NEOVIM_PATH") {
+            targets.neovim = Some(neovim_override);
+        }
+
         let mut hotkey_spec: Option<String> = None;
         let mut open = false;
         let mut headless = false;
@@ -105,7 +128,7 @@ impl RuntimeConfig {
 
         Ok(Some(Self {
             socket_path,
-            themes_dir,
+            theme_dirs,
             palette_path,
             targets,
             hotkey,
@@ -115,68 +138,67 @@ impl RuntimeConfig {
     }
 }
 
-enum BusEvent {
-    Message(BusMessage),
-    Disconnected,
+enum HostEvent {
+    Supervisor(SupervisorEvent),
+    RowClicked(usize),
 }
 
-struct ThemeHost {
+struct RuntimeState {
     state: ThemePickerState,
-    catalog: Vec<NamedPalette>,
     tokens: ThemeTokens,
     committed_tokens: ThemeTokens,
-    writer: Option<GaryWriter>,
-    targets: ExternalTargetPaths,
-    quit_on_hide: bool,
+    target_worker: TargetSyncWorker,
 }
 
-impl ThemeHost {
-    fn is_open(&self) -> bool {
-        matches!(self.state, ThemePickerState::Open { .. })
-    }
-
-    fn outcome_after_step(&self) -> OverlayOutcome {
-        if self.quit_on_hide && !self.is_open() {
-            OverlayOutcome::Quit
-        } else {
-            OverlayOutcome::Continue
-        }
-    }
-
-    fn apply_effects(&mut self, effects: &[ThemePickerEffect]) {
-        if let Err(err) = dispatch_effects_with_writer(effects, self.writer.as_mut(), &self.targets)
-        {
-            eprintln!("gary-theme: dispatch error: {err}");
-        }
+impl RuntimeState {
+    fn apply_effects(&mut self, effects: &[ThemePickerEffect], sender: Option<&ClientSender>) {
         for effect in effects {
             match effect {
                 ThemePickerEffect::SendPreview(theme) => {
                     self.tokens = ThemeTokens::from_theme(theme);
+                    if let Some(tx) = sender {
+                        log_send_error(send_theme_effect(effect, tx));
+                    }
                 }
                 ThemePickerEffect::SendCommit(theme) => {
                     let committed = ThemeTokens::from_theme(theme);
                     self.committed_tokens = committed;
                     self.tokens = committed;
+                    if let Some(tx) = sender {
+                        log_send_error(send_theme_effect(effect, tx));
+                    }
                 }
                 ThemePickerEffect::SendRevert => {
                     self.tokens = self.committed_tokens;
+                    if let Some(tx) = sender {
+                        log_send_error(send_theme_effect(effect, tx));
+                    }
                 }
-                ThemePickerEffect::SyncExternalTargets(_) => {}
+                ThemePickerEffect::SyncExternalTargets(palette) => {
+                    if !self.target_worker.submit(palette.clone()) {
+                        eprintln!("gary-theme: external target worker stopped");
+                    }
+                }
             }
         }
     }
-}
 
-impl OverlayDelegate for ThemeHost {
-    type Message = BusEvent;
-
-    fn is_visible(&self) -> bool {
-        self.is_open()
-    }
-
-    fn on_message(&mut self, msg: Self::Message) -> OverlayOutcome {
-        match msg {
-            BusEvent::Message(bus_msg) => {
+    fn handle_supervisor_event(
+        &mut self,
+        event: SupervisorEvent,
+        catalog: &[NamedPalette],
+        sender: Option<&ClientSender>,
+    ) {
+        match event {
+            SupervisorEvent::Connected { client_id } => {
+                eprintln!("gary-theme: connected to garyd (client {})", client_id.0);
+            }
+            SupervisorEvent::Disconnected => {
+                eprintln!("gary-theme: disconnected from garyd; hiding picker and reconnecting");
+                drop(self.state.step(ThemePickerEvent::Disconnect, catalog));
+                self.tokens = self.committed_tokens;
+            }
+            SupervisorEvent::Message(bus_msg) => {
                 if let BusMessage::Theme {
                     theme,
                     preview: false,
@@ -185,102 +207,130 @@ impl OverlayDelegate for ThemeHost {
                     self.committed_tokens = ThemeTokens::from_theme(theme);
                 }
                 let effects =
-                    handle_bus_message(&mut self.state, &mut self.tokens, bus_msg, &self.catalog);
-                self.apply_effects(&effects);
-                self.outcome_after_step()
+                    handle_bus_message(&mut self.state, &mut self.tokens, bus_msg, catalog);
+                self.apply_effects(&effects, sender);
             }
-            BusEvent::Disconnected => OverlayOutcome::Quit,
         }
+    }
+}
+
+struct ThemeHost {
+    runtime: RuntimeState,
+    catalog: Vec<NamedPalette>,
+    sender: Arc<OnceLock<ClientSender>>,
+    wake: Arc<OnceLock<OverlayWake<HostEvent>>>,
+}
+
+impl OverlayDelegate for ThemeHost {
+    type Message = HostEvent;
+
+    fn is_visible(&self) -> bool {
+        self.runtime.state.is_open()
+    }
+
+    fn scroll_into_view_key(&self) -> Option<String> {
+        self.runtime
+            .state
+            .selected_index()
+            .and_then(|idx| self.catalog.get(idx).map(|entry| row_key(&entry.id)))
+    }
+
+    fn on_message(&mut self, msg: Self::Message) -> OverlayOutcome {
+        let sender = self.sender.get();
+        match msg {
+            HostEvent::Supervisor(ev) => {
+                self.runtime
+                    .handle_supervisor_event(ev, &self.catalog, sender);
+            }
+            HostEvent::RowClicked(idx) => {
+                let effects = self
+                    .runtime
+                    .state
+                    .step(ThemePickerEvent::Click(idx), &self.catalog);
+                self.runtime.apply_effects(&effects, sender);
+            }
+        }
+        OverlayOutcome::Continue
     }
 
     fn on_key(&mut self, key: OverlayKey) -> OverlayOutcome {
-        let effects = handle_overlay_key(&mut self.state, key, &self.catalog);
-        self.apply_effects(&effects);
-        self.outcome_after_step()
+        let effects = handle_overlay_key(&mut self.runtime.state, key, &self.catalog);
+        self.runtime.apply_effects(&effects, self.sender.get());
+        OverlayOutcome::Continue
     }
 
     fn on_blur(&mut self) -> OverlayOutcome {
-        let effects = self.state.step(ThemePickerEvent::Cancel, &self.catalog);
-        self.apply_effects(&effects);
-        self.outcome_after_step()
+        let effects = self
+            .runtime
+            .state
+            .step(ThemePickerEvent::Cancel, &self.catalog);
+        self.runtime.apply_effects(&effects, self.sender.get());
+        OverlayOutcome::Continue
     }
 
     fn view(&self) -> El {
-        render_theme_picker(&self.state, &self.catalog, &self.tokens)
+        let wake = Arc::clone(&self.wake);
+        render_theme_picker_interactive(
+            &self.runtime.state,
+            &self.catalog,
+            &self.runtime.tokens,
+            move |idx| {
+                if let Some(w) = wake.get() {
+                    w.send(HostEvent::RowClicked(idx));
+                }
+            },
+        )
     }
 }
 
-fn configure_client(client: &mut GaryClient, hotkey: Option<Hotkey>) -> Result<(), String> {
-    client
-        .set_subscriptions(vec![BusTopic::Theme, BusTopic::Actions])
-        .map_err(|err| format!("failed to subscribe: {err}"))?;
-    if let Some(hk) = hotkey {
-        client
-            .set_hotkeys(vec![HotkeyBinding::new(TOGGLE_ACTION, hk)])
-            .map_err(|err| format!("failed to register hotkey: {err}"))?;
+fn log_send_error(result: Result<(), ClientError>) {
+    if let Err(err) = result {
+        eprintln!("gary-theme: bus send error: {err}");
     }
-    Ok(())
 }
 
-fn initial_tokens(catalog: &[NamedPalette]) -> ThemeTokens {
+fn supervisor_config(config: &RuntimeConfig) -> SupervisorConfig {
+    let mut sup = SupervisorConfig::new(config.socket_path.clone(), "gary-theme")
+        .with_subscriptions(vec![BusTopic::Theme, BusTopic::Actions]);
+    if let Some(hk) = config.hotkey {
+        sup = sup.with_hotkeys(vec![HotkeyBinding::new(TOGGLE_ACTION, hk)]);
+    }
+    sup
+}
+
+fn initial_theme(palette_path: &Path, catalog: &[NamedPalette]) -> Theme {
+    if palette_path.is_file() {
+        return load_standalone_theme(Some(palette_path));
+    }
     catalog.first().map_or_else(
-        || ThemeTokens::from_theme(&Theme::from_palette(&Palette::default())),
-        |palette| ThemeTokens::from_theme(&palette.to_theme()),
+        || Theme::from_palette(&Palette::default()),
+        NamedPalette::to_theme,
     )
 }
 
 fn run_headless(
     config: &RuntimeConfig,
     catalog: &[NamedPalette],
-    mut state: ThemePickerState,
+    mut runtime: RuntimeState,
 ) -> ExitCode {
-    match GaryClient::connect_or_standalone(
-        &config.socket_path,
-        "gary-theme",
-        config.palette_path.as_deref(),
-    ) {
-        BusMode::Connected(mut client) => {
-            if let Err(err) = configure_client(&mut client, config.hotkey) {
-                eprintln!("gary-theme: {err}");
-                return ExitCode::FAILURE;
-            }
-            let mut active_tokens = initial_tokens(catalog);
-            if config.open {
-                drop(state.step(ThemePickerEvent::Open, catalog));
-                let _el = render_theme_picker(&state, catalog, &active_tokens);
-            }
+    let (tx, rx) = mpsc::channel::<SupervisorEvent>();
+    let mut supervisor = ClientSupervisor::connect_or_start(supervisor_config(config), move |ev| {
+        drop(tx.send(ev));
+    });
+    let sender = supervisor.sender();
 
-            loop {
-                match client.read_message() {
-                    Ok(Some(msg)) => {
-                        let effects =
-                            handle_bus_message(&mut state, &mut active_tokens, msg, catalog);
-                        if let Err(err) =
-                            dispatch_effects(&effects, Some(&mut client), &config.targets)
-                        {
-                            eprintln!("gary-theme: dispatch error: {err}");
-                            return ExitCode::FAILURE;
-                        }
-                        let _el = render_theme_picker(&state, catalog, &active_tokens);
-                    }
-                    Ok(None) => break,
-                    Err(err) => {
-                        eprintln!("gary-theme: bus read error: {err}");
-                        return ExitCode::FAILURE;
-                    }
-                }
-            }
-            ExitCode::SUCCESS
-        }
-        BusMode::Standalone { theme } => {
-            let tokens = ThemeTokens::from_theme(&theme);
-            if config.open {
-                drop(state.step(ThemePickerEvent::Open, catalog));
-            }
-            let _el = render_theme_picker(&state, catalog, &tokens);
-            ExitCode::SUCCESS
-        }
+    if config.open {
+        drop(runtime.state.step(ThemePickerEvent::Open, catalog));
+        let _el = render_theme_picker(&runtime.state, catalog, &runtime.tokens);
     }
+
+    while let Ok(event) = rx.recv() {
+        runtime.handle_supervisor_event(event, catalog, Some(&sender));
+        let _el = render_theme_picker(&runtime.state, catalog, &runtime.tokens);
+    }
+
+    supervisor.stop();
+    ExitCode::SUCCESS
 }
 
 fn main() -> ExitCode {
@@ -293,104 +343,63 @@ fn main() -> ExitCode {
         }
     };
 
-    let catalog = load_catalog(config.themes_dir.as_deref());
-    let initial_id = catalog
-        .first()
-        .map_or_else(String::new, |entry| entry.id.clone());
-    let mut state = ThemePickerState::new(initial_id);
+    let dir_refs: Vec<&Path> = config.theme_dirs.iter().map(PathBuf::as_path).collect();
+    let catalog = load_catalog_from_dirs(&dir_refs);
+    let startup_theme = initial_theme(&config.palette_path, &catalog);
+    let initial_id = match_palette_id(&startup_theme, &catalog)
+        .map(str::to_owned)
+        .or_else(|| catalog.first().map(|entry| entry.id.clone()))
+        .unwrap_or_default();
+    let startup_tokens = ThemeTokens::from_theme(&startup_theme);
+    let target_worker = match TargetSyncWorker::spawn(config.targets.clone(), true) {
+        Ok(worker) => worker,
+        Err(err) => {
+            eprintln!("gary-theme: failed to spawn target sync worker: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut runtime = RuntimeState {
+        state: ThemePickerState::new(initial_id),
+        tokens: startup_tokens,
+        committed_tokens: startup_tokens,
+        target_worker,
+    };
 
     if config.headless {
-        return run_headless(&config, &catalog, state);
+        return run_headless(&config, &catalog, runtime);
+    }
+
+    if config.open {
+        drop(runtime.state.step(ThemePickerEvent::Open, &catalog));
     }
 
     let overlay_spec = OverlaySpec::new("gary-theme", PICKER_WIDTH, PICKER_INITIAL_HEIGHT)
         .max_height(PICKER_MAX_HEIGHT)
         .anchor(OverlayAnchor::UpperThird);
 
-    match GaryClient::connect_or_standalone(
-        &config.socket_path,
-        "gary-theme",
-        config.palette_path.as_deref(),
-    ) {
-        BusMode::Connected(mut client) => {
-            if let Err(err) = configure_client(&mut client, config.hotkey) {
-                eprintln!("gary-theme: {err}");
-                return ExitCode::FAILURE;
-            }
-            let writer = match client.try_clone_writer() {
-                Ok(w) => w,
-                Err(err) => {
-                    eprintln!("gary-theme: failed to clone socket writer: {err}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            if config.open {
-                drop(state.step(ThemePickerEvent::Open, &catalog));
-            }
-            let tokens = initial_tokens(&catalog);
-            let host = ThemeHost {
-                state,
-                catalog,
-                committed_tokens: tokens,
-                tokens,
-                writer: Some(writer),
-                targets: config.targets,
-                quit_on_hide: false,
-            };
-            OverlayApp::new(overlay_spec, host).run_with(move |wake| {
-                let thread_wake = wake.clone();
-                let spawn_res = std::thread::Builder::new()
-                    .name("gary-theme-bus".to_owned())
-                    .spawn(move || {
-                        loop {
-                            match client.read_message() {
-                                Ok(Some(msg)) => {
-                                    if !thread_wake.send(BusEvent::Message(msg)) {
-                                        break;
-                                    }
-                                }
-                                Ok(None) => {
-                                    thread_wake.send(BusEvent::Disconnected);
-                                    break;
-                                }
-                                Err(err) => {
-                                    eprintln!("gary-theme: bus read error: {err}");
-                                    thread_wake.send(BusEvent::Disconnected);
-                                    break;
-                                }
-                            }
-                        }
-                    });
-                if let Err(err) = spawn_res {
-                    eprintln!("gary-theme: failed to spawn bus thread: {err}");
-                    wake.quit();
-                }
-            });
-            ExitCode::SUCCESS
-        }
-        BusMode::Standalone { theme } => {
-            let tokens = ThemeTokens::from_theme(&theme);
-            if !config.open {
-                let _el = render_theme_picker(&state, &catalog, &tokens);
-                eprintln!(
-                    "gary-theme: standalone mode ({} themes loaded; garyd not reachable at {}; pass --open to show)",
-                    catalog.len(),
-                    config.socket_path.display()
-                );
-                return ExitCode::SUCCESS;
-            }
-            drop(state.step(ThemePickerEvent::Open, &catalog));
-            let host = ThemeHost {
-                state,
-                catalog,
-                committed_tokens: tokens,
-                tokens,
-                writer: None,
-                targets: config.targets,
-                quit_on_hide: true,
-            };
-            OverlayApp::new(overlay_spec, host).run_with(|_wake| {});
-            ExitCode::SUCCESS
-        }
+    let sender_slot: Arc<OnceLock<ClientSender>> = Arc::new(OnceLock::new());
+    let wake_slot: Arc<OnceLock<OverlayWake<HostEvent>>> = Arc::new(OnceLock::new());
+    let sup_config = supervisor_config(&config);
+    let host = ThemeHost {
+        runtime,
+        catalog,
+        sender: Arc::clone(&sender_slot),
+        wake: Arc::clone(&wake_slot),
+    };
+
+    let mut supervisor_holder: Option<ClientSupervisor> = None;
+    OverlayApp::new(overlay_spec, host).run_with(|wake| {
+        drop(wake_slot.set(wake.clone()));
+        let supervisor = ClientSupervisor::connect_or_start(sup_config, move |ev| {
+            wake.send(HostEvent::Supervisor(ev));
+        });
+        drop(sender_slot.set(supervisor.sender()));
+        supervisor_holder = Some(supervisor);
+    });
+
+    if let Some(mut supervisor) = supervisor_holder {
+        supervisor.stop();
     }
+    ExitCode::SUCCESS
 }

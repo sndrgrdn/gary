@@ -179,54 +179,112 @@ surface = "#e6e9ef"
     ]
 }
 
-/// Loads built-in palettes and deterministically merges any valid `*.toml` palettes from
-/// `themes_dir`.
-///
-/// User files are sorted lexicographically by file name. A user palette whose normalized file
-/// stem matches a built-in `id` replaces that built-in entry in place; new user palettes are
-/// appended in sorted order. Unreadable or invalid TOML files are skipped.
+const CORE_MATCH_TOKENS: &[&str] = &[
+    "background",
+    "foreground",
+    "accent",
+    "surface",
+    "good",
+    "warn",
+    "bad",
+    "muted",
+];
+
+fn exact_theme_matches(theme: &Theme, palette: &Palette) -> bool {
+    let p_colors = palette.colors();
+    theme.colors.len() == p_colors.len()
+        && theme
+            .colors
+            .iter()
+            .all(|(k, v)| p_colors.get(k).is_some_and(|pv| pv.to_hex() == v.to_hex()))
+}
+
+fn core_theme_matches(theme: &Theme, palette: &Palette) -> bool {
+    CORE_MATCH_TOKENS.iter().all(
+        |token| match (theme.colors.get(*token), palette.get(token)) {
+            (Some(a), Some(b)) => a.to_hex() == b.to_hex(),
+            _ => false,
+        },
+    )
+}
+
+/// Returns the catalog identifier matching `theme`, preferring an exact full-map hex match and
+/// falling back to a unique match across the core palette tokens.
 #[must_use]
-pub fn load_catalog(themes_dir: Option<&Path>) -> Vec<NamedPalette> {
+pub fn match_palette_id<'a>(theme: &Theme, catalog: &'a [NamedPalette]) -> Option<&'a str> {
+    if let Some(exact) = catalog
+        .iter()
+        .find(|entry| exact_theme_matches(theme, &entry.palette))
+    {
+        return Some(exact.id.as_str());
+    }
+    let mut core_hits = catalog
+        .iter()
+        .filter(|entry| core_theme_matches(theme, &entry.palette));
+    let first = core_hits.next()?;
+    if core_hits.next().is_some() {
+        None
+    } else {
+        Some(first.id.as_str())
+    }
+}
+
+/// Loads built-in palettes and deterministically merges valid `*.toml` files and
+/// `<name>/colors.toml` subdirectory themes from `dirs`.
+///
+/// Later directories override earlier directories when normalized ids collide, and any discovered
+/// palette matching a built-in `id` replaces that built-in entry in place. New palettes are
+/// appended sorted deterministically by `id`. Unreadable or invalid TOML files are skipped.
+#[must_use]
+pub fn load_catalog_from_dirs(dirs: &[&Path]) -> Vec<NamedPalette> {
     let mut catalog = builtin_palettes();
-    let Some(dir) = themes_dir else {
-        return catalog;
-    };
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return catalog;
-    };
-
-    let mut toml_paths: Vec<(String, PathBuf)> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("toml"))
-        .filter_map(|path| {
-            let file_name = path.file_name()?.to_str()?.to_owned();
-            Some((file_name, path))
-        })
-        .collect();
-    toml_paths.sort_by(|a, b| a.0.cmp(&b.0));
-
     let mut overrides: BTreeMap<String, NamedPalette> = BTreeMap::new();
-    let mut extra_order: Vec<String> = Vec::new();
-    for (_file_name, path) in toml_paths {
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
-        let id = normalize_id(stem);
-        if id.is_empty() {
-            continue;
+
+        let mut candidates: Vec<(String, String, PathBuf)> = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("toml") {
+                let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
+                    continue;
+                };
+                candidates.push((file_name.to_owned(), stem.to_owned(), path));
+            } else if path.is_dir() {
+                let colors_path = path.join("colors.toml");
+                if colors_path.is_file()
+                    && let Some(dir_name) = path.file_name().and_then(|s| s.to_str())
+                {
+                    candidates.push((
+                        format!("{dir_name}/colors.toml"),
+                        dir_name.to_owned(),
+                        colors_path,
+                    ));
+                }
+            }
         }
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let name = display_name_from_stem(stem);
-        let Ok(parsed) = parse_named_palette(id.clone(), name, &raw) else {
-            continue;
-        };
-        if !overrides.contains_key(&id) {
-            extra_order.push(id.clone());
+        candidates.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (_sort_key, stem, path) in candidates {
+            let id = normalize_id(&stem);
+            if id.is_empty() {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let name = display_name_from_stem(&stem);
+            let Ok(parsed) = parse_named_palette(id.clone(), name, &raw) else {
+                continue;
+            };
+            overrides.insert(id, parsed);
         }
-        overrides.insert(id, parsed);
     }
 
     for entry in &mut catalog {
@@ -234,13 +292,18 @@ pub fn load_catalog(themes_dir: Option<&Path>) -> Vec<NamedPalette> {
             *entry = replacement;
         }
     }
-    for id in extra_order {
-        if let Some(added) = overrides.remove(&id) {
-            catalog.push(added);
-        }
-    }
+    catalog.extend(overrides.into_values());
 
     catalog
+}
+
+/// Loads built-in palettes and deterministically merges any valid palettes from `themes_dir`.
+#[must_use]
+pub fn load_catalog(themes_dir: Option<&Path>) -> Vec<NamedPalette> {
+    match themes_dir {
+        Some(dir) => load_catalog_from_dirs(&[dir]),
+        None => load_catalog_from_dirs(&[]),
+    }
 }
 
 fn normalize_id(stem: &str) -> String {

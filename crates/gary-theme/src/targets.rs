@@ -6,7 +6,10 @@ use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::thread::{self, JoinHandle};
 
 use gary_types::Rgba;
 
@@ -21,6 +24,34 @@ pub struct ExternalTargetPaths {
     pub ghostty: Option<PathBuf>,
     /// Destination file for Neovim Lua colorscheme snippet.
     pub neovim: Option<PathBuf>,
+}
+
+impl ExternalTargetPaths {
+    /// Resolves default external target paths under explicit `home` and `support_dir` roots,
+    /// enabling each target only when its parent configuration directory already exists.
+    #[must_use]
+    pub fn discover_defaults(home: &Path, support_dir: &Path) -> Self {
+        let support_current = support_dir.join("theme").join("current");
+        let ghostty_dir = home.join(".config").join("ghostty");
+        let ghostty = if support_current.is_dir() {
+            Some(support_current.join("ghostty.conf"))
+        } else if ghostty_dir.is_dir() {
+            Some(ghostty_dir.join("themes").join("gary"))
+        } else {
+            None
+        };
+
+        let nvim_dir = home.join(".config").join("nvim");
+        let neovim = if support_current.is_dir() {
+            Some(support_current.join("neovim.lua"))
+        } else if nvim_dir.is_dir() {
+            Some(nvim_dir.join("lua").join("gary-theme.lua"))
+        } else {
+            None
+        };
+
+        Self { ghostty, neovim }
+    }
 }
 
 /// One deterministic file write produced by [`render_target_writes`].
@@ -293,4 +324,125 @@ pub fn apply_target_writes(writes: &[TargetWrite]) -> Result<(), TargetSyncError
         write_file_atomic(&write.path, &write.content)?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn signal_ghostty_reload() {
+    let status = Command::new("pkill")
+        .args(["-USR2", "ghostty"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    if let Err(err) = status {
+        eprintln!("gary-theme: failed to signal ghostty reload: {err}");
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn signal_ghostty_reload() {}
+
+#[cfg(target_os = "macos")]
+fn current_macos_dark_mode() -> Option<bool> {
+    let output = Command::new("defaults")
+        .args(["read", "-g", "AppleInterfaceStyle"])
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if output.status.success() {
+        Some(
+            String::from_utf8_lossy(&output.stdout)
+                .trim()
+                .eq_ignore_ascii_case("dark"),
+        )
+    } else {
+        Some(false)
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_macos_dark_mode(dark: bool) {
+    if current_macos_dark_mode() == Some(dark) {
+        return;
+    }
+    let script = format!(
+        "tell application \"System Events\" to tell appearance preferences to set dark mode to {dark}"
+    );
+    match Command::new("osascript")
+        .args(["-e", &script])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        Ok(status) if status.success() => {}
+        Ok(status) => {
+            eprintln!("gary-theme: osascript appearance sync exited with {status}");
+        }
+        Err(err) => {
+            eprintln!("gary-theme: failed to run osascript appearance sync: {err}");
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_macos_dark_mode(_dark: bool) {}
+
+/// Dedicated background worker syncing external theme configs (and optional macOS reload hooks)
+/// off the Rune UI thread.
+pub struct TargetSyncWorker {
+    tx: Option<mpsc::Sender<NamedPalette>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl TargetSyncWorker {
+    /// Spawns the background sync thread for `paths`.
+    ///
+    /// When `run_system_hooks` is `true`, writing a Ghostty target signals `pkill -USR2 ghostty`
+    /// and committing a palette synchronizes macOS Light/Dark appearance via [`macos_dark_mode`].
+    pub fn spawn(
+        paths: ExternalTargetPaths,
+        run_system_hooks: bool,
+    ) -> Result<Self, std::io::Error> {
+        let (tx, rx) = mpsc::channel::<NamedPalette>();
+        let thread = thread::Builder::new()
+            .name("gary-theme-targets".to_owned())
+            .spawn(move || {
+                while let Ok(mut palette) = rx.recv() {
+                    while let Ok(newer) = rx.try_recv() {
+                        palette = newer;
+                    }
+                    let writes = render_target_writes(&palette, &paths);
+                    if let Err(err) = apply_target_writes(&writes) {
+                        eprintln!("gary-theme: external target sync error: {err}");
+                        continue;
+                    }
+                    if run_system_hooks {
+                        if paths.ghostty.is_some() {
+                            signal_ghostty_reload();
+                        }
+                        set_macos_dark_mode(macos_dark_mode(&palette));
+                    }
+                }
+            })?;
+        Ok(Self {
+            tx: Some(tx),
+            thread: Some(thread),
+        })
+    }
+
+    /// Queues `palette` for background target synchronization without blocking the caller.
+    ///
+    /// Returns `false` if the worker thread has stopped.
+    #[must_use]
+    pub fn submit(&self, palette: NamedPalette) -> bool {
+        self.tx.as_ref().is_some_and(|tx| tx.send(palette).is_ok())
+    }
+}
+
+impl Drop for TargetSyncWorker {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(thread) = self.thread.take() {
+            drop(thread.join());
+        }
+    }
 }
