@@ -499,3 +499,39 @@ export function render(view: any) { return <text>{bootAccent}</text>; }
     drop(driver);
     cleanup_paths(&paths);
 }
+
+#[test]
+fn reverting_preview_with_custom_bar_height_restores_disk_baseline() {
+    let paths = temp_paths("revert-bar-height");
+    fs::write(
+        paths.theme_config(),
+        r##"{ "colors": { "accent": "#112233" }, "bar": { "height": 36, "paddingX": 14, "background": "solid", "glassyAlpha": 0.25 } }"##,
+    )
+    .expect("write theme.json");
+
+    let mut driver = boot_driver(&paths);
+    assert_eq!(driver.shell().theme().bar.height, 36.0);
+
+    // Preview with non-default bar.height overrides the active bar height.
+    let mut preview = Theme::from_palette(&Palette::parse_toml("accent = \"#44aa66\"\n").unwrap());
+    preview.bar.height = 46.0;
+    driver.apply_live_theme_with_preview(preview, true, Instant::from_millis(50), WallTime::EPOCH);
+    assert_eq!(driver.shell().theme().bar.height, 46.0);
+
+    // Reverting to a committed daemon theme with default bar layout restores disk_theme's 36.0.
+    let committed = Theme::from_palette(&Palette::parse_toml("accent = \"#112233\"\n").unwrap());
+    driver.apply_live_theme_with_preview(
+        committed,
+        false,
+        Instant::from_millis(100),
+        WallTime::EPOCH,
+    );
+    assert_eq!(
+        driver.shell().theme().bar.height,
+        36.0,
+        "revert must restore disk theme bar.height baseline instead of sticking at preview height"
+    );
+
+    drop(driver);
+    cleanup_paths(&paths);
+}

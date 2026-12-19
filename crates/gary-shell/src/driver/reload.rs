@@ -24,6 +24,7 @@ impl ShellDriver {
         wall: WallTime,
     ) -> Result<(), ShellDriverError> {
         let disk = load_disk_state(&self.paths)?;
+        self.disk_theme = disk.theme.clone();
         let effective_theme = match self.theme_source {
             ThemeSource::DaemonPreview => self.shell.theme().clone(),
             ThemeSource::Disk => disk.theme,

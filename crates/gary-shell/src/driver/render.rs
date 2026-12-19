@@ -40,18 +40,18 @@ impl ShellDriver {
         wall: gary_types::WallTime,
     ) {
         let default_theme = gary_config::Theme::from_palette(&gary_config::Palette::default());
-        let current = self.shell.theme();
+        let baseline = &self.disk_theme;
         if theme.font == default_theme.font {
-            theme.font = current.font.clone();
+            theme.font = baseline.font.clone();
         }
         if theme.spacing == default_theme.spacing {
-            theme.spacing = current.spacing;
+            theme.spacing = baseline.spacing;
         }
         if theme.radius == default_theme.radius {
-            theme.radius = current.radius;
+            theme.radius = baseline.radius;
         }
         if theme.bar == default_theme.bar {
-            theme.bar = current.bar;
+            theme.bar = baseline.bar;
         }
 
         self.theme_source = if preview {
@@ -59,7 +59,7 @@ impl ShellDriver {
         } else {
             crate::driver::state::ThemeSource::Disk
         };
-        if theme == *current {
+        if theme == *self.shell.theme() {
             return;
         }
         self.bridge.set_theme(&theme);
@@ -67,10 +67,10 @@ impl ShellDriver {
         self.invalidate_theme_views();
     }
 
-    /// Updates `@gary/theme` snapshot, invalidates every running plugin VM's memoized view and
-    /// surface caches, and marks the bar and all surface plugin slots dirty for immediate repaint.
+    /// Invalidates every running plugin VM's memoized view and surface caches, and marks the bar
+    /// and all surface plugin slots dirty for immediate repaint. Callers must update
+    /// `self.bridge.set_theme(...)` beforehand.
     pub(crate) fn invalidate_theme_views(&mut self) {
-        self.bridge.set_theme(self.shell.theme());
         for loaded in self.vms.values() {
             loaded.vm.invalidate_views();
         }

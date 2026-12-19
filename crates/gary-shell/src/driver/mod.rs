@@ -96,6 +96,7 @@ pub struct ShellDriver {
     pub(crate) bar_dismiss: BarDismiss,
     pub(crate) bar_sync: Option<(bool, Vec<DisplayId>, BarBackground, u64)>,
     pub(crate) theme_source: ThemeSource,
+    pub(crate) disk_theme: gary_config::Theme,
     pub(crate) dirty: DirtyOverlays,
     pub(crate) poll_cursor: usize,
     pub(crate) req_tokens: Tokens,
@@ -153,6 +154,7 @@ impl ShellDriver {
             bar_dismiss: BarDismiss::Idle,
             bar_sync: None,
             theme_source: ThemeSource::Disk,
+            disk_theme: disk.theme.clone(),
             dirty: DirtyOverlays {
                 bar_dirty: true,
                 toasts_dirty: false,
@@ -529,6 +531,7 @@ impl ShellDriver {
                     },
                 );
                 if is_theme && matches!(self.last_ipc_reply, Some(Response::Ok { .. })) {
+                    self.bridge.set_theme(self.shell.theme());
                     self.invalidate_theme_views();
                 }
                 self.last_ipc_reply

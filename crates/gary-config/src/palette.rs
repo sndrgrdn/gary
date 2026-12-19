@@ -1,6 +1,6 @@
 //! `palette.toml` color palette compatible with Omarchy `colors.toml`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt;
 
@@ -70,9 +70,16 @@ impl Palette {
 
     /// Parses a TOML table of `token = "#rrggbb[aa]"` entries overlaid on the built-in defaults.
     pub fn parse_toml(raw: &str) -> Result<Self, PaletteError> {
+        Self::parse_toml_with_keys(raw).map(|(palette, _)| palette)
+    }
+
+    /// Parses a TOML palette and also returns the set of color token names explicitly present in
+    /// `raw` (excluding the `mode` key).
+    pub fn parse_toml_with_keys(raw: &str) -> Result<(Self, BTreeSet<String>), PaletteError> {
         let table: toml::Table =
             toml::from_str(raw).map_err(|e| PaletteError::InvalidToml(e.to_string()))?;
         let mut colors = Self::builtin_dark().colors;
+        let mut explicit_keys = BTreeSet::new();
         for (key, value) in table {
             if key == "mode" {
                 if matches!(value.as_str(), Some("dark" | "light")) {
@@ -90,9 +97,10 @@ impl Palette {
                 key: key.clone(),
                 error,
             })?;
+            explicit_keys.insert(key.clone());
             colors.insert(key, rgba);
         }
-        Ok(Self { colors })
+        Ok((Self { colors }, explicit_keys))
     }
 
     #[must_use]
