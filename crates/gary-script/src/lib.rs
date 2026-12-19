@@ -13,6 +13,7 @@ pub use modules::{
     CapabilityBinder, HostBinder, HostBridge, HostBridgeData, LogRecord, PluginCallRequest,
     PluginStorageEntry, SharedHostBridge,
 };
+pub use rune::Tx;
 pub use rune_psychoscript::Data;
 pub use serde_bridge::{serialize_to_data, serialize_to_val};
 pub use vm::{PluginVm, PluginVmConfig, ReloadOutcome, ScriptError, precompile_sources};

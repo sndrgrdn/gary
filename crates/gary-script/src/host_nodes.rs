@@ -6,7 +6,10 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gary_types::Rgba;
-use rune::{Color, Image, ImageCache, Shadow, SurfaceFit, SystemMaterial, TextStyle, el, text};
+use rune::{
+    Color, Easing, Image, ImageCache, LoopSpec, Shadow, SurfaceFit, SystemMaterial, TextStyle, el,
+    row, text,
+};
 use rune_psychoscript::{HostNode, Shadows};
 
 /// Platform-provided rasterizer/cache for SF Symbols (supplied by `gary-macos` in production,
@@ -286,6 +289,42 @@ fn rasterize_chart_rgba(
 }
 static CHART_IMAGE_CACHE: OnceLock<ImageCache> = OnceLock::new();
 static CHART_MEMO: OnceLock<Mutex<BTreeMap<u64, Image>>> = OnceLock::new();
+static MEDIA_IMAGE_CACHE: OnceLock<ImageCache> = OnceLock::new();
+static MEDIA_IMAGE_MEMO: OnceLock<Mutex<BTreeMap<u64, Image>>> = OnceLock::new();
+
+fn hash_bytes(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for b in input.bytes() {
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => break,
+            b if b.is_ascii_whitespace() => continue,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xff) as u8);
+        }
+    }
+    Some(out)
+}
 
 fn hash_chart_key(raw: &str, w: f32, h: f32, stroke: f32, fill_alpha: f32, color_str: &str) -> u64 {
     fn mix(mut hash: u64, bytes: &[u8]) -> u64 {
@@ -331,7 +370,11 @@ pub fn build_host_nodes(symbols: Option<Arc<dyn SymbolProvider>>) -> Vec<HostNod
         };
         let mut node = el().system_material(kind);
         if let Some(radius) = args.number("radius") {
-            node = node.clip_rounded(radius.max(0.0) as f32);
+            let r = radius.max(0.0) as f32;
+            node = node.radius(r).clip_rounded(r);
+        }
+        if !args.children.is_empty() {
+            node = node.children(std::mem::take(&mut args.children));
         }
         Ok(node)
     });
@@ -412,5 +455,267 @@ pub fn build_host_nodes(symbols: Option<Arc<dyn SymbolProvider>>) -> Vec<HostNod
         Ok(el().size(w, h).pixels_fit(img.pixels(), SurfaceFit::Fill))
     });
 
-    vec![sf_symbol, material, divider, kbd, hidden, chart]
+    let image = HostNode::new("image", |args| {
+        let src = args
+            .string("src")
+            .or_else(|| args.string("path"))
+            .unwrap_or("");
+        let w = args
+            .number("w")
+            .or_else(|| args.number("width"))
+            .unwrap_or(56.0)
+            .clamp(1.0, 2048.0) as f32;
+        let h = args
+            .number("h")
+            .or_else(|| args.number("height"))
+            .unwrap_or(56.0)
+            .clamp(1.0, 2048.0) as f32;
+        let radius = args.number("radius").map(|r| r.max(0.0) as f32);
+        let fit = match args.string("fit").unwrap_or("fill") {
+            "fit" | "contain" => SurfaceFit::Fit,
+            _ => SurfaceFit::Fill,
+        };
+
+        let mut node = el().size(w, h);
+        if let Some(r) = radius {
+            node = node.radius(r).clip_rounded(r);
+        }
+        if src.is_empty() {
+            return Ok(node);
+        }
+
+        let key = hash_bytes(src.as_bytes());
+        let memo = MEDIA_IMAGE_MEMO.get_or_init(|| Mutex::new(BTreeMap::new()));
+        let cached = memo.lock().ok().and_then(|g| g.get(&key).cloned());
+        let img = if let Some(img) = cached {
+            Some(img)
+        } else {
+            let cache = MEDIA_IMAGE_CACHE.get_or_init(|| ImageCache::new(Arc::new(|| {})));
+            let loaded = if let Some(rest) = src.strip_prefix("data:") {
+                rest.split_once(";base64,")
+                    .and_then(|(_, b64)| decode_base64(b64))
+                    .map(|bytes| cache.load(bytes))
+            } else {
+                Some(cache.file(src, w.max(h), 2.0))
+            };
+            if let Some(ref created) = loaded
+                && let Ok(mut g) = memo.lock()
+            {
+                if g.len() >= 32 {
+                    g.clear();
+                }
+                g.insert(key, created.clone());
+            }
+            loaded
+        };
+
+        if let Some(img) = img {
+            node = node.pixels_fit(img.pixels(), fit);
+        }
+        Ok(node)
+    });
+
+    let marquee = HostNode::new("marquee", |args| {
+        let content = args.string("text").or_else(|| args.content()).unwrap_or("");
+        let w = args
+            .number("w")
+            .or_else(|| args.number("width"))
+            .unwrap_or(200.0)
+            .clamp(16.0, 2048.0) as f32;
+        let size = args.number("size").unwrap_or(13.0).clamp(8.0, 64.0) as f32;
+        let weight = match args.string("weight").unwrap_or("regular") {
+            "light" => 300.0,
+            "medium" => 500.0,
+            "semibold" => 600.0,
+            "bold" => 700.0,
+            _ => 400.0,
+        };
+        let fg = parse_color(args.string("color"), Color::WHITE);
+        let active = args.flag("active");
+        let gap = args.number("gap").unwrap_or(36.0).clamp(8.0, 128.0) as f32;
+        let speed = args.number("speed").unwrap_or(44.0).clamp(12.0, 200.0);
+
+        Ok(build_marquee_el(
+            content, w, size, weight, fg, active, gap, speed,
+        ))
+    });
+
+    vec![
+        sf_symbol, material, divider, kbd, hidden, chart, image, marquee,
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_marquee_el(
+    content: &str,
+    w: f32,
+    size: f32,
+    weight: f32,
+    fg: Color,
+    active: bool,
+    gap: f32,
+    speed: f64,
+) -> rune::El {
+    let make_text = |s: &str| {
+        text(s)
+            .font(TextStyle::new(size, weight))
+            .color(fg)
+            .nowrap()
+    };
+
+    if !active || content.is_empty() {
+        return row()
+            .key("marquee.viewport")
+            .w(w)
+            .clip_x()
+            .child(make_text(content).max_w(w).truncate_fade());
+    }
+
+    // Approximate period in seconds from string length so visual speed feels steady;
+    // the 3-copy track with shrink_by(0.0) has exact width 3 * (text_w + gap), so a linear
+    // slide from 0 to -1/3 translates by exactly one copy+gap per period with a 0px wrap seam.
+    let est_px = (content.chars().count() as f64) * f64::from(size) * 0.62 + f64::from(gap);
+    let period = (est_px / speed).clamp(1.5, 30.0);
+
+    let copy = |k: &'static str| {
+        row()
+            .key(k)
+            .pr(gap)
+            .shrink_by(0.0)
+            .child(make_text(content).shrink_by(0.0))
+    };
+
+    let track = row()
+        .key("marquee.track")
+        .shrink_by(0.0)
+        .child(copy("marquee.c0"))
+        .child(copy("marquee.c1"))
+        .child(copy("marquee.c2"))
+        .looping(LoopSpec::slide(period, [0.0, 0.0], [-1.0 / 3.0, 0.0]).easing(Easing::LINEAR));
+
+    row().key("marquee.viewport").w(w).clip_x().child(track)
+}
+
+#[cfg(test)]
+mod marquee_tests {
+    use super::*;
+    use rune::{Env, Runtime};
+
+    fn view_marquee(
+        state: &(&'static str, bool),
+        _: &mut rune::Cx<(&'static str, bool)>,
+    ) -> rune::El {
+        el().child(build_marquee_el(
+            state.0,
+            206.0,
+            12.0,
+            400.0,
+            Color::WHITE,
+            state.1,
+            36.0,
+            44.0,
+        ))
+    }
+
+    fn run_marquee(text: &'static str, active: bool) -> Runtime<(&'static str, bool)> {
+        Runtime::new(
+            (text, active),
+            view_marquee,
+            (304.0, 120.0),
+            Env::new(true, 2.0),
+        )
+    }
+
+    #[test]
+    fn three_copy_track_is_unshrunk_linear_and_seamless() {
+        let label = "Villager · GOOD GOD, MR. VILLAGER (Extended Edition)";
+        let mut rt = run_marquee(label, true);
+        rt.frame(0.0);
+
+        let vp = rt.presented("marquee.viewport").expect("viewport").0;
+        let track0 = rt.presented("marquee.track").expect("track at t=0").0;
+        let c0 = rt.presented("marquee.c0").expect("c0").0;
+        let c1 = rt.presented("marquee.c1").expect("c1").0;
+        let c2 = rt.presented("marquee.c2").expect("c2").0;
+
+        assert!((vp[2] - 206.0).abs() < 0.5, "viewport width={}", vp[2]);
+        assert!((c0[2] - c1[2]).abs() < 0.1, "c0={} c1={}", c0[2], c1[2]);
+        assert!((c1[2] - c2[2]).abs() < 0.1, "c1={} c2={}", c1[2], c2[2]);
+        assert!(
+            track0[2] > vp[2] * 2.0,
+            "track must not shrink to viewport: track={} vp={}",
+            track0[2],
+            vp[2]
+        );
+        assert!(
+            (track0[2] - 3.0 * c0[2]).abs() < 0.5,
+            "track={} expected 3*c0={}",
+            track0[2],
+            3.0 * c0[2]
+        );
+
+        let est_px = (label.chars().count() as f64) * 12.0 * 0.62 + 36.0;
+        let period = (est_px / 44.0).clamp(1.5, 30.0);
+
+        // Verify strictly linear motion (rt.frame takes delta time dt)
+        rt.frame(period * 0.25);
+        let x25 = rt.presented("marquee.track").expect("t=0.25").0[0];
+        rt.frame(period * 0.25);
+        let x50 = rt.presented("marquee.track").expect("t=0.50").0[0];
+        rt.frame(period * 0.25);
+        let x75 = rt.presented("marquee.track").expect("t=0.75").0[0];
+
+        let dx1 = x25 - track0[0];
+        let dx2 = x50 - x25;
+        let dx3 = x75 - x50;
+        let expected_quarter = -(c0[2] * 0.25);
+        assert!(
+            (dx1 - expected_quarter).abs() < 1.0
+                && (dx2 - expected_quarter).abs() < 1.0
+                && (dx3 - expected_quarter).abs() < 1.0,
+            "motion must be linear: dx1={dx1} dx2={dx2} dx3={dx3} expected={expected_quarter}"
+        );
+
+        // Verify seamless wrap across period boundary (0.75 + 0.249 = 0.999, then +0.002 = 1.001)
+        rt.frame(period * 0.249);
+        let c1_before_wrap = rt.presented("marquee.c1").expect("c1 before wrap").0[0];
+        rt.frame(period * 0.002);
+        let c0_after_wrap = rt.presented("marquee.c0").expect("c0 after wrap").0[0];
+        assert!(
+            (c1_before_wrap - c0_after_wrap).abs() < 2.0,
+            "wrap seam jump: c1_before={c1_before_wrap} c0_after={c0_after_wrap}"
+        );
+    }
+
+    #[test]
+    fn hover_toggle_preserves_height_and_handles_edge_cases() {
+        let mut rt = run_marquee("Villager · GOOD GOD, MR. VILLAGER", false);
+        rt.frame(0.0);
+        let h_idle = rt.presented("marquee.viewport").expect("idle vp").0[3];
+
+        rt.state.1 = true;
+        rt.frame(0.1);
+        let h_active = rt.presented("marquee.viewport").expect("active vp").0[3];
+        assert!(
+            (h_idle - h_active).abs() < 0.5,
+            "height must not jump on hover: idle={h_idle} active={h_active}"
+        );
+
+        // Rapid hover out -> in -> out
+        rt.state.1 = false;
+        rt.frame(0.2);
+        rt.state.1 = true;
+        rt.frame(0.3);
+        rt.state.1 = false;
+        rt.frame(0.4);
+        assert!(rt.presented("marquee.viewport").is_some());
+
+        // Edge cases: empty, 1 char, unicode
+        for sample in ["", "A", "🎵 東京 · Café — Super Long Title 1234567890"] {
+            let mut edge = run_marquee(sample, true);
+            edge.frame(0.0);
+            edge.frame(1.0);
+            assert!(edge.presented("marquee.viewport").is_some());
+        }
+    }
 }

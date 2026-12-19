@@ -475,7 +475,9 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
         && let BuiltinBar::Enabled { overlays } = &state.builtin_bar
     {
         for overlay in overlays.values() {
-            overlay.handle.update(|_, _| {});
+            overlay.handle.update(|_, tx| {
+                tx.instant();
+            });
         }
     }
     if !dirty_flags.dirty_surfaces.is_empty() {
