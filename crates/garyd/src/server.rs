@@ -396,11 +396,7 @@ impl ClientOutbound {
         if q.closed {
             return false;
         }
-        if q.pending_theme.is_none() && q.items.len() < CLIENT_OUTBOUND_CAPACITY {
-            q.items.push_back(bytes);
-        } else {
-            q.pending_theme = Some(bytes);
-        }
+        q.pending_theme = Some(bytes);
         cv.notify_one();
         true
     }
@@ -670,15 +666,17 @@ fn run_event_loop(
                 }
                 break;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                next_tick = monotonic_now() + TICK_INTERVAL;
-                drop(effects_tx.send(EffectCommand::RetryTick));
-                if let Some(watcher) = keys_watcher.as_mut()
-                    && let Some(config) = watcher.poll_update()
-                {
-                    let fx = core.step(DaemonEvent::LoadKeysConfig { config });
-                    dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
-                }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+
+        if monotonic_now() >= next_tick {
+            next_tick = monotonic_now() + TICK_INTERVAL;
+            drop(effects_tx.send(EffectCommand::RetryTick));
+            if let Some(watcher) = keys_watcher.as_mut()
+                && let Some(config) = watcher.poll_update()
+            {
+                let fx = core.step(DaemonEvent::LoadKeysConfig { config });
+                dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
             }
         }
     }

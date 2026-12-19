@@ -536,11 +536,12 @@ fn activate_app_wire_request_routes_to_sink_and_slow_theme_coalesces() {
         sink.activated.lock().expect("lock").as_slice() == ["com.apple.Finder"]
     });
 
-    // Subscribe a slow client to Theme and burst 120 theme previews -> must NOT be evicted.
+    // Subscribe a slow client to Theme + Actions, burst 120 theme previews followed immediately
+    // by an Action -> must NOT be evicted, and must see the latest Theme before the Action.
     let mut slow = GaryClient::connect(&sock, "slow-theme").expect("connect slow");
     slow.set_read_timeout(Some(Duration::from_secs(2)))
         .expect("timeout");
-    slow.set_subscriptions(vec![BusTopic::Theme])
+    slow.set_subscriptions(vec![BusTopic::Theme, BusTopic::Actions])
         .expect("subscribe slow");
     slow.ping().expect("barrier");
     let _ = slow.read_message().expect("drain initial theme");
@@ -552,20 +553,28 @@ fn activate_app_wire_request_routes_to_sink_and_slow_theme_coalesces() {
         t.bar.height = 20.0 + f64::from(i);
         sender.theme_preview(t).expect("preview");
     }
+    sender.emit_action("after-burst").expect("emit action");
     sender.ping().expect("barrier");
     assert_eq!(sender.read_message().expect("pong"), Some(BusMessage::Pong));
 
-    slow.ping().expect("slow still connected");
-    let mut saw_pong = false;
     let mut last_height = 0.0_f64;
-    while !saw_pong || (last_height - 140.0).abs() >= 1e-6 {
+    let mut saw_action = false;
+    let mut action_saw_latest_theme = false;
+    while !saw_action {
         match slow.read_message().expect("read slow") {
-            Some(BusMessage::Pong) => saw_pong = true,
             Some(BusMessage::Theme { theme, .. }) => last_height = theme.bar.height,
+            Some(BusMessage::Action { action }) if action == "after-burst" => {
+                saw_action = true;
+                action_saw_latest_theme = (last_height - 140.0).abs() < 1e-6;
+            }
             Some(_) => {}
-            None => panic!("slow client was evicted during Theme burst"),
+            None => panic!("slow client was evicted during Theme burst + Action"),
         }
     }
+    assert!(
+        action_saw_latest_theme,
+        "expected Theme(140.0) before Action, last_height was {last_height}"
+    );
 
     drop(slow);
     drop(sender);

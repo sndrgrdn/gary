@@ -2,7 +2,7 @@
 
 //! IOKit HID keyboard `UserKeyMapping` claim/restore helpers for Caps Lock -> F18 Hyper key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_int, c_void};
 use std::ptr::NonNull;
 use std::sync::OnceLock;
@@ -279,23 +279,45 @@ pub(crate) fn set_caps_lock_state(change: impl FnOnce(bool) -> bool) -> bool {
     ok
 }
 
+pub(crate) enum ClaimOutcome {
+    NewlyClaimed(Vec<HyperKeyMapping>),
+    Adopted,
+    Failed,
+}
+
+pub(crate) fn claim_keyboard_outcome(
+    current: &[HyperKeyMapping],
+    write: impl FnOnce(&[HyperKeyMapping]) -> bool,
+) -> ClaimOutcome {
+    let Some((next, prev)) = HyperKeyMapping::claim_caps_lock(current) else {
+        return ClaimOutcome::Adopted;
+    };
+    if write(&next) {
+        ClaimOutcome::NewlyClaimed(prev)
+    } else {
+        ClaimOutcome::Failed
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn claim_keyboard(
     replaced: &mut BTreeMap<String, Vec<HyperKeyMapping>>,
     id: String,
     current: &[HyperKeyMapping],
     write: impl FnOnce(&[HyperKeyMapping]) -> bool,
 ) -> bool {
-    let Some((next, prev)) = HyperKeyMapping::claim_caps_lock(current) else {
-        // Adopt an existing CapsLock -> F18 mapping (e.g. orphaned after a prior SIGKILL) so
-        // clean shutdown restores the keyboard to default while preserving unrelated entries.
-        replaced.entry(id).or_default();
-        return true;
-    };
-    if write(&next) {
-        replaced.entry(id).or_insert(prev);
-        true
-    } else {
-        false
+    match claim_keyboard_outcome(current, write) {
+        ClaimOutcome::NewlyClaimed(prev) => {
+            replaced.entry(id).or_insert(prev);
+            true
+        }
+        ClaimOutcome::Adopted => {
+            // Adopt an existing CapsLock -> F18 mapping (e.g. orphaned after a prior SIGKILL) so
+            // clean shutdown restores the keyboard to default while preserving unrelated entries.
+            replaced.entry(id).or_default();
+            true
+        }
+        ClaimOutcome::Failed => false,
     }
 }
 
@@ -339,14 +361,30 @@ fn for_each_hid_keyboard(mut f: impl FnMut(*const c_void, &IoKitHidFns)) {
     });
 }
 
-pub(crate) fn claim_all_keyboards(replaced: &mut BTreeMap<String, Vec<HyperKeyMapping>>) {
+pub(crate) struct ClaimBatch {
+    pub(crate) newly_claimed: BTreeMap<String, Vec<HyperKeyMapping>>,
+    pub(crate) adopted: BTreeSet<String>,
+}
+
+pub(crate) fn claim_all_keyboards() -> ClaimBatch {
+    let mut batch = ClaimBatch {
+        newly_claimed: BTreeMap::new(),
+        adopted: BTreeSet::new(),
+    };
     for_each_hid_keyboard(|svc, fns| {
         let current = read_keyboard_mappings(svc, fns);
         let id = keyboard_registry_id(svc, fns);
-        let _ = claim_keyboard(replaced, id, &current, |next| {
-            write_keyboard_mappings(svc, next, fns)
-        });
+        match claim_keyboard_outcome(&current, |next| write_keyboard_mappings(svc, next, fns)) {
+            ClaimOutcome::NewlyClaimed(prev) => {
+                batch.newly_claimed.entry(id).or_insert(prev);
+            }
+            ClaimOutcome::Adopted => {
+                batch.adopted.insert(id);
+            }
+            ClaimOutcome::Failed => {}
+        }
     });
+    batch
 }
 
 pub(crate) fn restore_all_keyboards(replaced: &BTreeMap<String, Vec<HyperKeyMapping>>) {

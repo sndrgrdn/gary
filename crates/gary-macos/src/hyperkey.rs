@@ -198,21 +198,22 @@ fn claim_keyboards_for(ctx: &TapContext, generation: u64) {
     if !should_claim {
         return;
     }
-    let mut claimed = BTreeMap::new();
-    hid_remap::claim_all_keyboards(&mut claimed);
+    let batch = hid_remap::claim_all_keyboards();
     let should_restore = {
         let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
         if should_claim_now(&st, generation) {
-            for (id, prior) in std::mem::take(&mut claimed) {
+            for (id, prior) in batch.newly_claimed {
                 st.replaced.entry(id).or_insert(prior);
             }
-            false
-        } else {
-            true
+            for id in batch.adopted {
+                st.replaced.entry(id).or_default();
+            }
+            return;
         }
+        batch.newly_claimed
     };
-    if should_restore && !claimed.is_empty() {
-        hid_remap::restore_all_keyboards(&claimed);
+    if !should_restore.is_empty() {
+        hid_remap::restore_all_keyboards(&should_restore);
     }
 }
 
@@ -505,9 +506,6 @@ fn reconcile_manager(manager: &mut UnifiedManager) -> Result<(), String> {
         }
         st.hotkey_index = build_hotkey_index(&manager.hotkeys);
         st.hotkey_callback = manager.hotkey_callback.clone();
-        if manager.hotkeys.is_empty() {
-            st.swallowed_keys.clear();
-        }
         (old_caps != new_caps).then(|| {
             st.remap_generation = st.remap_generation.wrapping_add(1);
             (new_caps, st.remap_generation)

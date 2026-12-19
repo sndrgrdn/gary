@@ -146,7 +146,7 @@ pub(crate) fn merge_palette_toml(existing: Option<&str>, theme: &Theme) -> Strin
 
 fn append_missing_tokens(out: &mut String, theme: &Theme, written: &mut BTreeSet<String>) {
     for (name, color) in &theme.colors {
-        if !gary_types::is_valid_color_token(name) || written.contains(name) {
+        if name == "mode" || !gary_types::is_valid_color_token(name) || written.contains(name) {
             continue;
         }
         out.push_str(name);
@@ -226,10 +226,14 @@ author = \"gary\"
         theme
             .colors
             .insert("bad key".to_owned(), Rgba::from_u8(1, 2, 3, 255));
+        theme
+            .colors
+            .insert("mode".to_owned(), Rgba::from_u8(0xff, 0x00, 0x00, 0xff));
 
         let merged = merge_palette_toml(Some(existing), &theme);
         assert!(merged.contains("# Theme header\n"));
         assert!(merged.contains("mode = \"light\"\n"));
+        assert!(!merged.contains("mode = \"#ff0000\""));
         assert!(merged.contains("accent = \"#112233\" # brand blue\n"));
         assert!(merged.contains("cursor = \"#ff00ff\"\n"));
         assert!(merged.contains("extended_token = '#123456'\n"));
