@@ -1,8 +1,13 @@
 #![forbid(unsafe_code)]
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+use gary::paths::{
+    ParsedCommand, PathOverrides, parse_global_args, resolve_paths, supervisor_child_args,
+};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -273,6 +278,327 @@ fn cli_plugin_new_enable_disable_install_sync_remove_are_hermetic() {
             .expect("errors")
             .iter()
             .any(|e| e.as_str().unwrap_or("").contains("boom-in-render"))
+    );
+
+    drop(fs::remove_dir_all(tmp));
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("gary-cli-{tag}-{}-{id}", std::process::id()));
+    assert!(fs::create_dir_all(&tmp).is_ok());
+    tmp
+}
+
+fn write_package(dir: &Path, plugin_id: &str, plugin_name: &str) {
+    let plugin_dir = dir.join(plugin_id);
+    assert!(fs::create_dir_all(&plugin_dir).is_ok());
+    assert!(
+        fs::write(
+            plugin_dir.join("manifest.json"),
+            serde_json::json!({
+                "schemaVersion": 2,
+                "id": plugin_id,
+                "name": plugin_name,
+                "kinds": ["bar-widget"],
+                "entryPoints": { "bar-widget": "index.tsx" }
+            })
+            .to_string(),
+        )
+        .is_ok(),
+        "write manifest"
+    );
+    assert!(
+        fs::write(
+            plugin_dir.join("index.tsx"),
+            "export function render() { return <text>ok</text>; }\n",
+        )
+        .is_ok(),
+        "write entry"
+    );
+}
+
+#[test]
+fn supervisor_child_paths_match_default_root_and_config_dir_bit_for_bit() {
+    let defaults = resolve_paths(&PathOverrides::default());
+    let root_dir = PathBuf::from("/tmp/gary-path-root");
+    let config_dir = PathBuf::from("/tmp/gary-path-config");
+    let support_dir = PathBuf::from("/tmp/gary-path-support");
+    let log_path = PathBuf::from("/tmp/gary-path.log");
+    let socket_path = PathBuf::from("/tmp/gary-path.sock");
+
+    let cases: Vec<(&str, Vec<String>, gary_config::GaryPaths)> = vec![
+        ("default", vec!["supervise".to_owned()], defaults.clone()),
+        (
+            "--root",
+            vec![
+                "--root".to_owned(),
+                root_dir.display().to_string(),
+                "supervise".to_owned(),
+            ],
+            gary_config::GaryPaths::under_root(&root_dir),
+        ),
+        (
+            "--config-dir",
+            vec![
+                "--config-dir".to_owned(),
+                config_dir.display().to_string(),
+                "supervise".to_owned(),
+            ],
+            gary_config::GaryPaths::new(
+                config_dir.clone(),
+                config_dir.join("support"),
+                defaults.socket_path.clone(),
+                config_dir.join("gary.log"),
+            ),
+        ),
+        (
+            "explicit paths",
+            vec![
+                "--support-dir".to_owned(),
+                support_dir.display().to_string(),
+                "--config-dir".to_owned(),
+                config_dir.display().to_string(),
+                "--log".to_owned(),
+                log_path.display().to_string(),
+                "--socket".to_owned(),
+                socket_path.display().to_string(),
+                "supervise".to_owned(),
+            ],
+            gary_config::GaryPaths::new(config_dir, support_dir, socket_path, log_path),
+        ),
+    ];
+
+    for (label, argv, expected) in cases {
+        let Ok(ParsedCommand::Run {
+            paths: parent_paths,
+            command: Some(command),
+            ..
+        }) = parse_global_args(argv)
+        else {
+            panic!("{label}: expected supervise command");
+        };
+        assert_eq!(command, "supervise", "{label}");
+        assert_eq!(parent_paths, expected, "{label} parent paths");
+
+        let child_argv: Vec<String> = supervisor_child_args(&parent_paths)
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        let Ok(ParsedCommand::Run {
+            paths: child_paths,
+            command: Some(child_command),
+            args: child_args,
+        }) = parse_global_args(child_argv)
+        else {
+            panic!("{label}: expected supervised app command");
+        };
+        assert_eq!(child_command, "app", "{label}");
+        assert!(child_args.is_empty(), "{label}");
+        assert_eq!(child_paths, expected, "{label} child paths");
+    }
+}
+
+#[test]
+fn plugin_sync_removes_old_package_before_conflicting_ownership_install() {
+    let bin = env!("CARGO_BIN_EXE_gary");
+    let tmp = temp_dir("sync-swap");
+    let pkg_a = tmp.join("pkg-a");
+    let pkg_b = tmp.join("pkg-b");
+    write_package(&pkg_a, "ext.shared", "Shared A");
+    write_package(&pkg_b, "ext.shared", "Shared B");
+
+    let installed_a = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&tmp)
+        .args(["plugin", "install"])
+        .arg(&pkg_a)
+        .output()
+        .expect("install pkg a");
+    assert!(
+        installed_a.status.success(),
+        "install pkg a failed: {}",
+        String::from_utf8_lossy(&installed_a.stderr)
+    );
+    let installed_a_json: serde_json::Value =
+        serde_json::from_slice(&installed_a.stdout).expect("install JSON");
+    let identity_a = installed_a_json["installed"]
+        .as_str()
+        .expect("identity a")
+        .to_owned();
+
+    let canonical_b = fs::canonicalize(&pkg_b).expect("canonical pkg b");
+    let source_b = format!("path:{}", canonical_b.display());
+    let shell_path = tmp.join("shell.json");
+    let mut shell: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&shell_path).expect("read shell.json"))
+            .expect("parse shell.json");
+    shell["packages"] = serde_json::json!([source_b.clone()]);
+    fs::write(
+        &shell_path,
+        serde_json::to_string_pretty(&shell).expect("serialize"),
+    )
+    .expect("write shell.json");
+
+    let synced = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&tmp)
+        .args(["plugin", "sync"])
+        .output()
+        .expect("plugin sync");
+    assert!(
+        synced.status.success(),
+        "plugin sync failed: {}",
+        String::from_utf8_lossy(&synced.stderr)
+    );
+    let sync_json: serde_json::Value = serde_json::from_slice(&synced.stdout).expect("sync JSON");
+    assert_eq!(sync_json["installed"], 1);
+    assert_eq!(sync_json["removed"], 1);
+    assert_eq!(sync_json["upToDate"], false);
+
+    let registry_path = tmp.join("support").join("packages").join("registry.json");
+    let registry: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&registry_path).expect("read registry.json"))
+            .expect("parse registry.json");
+    let packages = registry["packages"]
+        .as_object()
+        .expect("registry packages object");
+    assert_eq!(packages.len(), 1);
+    assert!(!packages.contains_key(&identity_a));
+    assert!(packages.contains_key(&source_b));
+
+    let listed = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&tmp)
+        .args(["plugin", "list"])
+        .output()
+        .expect("plugin list");
+    assert!(listed.status.success());
+    let listed_json: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("list JSON");
+    assert_eq!(listed_json["packages"][0]["source"], source_b);
+
+    drop(fs::remove_dir_all(tmp));
+}
+
+#[test]
+fn plugin_install_rejects_invalid_shell_json_and_rolls_back_failed_config_write() {
+    let bin = env!("CARGO_BIN_EXE_gary");
+
+    let invalid_tmp = temp_dir("install-invalid-shell");
+    let pkg_a = invalid_tmp.join("pkg-invalid");
+    write_package(&pkg_a, "ext.invalid", "Invalid Shell");
+    fs::write(invalid_tmp.join("shell.json"), "{ not valid json").expect("write invalid shell");
+    let failed_invalid = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&invalid_tmp)
+        .args(["plugin", "install"])
+        .arg(&pkg_a)
+        .output()
+        .expect("install with invalid shell");
+    assert!(!failed_invalid.status.success());
+    let registry_invalid = invalid_tmp
+        .join("support")
+        .join("packages")
+        .join("registry.json");
+    assert!(
+        !registry_invalid.exists(),
+        "invalid shell.json must fail before mutating package store"
+    );
+    drop(fs::remove_dir_all(invalid_tmp));
+
+    let rollback_tmp = temp_dir("install-rollback");
+    let pkg_b = rollback_tmp.join("pkg-rollback");
+    write_package(&pkg_b, "ext.rollback", "Rollback");
+    fs::create_dir_all(rollback_tmp.join("shell.json.lock")).expect("create blocking lock dir");
+    let failed_write = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&rollback_tmp)
+        .args(["plugin", "install"])
+        .arg(&pkg_b)
+        .output()
+        .expect("install with blocked shell write");
+    assert!(
+        !failed_write.status.success(),
+        "shell.json write failure must fail install"
+    );
+    let listed = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&rollback_tmp)
+        .args(["plugin", "list"])
+        .output()
+        .expect("plugin list after rollback");
+    assert!(listed.status.success());
+    let listed_json: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("list JSON");
+    assert_eq!(
+        listed_json["packages"].as_array().map(Vec::len),
+        Some(0),
+        "package store install must be rolled back when shell.json write fails"
+    );
+    drop(fs::remove_dir_all(rollback_tmp));
+}
+
+#[test]
+fn plugin_remove_missing_and_corrupt_listing_and_failed_restore_exit_with_error() {
+    let bin = env!("CARGO_BIN_EXE_gary");
+    let tmp = temp_dir("strict-errors");
+
+    let missing_spec = format!("path:{}", tmp.join("never-installed").display());
+    let removed = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&tmp)
+        .args(["plugin", "remove", &missing_spec])
+        .output()
+        .expect("remove missing");
+    assert!(!removed.status.success());
+    assert_eq!(removed.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&removed.stderr).contains("not found"));
+
+    let packages_dir = tmp.join("support").join("packages");
+    fs::create_dir_all(&packages_dir).expect("create packages dir");
+    let registry_path = packages_dir.join("registry.json");
+    fs::write(&registry_path, "{ corrupt registry").expect("write corrupt registry");
+    let corrupt_list = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&tmp)
+        .args(["plugin", "list"])
+        .output()
+        .expect("list corrupt registry");
+    assert!(!corrupt_list.status.success());
+    assert_eq!(corrupt_list.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&corrupt_list.stderr).contains("registry"));
+    fs::remove_file(&registry_path).expect("remove corrupt registry");
+
+    let bad_plugin = tmp.join("plugins").join("bad.manifest");
+    fs::create_dir_all(&bad_plugin).expect("create bad plugin dir");
+    fs::write(bad_plugin.join("manifest.json"), "{ bad manifest").expect("write bad manifest");
+    let discovery_fail = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&tmp)
+        .args(["plugin", "list"])
+        .output()
+        .expect("list discovery failure");
+    assert!(!discovery_fail.status.success());
+    assert_eq!(discovery_fail.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&discovery_fail.stderr).contains("manifest"));
+
+    let config_dir = tmp.join("restore-config");
+    let support_dir = tmp.join("restore-support");
+    fs::create_dir_all(&support_dir).expect("create restore support dir");
+    let marker = support_dir.join("system-restore.json");
+    fs::write(&marker, "{ malformed restore state").expect("write malformed restore marker");
+    let failed_restore = Command::new(bin)
+        .args(["--config-dir"])
+        .arg(&config_dir)
+        .args(["--support-dir"])
+        .arg(&support_dir)
+        .args(["restore-after"])
+        .output()
+        .expect("restore-after failure");
+    assert!(!failed_restore.status.success());
+    assert_eq!(failed_restore.status.code(), Some(1));
+    assert!(
+        marker.exists(),
+        "failed restore must keep the restore marker"
     );
 
     drop(fs::remove_dir_all(tmp));

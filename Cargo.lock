@@ -173,9 +173,12 @@ dependencies = [
  "gary-macos",
  "gary-pkg",
  "gary-protocol",
+ "gary-script",
  "gary-shell",
  "gary-socket",
  "gary-types",
+ "rune",
+ "rune-psychoscript",
  "serde_json",
 ]
 
@@ -259,6 +262,7 @@ dependencies = [
  "gary-types",
  "rune",
  "rune-psychoscript",
+ "serde",
  "serde_json",
 ]
 
@@ -277,6 +281,7 @@ dependencies = [
  "rune",
  "rune-psychoscript",
  "serde_json",
+ "tear-pbt",
 ]
 
 [[package]]

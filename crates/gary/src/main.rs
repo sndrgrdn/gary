@@ -8,11 +8,12 @@
 mod doctor;
 mod plugin_cli;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gary::paths::{ParsedCommand, parse_global_args, supervisor_child_args};
 use gary_config::{GaryPaths, SystemRestoreFile};
 use gary_core::{Supervisor, SupervisorAction};
 use gary_macos::MacosPlatform;
@@ -22,33 +23,11 @@ use gary_shell::{ShellDriver, ShellDriverConfig, ShellDriverError, monotonic_sin
 use gary_socket::{SocketError, request_line};
 use gary_types::{Permission, Pid, Platform, PluginId, SurfaceAddress};
 
-fn default_socket_path() -> PathBuf {
-    std::env::temp_dir().join("gary.sock")
-}
-
-fn default_config_paths() -> GaryPaths {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "process startup boundary reads HOME once"
-    )]
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    GaryPaths::new(
-        home.join(".config").join("gary"),
-        home.join("Library")
-            .join("Application Support")
-            .join("Gary"),
-        default_socket_path(),
-        home.join("Library").join("Logs").join("gary.log"),
-    )
-}
-
 fn usage() -> &'static str {
     "gary — programmable macOS 27 desktop shell (Rune + PsychoScript)
 
 Usage:
-  gary [--config-dir <dir>] [--root <dir>] [--socket <path>] <command> [args...]
+  gary [--config-dir <dir>] [--root <dir>] [--support-dir <dir>] [--log <path>] [--socket <path>] <command> [args...]
 
 Commands:
   doctor                        Run read-only environment, platform, and config checks
@@ -86,78 +65,44 @@ fn exit_with(code: ProcessExit) -> ExitCode {
 }
 
 fn main() -> ExitCode {
-    let mut args = std::env::args().skip(1).peekable();
-    let mut paths = default_config_paths();
-    let mut socket_path = default_socket_path();
-
-    while let Some(arg) = args.peek() {
-        if arg.starts_with("-psn_") {
-            let _ = args.next();
-            continue;
+    let (paths, command, rest) = match parse_global_args(std::env::args().skip(1).collect()) {
+        Ok(ParsedCommand::Help) => {
+            println!("{}", usage());
+            return exit_with(ProcessExit::Ok);
         }
-        match arg.as_str() {
-            "--config-dir" => {
-                let _ = args.next();
-                let Some(dir) = args.next() else {
-                    eprintln!("--config-dir requires a path");
-                    return exit_with(ProcessExit::Usage);
-                };
-                let dir_path = PathBuf::from(dir);
-                paths = GaryPaths::new(
-                    dir_path.clone(),
-                    dir_path.join("support"),
-                    socket_path.clone(),
-                    dir_path.join("gary.log"),
-                );
-            }
-            "--root" => {
-                let _ = args.next();
-                let Some(dir) = args.next() else {
-                    eprintln!("--root requires a path");
-                    return exit_with(ProcessExit::Usage);
-                };
-                paths = GaryPaths::under_root(&PathBuf::from(dir));
-            }
-            "--socket" => {
-                let _ = args.next();
-                let Some(sock) = args.next() else {
-                    eprintln!("--socket requires a path");
-                    return exit_with(ProcessExit::Usage);
-                };
-                socket_path = PathBuf::from(sock);
-            }
-            "-h" | "--help" | "help" => {
-                println!("{}", usage());
-                return exit_with(ProcessExit::Ok);
-            }
-            "--version" | "-V" => {
-                println!("gary {}", env!("CARGO_PKG_VERSION"));
-                return exit_with(ProcessExit::Ok);
-            }
-            _ => break,
+        Ok(ParsedCommand::Version) => {
+            println!("gary {}", env!("CARGO_PKG_VERSION"));
+            return exit_with(ProcessExit::Ok);
         }
-    }
+        Ok(ParsedCommand::Run {
+            paths,
+            command,
+            args,
+        }) => (paths, command, args),
+        Err(message) => {
+            eprintln!("{message}");
+            return exit_with(ProcessExit::Usage);
+        }
+    };
+    let platform: Arc<dyn Platform> = Arc::new(MacosPlatform::new());
 
-    let Some(cmd) = args.next() else {
+    let Some(cmd) = command else {
         let in_app_bundle = std::env::current_exe()
             .ok()
             .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
         if in_app_bundle {
-            let platform: Arc<dyn Platform> = Arc::new(MacosPlatform::new());
-            return run_supervisor(&paths, &socket_path, platform.as_ref());
+            return run_supervisor(&paths, platform.as_ref());
         }
         println!("{}", usage());
         return exit_with(ProcessExit::Usage);
     };
-    let rest: Vec<String> = args.collect();
-    let platform: Arc<dyn Platform> = Arc::new(MacosPlatform::new());
 
     match cmd.as_str() {
         "doctor" => {
-            if let Some(code) = try_live_ipc_request(&Request::Doctor, &socket_path) {
+            if let Some(code) = try_live_ipc_request(&Request::Doctor, &paths.socket_path) {
                 return code;
             }
-            let (ok, report) = doctor::run_doctor(&paths, &socket_path, platform.as_ref());
+            let (ok, report) = doctor::run_doctor(&paths, &paths.socket_path, platform.as_ref());
             println!(
                 "{}",
                 serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".to_owned())
@@ -168,35 +113,47 @@ fn main() -> ExitCode {
                 exit_with(ProcessExit::Error)
             }
         }
-        "permissions" | "grant-probe" => run_permissions(&rest, &socket_path, platform.as_ref()),
+        "permissions" | "grant-probe" => {
+            run_permissions(&rest, &paths.socket_path, platform.as_ref())
+        }
         "plugin" => plugin_cli::run_plugin_cli(&rest, &paths),
         "restore-after" => run_restore_after(&paths, platform.as_ref()),
-        "supervise" => run_supervisor(&paths, &socket_path, platform.as_ref()),
-        "app" => run_app(&rest, &paths, &socket_path, platform),
-        _ => send_ipc_command(&cmd, &rest, &socket_path),
+        "supervise" => run_supervisor(&paths, platform.as_ref()),
+        "app" => run_app(&rest, &paths, platform),
+        _ => send_ipc_command(&cmd, &rest, &paths.socket_path),
     }
 }
 
+fn print_response_value(value: &serde_json::Value) {
+    if let Some(s) = value.as_str() {
+        println!("{s}");
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(value).unwrap_or_default()
+        );
+    }
+}
+
+fn request_response(req: &Request, socket_path: &Path) -> Result<Response, String> {
+    let wire = req
+        .encode_line()
+        .map_err(|e| format!("failed to encode request: {e}"))?;
+    let raw = request_line(socket_path, &wire, MAX_MESSAGE_BYTES, req.timeout())
+        .map_err(|e| e.to_string())?;
+    Response::decode_line(&raw).map_err(|e| format!("invalid response: {e}"))
+}
+
 fn try_live_ipc_request(req: &Request, socket_path: &Path) -> Option<ExitCode> {
-    let wire = req.encode_line().ok()?;
-    let raw = request_line(socket_path, &wire, MAX_MESSAGE_BYTES, req.timeout()).ok()?;
-    match Response::decode_line(&raw) {
-        Ok(Response::Ok { value }) => {
-            if let Some(s) = value.as_str() {
-                println!("{s}");
-            } else {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&value).unwrap_or_default()
-                );
-            }
+    match request_response(req, socket_path).ok()? {
+        Response::Ok { value } => {
+            print_response_value(&value);
             Some(exit_with(ProcessExit::Ok))
         }
-        Ok(Response::Error { message }) => {
+        Response::Error { message } => {
             eprintln!("error: {message}");
             Some(exit_with(ProcessExit::Error))
         }
-        Err(_) => None,
     }
 }
 
@@ -273,13 +230,23 @@ fn run_restore_after(paths: &GaryPaths, platform: &dyn Platform) -> ExitCode {
             exit_with(ProcessExit::Ok)
         }
         Ok(Some(state)) => {
-            if state.menubar_hidden {
-                let _ok = platform.set_menubar_hidden(false);
+            let mut failures = Vec::new();
+            if state.menubar_hidden && !platform.set_menubar_hidden(false) {
+                failures.push("failed to restore menu bar visibility");
             }
-            if let Some(prior) = state.dock_autohide_prior {
-                let _ok = platform.set_dock_autohide(prior);
+            if let Some(prior) = state.dock_autohide_prior
+                && !platform.set_dock_autohide(prior)
+            {
+                failures.push("failed to restore Dock auto-hide state");
             }
-            let _ignored = SystemRestoreFile::clear(&file);
+            if !failures.is_empty() {
+                eprintln!("restore incomplete: {}", failures.join("; "));
+                return exit_with(ProcessExit::Error);
+            }
+            if let Err(e) = SystemRestoreFile::clear(&file) {
+                eprintln!("failed to clear restore state: {e}");
+                return exit_with(ProcessExit::Error);
+            }
             println!("restored desktop state");
             exit_with(ProcessExit::Ok)
         }
@@ -290,7 +257,7 @@ fn run_restore_after(paths: &GaryPaths, platform: &dyn Platform) -> ExitCode {
     }
 }
 
-fn run_supervisor(paths: &GaryPaths, socket_path: &Path, platform: &dyn Platform) -> ExitCode {
+fn run_supervisor(paths: &GaryPaths, platform: &dyn Platform) -> ExitCode {
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("could not locate gary executable");
         return exit_with(ProcessExit::Error);
@@ -307,11 +274,7 @@ fn run_supervisor(paths: &GaryPaths, socket_path: &Path, platform: &dyn Platform
         match action {
             SupervisorAction::SpawnChild => {
                 let status = Command::new(&exe)
-                    .arg("--config-dir")
-                    .arg(&paths.config_dir)
-                    .arg("--socket")
-                    .arg(socket_path)
-                    .arg("app")
+                    .args(supervisor_child_args(paths))
                     .status();
                 let code = status.ok().and_then(|s| s.code()).unwrap_or(1);
                 action = sup.on_child_exit(code, monotonic_since(origin));
@@ -334,25 +297,18 @@ fn run_supervisor(paths: &GaryPaths, socket_path: &Path, platform: &dyn Platform
     }
 }
 
-fn run_app(
-    args: &[String],
-    paths: &GaryPaths,
-    socket_path: &Path,
-    platform: Arc<dyn Platform>,
-) -> ExitCode {
+fn run_app(args: &[String], paths: &GaryPaths, platform: Arc<dyn Platform>) -> ExitCode {
     let Some(own_pid) = Pid::new(std::process::id() as i32) else {
         return exit_with(ProcessExit::Error);
     };
     let headless = args.iter().any(|a| a == "--headless");
     let displays = platform.snapshot_displays();
-    let mut cfg_paths = paths.clone();
-    cfg_paths.socket_path = socket_path.to_path_buf();
 
     if !headless {
         return match gary_shell::run_live_shell(ShellDriverConfig {
             platform,
             drives_system: true,
-            paths: cfg_paths,
+            paths: paths.clone(),
             own_pid,
             displays,
         }) {
@@ -365,7 +321,7 @@ fn run_app(
         };
     }
 
-    let (_server, inbox) = match start_ipc_server(socket_path.to_path_buf()) {
+    let (_server, inbox) = match start_ipc_server(paths.socket_path.clone()) {
         Ok(pair) => pair,
         Err(SocketError::AlreadyRunning(_)) => return exit_with(ProcessExit::AlreadyRunning),
         Err(e) => {
@@ -377,7 +333,7 @@ fn run_app(
     let mut driver = match ShellDriver::boot(ShellDriverConfig {
         platform,
         drives_system: false,
-        paths: cfg_paths,
+        paths: paths.clone(),
         own_pid,
         displays,
     }) {
@@ -420,30 +376,9 @@ fn send_ipc_command(cmd: &str, args: &[String], socket_path: &Path) -> ExitCode 
             return exit_with(ProcessExit::Usage);
         }
     };
-    let wire = match req.encode_line() {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("failed to encode request: {e}");
-            return exit_with(ProcessExit::Error);
-        }
-    };
-    let raw = match request_line(socket_path, &wire, MAX_MESSAGE_BYTES, req.timeout()) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("{e}");
-            return exit_with(ProcessExit::Error);
-        }
-    };
-    match Response::decode_line(&raw) {
+    match request_response(&req, socket_path) {
         Ok(Response::Ok { value }) => {
-            if let Some(s) = value.as_str() {
-                println!("{s}");
-            } else {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&value).unwrap_or_default()
-                );
-            }
+            print_response_value(&value);
             exit_with(ProcessExit::Ok)
         }
         Ok(Response::Error { message }) => {
@@ -451,10 +386,35 @@ fn send_ipc_command(cmd: &str, args: &[String], socket_path: &Path) -> ExitCode 
             exit_with(ProcessExit::Error)
         }
         Err(e) => {
-            eprintln!("invalid response: {e}");
+            eprintln!("{e}");
             exit_with(ProcessExit::Error)
         }
     }
+}
+
+fn required_arg<'a>(args: &'a [String], index: usize, usage: &str) -> Result<&'a str, String> {
+    args.get(index)
+        .map(String::as_str)
+        .ok_or_else(|| usage.to_owned())
+}
+
+fn parse_target(raw: &str) -> Result<SurfaceAddress, String> {
+    SurfaceAddress::parse(raw).map_err(|e| e.to_string())
+}
+
+fn target_request(
+    args: &[String],
+    usage: &str,
+    make: impl FnOnce(SurfaceAddress) -> Request,
+) -> Result<Request, String> {
+    let raw = required_arg(args, 0, usage)?;
+    Ok(make(parse_target(raw)?))
+}
+
+fn target_and_text(args: &[String], usage: &str) -> Result<(SurfaceAddress, String), String> {
+    let raw = required_arg(args, 0, usage)?;
+    let text = required_arg(args, 1, usage)?;
+    Ok((parse_target(raw)?, text.to_owned()))
 }
 
 fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
@@ -472,30 +432,18 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
             };
             Ok(Request::ReloadPlugins { plugin })
         }
-        "summon" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "summon requires <plugin[:surface]>".to_owned())?;
-            Ok(Request::Summon {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
-            })
-        }
-        "hide" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "hide requires <plugin[:surface]>".to_owned())?;
-            Ok(Request::Hide {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
-            })
-        }
-        "toggle" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "toggle requires <plugin[:surface]>".to_owned())?;
-            Ok(Request::Toggle {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
-            })
-        }
+        "summon" => target_request(args, "summon requires <plugin[:surface]>", |target| {
+            Request::Summon { target }
+        }),
+        "hide" => target_request(args, "hide requires <plugin[:surface]>", |target| {
+            Request::Hide { target }
+        }),
+        "toggle" => target_request(args, "toggle requires <plugin[:surface]>", |target| {
+            Request::Toggle { target }
+        }),
+        "tree" => target_request(args, "tree requires <plugin[:surface]>", |target| {
+            Request::Tree { target }
+        }),
         "trace" => {
             let cursor = args
                 .first()
@@ -506,112 +454,57 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
             Ok(Request::Trace { cursor })
         }
         "request-permission" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "request-permission requires a permission name".to_owned())?;
+            let raw = required_arg(args, 0, "request-permission requires a permission name")?;
             Ok(Request::RequestPermission {
                 permission: Permission::parse(raw).map_err(|e| e.to_string())?,
             })
         }
         "call" => {
-            let plugin = args
-                .first()
-                .ok_or_else(|| "call requires <plugin> <method> [args...]".to_owned())?;
-            let method = args
-                .get(1)
-                .ok_or_else(|| "call requires <plugin> <method> [args...]".to_owned())?;
+            let plugin = required_arg(args, 0, "call requires <plugin> <method> [args...]")?;
+            let method = required_arg(args, 1, "call requires <plugin> <method> [args...]")?;
             Ok(Request::Call {
                 plugin: PluginId::parse(plugin).map_err(|e| e.to_string())?,
-                method: method.clone(),
+                method: method.to_owned(),
                 args: args.iter().skip(2).cloned().collect(),
             })
         }
-        "tree" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "tree requires <plugin[:surface]>".to_owned())?;
-            Ok(Request::Tree {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
-            })
-        }
         "click" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "click requires <target> <key>".to_owned())?;
-            let key = args
-                .get(1)
-                .ok_or_else(|| "click requires <target> <key>".to_owned())?;
-            Ok(Request::Click {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
-                key: key.clone(),
-            })
+            let (target, key) = target_and_text(args, "click requires <target> <key>")?;
+            Ok(Request::Click { target, key })
         }
         "hover" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "hover requires <target> <key>".to_owned())?;
-            let key = args
-                .get(1)
-                .ok_or_else(|| "hover requires <target> <key>".to_owned())?;
-            Ok(Request::Hover {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
-                key: key.clone(),
-            })
+            let (target, key) = target_and_text(args, "hover requires <target> <key>")?;
+            Ok(Request::Hover { target, key })
         }
         "scroll" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "scroll requires <target> <dx> <dy>".to_owned())?;
-            let dx = args
-                .get(1)
-                .ok_or_else(|| "scroll requires <target> <dx> <dy>".to_owned())?
+            let usage = "scroll requires <target> <dx> <dy>";
+            let raw = required_arg(args, 0, usage)?;
+            let dx = required_arg(args, 1, usage)?
                 .parse::<f64>()
                 .map_err(|_| "scroll dx must be a number".to_owned())?;
-            let dy = args
-                .get(2)
-                .ok_or_else(|| "scroll requires <target> <dx> <dy>".to_owned())?
+            let dy = required_arg(args, 2, usage)?
                 .parse::<f64>()
                 .map_err(|_| "scroll dy must be a number".to_owned())?;
             Ok(Request::Scroll {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
+                target: parse_target(raw)?,
                 dx,
                 dy,
             })
         }
         "key" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "key requires <target> <key>".to_owned())?;
-            let key = args
-                .get(1)
-                .ok_or_else(|| "key requires <target> <key>".to_owned())?;
-            Ok(Request::Key {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
-                key: key.clone(),
-            })
+            let (target, key) = target_and_text(args, "key requires <target> <key>")?;
+            Ok(Request::Key { target, key })
         }
         "action" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "action requires <target> <name>".to_owned())?;
-            let name = args
-                .get(1)
-                .ok_or_else(|| "action requires <target> <name>".to_owned())?;
-            Ok(Request::Action {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
-                name: name.clone(),
-            })
+            let (target, name) = target_and_text(args, "action requires <target> <name>")?;
+            Ok(Request::Action { target, name })
         }
         "capture" => {
-            let raw = args
-                .first()
-                .ok_or_else(|| "capture requires <target> <output-path>".to_owned())?;
-            let output_path = args
-                .get(1)
-                .ok_or_else(|| "capture requires <target> <output-path>".to_owned())?;
+            let (target, output_path) =
+                target_and_text(args, "capture requires <target> <output-path>")?;
             Ok(Request::Capture {
-                target: SurfaceAddress::parse(raw).map_err(|e| e.to_string())?,
-                output_path: output_path.clone(),
+                target,
+                output_path,
             })
         }
         "frames" => {
@@ -624,11 +517,10 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
             Ok(Request::Frames { seconds })
         }
         "apply-theme" => {
-            let path_or_json = args
-                .first()
-                .ok_or_else(|| "apply-theme requires <theme.json-path | json>".to_owned())?;
+            let path_or_json =
+                required_arg(args, 0, "apply-theme requires <theme.json-path | json>")?;
             let theme_json = if path_or_json.trim_start().starts_with('{') {
-                path_or_json.clone()
+                path_or_json.to_owned()
             } else {
                 std::fs::read_to_string(path_or_json)
                     .map_err(|e| format!("failed to read theme file {path_or_json}: {e}"))?
@@ -636,9 +528,7 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
             Ok(Request::ApplyTheme { theme_json })
         }
         "replay" => {
-            let file = args
-                .first()
-                .ok_or_else(|| "replay requires <jsonl-path> [plugin]".to_owned())?;
+            let file = required_arg(args, 0, "replay requires <jsonl-path> [plugin]")?;
             let jsonl = std::fs::read_to_string(file)
                 .map_err(|e| format!("failed to read replay file {file}: {e}"))?;
             let plugin = match args.get(1) {
@@ -652,5 +542,136 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
             })
         }
         other => Err(format!("unknown command \"{other}\" (run `gary --help`)")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gary_types::platform::fake::FakePlatform;
+    use gary_types::{
+        DiagnosticsSnapshot, DisplayId, DockEdge, PermissionsPort, RasterImage, RestoreState,
+        SurfaceLayer, SystemSnapshot,
+    };
+
+    struct FailingPlatform {
+        fake: FakePlatform,
+        fail_menubar: bool,
+        fail_dock: bool,
+    }
+
+    impl Platform for FailingPlatform {
+        fn permissions(&self) -> &dyn PermissionsPort {
+            self.fake.permissions()
+        }
+
+        fn window_level(&self, layer: SurfaceLayer) -> isize {
+            self.fake.window_level(layer)
+        }
+
+        fn snapshot_displays(&self) -> Vec<gary_types::DisplayInfo> {
+            self.fake.snapshot_displays()
+        }
+
+        fn read_clipboard_text(&self) -> Option<String> {
+            self.fake.read_clipboard_text()
+        }
+
+        fn write_clipboard_text(&self, text: &str) -> bool {
+            self.fake.write_clipboard_text(text)
+        }
+
+        fn get_brightness(&self, display: Option<&DisplayId>) -> Option<f32> {
+            self.fake.get_brightness(display)
+        }
+
+        fn set_brightness(&self, display: Option<&DisplayId>, level: f32) -> bool {
+            self.fake.set_brightness(display, level)
+        }
+
+        fn set_menubar_hidden(&self, _hidden: bool) -> bool {
+            !self.fail_menubar
+        }
+
+        fn get_dock_autohide(&self) -> Option<bool> {
+            self.fake.get_dock_autohide()
+        }
+
+        fn set_dock_autohide(&self, _enabled: bool) -> bool {
+            !self.fail_dock
+        }
+
+        fn set_dock_reserve(&self, reserve: Option<(DockEdge, f64)>) -> bool {
+            self.fake.set_dock_reserve(reserve)
+        }
+
+        fn rasterize_symbol(
+            &self,
+            name: &str,
+            point_size: f64,
+            scale: usize,
+        ) -> Option<RasterImage> {
+            self.fake.rasterize_symbol(name, point_size, scale)
+        }
+
+        fn system_snapshot(&self) -> SystemSnapshot {
+            self.fake.system_snapshot()
+        }
+
+        fn diagnostics(&self) -> DiagnosticsSnapshot {
+            self.fake.diagnostics()
+        }
+    }
+
+    fn test_root(tag: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("gary-restore-{tag}-{}", std::process::id()));
+        drop(std::fs::remove_dir_all(&root));
+        std::fs::create_dir_all(&root).expect("create test root");
+        root
+    }
+
+    fn restore_state() -> RestoreState {
+        RestoreState {
+            pid: 42,
+            menubar_hidden: true,
+            dock_autohide_prior: Some(true),
+        }
+    }
+
+    #[test]
+    fn restore_after_clears_marker_only_when_all_platform_restores_succeed() {
+        let root = test_root("success");
+        let paths = GaryPaths::under_root(&root);
+        let file = paths.system_restore_file();
+        SystemRestoreFile::write(&file, &restore_state()).expect("write restore marker");
+        let platform = FakePlatform::new();
+        let code = run_restore_after(&paths, &platform);
+        assert_eq!(code, exit_with(ProcessExit::Ok));
+        assert!(!file.exists());
+        assert_eq!(platform.get_dock_autohide(), Some(true));
+        drop(std::fs::remove_dir_all(&root));
+    }
+
+    #[test]
+    fn restore_after_keeps_marker_and_fails_on_partial_or_full_platform_failure() {
+        for (tag, fail_menubar, fail_dock) in [
+            ("menubar", true, false),
+            ("dock", false, true),
+            ("both", true, true),
+        ] {
+            let root = test_root(tag);
+            let paths = GaryPaths::under_root(&root);
+            let file = paths.system_restore_file();
+            SystemRestoreFile::write(&file, &restore_state()).expect("write restore marker");
+            let platform = FailingPlatform {
+                fake: FakePlatform::new(),
+                fail_menubar,
+                fail_dock,
+            };
+            let code = run_restore_after(&paths, &platform);
+            assert_eq!(code, exit_with(ProcessExit::Error), "{tag}");
+            assert!(file.exists(), "{tag}: marker must be kept after failure");
+            drop(std::fs::remove_dir_all(&root));
+        }
     }
 }

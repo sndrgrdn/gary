@@ -1,23 +1,57 @@
 //! `gary plugin` CLI subcommands (`list`, `new`, `install`, `remove`, `sync`, `enable`, `disable`)
 //! backed by `gary-pkg` and atomic `shell.json` updates.
 
-use std::fs;
-use std::path::Path;
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_caps::api::render_api_doc;
-use gary_config::{GaryPaths, PackageSource, ShellConfig};
-use gary_pkg::{PackageStore, discover_plugins, plan_sync};
+use gary_config::{GaryPaths, PackageIdentity, PackageSource, ShellConfig};
+use gary_pkg::{InstalledRegistry, PackageStore, discover_plugins, plan_sync};
 use gary_protocol::ProcessExit;
-use std::sync::Arc;
 
 use gary_macos::MacosPlatform;
 use gary_shell::{PlatformSymbolProvider, PluginCheckOptions, builtin_plugins, check_plugin_dir};
 use gary_types::Platform;
 use gary_types::{PluginId, PluginOrigin};
 
+static NEXT_SHELL_TMP: AtomicU64 = AtomicU64::new(1);
+
 fn exit_with(code: ProcessExit) -> ExitCode {
     ExitCode::from((code.code() & 0xff) as u8)
+}
+
+fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
+}
+
+struct ShellConfigLock {
+    file: File,
+}
+
+impl Drop for ShellConfigLock {
+    fn drop(&mut self) {
+        drop(self.file.unlock());
+    }
+}
+
+fn lock_shell_config(path: &Path) -> Result<ShellConfigLock, String> {
+    let lock_path = sibling_path(path, ".lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|e| format!("failed to open shell.json lock: {e}"))?;
+    file.lock()
+        .map_err(|e| format!("failed to lock shell.json: {e}"))?;
+    Ok(ShellConfigLock { file })
 }
 
 fn read_shell_config(paths: &GaryPaths) -> Result<ShellConfig, String> {
@@ -29,14 +63,30 @@ fn read_shell_config(paths: &GaryPaths) -> Result<ShellConfig, String> {
 }
 
 fn write_shell_config(paths: &GaryPaths, config: &ShellConfig) -> Result<(), String> {
-    if let Some(parent) = paths.shell_config().parent() {
+    let path = paths.shell_config();
+    if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
     }
+    let _lock = lock_shell_config(&path)?;
     let json = serde_json::to_string_pretty(config)
         .map_err(|e| format!("failed to serialize shell.json: {e}"))?;
-    let tmp = paths.shell_config().with_extension("json.tmp");
-    fs::write(&tmp, format!("{json}\n")).map_err(|e| format!("write failed: {e}"))?;
-    fs::rename(&tmp, paths.shell_config()).map_err(|e| format!("rename failed: {e}"))
+    let seq = NEXT_SHELL_TMP.fetch_add(1, Ordering::Relaxed);
+    let tmp = sibling_path(&path, &format!(".tmp.{}-{seq}", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(format!("{json}\n").as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        drop(fs::remove_file(&tmp));
+        return Err(format!("write failed: {e}"));
+    }
+    if let Err(e) = fs::rename(&tmp, &path) {
+        drop(fs::remove_file(&tmp));
+        return Err(format!("rename failed: {e}"));
+    }
+    Ok(())
 }
 
 fn parse_package_source(raw: &str) -> Result<PackageSource, String> {
@@ -86,13 +136,24 @@ fn cmd_list(paths: &GaryPaths) -> ExitCode {
         .into_iter()
         .map(|b| b.manifest.id.to_string())
         .collect();
-    let user: Vec<String> = discover_plugins(&paths.user_plugins_dir(), PluginOrigin::User)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|d| d.manifest.id.to_string())
-        .collect();
+    let user: Vec<String> = match discover_plugins(&paths.user_plugins_dir(), PluginOrigin::User) {
+        Ok(discovered) => discovered
+            .into_iter()
+            .map(|d| d.manifest.id.to_string())
+            .collect(),
+        Err(e) => {
+            eprintln!("failed to discover user plugins: {e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
     let store = PackageStore::new(paths.packages_dir());
-    let registry = store.load_registry().unwrap_or_default();
+    let registry = match store.load_registry() {
+        Ok(registry) => registry,
+        Err(e) => {
+            eprintln!("failed to load package registry: {e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
     let installed_packages: Vec<serde_json::Value> = registry
         .packages
         .iter()
@@ -229,6 +290,13 @@ fn cmd_install(spec_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
             return exit_with(ProcessExit::Usage);
         }
     };
+    let mut config = match read_shell_config(paths) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return exit_with(ProcessExit::Error);
+        }
+    };
     let store = PackageStore::new(paths.packages_dir());
     let mut registry = match store.load_registry() {
         Ok(r) => r,
@@ -237,6 +305,7 @@ fn cmd_install(spec_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
             return exit_with(ProcessExit::Error);
         }
     };
+    let prior_registry = registry.clone();
     let installed = match store.install_local_path(&source, &mut registry) {
         Ok(rec) => rec,
         Err(e) => {
@@ -245,18 +314,16 @@ fn cmd_install(spec_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
         }
     };
 
-    let mut config = match read_shell_config(paths) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("{e}");
-            return exit_with(ProcessExit::Error);
-        }
-    };
     let identity = source.identity();
     if !config.packages.iter().any(|p| p.identity() == identity) {
         config.packages.push(source.clone());
-        if let Err(e) = write_shell_config(paths, &config) {
-            eprintln!("{e}");
+        if let Err(write_err) = write_shell_config(paths, &config) {
+            match rollback_install(&store, &prior_registry, &identity, &mut registry) {
+                Ok(()) => eprintln!("{write_err}"),
+                Err(rollback_err) => {
+                    eprintln!("{write_err}; rollback failed: {rollback_err}");
+                }
+            }
             return exit_with(ProcessExit::Error);
         }
     }
@@ -272,10 +339,37 @@ fn cmd_install(spec_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
     exit_with(ProcessExit::Ok)
 }
 
+fn rollback_install(
+    store: &PackageStore,
+    before: &InstalledRegistry,
+    identity: &PackageIdentity,
+    current: &mut InstalledRegistry,
+) -> Result<(), String> {
+    if let Some(previous) = before.get(identity) {
+        store
+            .install_local_path(&previous.source, current)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    } else {
+        match store.remove_by_identity(identity.as_str(), current) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(format!("package {identity} was not present to remove")),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
 fn cmd_remove(spec_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
     let Some(raw) = spec_arg else {
         eprintln!("plugin remove requires <source-spec|package-identity>");
         return exit_with(ProcessExit::Usage);
+    };
+    let mut config = match read_shell_config(paths) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return exit_with(ProcessExit::Error);
+        }
     };
     let store = PackageStore::new(paths.packages_dir());
     let mut registry = match store.load_registry() {
@@ -300,14 +394,22 @@ fn cmd_remove(spec_arg: Option<&str>, paths: &GaryPaths) -> ExitCode {
         found
     };
 
-    if let Err(e) = store.remove_by_identity(target_id.as_str(), &mut registry) {
-        eprintln!("remove failed: {e}");
-        return exit_with(ProcessExit::Error);
+    match store.remove_by_identity(target_id.as_str(), &mut registry) {
+        Ok(true) => {}
+        Ok(false) => {
+            eprintln!("installed package not found: {}", target_id.as_str());
+            return exit_with(ProcessExit::Error);
+        }
+        Err(e) => {
+            eprintln!("remove failed: {e}");
+            return exit_with(ProcessExit::Error);
+        }
     }
 
-    if let Ok(mut config) = read_shell_config(paths) {
-        config.packages.retain(|p| p.identity() != target_id);
-        drop(write_shell_config(paths, &config));
+    config.packages.retain(|p| p.identity() != target_id);
+    if let Err(e) = write_shell_config(paths, &config) {
+        eprintln!("{e}");
+        return exit_with(ProcessExit::Error);
     }
 
     println!("{}", serde_json::json!({ "removed": target_id.as_str() }));
@@ -333,19 +435,25 @@ fn cmd_sync(paths: &GaryPaths) -> ExitCode {
     let plan = plan_sync(&config.packages, &registry);
     let mut installed = 0usize;
     let mut removed = 0usize;
+    for id in &plan.to_remove {
+        match store.remove_by_identity(id, &mut registry) {
+            Ok(true) => removed += 1,
+            Ok(false) => {
+                eprintln!("sync remove {id} failed: package not installed");
+                return exit_with(ProcessExit::Error);
+            }
+            Err(e) => {
+                eprintln!("sync remove {id} failed: {e}");
+                return exit_with(ProcessExit::Error);
+            }
+        }
+    }
     for src in plan.to_install.iter().chain(plan.to_update.iter()) {
         if let Err(e) = store.install_local_path(src, &mut registry) {
             eprintln!("sync install {src} failed: {e}");
             return exit_with(ProcessExit::Error);
         }
         installed += 1;
-    }
-    for id in &plan.to_remove {
-        if let Err(e) = store.remove_by_identity(id, &mut registry) {
-            eprintln!("sync remove {id} failed: {e}");
-            return exit_with(ProcessExit::Error);
-        }
-        removed += 1;
     }
     println!(
         "{}",
