@@ -483,6 +483,10 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
     if !dirty_flags.dirty_surfaces.is_empty() {
         for (key, overlay) in &state.surface_overlays {
             if dirty_flags.dirty_surfaces.contains(&key.slot) && overlay.is_mounted() {
+                if let Some((placement, width, height)) = overlays::remeasure_surface(state, key) {
+                    overlay.handle().set_placement(Some(placement));
+                    overlay.handle().resize((width, height));
+                }
                 overlay.handle().update(|_, _| {});
             }
         }

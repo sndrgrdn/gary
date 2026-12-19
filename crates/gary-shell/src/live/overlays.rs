@@ -355,6 +355,26 @@ pub(super) fn retry_media_keys(state: &mut LiveAppState) {
     }
 }
 
+pub(super) fn remeasure_surface(
+    state: &LiveAppState,
+    key: &SurfaceOverlayKey,
+) -> Option<(OverlayPlacement, f32, f32)> {
+    let mut drv = state.driver.borrow_mut();
+    let display_origin = drv
+        .shell()
+        .surfaces()
+        .displays()
+        .iter()
+        .find(|d| d.id == key.display)
+        .map_or(gary_types::Point::ZERO, |d| d.frame.origin);
+    let fallback = Rect::new(display_origin.x, display_origin.y, 320.0, 200.0);
+    let rect = drv.fit_surface_rect(&key.slot, key.surface.as_str(), &key.display, fallback);
+    let placement = rect_to_placement(rect, display_origin);
+    let width = rect.size.width.max(1.0) as f32;
+    let height = rect.size.height.max(1.0) as f32;
+    Some((placement, width, height))
+}
+
 fn rect_to_placement(rect: Rect, display_origin: gary_types::Point) -> OverlayPlacement {
     OverlayPlacement::Rect {
         x: (rect.origin.x - display_origin.x) as f32,
