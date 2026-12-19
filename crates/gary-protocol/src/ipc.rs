@@ -133,31 +133,12 @@ impl Request {
         {
             return Err(ProtocolError::NonFiniteNumber);
         }
-        let json =
-            serde_json::to_string(self).map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
-        if json.len() > MAX_MESSAGE_BYTES {
-            return Err(ProtocolError::TooLarge {
-                limit: MAX_MESSAGE_BYTES,
-            });
-        }
-        if json.contains('\n') || json.contains('\r') {
-            return Err(ProtocolError::EmbeddedNewline);
-        }
-        Ok(json)
+        encode_json_line(self)
     }
 
     /// Decodes a single NDJSON request line (rejecting embedded line breaks and oversize frames).
     pub fn decode_line(line: &str) -> Result<Self, ProtocolError> {
-        if line.contains('\n') || line.contains('\r') {
-            return Err(ProtocolError::EmbeddedNewline);
-        }
-        if line.len() > MAX_MESSAGE_BYTES {
-            return Err(ProtocolError::TooLarge {
-                limit: MAX_MESSAGE_BYTES,
-            });
-        }
-        let req: Self =
-            serde_json::from_str(line).map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
+        let req: Self = decode_json_line(line)?;
         if let Self::Scroll { dx, dy, .. } = req
             && !(dx.is_finite() && dy.is_finite())
         {
@@ -200,34 +181,37 @@ impl Response {
         }
     }
 
-    #[must_use]
-    pub const fn is_ok(&self) -> bool {
-        matches!(self, Self::Ok { .. })
-    }
-
     pub fn encode_line(&self) -> Result<String, ProtocolError> {
-        let json =
-            serde_json::to_string(self).map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
-        if json.len() > MAX_MESSAGE_BYTES {
-            return Err(ProtocolError::TooLarge {
-                limit: MAX_MESSAGE_BYTES,
-            });
-        }
-        if json.contains('\n') || json.contains('\r') {
-            return Err(ProtocolError::EmbeddedNewline);
-        }
-        Ok(json)
+        encode_json_line(self)
     }
 
     pub fn decode_line(line: &str) -> Result<Self, ProtocolError> {
-        if line.contains('\n') || line.contains('\r') {
-            return Err(ProtocolError::EmbeddedNewline);
-        }
-        if line.len() > MAX_MESSAGE_BYTES {
-            return Err(ProtocolError::TooLarge {
-                limit: MAX_MESSAGE_BYTES,
-            });
-        }
-        serde_json::from_str(line).map_err(|e| ProtocolError::InvalidJson(e.to_string()))
+        decode_json_line(line)
     }
+}
+
+fn encode_json_line<T: Serialize>(value: &T) -> Result<String, ProtocolError> {
+    let json =
+        serde_json::to_string(value).map_err(|e| ProtocolError::InvalidJson(e.to_string()))?;
+    if json.len() > MAX_MESSAGE_BYTES {
+        return Err(ProtocolError::TooLarge {
+            limit: MAX_MESSAGE_BYTES,
+        });
+    }
+    if json.contains('\n') || json.contains('\r') {
+        return Err(ProtocolError::EmbeddedNewline);
+    }
+    Ok(json)
+}
+
+fn decode_json_line<T: serde::de::DeserializeOwned>(line: &str) -> Result<T, ProtocolError> {
+    if line.len() > MAX_MESSAGE_BYTES {
+        return Err(ProtocolError::TooLarge {
+            limit: MAX_MESSAGE_BYTES,
+        });
+    }
+    if line.contains('\n') || line.contains('\r') {
+        return Err(ProtocolError::EmbeddedNewline);
+    }
+    serde_json::from_str(line).map_err(|e| ProtocolError::InvalidJson(e.to_string()))
 }

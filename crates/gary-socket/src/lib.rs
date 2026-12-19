@@ -10,7 +10,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use io::request_line;
-pub use server::{Handler, Server, ServerConfig};
+pub use server::{AsyncHandler, Handler, ReplyHandle, ReplySink, Server, ServerConfig};
 
 /// Client or server Unix socket error.
 #[derive(Debug)]

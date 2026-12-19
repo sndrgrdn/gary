@@ -8,6 +8,7 @@ cd "$(dirname "$0")/.."
 [ ${#roots[@]} -eq 0 ] && roots=("$PWD")
 status=0
 while IFS= read -r file; do
+  [ -f "$file" ] || continue
   total=$(wc -l < "$file" | tr -d ' ')
   case "$file" in
     */tests/*|*/benches/*) limit=1000; count=$total; kind="test" ;;

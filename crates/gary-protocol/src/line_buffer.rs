@@ -46,24 +46,25 @@ impl LineBuffer {
         }
     }
 
-    #[must_use]
-    pub const fn limit(&self) -> usize {
-        self.limit
-    }
-
-    #[must_use]
-    pub fn buffered_len(&self) -> usize {
-        self.buf.len()
-    }
-
     /// Feeds raw bytes and returns one outcome per completed `\n`-terminated frame in stream order.
-    pub fn push(&mut self, mut chunk: &[u8]) -> Vec<Result<String, LineError>> {
+    pub fn push(&mut self, chunk: &[u8]) -> Vec<Result<String, LineError>> {
         let mut out = Vec::new();
+        self.push_into(chunk, &mut out);
+        out
+    }
+
+    /// Appends one outcome per completed frame in `chunk` to `out` without allocating an output vector.
+    pub fn push_into(&mut self, chunk: &[u8], out: &mut Vec<Result<String, LineError>>) {
+        self.push_each(chunk, |item| out.push(item));
+    }
+
+    /// Emits one outcome per completed frame in `chunk` to `emit` in stream order.
+    pub fn push_each(&mut self, mut chunk: &[u8], mut emit: impl FnMut(Result<String, LineError>)) {
         while !chunk.is_empty() {
             if self.discarding {
                 if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
                     self.discarding = false;
-                    out.push(Err(LineError::TooLarge { limit: self.limit }));
+                    emit(Err(LineError::TooLarge { limit: self.limit }));
                     chunk = &chunk[pos + 1..];
                 } else {
                     break;
@@ -85,7 +86,7 @@ impl LineBuffer {
                 };
                 if payload_len > self.limit {
                     self.buf.clear();
-                    out.push(Err(LineError::TooLarge { limit: self.limit }));
+                    emit(Err(LineError::TooLarge { limit: self.limit }));
                     continue;
                 }
                 self.buf.extend_from_slice(piece);
@@ -94,8 +95,8 @@ impl LineBuffer {
                 }
                 let raw = std::mem::take(&mut self.buf);
                 match String::from_utf8(raw) {
-                    Ok(line) => out.push(Ok(line)),
-                    Err(_) => out.push(Err(LineError::InvalidUtf8)),
+                    Ok(line) => emit(Ok(line)),
+                    Err(_) => emit(Err(LineError::InvalidUtf8)),
                 }
             } else {
                 // Keep at most `limit + 1` bytes so a trailing `\r` right before `\n` in the next
@@ -114,7 +115,6 @@ impl LineBuffer {
                 break;
             }
         }
-        out
     }
 
     /// Flushes any remaining unterminated bytes at EOF.
