@@ -195,6 +195,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gary-client"
+version = "0.10.0-alpha.1"
+dependencies = [
+ "gary-config",
+ "gary-types",
+ "garyd-core",
+ "serde_json",
+]
+
+[[package]]
 name = "gary-config"
 version = "0.10.0-alpha.1"
 dependencies = [
@@ -319,6 +329,39 @@ dependencies = [
  "serde",
  "serde_json",
  "tear-pbt",
+]
+
+[[package]]
+name = "gary-ui"
+version = "0.10.0-alpha.1"
+dependencies = [
+ "gary-config",
+ "gary-types",
+ "rune",
+]
+
+[[package]]
+name = "garyd"
+version = "0.10.0-alpha.1"
+dependencies = [
+ "gary-client",
+ "gary-config",
+ "gary-macos",
+ "gary-types",
+ "garyd-core",
+ "serde_json",
+]
+
+[[package]]
+name = "garyd-core"
+version = "0.10.0-alpha.1"
+dependencies = [
+ "gary-config",
+ "gary-types",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+ "toml",
 ]
 
 [[package]]

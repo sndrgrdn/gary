@@ -10,6 +10,7 @@ members = [
   "crates/garyd-core",
   "crates/gary-client",
   "crates/garyd",
+  "crates/gary-ui",
   "crates/gary-script",
   "crates/gary-macos",
   "crates/gary-caps",
