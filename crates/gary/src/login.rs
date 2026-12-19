@@ -212,6 +212,35 @@ fn format_launchctl_error(op: &str, out: &std::process::Output) -> String {
     }
 }
 
+/// Planned action for `gary login on` based on existing plist contents and launchd state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginOnPlan {
+    /// Plist already matches and service is loaded; nothing to do.
+    NoOp,
+    /// Plist already matches on disk, but service is not loaded; bootstrap it.
+    BootstrapExisting,
+    /// Plist is missing or differs and service is not loaded; write then bootstrap.
+    WriteAndBootstrap,
+    /// Plist differs and service is currently loaded; write, boot out, then bootstrap.
+    WriteReloadAndBootstrap,
+}
+
+/// Decides what `gary login on` must do without running `launchctl` or touching the filesystem.
+#[must_use]
+pub fn plan_login_on(
+    existing_plist: Option<&str>,
+    rendered_plist: &str,
+    loaded: bool,
+) -> LoginOnPlan {
+    let unchanged = existing_plist == Some(rendered_plist);
+    match (unchanged, loaded) {
+        (true, true) => LoginOnPlan::NoOp,
+        (true, false) => LoginOnPlan::BootstrapExisting,
+        (false, false) => LoginOnPlan::WriteAndBootstrap,
+        (false, true) => LoginOnPlan::WriteReloadAndBootstrap,
+    }
+}
+
 fn bootstrap_agent(uid: &str, plist_path: &Path) -> Result<(), String> {
     let out = Command::new("/bin/launchctl")
         .arg("bootstrap")
@@ -219,7 +248,7 @@ fn bootstrap_agent(uid: &str, plist_path: &Path) -> Result<(), String> {
         .arg(plist_path)
         .output()
         .map_err(|e| format!("failed to run launchctl bootstrap: {e}"))?;
-    if out.status.success() || is_service_loaded(uid) {
+    if out.status.success() {
         return Ok(());
     }
     Err(format_launchctl_error("bootstrap", &out))
@@ -268,11 +297,6 @@ pub fn run_login(args: &[String], log_path: &Path) -> ProcessExit {
                     return ProcessExit::Error;
                 }
             };
-            let plist = render_launch_agent_plist(&exe, log_path);
-            if let Err(msg) = write_launch_agent_plist(&plist_path, &plist) {
-                eprintln!("{msg}");
-                return ProcessExit::Error;
-            }
             let uid = match current_uid() {
                 Ok(u) => u,
                 Err(msg) => {
@@ -280,9 +304,39 @@ pub fn run_login(args: &[String], log_path: &Path) -> ProcessExit {
                     return ProcessExit::Error;
                 }
             };
-            if let Err(msg) = bootstrap_agent(&uid, &plist_path) {
-                eprintln!("{msg}");
-                return ProcessExit::Error;
+            let plist = render_launch_agent_plist(&exe, log_path);
+            let existing = fs::read_to_string(&plist_path).ok();
+            let existed = existing.is_some();
+            let loaded = is_service_loaded(&uid);
+            let plan = plan_login_on(existing.as_deref(), &plist, loaded);
+
+            match plan {
+                LoginOnPlan::NoOp => {}
+                LoginOnPlan::BootstrapExisting => {
+                    if let Err(msg) = bootstrap_agent(&uid, &plist_path) {
+                        eprintln!("{msg}");
+                        return ProcessExit::Error;
+                    }
+                }
+                LoginOnPlan::WriteAndBootstrap | LoginOnPlan::WriteReloadAndBootstrap => {
+                    if let Err(msg) = write_launch_agent_plist(&plist_path, &plist) {
+                        eprintln!("{msg}");
+                        return ProcessExit::Error;
+                    }
+                    if plan == LoginOnPlan::WriteReloadAndBootstrap
+                        && let Err(msg) = bootout_agent(&uid)
+                    {
+                        eprintln!("{msg}");
+                        return ProcessExit::Error;
+                    }
+                    if let Err(msg) = bootstrap_agent(&uid, &plist_path) {
+                        if !existed {
+                            drop(remove_launch_agent_plist(&plist_path));
+                        }
+                        eprintln!("{msg}");
+                        return ProcessExit::Error;
+                    }
+                }
             }
             println!(
                 "{}",

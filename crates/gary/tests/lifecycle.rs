@@ -3,24 +3,28 @@
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use gary::login::{
-    LAUNCH_AGENT_FILENAME, LAUNCH_AGENT_LABEL, LoginSubcommand, escape_xml,
-    is_launch_agent_installed, launch_agent_path, parse_login_subcommand,
+    LAUNCH_AGENT_FILENAME, LAUNCH_AGENT_LABEL, LoginOnPlan, LoginSubcommand, escape_xml,
+    is_launch_agent_installed, launch_agent_path, parse_login_subcommand, plan_login_on,
     remove_launch_agent_plist, render_launch_agent_plist, write_launch_agent_plist,
 };
 use gary::paths::{ParsedCommand, parse_global_args, supervisor_child_args_with_daemon};
 use gary::supervise::{
-    CompanionAction, CompanionState, CompanionSupervisor, ReadinessResult, companion_child_args,
-    garyd_child_args, resolve_binary, resolve_stack_binaries, wait_for_garyd_ready,
+    CompanionAction, CompanionState, CompanionSupervisor, ReadinessResult, StackBinaries,
+    companion_child_args, garyd_child_args, resolve_binary, resolve_stack_binaries,
+    run_supervisor_with_binaries, wait_for_garyd_ready,
 };
 use gary_config::{GaryPaths, Palette, Theme};
+use gary_protocol::{ProcessExit, Response};
 use gary_types::{Hotkey, HyperKeySpec, Instant};
 use garyd::{DaemonEffectsSink, start_daemon};
 use garyd_core::KeysConfig;
@@ -353,5 +357,216 @@ fn wait_for_garyd_ready_handles_running_delayed_timeout_and_abort() {
         .expect("thread signaled");
     let d = handle.join().expect("join thread");
     drop(d);
+    drop(fs::remove_dir_all(dir));
+}
+
+fn write_marker_script(dir: &Path, name: &str, marker: &Path) -> PathBuf {
+    assert!(fs::create_dir_all(dir).is_ok(), "create script dir");
+    let path = dir.join(name);
+    let script = format!(
+        "#!/bin/sh\necho started > \"{}\"\ntrap 'exit 0' TERM INT\nwhile :; do sleep 0.05; done\n",
+        marker.display()
+    );
+    assert!(fs::write(&path, script).is_ok(), "write marker script");
+    assert!(
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).is_ok(),
+        "chmod marker script"
+    );
+    path
+}
+
+#[test]
+fn plan_login_on_covers_all_plist_and_loaded_combinations() {
+    assert_eq!(plan_login_on(Some("same"), "same", true), LoginOnPlan::NoOp);
+    assert_eq!(
+        plan_login_on(Some("same"), "same", false),
+        LoginOnPlan::BootstrapExisting
+    );
+    assert_eq!(
+        plan_login_on(None, "new", false),
+        LoginOnPlan::WriteAndBootstrap
+    );
+    assert_eq!(
+        plan_login_on(Some("old"), "new", false),
+        LoginOnPlan::WriteAndBootstrap
+    );
+    assert_eq!(
+        plan_login_on(Some("old"), "new", true),
+        LoginOnPlan::WriteReloadAndBootstrap
+    );
+    assert_eq!(
+        plan_login_on(None, "new", true),
+        LoginOnPlan::WriteReloadAndBootstrap
+    );
+}
+
+#[test]
+fn run_supervisor_returns_already_running_without_spawning_or_restoring() {
+    let dir = temp_dir("dup-supervise");
+    let paths = GaryPaths::under_root(&dir);
+    let daemon_sock = dir.join("garyd.sock");
+    let listener = UnixListener::bind(&paths.socket_path).expect("bind fake gary socket");
+    let pong = Response::Ok {
+        value: serde_json::json!("pong"),
+    }
+    .encode_line()
+    .expect("encode pong");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept ping");
+        let mut line = String::new();
+        let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+        reader.read_line(&mut line).expect("read ping");
+        stream.write_all(pong.as_bytes()).expect("write pong");
+        stream.flush().expect("flush pong");
+    });
+
+    let bin_dir = dir.join("bin");
+    let app_marker = dir.join("app.started");
+    let daemon_marker = dir.join("garyd.started");
+    let launcher_marker = dir.join("launcher.started");
+    let theme_marker = dir.join("theme.started");
+    let binaries = StackBinaries {
+        gary: write_marker_script(&bin_dir, "gary", &app_marker),
+        garyd: Some(write_marker_script(&bin_dir, "garyd", &daemon_marker)),
+        launcher: Some(write_marker_script(
+            &bin_dir,
+            "gary-launcher",
+            &launcher_marker,
+        )),
+        theme: Some(write_marker_script(&bin_dir, "gary-theme", &theme_marker)),
+    };
+
+    let restored = AtomicBool::new(false);
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let exit = run_supervisor_with_binaries(&paths, &daemon_sock, binaries, shutdown, || {
+        restored.store(true, Ordering::SeqCst);
+    });
+    server.join().expect("join fake gary server");
+
+    assert_eq!(exit, ProcessExit::AlreadyRunning);
+    assert!(!restored.load(Ordering::SeqCst));
+    assert!(!app_marker.exists());
+    assert!(!daemon_marker.exists());
+    assert!(!launcher_marker.exists());
+    assert!(!theme_marker.exists());
+    drop(fs::remove_dir_all(dir));
+}
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "integration test polls marker files and triggers clean supervisor shutdown"
+)]
+fn run_supervisor_gates_overlays_on_garyd_readiness_and_restores_on_shutdown() {
+    let dir = temp_dir("gate-overlays");
+    let paths = GaryPaths::under_root(&dir);
+    let missing_daemon_sock = dir.join("missing-garyd.sock");
+    let bin_dir = dir.join("bin");
+    let app_marker = dir.join("app.started");
+    let launcher_marker = dir.join("launcher.started");
+    let theme_marker = dir.join("theme.started");
+
+    let binaries = StackBinaries {
+        gary: write_marker_script(&bin_dir, "gary", &app_marker),
+        garyd: None,
+        launcher: Some(write_marker_script(
+            &bin_dir,
+            "gary-launcher",
+            &launcher_marker,
+        )),
+        theme: Some(write_marker_script(&bin_dir, "gary-theme", &theme_marker)),
+    };
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let shutdown_trigger = Arc::clone(&shutdown);
+    let app_marker_wait = app_marker.clone();
+    let trigger = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !app_marker_wait.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(120));
+        shutdown_trigger.store(true, Ordering::SeqCst);
+    });
+
+    let restored = AtomicBool::new(false);
+    let exit =
+        run_supervisor_with_binaries(&paths, &missing_daemon_sock, binaries, shutdown, || {
+            restored.store(true, Ordering::SeqCst);
+        });
+    trigger.join().expect("join shutdown trigger");
+
+    assert_eq!(exit, ProcessExit::Ok);
+    assert!(app_marker.exists(), "gary app should have started");
+    assert!(
+        !launcher_marker.exists(),
+        "launcher must not spawn while garyd is not ready"
+    );
+    assert!(
+        !theme_marker.exists(),
+        "theme must not spawn while garyd is not ready"
+    );
+    assert!(
+        restored.load(Ordering::SeqCst),
+        "restore_after must run on clean shutdown after app started"
+    );
+
+    let live_daemon_sock = dir.join("live-garyd.sock");
+    let daemon = start_daemon(
+        live_daemon_sock.clone(),
+        Theme::from_palette(&Palette::default()),
+        KeysConfig::default(),
+        Arc::new(NoopSink),
+    )
+    .expect("start in-process garyd");
+
+    let app_marker2 = dir.join("app2.started");
+    let launcher_marker2 = dir.join("launcher2.started");
+    let theme_marker2 = dir.join("theme2.started");
+    let binaries2 = StackBinaries {
+        gary: write_marker_script(&bin_dir, "gary2", &app_marker2),
+        garyd: None,
+        launcher: Some(write_marker_script(
+            &bin_dir,
+            "gary-launcher2",
+            &launcher_marker2,
+        )),
+        theme: Some(write_marker_script(&bin_dir, "gary-theme2", &theme_marker2)),
+    };
+
+    let shutdown2 = Arc::new(AtomicBool::new(false));
+    let shutdown2_trigger = Arc::clone(&shutdown2);
+    let l2 = launcher_marker2.clone();
+    let t2 = theme_marker2.clone();
+    let a2 = app_marker2.clone();
+    let trigger2 = std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while (!a2.exists() || !l2.exists() || !t2.exists()) && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        shutdown2_trigger.store(true, Ordering::SeqCst);
+    });
+
+    let restored2 = AtomicBool::new(false);
+    let exit2 =
+        run_supervisor_with_binaries(&paths, &live_daemon_sock, binaries2, shutdown2, || {
+            restored2.store(true, Ordering::SeqCst);
+        });
+    trigger2.join().expect("join shutdown2 trigger");
+    drop(daemon);
+
+    assert_eq!(exit2, ProcessExit::Ok);
+    assert!(app_marker2.exists(), "gary app should have started");
+    assert!(
+        launcher_marker2.exists(),
+        "launcher should spawn when garyd is ready"
+    );
+    assert!(
+        theme_marker2.exists(),
+        "theme should spawn when garyd is ready"
+    );
+    assert!(restored2.load(Ordering::SeqCst));
+
     drop(fs::remove_dir_all(dir));
 }

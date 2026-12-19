@@ -13,8 +13,9 @@ use std::time::Duration;
 use gary_config::GaryPaths;
 use gary_core::{Supervisor, SupervisorAction};
 use gary_macos::signals::install_shutdown_signals;
-use gary_protocol::ProcessExit;
+use gary_protocol::{MAX_MESSAGE_BYTES, ProcessExit, Request, Response};
 use gary_shell::monotonic_since;
+use gary_socket::request_line;
 use gary_types::{Instant, InvariantViolation, RestartBudget, RestartOutcome};
 use garyd_core::ClientId;
 
@@ -23,6 +24,7 @@ use crate::paths::supervisor_child_args_with_daemon;
 
 const COMPANION_BASE_BACKOFF: Duration = Duration::from_secs(1);
 const COMPANION_MAX_BACKOFF: Duration = Duration::from_secs(30);
+const APP_PING_TIMEOUT: Duration = Duration::from_millis(250);
 const GARYD_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const GARYD_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SUPERVISOR_POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -121,7 +123,7 @@ pub fn wait_for_garyd_ready(
         reason = "supervisor readiness probe polls real daemon socket with a bounded timeout"
     )]
     let start = std::time::Instant::now();
-    let deadline = start + timeout;
+    let deadline = start.checked_add(timeout);
 
     loop {
         if let Some(reason) = abort() {
@@ -132,13 +134,16 @@ pub fn wait_for_garyd_ready(
             reason = "supervisor readiness probe checks remaining bounded deadline"
         )]
         let now = std::time::Instant::now();
-        if now >= deadline {
-            return ReadinessResult::TimedOut {
-                socket: socket_path.to_path_buf(),
-                last_error,
-            };
-        }
-        let sleep_for = poll_interval.min(deadline.saturating_duration_since(now));
+        let sleep_for = match deadline {
+            Some(dl) if now >= dl => {
+                return ReadinessResult::TimedOut {
+                    socket: socket_path.to_path_buf(),
+                    last_error,
+                };
+            }
+            Some(dl) => poll_interval.min(dl.saturating_duration_since(now)),
+            None => poll_interval,
+        };
         #[expect(
             clippy::disallowed_methods,
             reason = "supervisor readiness probe waits briefly between ping attempts"
@@ -269,56 +274,149 @@ impl CompanionSupervisor {
 enum AppSlot {
     Idle,
     Running(Child),
-    WaitingToRespawn { at: std::time::Instant },
+    WaitingToRespawn { at: Option<std::time::Instant> },
+}
+
+enum ManagedState {
+    Stopped,
+    External,
+    Running(Child),
+    BackingOff { retry_at: Instant },
+    GaveUp,
 }
 
 struct ManagedCompanion {
     name: &'static str,
     bin: PathBuf,
     args: Vec<OsString>,
-    child: Option<Child>,
-    controller: CompanionSupervisor,
+    state: ManagedState,
+    budget: RestartBudget,
     is_daemon: bool,
 }
 
 impl ManagedCompanion {
+    fn new(name: &'static str, bin: PathBuf, args: Vec<OsString>, is_daemon: bool) -> Self {
+        Self {
+            name,
+            bin,
+            args,
+            state: ManagedState::Stopped,
+            budget: RestartBudget::default_budget(),
+            is_daemon,
+        }
+    }
+
+    fn record_failure(&mut self, now: Instant) {
+        self.state = match self.budget.record(now) {
+            RestartOutcome::Allow { failures_in_window } => ManagedState::BackingOff {
+                retry_at: now
+                    .saturating_add(CompanionSupervisor::backoff_delay(failures_in_window)),
+            },
+            RestartOutcome::Exhausted { .. } => ManagedState::GaveUp,
+        };
+    }
+
+    fn is_running(&self) -> bool {
+        matches!(self.state, ManagedState::Running(_))
+    }
+
+    fn needs_daemon_ping(&self, now: Instant) -> bool {
+        if self.is_daemon {
+            return false;
+        }
+        match self.state {
+            ManagedState::Stopped => true,
+            ManagedState::BackingOff { retry_at } => now >= retry_at,
+            ManagedState::External | ManagedState::Running(_) | ManagedState::GaveUp => false,
+        }
+    }
+
+    fn try_wait_early_exit(&mut self, now: Instant) -> Option<String> {
+        match std::mem::replace(&mut self.state, ManagedState::Stopped) {
+            ManagedState::Running(mut child) => match child.try_wait() {
+                Ok(Some(status)) => {
+                    self.record_failure(now);
+                    Some(format!("{} exited early ({status})", self.name))
+                }
+                Ok(None) | Err(_) => {
+                    self.state = ManagedState::Running(child);
+                    None
+                }
+            },
+            other => {
+                self.state = other;
+                None
+            }
+        }
+    }
+
+    fn take_child(&mut self) -> Option<Child> {
+        match std::mem::replace(&mut self.state, ManagedState::Stopped) {
+            ManagedState::Running(child) => Some(child),
+            other => {
+                self.state = other;
+                None
+            }
+        }
+    }
+
     fn spawn(&mut self, daemon_socket: &Path, now: Instant) {
         if self.is_daemon && ping_daemon(daemon_socket).is_ok() {
-            self.controller.mark_external();
+            self.state = ManagedState::External;
             return;
         }
         match Command::new(&self.bin).args(&self.args).spawn() {
-            Ok(child) => self.child = Some(child),
+            Ok(child) => self.state = ManagedState::Running(child),
             Err(err) => {
                 eprintln!(
                     "gary supervise: failed to spawn {} ({}): {err}",
                     self.name,
                     self.bin.display()
                 );
-                let _action = self.controller.on_exit(now);
+                self.record_failure(now);
             }
         }
     }
 
-    fn poll(&mut self, daemon_socket: &Path, now: Instant) {
-        if let Some(child) = self.child.as_mut() {
-            match child.try_wait() {
+    fn poll(&mut self, daemon_socket: &Path, now: Instant, daemon_ready: bool) {
+        match std::mem::replace(&mut self.state, ManagedState::Stopped) {
+            ManagedState::Running(mut child) => match child.try_wait() {
                 Ok(Some(status)) => {
                     eprintln!("gary supervise: {} exited ({status})", self.name);
-                    self.child = None;
-                    let _action = self.controller.on_exit(now);
+                    self.record_failure(now);
                 }
-                Ok(None) => {}
+                Ok(None) => self.state = ManagedState::Running(child),
                 Err(err) => {
                     eprintln!("gary supervise: failed to poll {}: {err}", self.name);
+                    self.state = ManagedState::Running(child);
+                }
+            },
+            ManagedState::Stopped => {
+                if self.is_daemon || daemon_ready {
+                    self.spawn(daemon_socket, now);
                 }
             }
-            return;
-        }
-        if self.controller.poll(now) == CompanionAction::Spawn {
-            self.spawn(daemon_socket, now);
+            ManagedState::BackingOff { retry_at } => {
+                if now >= retry_at && (self.is_daemon || daemon_ready) {
+                    self.spawn(daemon_socket, now);
+                } else {
+                    self.state = ManagedState::BackingOff { retry_at };
+                }
+            }
+            ManagedState::External => self.state = ManagedState::External,
+            ManagedState::GaveUp => self.state = ManagedState::GaveUp,
         }
     }
+}
+
+fn is_gary_app_running(socket_path: &Path) -> bool {
+    let Ok(wire) = Request::Ping.encode_line() else {
+        return false;
+    };
+    let Ok(raw) = request_line(socket_path, &wire, MAX_MESSAGE_BYTES, APP_PING_TIMEOUT) else {
+        return false;
+    };
+    matches!(Response::decode_line(&raw), Ok(Response::Ok { .. }))
 }
 
 fn send_sigterm(pid: u32) {
@@ -345,7 +443,7 @@ fn stop_children(children: &mut [(&'static str, Child)], grace: Duration) {
         clippy::disallowed_methods,
         reason = "supervisor shutdown waits a bounded grace period for SIGTERM exit"
     )]
-    let deadline = std::time::Instant::now() + grace;
+    let deadline = std::time::Instant::now().checked_add(grace);
     loop {
         let mut any_running = false;
         for (_, child) in children.iter_mut() {
@@ -360,7 +458,7 @@ fn stop_children(children: &mut [(&'static str, Child)], grace: Duration) {
             clippy::disallowed_methods,
             reason = "supervisor shutdown checks grace deadline"
         )]
-        if std::time::Instant::now() >= deadline {
+        if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
             break;
         }
         #[expect(
@@ -398,30 +496,39 @@ fn spawn_shutdown_watcher() -> Arc<AtomicBool> {
     flag
 }
 
+struct AppLaunch<'a> {
+    exe: &'a Path,
+    paths: &'a GaryPaths,
+    daemon_socket: &'a Path,
+    origin: std::time::Instant,
+}
+
 fn apply_supervisor_action(
     action: SupervisorAction,
-    exe: &Path,
-    paths: &GaryPaths,
-    daemon_socket: &Path,
+    launch: &AppLaunch<'_>,
     app_slot: &mut AppSlot,
+    started_app: &mut bool,
     sup: &mut Supervisor,
-    origin: std::time::Instant,
 ) -> Option<ProcessExit> {
     let mut pending = action;
     loop {
         match pending {
             SupervisorAction::SpawnChild => {
-                match Command::new(exe)
-                    .args(supervisor_child_args_with_daemon(paths, daemon_socket))
+                match Command::new(launch.exe)
+                    .args(supervisor_child_args_with_daemon(
+                        launch.paths,
+                        launch.daemon_socket,
+                    ))
                     .spawn()
                 {
                     Ok(child) => {
+                        *started_app = true;
                         *app_slot = AppSlot::Running(child);
                         return None;
                     }
                     Err(err) => {
                         eprintln!("gary supervise: failed to spawn gary app: {err}");
-                        pending = sup.on_child_exit(1, monotonic_since(origin));
+                        pending = sup.on_child_exit(1, monotonic_since(launch.origin));
                     }
                 }
             }
@@ -430,7 +537,7 @@ fn apply_supervisor_action(
                     clippy::disallowed_methods,
                     reason = "supervisor runner computes real monotonic respawn deadline"
                 )]
-                let at = std::time::Instant::now() + delay;
+                let at = std::time::Instant::now().checked_add(delay);
                 *app_slot = AppSlot::WaitingToRespawn { at };
                 return None;
             }
@@ -442,29 +549,23 @@ fn apply_supervisor_action(
     }
 }
 
-/// Supervises `garyd` (reusing an already-running daemon if present), `gary-launcher`,
-/// `gary-theme`, and `gary app` under the M11 crash supervisor.
+/// Supervises `garyd` (reusing an already-running daemon if present), `gary app`,
+/// `gary-launcher`, and `gary-theme` using explicit `binaries` and an injected shutdown flag.
 ///
-/// Calls `restore_after` on exit (unless `gary app` exited with `ProcessExit::AlreadyRunning`)
-/// after sending `SIGTERM` (and `SIGKILL` if stuck) to all children started by this supervisor.
+/// Probes `paths.socket_path` first and returns [`ProcessExit::AlreadyRunning`] without spawning
+/// children or calling `restore_after` when another `gary` instance already responds. Companion
+/// overlays are spawned/respawned only when `garyd` responds to `BusRequest::Ping`.
 #[must_use]
-pub fn run_supervisor(
+pub fn run_supervisor_with_binaries(
     paths: &GaryPaths,
     daemon_socket: &Path,
+    binaries: StackBinaries,
+    shutdown_requested: Arc<AtomicBool>,
     restore_after: impl FnOnce(),
 ) -> ProcessExit {
-    let Ok(exe) = std::env::current_exe() else {
-        eprintln!("could not locate gary executable");
-        restore_after();
-        return ProcessExit::Error;
-    };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "binary lookup reads PATH once at supervisor startup"
-    )]
-    let path_var = std::env::var_os("PATH");
-    let binaries = resolve_stack_binaries(&exe, path_var.as_deref());
-    let shutdown_requested = spawn_shutdown_watcher();
+    if is_gary_app_running(&paths.socket_path) {
+        return ProcessExit::AlreadyRunning;
+    }
 
     #[expect(
         clippy::disallowed_methods,
@@ -479,19 +580,14 @@ pub fn run_supervisor(
             daemon_socket.display()
         );
     } else if let Some(garyd_bin) = binaries.garyd {
-        let mut managed = ManagedCompanion {
-            name: "garyd",
-            bin: garyd_bin,
-            args: garyd_child_args(paths, daemon_socket),
-            child: None,
-            controller: CompanionSupervisor::new(),
-            is_daemon: true,
-        };
-        if managed.controller.start() == CompanionAction::Spawn {
-            managed.spawn(daemon_socket, monotonic_since(origin));
-        }
-        if managed.child.is_some() {
-            let child_ref = &mut managed.child;
+        let mut managed = ManagedCompanion::new(
+            "garyd",
+            garyd_bin,
+            garyd_child_args(paths, daemon_socket),
+            true,
+        );
+        managed.spawn(daemon_socket, monotonic_since(origin));
+        if managed.is_running() {
             let readiness = wait_for_garyd_ready(
                 daemon_socket,
                 GARYD_READY_TIMEOUT,
@@ -500,13 +596,7 @@ pub fn run_supervisor(
                     if shutdown_requested.load(Ordering::SeqCst) {
                         return Some("shutdown requested".to_owned());
                     }
-                    if let Some(child) = child_ref.as_mut()
-                        && let Ok(Some(status)) = child.try_wait()
-                    {
-                        *child_ref = None;
-                        return Some(format!("garyd exited early ({status})"));
-                    }
-                    None
+                    managed.try_wait_early_exit(monotonic_since(origin))
                 },
             );
             match readiness {
@@ -519,9 +609,6 @@ pub fn run_supervisor(
                 }
                 ReadinessResult::Aborted(reason) => {
                     eprintln!("gary supervise: garyd startup aborted: {reason}");
-                    if managed.child.is_none() {
-                        let _action = managed.controller.on_exit(monotonic_since(origin));
-                    }
                 }
             }
         }
@@ -534,35 +621,32 @@ pub fn run_supervisor(
         ("gary-theme", binaries.theme),
     ] {
         if let Some(bin) = maybe_bin {
-            let mut comp = ManagedCompanion {
+            companions.push(ManagedCompanion::new(
                 name,
                 bin,
-                args: companion_child_args(daemon_socket),
-                child: None,
-                controller: CompanionSupervisor::new(),
-                is_daemon: false,
-            };
-            if comp.controller.start() == CompanionAction::Spawn
-                && !shutdown_requested.load(Ordering::SeqCst)
-            {
-                comp.spawn(daemon_socket, monotonic_since(origin));
-            }
-            companions.push(comp);
+                companion_child_args(daemon_socket),
+                false,
+            ));
         }
     }
 
+    let launch = AppLaunch {
+        exe: &binaries.gary,
+        paths,
+        daemon_socket,
+        origin,
+    };
     let mut sup = Supervisor::new();
     let mut app_slot = AppSlot::Idle;
+    let mut started_app = false;
     let exit_code = if shutdown_requested.load(Ordering::SeqCst) {
         ProcessExit::Ok
     } else if let Some(code) = apply_supervisor_action(
         sup.start(),
-        &exe,
-        paths,
-        daemon_socket,
+        &launch,
         &mut app_slot,
+        &mut started_app,
         &mut sup,
-        origin,
     ) {
         code
     } else {
@@ -586,13 +670,12 @@ pub fn run_supervisor(
                         None
                     }
                 },
-                AppSlot::WaitingToRespawn { at } =>
-                {
+                AppSlot::WaitingToRespawn { at } => {
                     #[expect(
                         clippy::disallowed_methods,
                         reason = "supervisor runner checks real monotonic respawn deadline"
                     )]
-                    if std::time::Instant::now() >= *at {
+                    if at.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
                         sup.on_pause_elapsed()
                     } else {
                         None
@@ -602,22 +685,22 @@ pub fn run_supervisor(
             if let Some(action) = app_event
                 && let Some(code) = apply_supervisor_action(
                     action,
-                    &exe,
-                    paths,
-                    daemon_socket,
+                    &launch,
                     &mut app_slot,
+                    &mut started_app,
                     &mut sup,
-                    origin,
                 )
             {
                 break code;
             }
 
             if let Some(d) = daemon.as_mut() {
-                d.poll(daemon_socket, now);
+                d.poll(daemon_socket, now, false);
             }
+            let any_needs_ping = companions.iter().any(|c| c.needs_daemon_ping(now));
+            let daemon_ready = any_needs_ping && ping_daemon(daemon_socket).is_ok();
             for comp in &mut companions {
-                comp.poll(daemon_socket, now);
+                comp.poll(daemon_socket, now, daemon_ready);
             }
 
             #[expect(
@@ -633,21 +716,49 @@ pub fn run_supervisor(
         first_wave.push(("gary app", child));
     }
     for comp in &mut companions {
-        if let Some(child) = comp.child.take() {
+        if let Some(child) = comp.take_child() {
             first_wave.push((comp.name, child));
         }
     }
     stop_children(&mut first_wave, SHUTDOWN_GRACE);
 
     if let Some(d) = daemon.as_mut()
-        && let Some(child) = d.child.take()
+        && let Some(child) = d.take_child()
     {
         let mut second_wave = [("garyd", child)];
         stop_children(&mut second_wave, SHUTDOWN_GRACE);
     }
 
-    if exit_code != ProcessExit::AlreadyRunning {
+    if started_app && exit_code != ProcessExit::AlreadyRunning {
         restore_after();
     }
     exit_code
+}
+
+/// Supervises `garyd` (reusing an already-running daemon if present), `gary app`,
+/// `gary-launcher`, and `gary-theme` under the M11 crash supervisor.
+#[must_use]
+pub fn run_supervisor(
+    paths: &GaryPaths,
+    daemon_socket: &Path,
+    restore_after: impl FnOnce(),
+) -> ProcessExit {
+    let Ok(exe) = std::env::current_exe() else {
+        eprintln!("could not locate gary executable");
+        return ProcessExit::Error;
+    };
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "binary lookup reads PATH once at supervisor startup"
+    )]
+    let path_var = std::env::var_os("PATH");
+    let binaries = resolve_stack_binaries(&exe, path_var.as_deref());
+    let shutdown_requested = spawn_shutdown_watcher();
+    run_supervisor_with_binaries(
+        paths,
+        daemon_socket,
+        binaries,
+        shutdown_requested,
+        restore_after,
+    )
 }
