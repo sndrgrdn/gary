@@ -9,14 +9,15 @@ mod doctor;
 mod plugin_cli;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gary::daemon_cli;
-use gary::paths::{ParsedCommand, parse_global_args, supervisor_child_args};
+use gary::login;
+use gary::paths::{ParsedCommand, parse_global_args};
+use gary::supervise;
 use gary_config::{GaryPaths, SystemRestoreFile};
-use gary_core::{Supervisor, SupervisorAction};
 use gary_macos::MacosPlatform;
 use gary_protocol::{MAX_MESSAGE_BYTES, ProcessExit, Request, Response};
 use gary_shell::driver::start_ipc_server;
@@ -61,9 +62,10 @@ Commands:
   launcher                      Toggle gary-launcher via garyd
   theme                         Toggle gary-theme via garyd
   emit <action>                 Emit a named bus action over garyd.sock
+  login [on|off|status]         Manage the LaunchAgent login item
   restore-after                 Restore menu bar / Dock if a prior run crashed
   app [--headless]              Run the live Rune Gary shell (or headless IPC daemon)
-  supervise                     Run Gary under the M11 crash supervisor"
+  supervise                     Run the full Gary stack under the M11 crash supervisor"
 }
 
 fn exit_with(code: ProcessExit) -> ExitCode {
@@ -100,7 +102,7 @@ fn main() -> ExitCode {
             .ok()
             .is_some_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"));
         if in_app_bundle {
-            return run_supervisor(&paths, platform.as_ref());
+            return run_supervisor(&paths, &daemon_socket_path, platform.as_ref());
         }
         println!("{}", usage());
         return exit_with(ProcessExit::Usage);
@@ -134,8 +136,9 @@ fn main() -> ExitCode {
         "launcher" => exit_with(daemon_cli::run_launcher(&rest, &daemon_socket_path)),
         "theme" => exit_with(daemon_cli::run_theme(&rest, &daemon_socket_path)),
         "emit" => exit_with(daemon_cli::run_emit(&rest, &daemon_socket_path)),
+        "login" => exit_with(login::run_login(&rest, &paths.log_path)),
         "restore-after" => run_restore_after(&paths, platform.as_ref()),
-        "supervise" => run_supervisor(&paths, platform.as_ref()),
+        "supervise" => run_supervisor(&paths, &daemon_socket_path, platform.as_ref()),
         "app" => run_app(&rest, &paths, daemon_socket_path, platform),
         _ => send_ipc_command(&cmd, &rest, &paths.socket_path),
     }
@@ -274,44 +277,10 @@ fn run_restore_after(paths: &GaryPaths, platform: &dyn Platform) -> ExitCode {
     }
 }
 
-fn run_supervisor(paths: &GaryPaths, platform: &dyn Platform) -> ExitCode {
-    let Ok(exe) = std::env::current_exe() else {
-        eprintln!("could not locate gary executable");
-        return exit_with(ProcessExit::Error);
-    };
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "supervisor process samples real monotonic clock for restart budget"
-    )]
-    let origin = std::time::Instant::now();
-    let mut sup = Supervisor::new();
-    let mut action = sup.start();
-
-    loop {
-        match action {
-            SupervisorAction::SpawnChild => {
-                let status = Command::new(&exe)
-                    .args(supervisor_child_args(paths))
-                    .status();
-                let code = status.ok().and_then(|s| s.code()).unwrap_or(1);
-                action = sup.on_child_exit(code, monotonic_since(origin));
-            }
-            SupervisorAction::WaitAndSpawn(delay) => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "supervisor process sleeps between child respawns"
-                )]
-                std::thread::sleep(delay);
-                action = sup.on_pause_elapsed().unwrap_or(SupervisorAction::NoOp);
-            }
-            SupervisorAction::RestoreDesktopAndExit(code) => {
-                let _restored = run_restore_after(paths, platform);
-                return exit_with(code);
-            }
-            SupervisorAction::Exit(code) => return exit_with(code),
-            SupervisorAction::NoOp => return exit_with(ProcessExit::Ok),
-        }
-    }
+fn run_supervisor(paths: &GaryPaths, daemon_socket: &Path, platform: &dyn Platform) -> ExitCode {
+    exit_with(supervise::run_supervisor(paths, daemon_socket, || {
+        let _restored = run_restore_after(paths, platform);
+    }))
 }
 
 fn run_app(

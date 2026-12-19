@@ -1,7 +1,7 @@
 //! Global CLI path flags and exact path resolution shared with the supervisor child.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gary_config::GaryPaths;
 
@@ -148,9 +148,7 @@ pub fn parse_global_args(args: Vec<String>) -> Result<ParsedCommand, String> {
     })
 }
 
-/// Builds the exact argument vector that `supervise` forwards to its `gary app` child.
-#[must_use]
-pub fn supervisor_child_args(paths: &GaryPaths) -> Vec<OsString> {
+fn base_path_args(paths: &GaryPaths) -> Vec<OsString> {
     vec![
         OsString::from("--config-dir"),
         paths.config_dir.as_os_str().to_os_string(),
@@ -160,6 +158,23 @@ pub fn supervisor_child_args(paths: &GaryPaths) -> Vec<OsString> {
         paths.socket_path.as_os_str().to_os_string(),
         OsString::from("--log"),
         paths.log_path.as_os_str().to_os_string(),
-        OsString::from("app"),
     ]
+}
+
+/// Builds the exact argument vector that `supervise` forwards to its `gary app` child.
+#[must_use]
+pub fn supervisor_child_args(paths: &GaryPaths) -> Vec<OsString> {
+    let mut args = base_path_args(paths);
+    args.push(OsString::from("app"));
+    args
+}
+
+/// Builds the argument vector that `supervise` forwards to `gary app`, including `--daemon-socket`.
+#[must_use]
+pub fn supervisor_child_args_with_daemon(paths: &GaryPaths, daemon_socket: &Path) -> Vec<OsString> {
+    let mut args = base_path_args(paths);
+    args.push(OsString::from("--daemon-socket"));
+    args.push(daemon_socket.as_os_str().to_os_string());
+    args.push(OsString::from("app"));
+    args
 }

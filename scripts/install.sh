@@ -37,7 +37,10 @@ main() {
         mkdir -p "$HOME/Applications"
         rm -rf "$HOME/Applications/.Gary.app.new" "$HOME/Applications/.Gary.app.old"
         ditto "$work/unzipped/Gary.app" "$HOME/Applications/.Gary.app.new"
-        if [ -x "$APP/Contents/MacOS/gary" ]; then "$APP/Contents/MacOS/gary" quit; fi
+        if [ -x "$APP/Contents/MacOS/gary" ]; then
+            "$APP/Contents/MacOS/gary" login off >/dev/null 2>&1 || true
+            "$APP/Contents/MacOS/gary" quit >/dev/null 2>&1 || true
+        fi
         if [ -d "$APP" ]; then mv "$APP" "$HOME/Applications/.Gary.app.old"; fi
         mv "$HOME/Applications/.Gary.app.new" "$APP"
         rm -rf "$HOME/Applications/.Gary.app.old"
