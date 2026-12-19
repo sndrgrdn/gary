@@ -101,6 +101,11 @@ impl SystemClaims {
     }
 
     #[must_use]
+    pub fn active_dock_reserve(&self) -> Option<(DockEdge, f64)> {
+        self.applied().dock.map(|d| (d.edge, d.size))
+    }
+
+    #[must_use]
     pub fn has_any_applied_claim(&self) -> bool {
         let applied = self.applied();
         applied.menubar || applied.dock.is_some()

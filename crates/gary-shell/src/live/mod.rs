@@ -2,6 +2,7 @@
 //! bar overlays, dynamic plugin surface overlays, toast overlay, zero-idle-wake `Condvar` +
 //! `AppHandle::wake()` scheduler, desktop pointer menu-bar reveal, and FS config watcher).
 
+mod insets;
 mod overlays;
 
 use std::any::Any;
@@ -172,6 +173,7 @@ pub(super) struct LiveAppState {
     any_surface_mounted: Arc<AtomicBool>,
     pointer_monitor: PointerMonitor,
     metric_handles: Rc<RefCell<OverlayMetricHandles>>,
+    insets_pub: insets::InsetsPublisher,
 }
 
 impl LiveAppState {
@@ -452,6 +454,9 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
     if had_overlay_commands {
         state.refresh_metric_handles();
     }
+    if had_overlay_commands || dirty {
+        insets::sync_live_insets(state);
+    }
 
     let want_media_retry = matches!(state.media_keys, SyncState::Failed { .. });
     let want_hyper_retry = state.driver.borrow().needs_hyperkey_retry();
@@ -482,6 +487,7 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
     }
 
     if let Some(code) = exited {
+        state.insets_pub.clear();
         if let Ok(mut slot) = state.exit_slot.lock() {
             *slot = Some(code);
         }
@@ -559,6 +565,7 @@ pub fn run_live_shell(cfg: ShellDriverConfig) -> Result<ProcessExit, ShellDriver
     let platform_for_cleanup = Arc::clone(&cfg.platform);
     let socket_path = cfg.paths.socket_path.clone();
     let config_dir: PathBuf = cfg.paths.config_dir.clone();
+    let insets_path = cfg.paths.insets_file();
     let display_rects: Arc<Vec<(DisplayId, Rect)>> = Arc::new(
         cfg.displays
             .iter()
@@ -643,6 +650,7 @@ pub fn run_live_shell(cfg: ShellDriverConfig) -> Result<ProcessExit, ShellDriver
             any_surface_mounted: any_mounted_for_init,
             pointer_monitor: PointerMonitor::Pending,
             metric_handles: metric_handles_for_init,
+            insets_pub: insets::InsetsPublisher::new(insets_path, std::process::id()),
         }
     })
     .windowless()

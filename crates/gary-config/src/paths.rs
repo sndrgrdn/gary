@@ -55,6 +55,11 @@ impl GaryPaths {
     }
 
     #[must_use]
+    pub fn insets_file(&self) -> PathBuf {
+        self.config_dir.join("insets.json")
+    }
+
+    #[must_use]
     pub fn user_plugins_dir(&self) -> PathBuf {
         self.config_dir.join("plugins")
     }
