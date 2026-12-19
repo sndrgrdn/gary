@@ -1,17 +1,20 @@
 //! Non-blocking bridge between `gary-bar` (`gary-shell`) and `garyd.sock`.
 //!
-//! When `garyd` is reachable, subscribes to [`BusTopic::Theme`] on a background reader thread
-//! (zero idle wakeups) and publishes per-display [`DisplayInsets`] asynchronously via a dedicated
-//! writer thread. When `garyd` is absent, falls back cleanly to standalone mode.
+//! Uses [`ClientSupervisor`] to maintain a persistent subscription to [`BusTopic::Theme`] with
+//! exponential reconnect backoff, and publishes per-display [`DisplayInsets`] asynchronously via
+//! a dedicated writer thread that caches and re-sends the latest insets on every (re)connect.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 
-use gary_client::{BusMode, GaryClient, GaryWriter};
-use gary_config::{Palette, Theme};
-use gary_types::DisplayId;
+use gary_client::{
+    ClientSender, ClientSupervisor, ConnectionState, SupervisorConfig, SupervisorEvent,
+    load_standalone_theme,
+};
+use gary_config::Theme;
+use gary_types::{DisplayId, InvariantViolation};
 use garyd_core::{BusMessage, BusTopic, DisplayInsets};
 
 /// Connection mode of [`DaemonBridge`].
@@ -19,20 +22,32 @@ use garyd_core::{BusMessage, BusTopic, DisplayInsets};
 pub enum DaemonBridgeMode {
     /// Connected to a live `garyd` bus; receives theme updates and publishes insets.
     Connected,
-    /// Standalone fallback (`garyd` was not reachable); `update_insets` is a no-op.
+    /// Attempting initial connection to `garyd` in the background (fallback theme active).
+    Connecting,
+    /// Disconnected from `garyd`; reconnecting with exponential backoff in the background.
+    Reconnecting,
+    /// Explicitly standalone (`DaemonBridge::standalone`); no socket connection is attempted.
     Standalone,
+    /// Bridge has been closed or dropped.
+    Closed,
+}
+
+enum WriterCommand {
+    Bind(ClientSender),
+    Connected,
+    UpdateInsets(BTreeMap<DisplayId, DisplayInsets>),
 }
 
 enum BridgeState {
     Standalone {
         theme: Theme,
     },
-    Connected {
-        insets_tx: mpsc::Sender<BTreeMap<DisplayId, DisplayInsets>>,
+    Supervised {
+        fallback_theme: Theme,
+        supervisor: ClientSupervisor,
+        writer_tx: mpsc::Sender<WriterCommand>,
         last_insets: Option<BTreeMap<DisplayId, DisplayInsets>>,
-        shutdown_handle: GaryWriter,
         writer_thread: JoinHandle<()>,
-        reader_thread: JoinHandle<()>,
     },
     Closed,
 }
@@ -51,10 +66,12 @@ impl DaemonBridge {
         }
     }
 
-    /// Connects to `garyd` at `socket_path`, or falls back to standalone mode loading `palette_path`.
+    /// Connects to `garyd` at `socket_path` with background supervision and automatic reconnect.
     ///
-    /// When connected, `on_theme` is invoked on a background thread for every [`BusMessage::Theme`]
-    /// pushed by `garyd` (initial active theme, live previews, commits, and reverts).
+    /// If `garyd` is already reachable, the bridge returns in [`DaemonBridgeMode::Connected`].
+    /// Otherwise it loads `palette_path` as the fallback theme and reconnects in the background.
+    /// `on_theme` is invoked on the supervisor thread for every [`BusMessage::Theme`] pushed by
+    /// `garyd` (initial active theme, live previews, commits, and reverts).
     #[must_use]
     pub fn connect_or_standalone<F>(
         socket_path: &Path,
@@ -64,98 +81,93 @@ impl DaemonBridge {
     where
         F: Fn(Theme, bool) + Send + Sync + 'static,
     {
-        let mut client =
-            match GaryClient::connect_or_standalone(socket_path, "gary-bar", palette_path) {
-                BusMode::Connected(client) => client,
-                BusMode::Standalone { theme } => return Self::standalone(theme),
-            };
-
-        if client.set_subscriptions(vec![BusTopic::Theme]).is_err() {
-            return Self::standalone(load_standalone_theme(palette_path));
-        }
-
-        let Ok(mut writer) = client.try_clone_writer() else {
-            return Self::standalone(load_standalone_theme(palette_path));
-        };
-        let Ok(shutdown_handle) = client.try_clone_writer() else {
-            return Self::standalone(load_standalone_theme(palette_path));
-        };
-
-        let (insets_tx, insets_rx) = mpsc::channel::<BTreeMap<DisplayId, DisplayInsets>>();
+        let fallback_theme = load_standalone_theme(palette_path);
+        let (writer_tx, writer_rx) = mpsc::channel::<WriterCommand>();
 
         let Ok(writer_thread) = thread::Builder::new()
             .name("gary-daemon-writer".to_owned())
-            .spawn(move || {
-                while let Ok(insets) = insets_rx.recv() {
-                    if writer.update_insets(insets).is_err() {
-                        break;
-                    }
-                }
-            })
+            .spawn(move || run_writer_loop(&writer_rx))
         else {
-            return Self::standalone(load_standalone_theme(palette_path));
+            return Self::standalone(fallback_theme);
         };
 
-        let Ok(reader_thread) = thread::Builder::new()
-            .name("gary-daemon-reader".to_owned())
-            .spawn(move || {
-                loop {
-                    match client.read_message() {
-                        Ok(Some(BusMessage::Theme { theme, preview })) => {
-                            on_theme(theme, preview);
-                        }
-                        Ok(Some(_)) => {}
-                        Ok(None) | Err(_) => break,
-                    }
-                }
-            })
-        else {
-            drop(insets_tx);
-            drop(writer_thread.join());
-            return Self::standalone(load_standalone_theme(palette_path));
-        };
+        let config = SupervisorConfig::new(socket_path.to_path_buf(), "gary-bar")
+            .with_subscriptions(vec![BusTopic::Theme]);
+        let tx_for_events = writer_tx.clone();
+        let supervisor = ClientSupervisor::connect_or_start(config, move |event| match event {
+            SupervisorEvent::Connected { .. } => {
+                drop(tx_for_events.send(WriterCommand::Connected));
+            }
+            SupervisorEvent::Message(BusMessage::Theme { theme, preview }) => {
+                on_theme(theme, preview);
+            }
+            SupervisorEvent::Message(_) | SupervisorEvent::Disconnected => {}
+        });
+
+        drop(writer_tx.send(WriterCommand::Bind(supervisor.sender())));
 
         Self {
-            state: BridgeState::Connected {
-                insets_tx,
+            state: BridgeState::Supervised {
+                fallback_theme,
+                supervisor,
+                writer_tx,
                 last_insets: None,
-                shutdown_handle,
                 writer_thread,
-                reader_thread,
             },
         }
     }
 
-    /// Returns whether this bridge is connected to `garyd` or running standalone.
+    /// Returns the current [`DaemonBridgeMode`] reflecting live supervisor liveness.
     #[must_use]
-    pub const fn mode(&self) -> DaemonBridgeMode {
+    pub fn mode(&self) -> DaemonBridgeMode {
         match &self.state {
-            BridgeState::Connected { .. } => DaemonBridgeMode::Connected,
-            BridgeState::Standalone { .. } | BridgeState::Closed => DaemonBridgeMode::Standalone,
+            BridgeState::Standalone { .. } => DaemonBridgeMode::Standalone,
+            BridgeState::Supervised { supervisor, .. } => match supervisor.state() {
+                ConnectionState::Connecting { .. } => DaemonBridgeMode::Connecting,
+                ConnectionState::Connected { .. } => DaemonBridgeMode::Connected,
+                ConnectionState::Reconnecting { .. } => DaemonBridgeMode::Reconnecting,
+                ConnectionState::Stopped => DaemonBridgeMode::Closed,
+            },
+            BridgeState::Closed => DaemonBridgeMode::Closed,
         }
     }
 
     /// Returns `true` when connected to a live `garyd` bus.
     #[must_use]
-    pub const fn is_connected(&self) -> bool {
-        matches!(self.state, BridgeState::Connected { .. })
+    pub fn is_connected(&self) -> bool {
+        self.mode() == DaemonBridgeMode::Connected
     }
 
-    /// Returns the fallback theme loaded in standalone mode, or `None` when connected to `garyd`.
+    /// Returns the fallback theme while standalone or not yet connected, or `None` when connected
+    /// or closed.
     #[must_use]
-    pub const fn standalone_theme(&self) -> Option<&Theme> {
+    pub fn standalone_theme(&self) -> Option<&Theme> {
         match &self.state {
             BridgeState::Standalone { theme } => Some(theme),
-            BridgeState::Connected { .. } | BridgeState::Closed => None,
+            BridgeState::Supervised {
+                fallback_theme,
+                supervisor,
+                ..
+            } => (!supervisor.is_connected()).then_some(fallback_theme),
+            BridgeState::Closed => None,
         }
     }
 
-    /// Publishes per-display reserved bar insets to `garyd` asynchronously, deduplicating unchanged maps.
+    /// Verifies invariants of the underlying supervisor state machine.
+    pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        match &self.state {
+            BridgeState::Supervised { supervisor, .. } => supervisor.check_invariants(),
+            BridgeState::Standalone { .. } | BridgeState::Closed => Ok(()),
+        }
+    }
+
+    /// Publishes per-display reserved bar insets to `garyd` asynchronously, deduplicating
+    /// unchanged maps and caching them for automatic resend after reconnect.
     ///
-    /// No-op in standalone mode.
+    /// No-op in standalone or closed mode.
     pub fn update_insets(&mut self, insets: BTreeMap<DisplayId, DisplayInsets>) {
-        if let BridgeState::Connected {
-            insets_tx,
+        if let BridgeState::Supervised {
+            writer_tx,
             last_insets,
             ..
         } = &mut self.state
@@ -164,7 +176,7 @@ impl DaemonBridge {
                 return;
             }
             *last_insets = Some(insets.clone());
-            drop(insets_tx.send(insets));
+            drop(writer_tx.send(WriterCommand::UpdateInsets(insets)));
         }
     }
 
@@ -177,26 +189,38 @@ impl DaemonBridge {
 impl Drop for DaemonBridge {
     fn drop(&mut self) {
         let prev = std::mem::replace(&mut self.state, BridgeState::Closed);
-        if let BridgeState::Connected {
-            insets_tx,
-            shutdown_handle,
+        if let BridgeState::Supervised {
+            mut supervisor,
+            writer_tx,
             writer_thread,
-            reader_thread,
             ..
         } = prev
         {
-            drop(insets_tx);
+            // Shut down the socket and stop the supervisor before joining the writer thread so
+            // any in-flight write unblocks immediately and cannot hang on drop.
+            supervisor.stop();
+            drop(writer_tx);
             drop(writer_thread.join());
-            drop(shutdown_handle.shutdown());
-            drop(reader_thread.join());
         }
     }
 }
 
-fn load_standalone_theme(palette_path: Option<&Path>) -> Theme {
-    let palette = palette_path
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|raw| Palette::parse_toml(&raw).ok())
-        .unwrap_or_default();
-    Theme::from_palette(&palette)
+fn run_writer_loop(writer_rx: &mpsc::Receiver<WriterCommand>) {
+    let mut sender: Option<ClientSender> = None;
+    let mut cached_insets: Option<BTreeMap<DisplayId, DisplayInsets>> = None;
+
+    while let Ok(cmd) = writer_rx.recv() {
+        match cmd {
+            WriterCommand::Bind(new_sender) => {
+                sender = Some(new_sender);
+            }
+            WriterCommand::Connected => {}
+            WriterCommand::UpdateInsets(insets) => {
+                cached_insets = Some(insets);
+            }
+        }
+        if let (Some(s), Some(insets)) = (&sender, &cached_insets) {
+            drop(s.update_insets(insets.clone()));
+        }
+    }
 }
