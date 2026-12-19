@@ -16,7 +16,10 @@ use gary_ui::{OverlayKey, ThemeTokens};
 use garyd_core::{BusMessage, BusRequest};
 
 pub use calc::{CalcResult, evaluate};
-pub use catalog::{AppEntry, PlistMetadata, parse_info_plist_xml, scan_app_dirs};
+pub use catalog::{
+    AppEntry, CatalogCache, PlistMetadata, parse_info_plist_xml, scan_app_dirs,
+    scan_app_dirs_cached,
+};
 pub use ranker::{
     DEFAULT_HALF_LIFE_SECS, FrecencyIoError, FrecencyRecord, FrecencyStore, RankedApp, fuzzy_score,
     rank_apps,

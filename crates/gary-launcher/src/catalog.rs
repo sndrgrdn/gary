@@ -1,12 +1,16 @@
-//! Deterministic `.app` bundle scanner with `Info.plist` metadata extraction.
+//! Deterministic `.app` bundle scanner with `Info.plist` metadata extraction and mtime caching.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::SystemTime;
 
 const MAX_SCAN_DEPTH: usize = 2;
 const BPLIST_MAGIC: &[u8] = b"bplist";
+
+/// Cache of parsed `Info.plist` metadata keyed by bundle path and `Info.plist` modification time.
+pub type CatalogCache = BTreeMap<PathBuf, (Option<SystemTime>, PlistMetadata)>;
 
 /// One launchable macOS application discovered in an application directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,15 +65,19 @@ pub struct PlistMetadata {
     pub bundle_id: Option<String>,
     /// `CFBundleDisplayName` (falling back to `CFBundleName`), when present and resolved.
     pub display_name: Option<String>,
+    /// Whether `LSBackgroundOnly` or `LSUIElement` marks the bundle as background/agent-only.
+    pub is_background: bool,
 }
 
-/// Parses top-level `CFBundleIdentifier`, `CFBundleDisplayName`, and `CFBundleName` string
-/// entries from an XML plist document without descending into nested `<dict>` elements.
+/// Parses top-level `CFBundleIdentifier`, `CFBundleDisplayName`, `CFBundleName`,
+/// `LSBackgroundOnly`, and `LSUIElement` entries from an XML plist document without descending
+/// into nested `<dict>` elements.
 #[must_use]
 pub fn parse_info_plist_xml(xml: &str) -> PlistMetadata {
     let mut bundle_id = None;
     let mut display_name = None;
     let mut bundle_name = None;
+    let mut is_background = false;
     let mut dict_depth: usize = 0;
     let mut pending_key: Option<String> = None;
     let mut rest = xml;
@@ -120,12 +128,27 @@ pub fn parse_info_plist_xml(xml: &str) -> PlistMetadata {
                 let decoded = unescape_xml(content.trim());
                 pending_key = if matches!(
                     decoded.as_str(),
-                    "CFBundleIdentifier" | "CFBundleDisplayName" | "CFBundleName"
+                    "CFBundleIdentifier"
+                        | "CFBundleDisplayName"
+                        | "CFBundleName"
+                        | "LSBackgroundOnly"
+                        | "LSUIElement"
                 ) {
                     Some(decoded)
                 } else {
                     None
                 };
+            }
+            "true" if dict_depth == 1 => {
+                if matches!(
+                    pending_key.take().as_deref(),
+                    Some("LSBackgroundOnly" | "LSUIElement")
+                ) {
+                    is_background = true;
+                }
+            }
+            "false" if dict_depth == 1 => {
+                let _ = pending_key.take();
             }
             "string" if dict_depth == 1 && !self_closing => {
                 let Some((content, after)) = read_element_text(rest, "</string>") else {
@@ -134,19 +157,22 @@ pub fn parse_info_plist_xml(xml: &str) -> PlistMetadata {
                 rest = after;
                 if let Some(key) = pending_key.take() {
                     let decoded = unescape_xml(content.trim());
-                    if let Some(value) = sanitize_plist_value(&decoded) {
-                        match key.as_str() {
-                            "CFBundleIdentifier" if bundle_id.is_none() => {
-                                bundle_id = Some(value);
+                    match key.as_str() {
+                        "LSBackgroundOnly" | "LSUIElement" => {
+                            if is_truthy_plist_string(&decoded) {
+                                is_background = true;
                             }
-                            "CFBundleDisplayName" if display_name.is_none() => {
-                                display_name = Some(value);
-                            }
-                            "CFBundleName" if bundle_name.is_none() => {
-                                bundle_name = Some(value);
-                            }
-                            _ => {}
                         }
+                        "CFBundleIdentifier" if bundle_id.is_none() => {
+                            bundle_id = sanitize_plist_value(&decoded);
+                        }
+                        "CFBundleDisplayName" if display_name.is_none() => {
+                            display_name = sanitize_plist_value(&decoded);
+                        }
+                        "CFBundleName" if bundle_name.is_none() => {
+                            bundle_name = sanitize_plist_value(&decoded);
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -161,7 +187,15 @@ pub fn parse_info_plist_xml(xml: &str) -> PlistMetadata {
     PlistMetadata {
         bundle_id,
         display_name: display_name.or(bundle_name),
+        is_background,
     }
+}
+
+fn is_truthy_plist_string(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes"
+    )
 }
 
 fn read_element_text<'a>(input: &'a str, close_tag: &str) -> Option<(&'a str, &'a str)> {
@@ -229,15 +263,30 @@ fn unescape_xml(input: &str) -> String {
     out
 }
 
-fn read_bundle_metadata(bundle_path: &Path) -> PlistMetadata {
+fn read_bundle_metadata_cached(bundle_path: &Path, cache: &mut CatalogCache) -> PlistMetadata {
     let plist_path = bundle_path.join("Contents").join("Info.plist");
-    let Ok(bytes) = fs::read(&plist_path) else {
+    let mtime = fs::metadata(&plist_path)
+        .and_then(|meta| meta.modified())
+        .ok();
+    if let Some((cached_mtime, cached_meta)) = cache.get(bundle_path)
+        && *cached_mtime == mtime
+    {
+        return cached_meta.clone();
+    }
+
+    let meta = read_bundle_metadata(&plist_path);
+    cache.insert(bundle_path.to_path_buf(), (mtime, meta.clone()));
+    meta
+}
+
+fn read_bundle_metadata(plist_path: &Path) -> PlistMetadata {
+    let Ok(bytes) = fs::read(plist_path) else {
         return PlistMetadata::default();
     };
     if bytes.starts_with(BPLIST_MAGIC) {
         let Ok(output) = Command::new("/usr/bin/plutil")
             .args(["-convert", "xml1", "-o", "-"])
-            .arg(&plist_path)
+            .arg(plist_path)
             .output()
         else {
             return PlistMetadata::default();
@@ -252,16 +301,31 @@ fn read_bundle_metadata(bundle_path: &Path) -> PlistMetadata {
     parse_info_plist_xml(&text)
 }
 
-/// Scans `dirs` for `.app` bundles and returns a deterministically sorted, deduplicated catalog.
-///
-/// Recurses into plain subdirectories up to two levels deep (e.g. `Utilities/Terminal.app`)
-/// without descending into `.app` bundles themselves. Unreadable directories are skipped cleanly.
+/// Scans `dirs` for launchable `.app` bundles and returns a deterministically sorted,
+/// deduplicated catalog.
 #[must_use]
 pub fn scan_app_dirs(dirs: &[PathBuf]) -> Vec<AppEntry> {
+    let mut cache = CatalogCache::new();
+    scan_app_dirs_cached(dirs, &mut cache)
+}
+
+/// Scans `dirs` reusing `cache` for unchanged `Contents/Info.plist` files across rescans.
+///
+/// Accepts both parent directories and explicit `.app` bundle paths (such as `Finder.app`).
+/// Skips recursing into `.bundle`, `.framework`, and `.xpc` directories and filters out bundles
+/// marked `LSBackgroundOnly` or `LSUIElement`.
+#[must_use]
+pub fn scan_app_dirs_cached(dirs: &[PathBuf], cache: &mut CatalogCache) -> Vec<AppEntry> {
     let mut by_path: BTreeMap<PathBuf, AppEntry> = BTreeMap::new();
+    let mut seen_bundles = BTreeSet::new();
     for dir in dirs {
-        scan_dir_recursive(dir, None, 0, &mut by_path);
+        if is_app_bundle_path(dir) {
+            record_app_bundle(dir, None, cache, &mut seen_bundles, &mut by_path);
+        } else {
+            scan_dir_recursive(dir, None, 0, cache, &mut seen_bundles, &mut by_path);
+        }
     }
+    cache.retain(|path, _| seen_bundles.contains(path));
 
     let mut entries: Vec<AppEntry> = by_path.into_values().collect();
     entries.sort_by(|a, b| {
@@ -273,10 +337,60 @@ pub fn scan_app_dirs(dirs: &[PathBuf]) -> Vec<AppEntry> {
     entries
 }
 
+fn is_app_bundle_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+}
+
+fn is_skipped_bundle_dir(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("bundle")
+                || ext.eq_ignore_ascii_case("framework")
+                || ext.eq_ignore_ascii_case("xpc")
+        })
+}
+
+fn record_app_bundle(
+    path: &Path,
+    folder_keyword: Option<&str>,
+    cache: &mut CatalogCache,
+    seen_bundles: &mut BTreeSet<PathBuf>,
+    out: &mut BTreeMap<PathBuf, AppEntry>,
+) {
+    if !path.is_dir() || out.contains_key(path) {
+        return;
+    }
+    let Some(stem) = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return;
+    };
+    seen_bundles.insert(path.to_path_buf());
+    let meta = read_bundle_metadata_cached(path, cache);
+    if meta.is_background {
+        return;
+    }
+    let name = meta.display_name.unwrap_or_else(|| stem.to_owned());
+    let extra_stem = (name != stem).then_some(stem);
+    let keywords = derive_keywords(&name, extra_stem, folder_keyword);
+    out.insert(
+        path.to_path_buf(),
+        AppEntry::new(name, path.to_path_buf(), meta.bundle_id, keywords),
+    );
+}
+
 fn scan_dir_recursive(
     dir: &Path,
     folder_keyword: Option<&str>,
     depth: usize,
+    cache: &mut CatalogCache,
+    seen_bundles: &mut BTreeSet<PathBuf>,
     out: &mut BTreeMap<PathBuf, AppEntry>,
 ) {
     let Ok(read_dir) = fs::read_dir(dir) else {
@@ -290,35 +404,12 @@ fn scan_dir_recursive(
     children.sort();
 
     for path in children {
-        let is_app = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("app"));
-
-        if is_app {
-            if !path.is_dir() || out.contains_key(&path) {
-                continue;
-            }
-            let Some(stem) = path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let meta = read_bundle_metadata(&path);
-            let name = meta.display_name.unwrap_or_else(|| stem.to_owned());
-            let extra_stem = (name != stem).then_some(stem);
-            let keywords = derive_keywords(&name, extra_stem, folder_keyword);
-            out.insert(
-                path.clone(),
-                AppEntry::new(name, path, meta.bundle_id, keywords),
-            );
+        if is_app_bundle_path(&path) {
+            record_app_bundle(&path, folder_keyword, cache, seen_bundles, out);
             continue;
         }
 
-        if depth < MAX_SCAN_DEPTH && path.is_dir() {
+        if depth < MAX_SCAN_DEPTH && path.is_dir() && !is_skipped_bundle_dir(&path) {
             let is_symlink = fs::symlink_metadata(&path)
                 .map(|meta| meta.file_type().is_symlink())
                 .unwrap_or(true);
@@ -327,7 +418,7 @@ fn scan_dir_recursive(
                     .file_name()
                     .and_then(|n| n.to_str())
                     .filter(|n| !n.starts_with('.'));
-                scan_dir_recursive(&path, next_keyword, depth + 1, out);
+                scan_dir_recursive(&path, next_keyword, depth + 1, cache, seen_bundles, out);
             }
         }
     }
@@ -335,6 +426,12 @@ fn scan_dir_recursive(
 
 fn derive_keywords(name: &str, stem: Option<&str>, folder_keyword: Option<&str>) -> Vec<String> {
     let mut set = BTreeSet::new();
+    if let Some(full_stem) = stem {
+        let lower_stem = full_stem.trim().to_lowercase();
+        if !lower_stem.is_empty() {
+            set.insert(lower_stem);
+        }
+    }
     for source in std::iter::once(name).chain(stem).chain(folder_keyword) {
         for token in split_tokens(source) {
             let lower = token.to_lowercase();

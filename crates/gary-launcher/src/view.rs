@@ -82,37 +82,57 @@ fn render_search_bar(query: &str, selection: QuerySelection, tokens: &ThemeToken
         text(PLACEHOLDER_TEXT)
             .key("launcher.query.placeholder")
             .grow(1.0)
+            .min_w(0.0)
             .font(TextStyle::new(16.0, 400.0))
             .color(tokens.fg_muted)
             .nowrap()
             .truncate()
     } else {
         match selection {
-            QuerySelection::All => row().grow(1.0).items_center().child(
-                el().key("launcher.query.selected")
-                    .px(3.0)
-                    .py(1.0)
-                    .radius(4.0)
-                    .fill(tokens.selected)
-                    .child(
-                        text(query)
-                            .key("launcher.query.text")
+            QuerySelection::All => row()
+                .grow(1.0)
+                .min_w(0.0)
+                .clip_rounded(0.0)
+                .items_center()
+                .child(
+                    el().key("launcher.query.selected")
+                        .max_w_full()
+                        .min_w(0.0)
+                        .shrink()
+                        .px(3.0)
+                        .py(1.0)
+                        .radius(4.0)
+                        .fill(tokens.selected)
+                        .clip_rounded(4.0)
+                        .child(
+                            text(query)
+                                .key("launcher.query.text")
+                                .min_w(0.0)
+                                .max_w_full()
+                                .font(TextStyle::new(16.0, 400.0))
+                                .color(tokens.fg)
+                                .nowrap()
+                                .truncate(),
+                        ),
+                ),
+            QuerySelection::Caret(pos) => {
+                let split_at = clamp_char_boundary(query, pos);
+                let (before, after) = query.split_at(split_at);
+                let mut content = row()
+                    .key("launcher.query.text")
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .clip_rounded(0.0)
+                    .items_center();
+                if !before.is_empty() {
+                    content = content.child(
+                        text(before)
+                            .min_w(0.0)
+                            .shrink()
                             .font(TextStyle::new(16.0, 400.0))
                             .color(tokens.fg)
                             .nowrap()
                             .truncate(),
-                    ),
-            ),
-            QuerySelection::Caret(pos) => {
-                let split_at = clamp_char_boundary(query, pos);
-                let (before, after) = query.split_at(split_at);
-                let mut content = row().key("launcher.query.text").grow(1.0).items_center();
-                if !before.is_empty() {
-                    content = content.child(
-                        text(before)
-                            .font(TextStyle::new(16.0, 400.0))
-                            .color(tokens.fg)
-                            .nowrap(),
                     );
                 }
                 content = content.child(
@@ -125,6 +145,8 @@ fn render_search_bar(query: &str, selection: QuerySelection, tokens: &ThemeToken
                 if !after.is_empty() {
                     content = content.child(
                         text(after)
+                            .min_w(0.0)
+                            .shrink()
                             .font(TextStyle::new(16.0, 400.0))
                             .color(tokens.fg)
                             .nowrap()

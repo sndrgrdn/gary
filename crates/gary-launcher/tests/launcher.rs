@@ -7,11 +7,12 @@ use std::sync::{Arc, Mutex};
 
 use gary_config::{BarTheme, FontTheme, Palette, RadiusTheme, SpacingTheme, Theme};
 use gary_launcher::{
-    ActivateRowFn, AppEntry, CALC_ROW_KEY, DEFAULT_HALF_LIFE_SECS, DEFAULT_MAX_APP_RESULTS,
-    FrecencyStore, LAUNCHER_WIDTH, LaunchDispatch, LauncherEffect, LauncherEvent, LauncherPhase,
-    LauncherState, QuerySelection, TOGGLE_ACTION, app_row_key, evaluate, fuzzy_score,
-    handle_bus_message, handle_overlay_key, parse_info_plist_xml, plan_or_send_app_launch,
-    rank_apps, render_launcher, render_launcher_interactive, scan_app_dirs,
+    ActivateRowFn, AppEntry, CALC_ROW_KEY, CatalogCache, DEFAULT_HALF_LIFE_SECS,
+    DEFAULT_MAX_APP_RESULTS, FrecencyStore, LAUNCHER_WIDTH, LaunchDispatch, LauncherEffect,
+    LauncherEvent, LauncherPhase, LauncherState, QuerySelection, TOGGLE_ACTION, app_row_key,
+    evaluate, fuzzy_score, handle_bus_message, handle_overlay_key, parse_info_plist_xml,
+    plan_or_send_app_launch, rank_apps, render_launcher, render_launcher_interactive,
+    scan_app_dirs, scan_app_dirs_cached,
 };
 use gary_types::{Hotkey, Rgba};
 use gary_ui::{OverlayKey, ThemeTokens};
@@ -215,7 +216,6 @@ fn frecency_atomic_save_load_round_trip_and_malformed_rejection() {
     assert!((loaded.score("/Applications/Quote\"And\\Slash.app", 5_000) - 1.0).abs() < 1e-9);
     assert!(loaded.check_invariants().is_ok());
 
-    // Overwrite atomically and verify no leftover temp files remain.
     store.record_launch("/Applications/Terminal.app", 6_000);
     store.save_atomic(&path).expect("overwrite atomic");
     let reloaded = FrecencyStore::load(&path).expect("reload");
@@ -228,7 +228,6 @@ fn frecency_atomic_save_load_round_trip_and_malformed_rejection() {
         .collect();
     assert!(leftover.is_empty(), "leftover tmp files: {leftover:?}");
 
-    // Reject corrupt JSON, invalid invariants, and missing fields cleanly.
     assert!(FrecencyStore::from_json("{not valid").is_err());
     assert!(
         FrecencyStore::from_json(r#"{"halfLifeSecs":0,"records":{}}"#).is_err(),
@@ -248,81 +247,51 @@ fn frecency_atomic_save_load_round_trip_and_malformed_rejection() {
         .is_err(),
         "negative weight must fail invariant check"
     );
+    assert!(
+        FrecencyStore::from_json(r#"{"halfLifeSecs":60,"records":{},"extra":1}"#).is_err(),
+        "unknown field must be rejected"
+    );
 
     fs::remove_dir_all(&dir).expect("cleanup");
 }
 
 #[test]
 fn calculator_arithmetic_and_unit_conversions() {
-    assert_eq!(
-        evaluate("2 + 3 * 4").map(|r| r.value),
-        Some("14".to_owned())
-    );
-    assert_eq!(
-        evaluate("(2 + 3) * 4").map(|r| r.value),
-        Some("20".to_owned())
-    );
-    assert_eq!(evaluate("2 ^ 10").map(|r| r.value), Some("1024".to_owned()));
-    assert_eq!(evaluate("-5 + 12").map(|r| r.value), Some("7".to_owned()));
-    assert_eq!(evaluate("10 % 3").map(|r| r.value), Some("1".to_owned()));
-    assert_eq!(
-        evaluate("200 * 15%").map(|r| r.value),
-        Some("30".to_owned())
-    );
-    assert_eq!(
-        evaluate("0.1 + 0.2").map(|r| r.value),
-        Some("0.3".to_owned())
-    );
-    assert_eq!(evaluate("8 / 2").map(|r| r.value), Some("4".to_owned()));
-    assert_eq!(evaluate("1 / 0"), None);
-    assert_eq!(evaluate("10 % 0"), None);
-    assert_eq!(evaluate("42"), None);
-    assert_eq!(evaluate("Safari"), None);
+    for (expr, expected) in [
+        ("2 + 3 * 4", Some("14")),
+        ("(2 + 3) * 4", Some("20")),
+        ("2 ^ 10", Some("1024")),
+        ("-5 + 12", Some("7")),
+        ("10 % 3", Some("1")),
+        ("200 * 15%", Some("30")),
+        ("0.1 + 0.2", Some("0.3")),
+        ("8 / 2", Some("4")),
+        ("1 / 0", None),
+        ("10 % 0", None),
+        ("42", None),
+        ("Safari", None),
+        ("2.54 cm to in", Some("1 in")),
+        ("1 ft in in", Some("12 in")),
+        ("1000 m to km", Some("1 km")),
+        ("1 mi to m", Some("1609.344 m")),
+        ("1 kg to g", Some("1000 g")),
+        ("1 lb to oz", Some("16 oz")),
+        ("100 c to f", Some("212 °F")),
+        ("32 f to c", Some("0 °C")),
+        ("0 c to k", Some("273.15 K")),
+        ("-40 c to f", Some("-40 °F")),
+        ("10 kg to cm", None),
+    ] {
+        assert_eq!(
+            evaluate(expr).map(|r| r.value),
+            expected.map(str::to_owned),
+            "expr={expr:?}"
+        );
+    }
     assert_eq!(
         evaluate(&format!("{}1{}", "(".repeat(80), ")".repeat(80))),
         None
     );
-    assert_eq!(
-        evaluate("2.54 cm to in").map(|r| r.value),
-        Some("1 in".to_owned())
-    );
-    assert_eq!(
-        evaluate("1 ft in in").map(|r| r.value),
-        Some("12 in".to_owned())
-    );
-    assert_eq!(
-        evaluate("1000 m to km").map(|r| r.value),
-        Some("1 km".to_owned())
-    );
-    assert_eq!(
-        evaluate("1 mi to m").map(|r| r.value),
-        Some("1609.344 m".to_owned())
-    );
-    assert_eq!(
-        evaluate("1 kg to g").map(|r| r.value),
-        Some("1000 g".to_owned())
-    );
-    assert_eq!(
-        evaluate("1 lb to oz").map(|r| r.value),
-        Some("16 oz".to_owned())
-    );
-    assert_eq!(
-        evaluate("100 c to f").map(|r| r.value),
-        Some("212 °F".to_owned())
-    );
-    assert_eq!(
-        evaluate("32 f to c").map(|r| r.value),
-        Some("0 °C".to_owned())
-    );
-    assert_eq!(
-        evaluate("0 c to k").map(|r| r.value),
-        Some("273.15 K".to_owned())
-    );
-    assert_eq!(
-        evaluate("-40 c to f").map(|r| r.value),
-        Some("-40 °F".to_owned())
-    );
-    assert_eq!(evaluate("10 kg to cm"), None);
 }
 
 #[test]
@@ -364,40 +333,91 @@ fn info_plist_xml_extracts_display_name_bundle_id_and_ignores_nested_dicts() {
         fallback_meta.bundle_id.as_deref(),
         Some("com.example.resolved")
     );
+    assert!(!fallback_meta.is_background);
+
+    let bg_xml = r#"<plist><dict>
+  <key>CFBundleIdentifier</key><string>com.apple.dock</string>
+  <key>LSUIElement</key><true/>
+</dict></plist>"#;
+    assert!(parse_info_plist_xml(bg_xml).is_background);
+    let bg_str_xml = r#"<plist><dict>
+  <key>LSBackgroundOnly</key><string>1</string>
+</dict></plist>"#;
+    assert!(parse_info_plist_xml(bg_str_xml).is_background);
 }
 
 #[test]
-fn scan_app_dirs_reads_info_plist_and_sorts_deterministically() {
+fn scan_app_dirs_reads_info_plist_filters_agents_and_preserves_stem_keywords() {
     let root = unique_temp_dir("scan-test");
-    fs::create_dir_all(root.join("Safari.app/Contents")).expect("create Safari.app");
+    let direct_app = root.join("Direct/Finder.app");
+    fs::create_dir_all(direct_app.join("Contents")).expect("create Finder.app");
     fs::write(
-        root.join("Safari.app/Contents/Info.plist"),
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>com.apple.Safari</string>
-  <key>CFBundleDisplayName</key><string>Safari Browser</string>
+        direct_app.join("Contents/Info.plist"),
+        r#"<plist><dict>
+  <key>CFBundleIdentifier</key><string>com.apple.finder</string>
+  <key>CFBundleDisplayName</key><string>Finder</string>
 </dict></plist>"#,
     )
-    .expect("write Safari Info.plist");
+    .expect("write Finder Info.plist");
 
-    fs::create_dir_all(root.join("Alpha.app")).expect("create Alpha.app");
-    fs::create_dir_all(root.join("Utilities/Terminal.app")).expect("create Utilities/Terminal.app");
-    fs::write(root.join("NotAnApp.txt"), b"hello").expect("write txt");
-    fs::write(root.join("Fake.app"), b"not a directory").expect("write fake app file");
+    let apps_dir = root.join("Apps");
+    fs::create_dir_all(apps_dir.join("Visual Studio Code.app/Contents")).expect("create vscode");
+    fs::write(
+        apps_dir.join("Visual Studio Code.app/Contents/Info.plist"),
+        r#"<plist><dict>
+  <key>CFBundleIdentifier</key><string>com.microsoft.VSCode</string>
+  <key>CFBundleName</key><string>Code</string>
+</dict></plist>"#,
+    )
+    .expect("write vscode Info.plist");
 
-    let apps = scan_app_dirs(&[root.clone(), root.clone()]);
-    fs::remove_dir_all(&root).expect("cleanup temp dir");
+    fs::create_dir_all(apps_dir.join("Agent.app/Contents")).expect("create Agent.app");
+    fs::write(
+        apps_dir.join("Agent.app/Contents/Info.plist"),
+        r#"<plist><dict>
+  <key>CFBundleIdentifier</key><string>com.example.agent</string>
+  <key>LSUIElement</key><true/>
+</dict></plist>"#,
+    )
+    .expect("write Agent Info.plist");
+
+    fs::create_dir_all(apps_dir.join("Utilities/Terminal.app")).expect("create Terminal.app");
+    fs::create_dir_all(apps_dir.join("Hidden.framework/Inner.app")).expect("create framework");
+    fs::create_dir_all(apps_dir.join("Plug.bundle/Inner.app")).expect("create bundle");
+    fs::create_dir_all(apps_dir.join("Svc.xpc/Inner.app")).expect("create xpc");
+    fs::write(apps_dir.join("NotAnApp.txt"), b"hello").expect("write txt");
+    fs::write(apps_dir.join("Fake.app"), b"not a directory").expect("write fake app file");
+
+    let mut cache = CatalogCache::new();
+    let roots = vec![apps_dir.clone(), apps_dir.clone(), direct_app.clone()];
+    let apps = scan_app_dirs_cached(&roots, &mut cache);
+    assert!(cache.contains_key(&apps_dir.join("Visual Studio Code.app")));
+    assert!(cache.contains_key(&apps_dir.join("Agent.app")));
+    assert!(cache.contains_key(&direct_app));
 
     let names: Vec<&str> = apps.iter().map(|a| a.name.as_str()).collect();
-    assert_eq!(names, vec!["Alpha", "Safari Browser", "Terminal"]);
+    assert_eq!(names, vec!["Code", "Finder", "Terminal"]);
 
-    let safari = apps
-        .iter()
-        .find(|a| a.name == "Safari Browser")
-        .expect("safari");
-    assert_eq!(safari.bundle_id.as_deref(), Some("com.apple.Safari"));
-    assert!(safari.keywords_lower.contains(&"safari".to_owned()));
-    assert!(safari.keywords_lower.contains(&"browser".to_owned()));
+    let vscode = apps.iter().find(|a| a.name == "Code").expect("vscode");
+    assert_eq!(vscode.bundle_id.as_deref(), Some("com.microsoft.VSCode"));
+    assert!(
+        vscode
+            .keywords_lower
+            .contains(&"visual studio code".to_owned())
+    );
+    let empty_frec = FrecencyStore::default();
+    assert_eq!(
+        rank_apps("visual studio", &apps, &empty_frec, 1_000)
+            .first()
+            .map(|r| r.entry.name.as_str()),
+        Some("Code")
+    );
+    assert_eq!(
+        rank_apps("vscode", &apps, &empty_frec, 1_000)
+            .first()
+            .map(|r| r.entry.name.as_str()),
+        Some("Code")
+    );
 
     let terminal = apps
         .iter()
@@ -405,6 +425,13 @@ fn scan_app_dirs_reads_info_plist_and_sorts_deterministically() {
         .expect("terminal");
     assert!(terminal.keywords_lower.contains(&"utilities".to_owned()));
     assert!(terminal.bundle_id.is_none());
+
+    fs::remove_dir_all(apps_dir.join("Utilities/Terminal.app")).expect("remove terminal");
+    let rescanned = scan_app_dirs_cached(&roots, &mut cache);
+    assert_eq!(rescanned.len(), 2);
+    assert!(!cache.contains_key(&apps_dir.join("Utilities/Terminal.app")));
+    assert_eq!(scan_app_dirs(&[direct_app]).len(), 1);
+    fs::remove_dir_all(&root).expect("cleanup temp dir");
 }
 
 #[test]
@@ -447,11 +474,8 @@ fn state_machine_transitions_bus_routing_and_activate_dispatch() {
     assert!(!state.is_open());
     assert!(state.frecency().score("/Applications/Safari.app", 103) >= 1.0);
 
-    // ActivateIndex launches the clicked row immediately even when unselected.
-    assert_eq!(
-        state.step(LauncherEvent::Open, 150),
-        vec![LauncherEffect::RescanCatalog]
-    );
+    let effects = state.step(LauncherEvent::Open, 150);
+    assert_eq!(effects, vec![LauncherEffect::RescanCatalog]);
     let effects = state.step(LauncherEvent::ActivateIndex(1), 151);
     assert_eq!(
         effects,
@@ -462,7 +486,6 @@ fn state_machine_transitions_bus_routing_and_activate_dispatch() {
     );
     assert!(!state.is_open());
 
-    // Calculator query + Activate copies result and hides.
     assert_eq!(
         state.step(LauncherEvent::Open, 200),
         vec![LauncherEffect::RescanCatalog]
@@ -482,7 +505,6 @@ fn state_machine_transitions_bus_routing_and_activate_dispatch() {
     );
     assert!(!state.is_open());
 
-    // Bus message routing for hotkey, action, and theme updates.
     let mut tokens = ThemeTokens::from_theme(&dark_theme());
     let hk = Hotkey::parse("cmd+space").expect("hotkey");
     let fx = handle_bus_message(
@@ -522,7 +544,6 @@ fn state_machine_transitions_bus_routing_and_activate_dispatch() {
     );
     assert!(!tokens.is_dark);
 
-    // BusRequest::ActivateApp dispatch when connected + fallbacks.
     let safari_path = PathBuf::from("/Applications/Safari.app");
     let mut sent = Vec::new();
     let res = plan_or_send_app_launch(&safari_path, Some("com.apple.Safari"), |req| {
@@ -562,13 +583,24 @@ fn state_machine_transitions_bus_routing_and_activate_dispatch() {
     );
 }
 
+fn assert_query(state: &LauncherState, expected: &str, sel: QuerySelection) {
+    assert!(
+        matches!(
+            state.phase(),
+            LauncherPhase::Open { query, selection, .. }
+                if query == expected && *selection == sel
+        ),
+        "expected query={expected:?} selection={sel:?}, got {:?}",
+        state.phase()
+    );
+}
+
 #[test]
 fn escape_clears_query_first_then_closes_and_editing_keys_work() {
     let apps = vec![make_app_with_bundle("Safari", Some("com.apple.Safari"))];
     let mut state = LauncherState::new(apps);
     drop(state.step(LauncherEvent::Open, 1_000));
 
-    // Multi-char text insertion.
     assert!(
         handle_overlay_key(
             &mut state,
@@ -577,144 +609,142 @@ fn escape_clears_query_first_then_closes_and_editing_keys_work() {
         )
         .is_empty()
     );
-    assert!(matches!(
-        state.phase(),
-        LauncherPhase::Open {
-            query,
-            selection: QuerySelection::Caret(11),
-            ..
-        } if query == "hello world"
-    ));
+    assert_query(&state, "hello world", QuerySelection::Caret(11));
 
-    // BackspaceWord removes trailing word "world".
     assert!(handle_overlay_key(&mut state, OverlayKey::BackspaceWord, 1_002).is_empty());
-    assert!(matches!(
-        state.phase(),
-        LauncherPhase::Open {
-            query,
-            selection: QuerySelection::Caret(6),
-            ..
-        } if query == "hello "
-    ));
+    assert_query(&state, "hello ", QuerySelection::Caret(6));
 
-    // Cursor Left + Home + End + Delete.
     assert!(handle_overlay_key(&mut state, OverlayKey::Home, 1_003).is_empty());
     assert!(handle_overlay_key(&mut state, OverlayKey::Right, 1_004).is_empty());
     assert!(handle_overlay_key(&mut state, OverlayKey::Delete, 1_005).is_empty());
-    assert!(matches!(
-        state.phase(),
-        LauncherPhase::Open {
-            query,
-            selection: QuerySelection::Caret(1),
-            ..
-        } if query == "hllo "
-    ));
+    assert_query(&state, "hllo ", QuerySelection::Caret(1));
 
-    // Insert at cursor position.
     assert!(handle_overlay_key(&mut state, OverlayKey::Char('e'), 1_006).is_empty());
-    assert!(matches!(
-        state.phase(),
-        LauncherPhase::Open {
-            query,
-            selection: QuerySelection::Caret(2),
-            ..
-        } if query == "hello "
-    ));
+    assert_query(&state, "hello ", QuerySelection::Caret(2));
 
-    // BackspaceLine removes everything before caret ("he").
     assert!(handle_overlay_key(&mut state, OverlayKey::BackspaceLine, 1_007).is_empty());
-    assert!(matches!(
-        state.phase(),
-        LauncherPhase::Open {
-            query,
-            selection: QuerySelection::Caret(0),
-            ..
-        } if query == "llo "
-    ));
+    assert_query(&state, "llo ", QuerySelection::Caret(0));
 
-    // SelectAll + replace via Text.
     assert!(handle_overlay_key(&mut state, OverlayKey::SelectAll, 1_008).is_empty());
-    assert!(matches!(
-        state.phase(),
-        LauncherPhase::Open {
-            selection: QuerySelection::All,
-            ..
-        }
-    ));
-    let copy_all = handle_overlay_key(&mut state, OverlayKey::Copy, 1_009);
+    assert_query(&state, "llo ", QuerySelection::All);
     assert_eq!(
-        copy_all,
+        handle_overlay_key(&mut state, OverlayKey::Copy, 1_009),
         vec![LauncherEffect::CopyText {
-            text: "llo ".to_owned(),
+            text: "llo ".to_owned()
         }]
     );
     assert!(handle_overlay_key(&mut state, OverlayKey::Text("saf".to_owned()), 1_010).is_empty());
-    assert!(matches!(
-        state.phase(),
-        LauncherPhase::Open {
-            query,
-            selection: QuerySelection::Caret(3),
-            ..
-        } if query == "saf"
-    ));
+    assert_query(&state, "saf", QuerySelection::Caret(3));
 
-    // Copy on app row copies app bundle path without closing.
-    let copy_app = handle_overlay_key(&mut state, OverlayKey::Copy, 1_011);
     assert_eq!(
-        copy_app,
+        handle_overlay_key(&mut state, OverlayKey::Copy, 1_011),
         vec![LauncherEffect::CopyText {
-            text: "/Applications/Safari.app".to_owned(),
+            text: "/Applications/Safari.app".to_owned()
         }]
     );
     assert!(state.is_open());
 
-    // First Escape clears non-empty query while staying open.
     assert!(handle_overlay_key(&mut state, OverlayKey::Escape, 1_012).is_empty());
     assert!(state.is_open());
-    assert!(matches!(
-        state.phase(),
-        LauncherPhase::Open {
-            query,
-            selection: QuerySelection::Caret(0),
-            ..
-        } if query.is_empty()
-    ));
+    assert_query(&state, "", QuerySelection::Caret(0));
 
-    // Second Escape closes the launcher when query is empty.
     assert!(handle_overlay_key(&mut state, OverlayKey::Escape, 1_013).is_empty());
     assert!(!state.is_open());
 
-    // Cut copies and clears query.
     drop(state.step(LauncherEvent::Open, 1_014));
     drop(handle_overlay_key(
         &mut state,
         OverlayKey::Text("2+3".to_owned()),
         1_015,
     ));
-    let calc_copy = handle_overlay_key(&mut state, OverlayKey::Copy, 1_016);
     assert_eq!(
-        calc_copy,
+        handle_overlay_key(&mut state, OverlayKey::Copy, 1_016),
         vec![LauncherEffect::CopyText {
-            text: "5".to_owned(),
+            text: "5".to_owned()
         }]
     );
     assert!(state.is_open());
-    let cut_fx = handle_overlay_key(&mut state, OverlayKey::Cut, 1_017);
     assert_eq!(
-        cut_fx,
+        handle_overlay_key(&mut state, OverlayKey::Cut, 1_017),
         vec![LauncherEffect::CopyText {
-            text: "2+3".to_owned(),
+            text: "2+3".to_owned()
         }]
     );
-    assert!(matches!(
-        state.phase(),
-        LauncherPhase::Open {
-            query,
-            selection: QuerySelection::Caret(0),
-            ..
-        } if query.is_empty()
+    assert_query(&state, "", QuerySelection::Caret(0));
+    assert!(state.check_invariants().is_ok());
+}
+
+#[test]
+fn fuzzy_score_handles_unicode_and_long_candidates() {
+    assert!(fuzzy_score("caf", "Café").is_some());
+    assert!(fuzzy_score("über", "ÜberApp").is_some());
+    assert_eq!(fuzzy_score("xyz", "Café"), None);
+    let long = format!("{}TargetApp", "a".repeat(150));
+    assert!(fuzzy_score("target", &long).is_some());
+    assert_eq!(fuzzy_score("zzz", &long), None);
+}
+
+#[test]
+fn utf8_multibyte_cursor_editing_never_splits_char_boundaries() {
+    let mut state = LauncherState::new(vec![make_app("Café")]);
+    drop(state.step(LauncherEvent::Open, 1_000));
+    drop(handle_overlay_key(
+        &mut state,
+        OverlayKey::Text("café 🚀".to_owned()),
+        1_001,
     ));
     assert!(state.check_invariants().is_ok());
+    drop(handle_overlay_key(&mut state, OverlayKey::Left, 1_002));
+    drop(handle_overlay_key(&mut state, OverlayKey::Delete, 1_003));
+    assert_query(&state, "café ", QuerySelection::Caret("café ".len()));
+    assert!(state.check_invariants().is_ok());
+    drop(handle_overlay_key(
+        &mut state,
+        OverlayKey::BackspaceWord,
+        1_004,
+    ));
+    assert_query(&state, "", QuerySelection::Caret(0));
+    drop(handle_overlay_key(
+        &mut state,
+        OverlayKey::Text("aé".to_owned()),
+        1_005,
+    ));
+    drop(handle_overlay_key(&mut state, OverlayKey::Backspace, 1_006));
+    assert_query(&state, "a", QuerySelection::Caret(1));
+    assert!(state.check_invariants().is_ok());
+}
+
+#[test]
+fn long_query_renders_without_overflow_and_keeps_caret_in_bounds() {
+    let long_query = "application_search_query_".repeat(8);
+    for selection in [
+        QuerySelection::Caret(0),
+        QuerySelection::Caret(long_query.len() / 2),
+        QuerySelection::Caret(long_query.len()),
+        QuerySelection::All,
+    ] {
+        let mut state = LauncherState::new(vec![make_app("Safari")]);
+        drop(state.step(LauncherEvent::Open, 1_000));
+        drop(state.step(
+            LauncherEvent::QueryEdited {
+                query: long_query.clone(),
+                selection,
+            },
+            1_001,
+        ));
+        let (elements, warnings, _) = render_headless(state, &dark_theme());
+        assert!(
+            warnings.is_empty(),
+            "unexpected overflow warnings for {selection:?}: {warnings:?}"
+        );
+        if let Some(caret) = find_by_key(&elements, "launcher.query.caret") {
+            assert!(
+                caret.rect[0] >= 0.0 && caret.rect[0] + caret.rect[2] <= LAUNCHER_WIDTH,
+                "caret out of bounds for {selection:?}: {:?}",
+                caret.rect
+            );
+        }
+    }
 }
 
 #[tear_pbt::test]
@@ -831,7 +861,6 @@ fn assert_launcher_layout(theme: &Theme, dark: bool) {
         "apps section label x",
     );
     assert_near(first_row.map(|e| e.rect[3]), 30.0, "app row height");
-    // Leading 18x18 icon slot at x=16 + 8pt gap places the label at x=42.
     assert_near(first_label.map(|e| e.rect[0]), 42.0, "app row label x");
     assert_eq!(first_label.and_then(|e| e.text_color), Some(tokens.fg));
 }

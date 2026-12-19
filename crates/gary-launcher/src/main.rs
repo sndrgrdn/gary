@@ -16,9 +16,10 @@ use gary_client::{
 };
 use gary_config::GaryPaths;
 use gary_launcher::{
-    ActivateRowFn, AppEntry, FrecencyStore, LAUNCHER_WIDTH, LaunchDispatch, LauncherEffect,
-    LauncherEvent, LauncherState, TOGGLE_ACTION, handle_bus_message, handle_overlay_key,
-    plan_or_send_app_launch, render_launcher, render_launcher_interactive, scan_app_dirs,
+    ActivateRowFn, AppEntry, CatalogCache, FrecencyStore, LAUNCHER_WIDTH, LaunchDispatch,
+    LauncherEffect, LauncherEvent, LauncherState, TOGGLE_ACTION, handle_bus_message,
+    handle_overlay_key, plan_or_send_app_launch, render_launcher, render_launcher_interactive,
+    scan_app_dirs_cached,
 };
 use gary_types::Hotkey;
 use gary_ui::{
@@ -32,6 +33,7 @@ const DEFAULT_HOTKEY: &str = "cmd+space";
 const LAUNCHER_INITIAL_HEIGHT: f32 = 420.0;
 const LAUNCHER_MAX_HEIGHT: f32 = 620.0;
 const FRECENCY_FILENAME: &str = "launcher-frecency.json";
+const MAX_PASTE_CHARS: usize = 512;
 
 struct CliConfig {
     hotkey: Hotkey,
@@ -67,7 +69,8 @@ fn resolve_user_paths(socket_path: PathBuf) -> UserPaths {
     let app_dirs = vec![
         PathBuf::from("/Applications"),
         PathBuf::from("/System/Applications"),
-        PathBuf::from("/System/Library/CoreServices"),
+        PathBuf::from("/System/Library/CoreServices/Applications"),
+        PathBuf::from("/System/Library/CoreServices/Finder.app"),
         home.join("Applications"),
     ];
     UserPaths {
@@ -222,16 +225,22 @@ fn spawn_pbcopy(text: String) {
 }
 
 fn sanitize_pasted_text(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
+    let mut out = String::with_capacity(raw.len().min(MAX_PASTE_CHARS));
+    let mut chars_written = 0;
     let mut prev_space = false;
     for ch in raw.chars() {
+        if chars_written >= MAX_PASTE_CHARS {
+            break;
+        }
         if matches!(ch, '\n' | '\r' | '\t') {
             if !prev_space && !out.is_empty() {
                 out.push(' ');
+                chars_written += 1;
                 prev_space = true;
             }
         } else if !ch.is_control() {
             out.push(ch);
+            chars_written += 1;
             prev_space = ch == ' ';
         }
     }
@@ -274,6 +283,7 @@ impl Drop for ResetFlagOnDrop {
 
 fn spawn_catalog_rescan(
     app_dirs: Vec<PathBuf>,
+    cache: Arc<Mutex<CatalogCache>>,
     in_flight: Arc<AtomicBool>,
     wake: OverlayWake<BusEvent>,
 ) {
@@ -288,7 +298,10 @@ fn spawn_catalog_rescan(
         .name("gary-launcher-rescan".to_owned())
         .spawn(move || {
             let _guard = guard;
-            let apps = scan_app_dirs(&app_dirs);
+            let apps = match cache.lock() {
+                Ok(mut guard) => scan_app_dirs_cached(&app_dirs, &mut guard),
+                Err(poisoned) => scan_app_dirs_cached(&app_dirs, &mut poisoned.into_inner()),
+            };
             wake.send(BusEvent::CatalogUpdated(apps));
         })
     {
@@ -302,6 +315,7 @@ struct EffectContext<'a> {
     frecency: &'a FrecencyStore,
     frecency_tx: Option<&'a mpsc::Sender<FrecencyStore>>,
     rescan_dirs: &'a [PathBuf],
+    catalog_cache: &'a Arc<Mutex<CatalogCache>>,
     rescan_in_flight: &'a Arc<AtomicBool>,
     wake: Option<&'a OverlayWake<BusEvent>>,
 }
@@ -313,6 +327,7 @@ fn execute_side_effects(effects: &[LauncherEffect], cx: &EffectContext<'_>) {
                 if let Some(wake) = cx.wake {
                     spawn_catalog_rescan(
                         cx.rescan_dirs.to_vec(),
+                        Arc::clone(cx.catalog_cache),
                         Arc::clone(cx.rescan_in_flight),
                         wake.clone(),
                     );
@@ -356,6 +371,7 @@ struct LauncherHost {
     wake_slot: Arc<OnceLock<OverlayWake<BusEvent>>>,
     frecency_tx: Option<mpsc::Sender<FrecencyStore>>,
     rescan_dirs: Vec<PathBuf>,
+    catalog_cache: Arc<Mutex<CatalogCache>>,
     rescan_in_flight: Arc<AtomicBool>,
     on_activate: ActivateRowFn,
 }
@@ -367,6 +383,7 @@ impl LauncherHost {
             frecency: self.state.frecency(),
             frecency_tx: self.frecency_tx.as_ref(),
             rescan_dirs: &self.rescan_dirs,
+            catalog_cache: &self.catalog_cache,
             rescan_in_flight: &self.rescan_in_flight,
             wake: self.wake_slot.get(),
         };
@@ -474,6 +491,7 @@ fn run_headless(
         drop(tx.send(ev));
     });
     let sender = supervisor.sender();
+    let catalog_cache = Arc::new(Mutex::new(CatalogCache::new()));
     let rescan_in_flight = Arc::new(AtomicBool::new(false));
 
     if config.open {
@@ -503,6 +521,7 @@ fn run_headless(
                     frecency: state.frecency(),
                     frecency_tx: frecency_tx.as_ref(),
                     rescan_dirs: &user_paths.app_dirs,
+                    catalog_cache: &catalog_cache,
                     rescan_in_flight: &rescan_in_flight,
                     wake: None,
                 };
@@ -529,17 +548,22 @@ fn main() {
     };
 
     let user_paths = resolve_user_paths(config.socket_path.clone());
-    let catalog = scan_app_dirs(&user_paths.app_dirs);
     let frecency = load_frecency(&user_paths.frecency_path);
     let frecency_tx = spawn_frecency_writer(user_paths.frecency_path.clone());
-    let mut state = LauncherState::with_frecency(catalog, frecency);
     let tokens = ThemeTokens::from_theme(&load_standalone_theme(Some(&user_paths.palette_path)));
+    let catalog_cache = Arc::new(Mutex::new(CatalogCache::new()));
 
     if config.headless {
+        let catalog = match catalog_cache.lock() {
+            Ok(mut guard) => scan_app_dirs_cached(&user_paths.app_dirs, &mut guard),
+            Err(poisoned) => scan_app_dirs_cached(&user_paths.app_dirs, &mut poisoned.into_inner()),
+        };
+        let state = LauncherState::with_frecency(catalog, frecency);
         run_headless(&config, state, tokens, &user_paths, frecency_tx);
         return;
     }
 
+    let mut state = LauncherState::with_frecency(Vec::new(), frecency);
     if config.open {
         drop(state.step(LauncherEvent::Open, now_secs()));
     }
@@ -547,6 +571,7 @@ fn main() {
     let sender_slot = Arc::new(OnceLock::new());
     let supervisor_slot = Arc::new(Mutex::new(None));
     let wake_slot: Arc<OnceLock<OverlayWake<BusEvent>>> = Arc::new(OnceLock::new());
+    let rescan_in_flight = Arc::new(AtomicBool::new(false));
 
     let wake_for_activate = Arc::clone(&wake_slot);
     let on_activate: ActivateRowFn = Arc::new(move |idx| {
@@ -558,6 +583,9 @@ fn main() {
     let sender_for_setup = Arc::clone(&sender_slot);
     let supervisor_for_setup = Arc::clone(&supervisor_slot);
     let wake_for_setup = Arc::clone(&wake_slot);
+    let dirs_for_setup = user_paths.app_dirs.clone();
+    let cache_for_setup = Arc::clone(&catalog_cache);
+    let in_flight_for_setup = Arc::clone(&rescan_in_flight);
 
     let host = LauncherHost {
         state,
@@ -567,7 +595,8 @@ fn main() {
         wake_slot,
         frecency_tx,
         rescan_dirs: user_paths.app_dirs,
-        rescan_in_flight: Arc::new(AtomicBool::new(false)),
+        catalog_cache,
+        rescan_in_flight,
         on_activate,
     };
 
@@ -578,6 +607,12 @@ fn main() {
 
     OverlayApp::new(overlay_spec, host).run_with(move |wake| {
         drop(wake_for_setup.set(wake.clone()));
+        spawn_catalog_rescan(
+            dirs_for_setup,
+            cache_for_setup,
+            in_flight_for_setup,
+            wake.clone(),
+        );
         let event_wake = wake.clone();
         let supervisor = ClientSupervisor::connect_or_start(sup_config, move |ev| {
             let _ = event_wake.send(BusEvent::Supervisor(ev));

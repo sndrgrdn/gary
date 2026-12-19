@@ -270,9 +270,10 @@ pub(crate) fn rank_apps_top(
     };
 
     let mut scratch = FuzzyScratch::default();
-    let mut scored: Vec<(usize, i64, f64)> = Vec::with_capacity(apps.len().min(limit * 4));
+    let mut scored: Vec<(&AppEntry, i64, f64)> =
+        Vec::with_capacity(apps.len().min(limit.saturating_mul(4)));
 
-    for (idx, app) in apps.iter().enumerate() {
+    for app in apps {
         let best_score = if empty_query {
             0
         } else {
@@ -299,27 +300,25 @@ pub(crate) fn rank_apps_top(
             score
         };
 
-        scored.push((idx, best_score, frecency.score(&app.id, now_secs)));
+        scored.push((app, best_score, frecency.score(&app.id, now_secs)));
     }
 
-    scored.sort_by(|&(ai, ascore, afrec), &(bi, bscore, bfrec)| {
+    scored.sort_by(|&(a, ascore, afrec), &(b, bscore, bfrec)| {
         bscore
             .cmp(&ascore)
             .then_with(|| bfrec.total_cmp(&afrec))
-            .then_with(|| apps[ai].name_lower.cmp(&apps[bi].name_lower))
-            .then_with(|| apps[ai].name.cmp(&apps[bi].name))
-            .then_with(|| apps[ai].id.cmp(&apps[bi].id))
+            .then_with(|| a.name_lower.cmp(&b.name_lower))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.id.cmp(&b.id))
     });
 
     scored
         .into_iter()
         .take(limit)
-        .filter_map(|(idx, fuzzy_score, frecency)| {
-            apps.get(idx).map(|app| RankedApp {
-                entry: app.clone(),
-                fuzzy_score,
-                frecency,
-            })
+        .map(|(app, fuzzy_score, frecency)| RankedApp {
+            entry: app.clone(),
+            fuzzy_score,
+            frecency,
         })
         .collect()
 }
@@ -354,7 +353,7 @@ fn fuzzy_score_ascii_stack(
     c_lower: &[u8],
 ) -> Option<i64> {
     let c_len = c_lower.len();
-    if q_lower.len() > c_len || !is_subsequence(q_lower, c_lower) {
+    if c_len > STACK_DP_CAP || q_lower.len() > c_len || !is_subsequence(q_lower, c_lower) {
         return None;
     }
 
@@ -362,13 +361,16 @@ fn fuzzy_score_ascii_stack(
     let mut curr_row = [NEG_INF; STACK_DP_CAP];
 
     for (qi, (&ql, &qo)) in q_lower.iter().zip(q_orig.iter()).enumerate() {
-        let row = &mut curr_row[..c_len];
+        let row = curr_row.get_mut(..c_len)?;
         row.fill(NEG_INF);
         let mut best_gap = NEG_INF;
 
-        for ci in 0..c_len {
-            let cl = c_lower[ci];
-            let co = c_orig[ci];
+        for (ci, ((&cl, &co), slot)) in c_lower
+            .iter()
+            .zip(c_orig.iter())
+            .zip(row.iter_mut())
+            .enumerate()
+        {
             if cl == ql {
                 let boundary = ascii_boundary_bonus(c_orig, ci);
                 let case_bonus = if co == qo { SCORE_EXACT_CASE } else { 0 };
@@ -379,16 +381,14 @@ fn fuzzy_score_ascii_stack(
                 } else {
                     let consec = ci
                         .checked_sub(1)
-                        .and_then(|prev_ci| {
-                            let v = prev_row[prev_ci];
-                            (v != NEG_INF).then_some(v)
-                        })
+                        .and_then(|prev_ci| prev_row.get(prev_ci).copied())
+                        .filter(|&v| v != NEG_INF)
                         .map(|s| s + SCORE_BASE_MATCH + SCORE_CONSECUTIVE + boundary + case_bonus);
                     let gapped = (best_gap != NEG_INF)
                         .then_some(best_gap + SCORE_BASE_MATCH + boundary + case_bonus);
                     max_opt(consec, gapped).unwrap_or(NEG_INF)
                 };
-                row[ci] = score;
+                *slot = score;
             }
 
             if qi > 0 {
@@ -397,7 +397,7 @@ fn fuzzy_score_ascii_stack(
                 } else {
                     NEG_INF
                 };
-                let from_prev = prev_row[ci];
+                let from_prev = prev_row.get(ci).copied().unwrap_or(NEG_INF);
                 best_gap = decayed.max(from_prev);
             }
         }
@@ -405,7 +405,8 @@ fn fuzzy_score_ascii_stack(
         std::mem::swap(&mut prev_row, &mut curr_row);
     }
 
-    let best = prev_row[..c_len]
+    let best = prev_row
+        .get(..c_len)?
         .iter()
         .copied()
         .filter(|&v| v != NEG_INF)
