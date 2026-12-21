@@ -7,8 +7,6 @@
 pub mod dto;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
-#[cfg(any(test, feature = "test-support"))]
-mod fake_mutations;
 
 pub use dto::{
     AirPlayTarget, AppInfo, AppsSnapshot, AudioApp, AudioDeviceState, AudioDeviceSummary,

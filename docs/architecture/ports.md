@@ -3,7 +3,7 @@
 ## 1. Single macOS 27.3 Translation Layer (`Platform`)
 
 All OS interactions cross a single pure-Rust trait defined in `crates/gary-types/src/platform/`
-(`mod.rs`, `dto.rs`, `fake.rs`, `fake_mutations.rs`). `fake_mutations.rs` records every host
+(`mod.rs`, `dto.rs`, `fake/`). `fake/mutations.rs` records every host
 mutation performed on `FakePlatform` as a `FakeMutation` for test assertions. Typed state-hub
 payloads live in `crates/gary-types/src/topic_payload.rs`: `TopicPayload` covers every built-in
 topic plus `Json` for plugin-published `Topic::Plugin` values, with a fixed wire serialization

@@ -10,7 +10,7 @@ use crate::platform::{
     ScreenArea, ScreenCaptureOptions, ScreenRecordOptions, TrayPressOptions,
 };
 
-/// Recorded host mutation observed on [`FakePlatform`].
+/// Recorded host mutation observed on [`super::FakePlatform`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum FakeMutation {
     WriteClipboard(String),
