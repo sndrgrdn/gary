@@ -59,6 +59,7 @@ impl HeadlessEngine {
                             artwork_url: snapshot.artwork_url.as_deref(),
                             icon_cache: icon_cache.as_ref(),
                             failure_sink: None,
+                            panel_open: false,
                         },
                     ))
             }),

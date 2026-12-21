@@ -498,12 +498,13 @@ impl<P: GaryPlugin> Runtime<P> {
                 Effect::WifiForget { id, ssid } => out.push(HostEffect::WifiForget { id, ssid }),
                 Effect::WifiRequestLocation => out.push(HostEffect::WifiRequestLocation),
                 Effect::PowerSetAwake(m) => out.push(HostEffect::PowerSetAwake(m)),
-                Effect::PowerExecute { id, action } => {
-                    out.push(HostEffect::PowerExecute { id, action });
+                Effect::PowerExecute(action) => {
+                    out.push(HostEffect::PowerExecute(action));
                 }
                 Effect::LogInfo(m) => out.push(HostEffect::LogInfo(m)),
                 Effect::LogWarn(m) => out.push(HostEffect::LogWarn(m)),
                 Effect::LogError(m) => out.push(HostEffect::LogError(m)),
+                Effect::ReloadConfig => out.push(HostEffect::ReloadConfig),
             }
         }
         Ok(out)

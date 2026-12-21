@@ -28,7 +28,7 @@ gary (composition root: MacosPlatform -> Arc<dyn Platform>)
          +--> gary-shell::feeds::TopicFeedScheduler
          |      (ref-counted feeds, typed TopicPayload dedup, wall-aligned clock, Topic::Plugin)
          +--> gary-shell::inspect            (Tree/Click/Hover/Scroll/Key/Action/Capture/Frames)
-         +--> gary-plugins::builtin_plugins  (empty strict registry; BuiltinPlugin::of::<P>() ready for future plugins)
+         +--> gary-plugins::builtin_plugins  (strict registry shipping gary.menu; BuiltinPlugin::of::<P>())
          +--> gary-shell::ui_lower           (UiTree validation and lowering to Rune elements)
          +--> PlatformSymbolProvider         (zero-alloc-hit RwLock symbol cache -> Platform)
          +--> gary-shell::headless           (Rune layout + CPU PNG shared by CLI inspection and layout tests)

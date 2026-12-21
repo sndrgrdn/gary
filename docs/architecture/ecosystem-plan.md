@@ -4,13 +4,12 @@
 
 The Gary desktop ecosystem uses a single Cargo workspace (`/Users/sander/Developer/gary`) shipping a
 tiny headless base daemon (`garyd`), shared Rust libraries (`garyd-core`, `gary-client`, `gary-ui`),
-the zero-plugin `gary-shell` host with an empty `gary-plugins` registry, and a unified `gary` CLI.
+the `gary-shell` host with the strict `gary-plugins` registry, and a unified `gary` CLI.
 `gary-wm` remains a separate standalone repository integrating loosely over the `garyd` bus.
 
-The workspace intentionally ships zero built-in plugins or overlays today. `gary-plugins` exposes
-an empty strict registry (`builtin_plugins()` returns `Vec::new()` with `BuiltinPlugin::of::<P>()`
-ready for one-line plugin registration), and `gary-shell` preserves `run_live_shell_with_overlays`
-as a clean extension hook for future overlays.
+The workspace ships `gary.menu` as its first compiled-in plugin inside `gary-plugins` (enforced by
+strict crate-local `clippy.toml` with `BuiltinPlugin::of::<P>()` for one-line registration), and
+`gary-shell` preserves `run_live_shell_with_overlays` as a clean extension hook for future overlays.
 
 ```text
                 ┌────────────────────────────────────────────┐

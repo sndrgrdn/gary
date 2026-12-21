@@ -156,6 +156,9 @@ impl ShellDriver {
                 let surface_name = surface.as_str().to_owned();
                 self.open_surfaces
                     .insert((slot.clone(), surface_name.clone()));
+                if surface_name == Surface::Panel.as_str() {
+                    self.mark_bar_dirty();
+                }
                 if let Some(surf) = Surface::parse(&surface_name) {
                     self.notify_surface_event(
                         now,
@@ -188,6 +191,9 @@ impl ShellDriver {
                 let was_open = self
                     .open_surfaces
                     .remove(&(slot.clone(), surface_name.clone()));
+                if was_open && surface_name == Surface::Panel.as_str() {
+                    self.mark_bar_dirty();
+                }
                 if was_open && let Some(surf) = Surface::parse(&surface_name) {
                     self.notify_surface_event(
                         now,
@@ -215,15 +221,19 @@ impl ShellDriver {
                 if self
                     .open_surfaces
                     .remove(&(slot.clone(), surface_name.clone()))
-                    && let Some(surf) = Surface::parse(&surface_name)
                 {
-                    self.notify_surface_event(
-                        now,
-                        &slot,
-                        SurfaceEvent::Closed(surf),
-                        "on_surface unmount",
-                        next,
-                    );
+                    if surface_name == Surface::Panel.as_str() {
+                        self.mark_bar_dirty();
+                    }
+                    if let Some(surf) = Surface::parse(&surface_name) {
+                        self.notify_surface_event(
+                            now,
+                            &slot,
+                            SurfaceEvent::Closed(surf),
+                            "on_surface unmount",
+                            next,
+                        );
+                    }
                 }
                 self.overlay_commands
                     .push_back(OverlayCommand::UnmountSurface {

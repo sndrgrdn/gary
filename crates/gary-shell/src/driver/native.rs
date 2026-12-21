@@ -291,6 +291,7 @@ impl ShellDriver {
         budget: &mut usize,
         next: &mut VecDeque<Event>,
     ) {
+        let mut reloaded_disk = false;
         while let Some((slot, effect)) = work.pop_front() {
             if !self.vms.contains_key(&slot) {
                 continue;
@@ -480,14 +481,25 @@ impl ShellDriver {
                     self.awake_owner = (next_mode != AwakeMode::Off).then(|| slot.plugin.clone());
                     self.last_broadcast_awake = next_mode;
                 }
-                HostEffect::PowerExecute { id, action } => {
-                    self.spawn_native_action(slot, id, "power_execute", None, move |platform| {
-                        platform.power_action(action)
-                    });
+                HostEffect::PowerExecute(action) => {
+                    if let Err(err) = self.platform.power_action(action) {
+                        self.record_plugin_log(&slot, "error", format!("power {action:?}: {err}"));
+                    }
                 }
                 HostEffect::LogInfo(msg) => self.record_plugin_log(&slot, "info", msg),
                 HostEffect::LogWarn(msg) => self.record_plugin_log(&slot, "warn", msg),
                 HostEffect::LogError(msg) => self.record_plugin_log(&slot, "error", msg),
+                HostEffect::ReloadConfig => {
+                    if reloaded_disk {
+                        continue;
+                    }
+                    match self.enqueue_disk_reload(next, true) {
+                        Ok(()) => reloaded_disk = true,
+                        Err(err) => {
+                            self.record_plugin_log(&slot, "error", format!("reload config: {err}"));
+                        }
+                    }
+                }
             }
         }
     }

@@ -13,8 +13,8 @@ use gary_shell::BuiltinPlugin;
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, PermissionsPort, Platform, PluginKind,
-    PowerAction, RasterImage, Rect, SurfaceLayer, SystemSnapshot, TopicCapability, TopicPayload,
-    WifiNetwork, WifiSnapshot,
+    RasterImage, Rect, SurfaceLayer, SystemSnapshot, TopicCapability, TopicPayload, WifiNetwork,
+    WifiSnapshot,
 };
 use tear_host::Failure;
 
@@ -201,9 +201,9 @@ impl GaryPlugin for FixturePlugin {
                 let id = Self::alloc_request_id(&mut state);
                 state.async_phase = AsyncPhase::PendingPower { id };
                 effects.push(Effect::LogInfo(format!("fixture:async-req:power#{}", id.0)));
-                effects.push(Effect::PowerExecute {
+                effects.push(Effect::WifiForget {
                     id,
-                    action: PowerAction::Sleep,
+                    ssid: "corp".to_owned(),
                 });
             }
             Input::Action(FixtureEv::ToggleWifiPower) => {
@@ -384,11 +384,11 @@ impl Platform for ToggleFailPlatform {
     fn wifi_scan(&self) -> Result<Vec<WifiNetwork>, String> {
         self.inner.wifi_scan()
     }
-    fn power_action(&self, _action: PowerAction) -> Result<(), String> {
+    fn wifi_forget(&self, _ssid: &str) -> Result<String, String> {
         if self.fail_power.load(Ordering::Acquire) {
             Err("injected power failure".to_owned())
         } else {
-            Ok(())
+            Ok(String::new())
         }
     }
 }

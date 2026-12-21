@@ -86,11 +86,12 @@ pub(super) fn render_menu_bar_item(
         .items_center()
         .label(&p.label)
         .children(children);
-    if p.active {
+    let active = p.active || cx.panel_open;
+    if active {
         pill = pill.fill(tokens.selected);
     }
     if p.on_press.is_some() {
-        pill = apply_interactive_chrome(pill, tokens, p.active);
+        pill = apply_interactive_chrome(pill, tokens, active);
     }
     pill = wire_press(pill, cx.on_event, p.on_press);
     if let Some(sink) = cx.on_event {

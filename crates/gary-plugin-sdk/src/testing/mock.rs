@@ -112,7 +112,9 @@ impl MockHost {
                 | HostEffect::BluetoothRequestAccess
                 | HostEffect::NowPlayingSeek(_)
                 | HostEffect::WifiSetPower(_)
-                | HostEffect::WifiRequestLocation => {}
+                | HostEffect::WifiRequestLocation
+                | HostEffect::PowerExecute(_)
+                | HostEffect::ReloadConfig => {}
                 HostEffect::TimerSet { token, delay } => {
                     self.active_timers.insert(token, delay);
                 }
@@ -144,8 +146,7 @@ impl MockHost {
                 | HostEffect::BluetoothPair { .. }
                 | HostEffect::WifiScan(_)
                 | HostEffect::WifiJoin { .. }
-                | HostEffect::WifiForget { .. }
-                | HostEffect::PowerExecute { .. } => {}
+                | HostEffect::WifiForget { .. } => {}
             }
         }
         Ok(())
@@ -172,7 +173,7 @@ impl MockHost {
             | HostEffect::BluetoothPair { .. }
             | HostEffect::WifiJoin { .. }
             | HostEffect::WifiForget { .. }
-            | HostEffect::PowerExecute { .. }
+            | HostEffect::PowerExecute(_)
             | HostEffect::SurfaceSummon(_)
             | HostEffect::SurfaceHide(_)
             | HostEffect::SurfaceToggle(_)
@@ -192,7 +193,8 @@ impl MockHost {
             | HostEffect::PowerSetAwake(_)
             | HostEffect::LogInfo(_)
             | HostEffect::LogWarn(_)
-            | HostEffect::LogError(_) => AsyncResult::Unit,
+            | HostEffect::LogError(_)
+            | HostEffect::ReloadConfig => AsyncResult::Unit,
         };
         Some(result)
     }

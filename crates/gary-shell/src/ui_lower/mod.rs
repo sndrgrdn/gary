@@ -52,6 +52,7 @@ pub struct RenderAssets<'a> {
 pub struct RenderOptions<'a> {
     pub on_event: Option<UiEventSink>,
     pub assets: RenderAssets<'a>,
+    pub panel_open: bool,
 }
 
 impl<'a> RenderOptions<'a> {
@@ -81,6 +82,13 @@ impl<'a> RenderOptions<'a> {
         self.assets.symbols = symbols;
         self
     }
+
+    /// Marks the rendered menu bar item as active when its panel surface is currently open.
+    #[must_use]
+    pub fn with_panel_open(mut self, panel_open: bool) -> Self {
+        self.panel_open = panel_open;
+        self
+    }
 }
 
 pub(super) struct LowerCtx<'a> {
@@ -88,6 +96,7 @@ pub(super) struct LowerCtx<'a> {
     tree: &'a UiTree,
     pub(super) on_event: Option<&'a UiEventSink>,
     pub(super) assets: RenderAssets<'a>,
+    pub(super) panel_open: bool,
     local_icons: IconCache,
     control_counts: BTreeMap<(&'static str, String), usize>,
 }
@@ -189,6 +198,7 @@ pub fn render_tree_to_el(tokens: &ThemeTokens, tree: &UiTree, opts: RenderOption
         tree,
         on_event: opts.on_event.as_ref(),
         assets: opts.assets,
+        panel_open: opts.panel_open,
         local_icons: IconCache::new(),
         control_counts: BTreeMap::new(),
     };

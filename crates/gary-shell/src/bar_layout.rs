@@ -1,7 +1,7 @@
 //! Built-in 5-section bar layout (notched and non-notched) shared identically between live Rune
 //! overlay rendering and headless `gary tree` / `gary capture`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gary_config::Theme;
@@ -24,6 +24,7 @@ pub(crate) struct BarSnapshot {
     pub(crate) theme: Theme,
     pub(crate) tokens: ThemeTokens,
     pub(crate) sections: BTreeMap<BarSection, Vec<(PluginId, SlotRuntime)>>,
+    pub(crate) open_panels: BTreeSet<PluginId>,
     pub(crate) contrast_fg: Option<Rgba>,
     pub(crate) symbols: Option<SymbolResolver>,
     pub(crate) icon_cache: Option<std::rc::Rc<std::cell::RefCell<IconCache>>>,
@@ -63,6 +64,7 @@ impl BarSnapshot {
                             artwork_url: None,
                             icon_cache: self.icon_cache.as_ref(),
                             failure_sink: None,
+                            panel_open: self.open_panels.contains(plugin),
                         },
                     ));
                 }

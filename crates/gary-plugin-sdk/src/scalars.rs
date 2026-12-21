@@ -314,6 +314,7 @@ pub enum Icon {
     Lock,
     Power,
     RotateCcw,
+    Cat,
 }
 
 /// Semantic color tone resolved against the active Gary theme.

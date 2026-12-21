@@ -160,9 +160,9 @@ impl GaryPlugin for StatefulWidget {
             }
             Input::Action(StatefulEv::TriggerPowerAction(id)) => {
                 state.last_async = "powering".to_owned();
-                effects.push(Effect::PowerExecute {
+                effects.push(Effect::WifiForget {
                     id: RequestId(id),
-                    action: gary_types::PowerAction::Sleep,
+                    ssid: "corp".to_owned(),
                 });
             }
             Input::Action(StatefulEv::BreakInvariant) => {
@@ -437,8 +437,8 @@ impl Platform for FailingPowerPlatform {
     fn wifi_scan(&self) -> Result<Vec<gary_types::WifiNetwork>, String> {
         self.0.wifi_scan()
     }
-    fn power_action(&self, _action: gary_types::PowerAction) -> Result<(), String> {
-        Err("simulated power failure".to_owned())
+    fn wifi_forget(&self, _ssid: &str) -> Result<String, String> {
+        Err("simulated wifi forget failure".to_owned())
     }
 }
 

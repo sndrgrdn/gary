@@ -1,6 +1,6 @@
 //! Disk config, palette, and theme reload logic for [`ShellDriver`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use gary_config::{PluginManifest, ShellConfig};
 use gary_core::Event;
@@ -23,8 +23,43 @@ impl ShellDriver {
         now: Instant,
         wall: WallTime,
     ) -> Result<(), ShellDriverError> {
+        self.run_disk_reload(now, wall, false)
+    }
+
+    /// Explicit `reload-config` IPC entrypoint: resets theme authority to disk before reloading.
+    pub(crate) fn reload_from_disk_explicit(
+        &mut self,
+        now: Instant,
+        wall: WallTime,
+    ) -> Result<(), ShellDriverError> {
+        self.run_disk_reload(now, wall, true)
+    }
+
+    fn run_disk_reload(
+        &mut self,
+        now: Instant,
+        wall: WallTime,
+        reset_to_disk: bool,
+    ) -> Result<(), ShellDriverError> {
+        let mut queue = VecDeque::new();
+        self.enqueue_disk_reload(&mut queue, reset_to_disk)?;
+        if !queue.is_empty() {
+            self.event_queue.extend(queue);
+            self.drain_event_queue(now, wall);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn enqueue_disk_reload(
+        &mut self,
+        queue: &mut VecDeque<Event>,
+        reset_to_disk: bool,
+    ) -> Result<(), ShellDriverError> {
         let disk = load_disk_state(&self.paths, &self.builtins)?;
         self.disk_theme = disk.theme.clone();
+        if reset_to_disk {
+            self.theme_source = ThemeSource::Disk;
+        }
         let effective_theme = match self.theme_source {
             ThemeSource::DaemonPreview => self.shell.theme().clone(),
             ThemeSource::Disk => disk.theme,
@@ -44,13 +79,9 @@ impl ShellDriver {
         if !config_changed && !catalog_changed {
             if theme_changed {
                 self.sync_theme(&effective_theme);
-                self.dispatch(
-                    now,
-                    wall,
-                    Event::ThemeApplied {
-                        theme: effective_theme,
-                    },
-                );
+                queue.push_back(Event::ThemeApplied {
+                    theme: effective_theme,
+                });
                 self.invalidate_theme_views();
             }
             return Ok(());
@@ -87,15 +118,11 @@ impl ShellDriver {
             self.sync_theme(&effective_theme);
         }
         self.mark_bar_dirty();
-        self.dispatch(
-            now,
-            wall,
-            Event::ConfigReloaded {
-                config: disk.config,
-                theme: effective_theme,
-                catalog: disk.catalog,
-            },
-        );
+        queue.push_back(Event::ConfigReloaded {
+            config: disk.config,
+            theme: effective_theme,
+            catalog: disk.catalog,
+        });
         if theme_changed {
             self.invalidate_theme_views();
         }
@@ -103,28 +130,14 @@ impl ShellDriver {
             let Some(req_id) = self.req_tokens.issue_request() else {
                 break;
             };
-            self.dispatch(
-                now,
-                wall,
-                Event::IpcRequest {
-                    id: req_id,
-                    request: Request::ReloadPlugins {
-                        plugin: Some(plugin_id),
-                    },
+            queue.push_back(Event::IpcRequest {
+                id: req_id,
+                request: Request::ReloadPlugins {
+                    plugin: Some(plugin_id),
                 },
-            );
+            });
         }
         Ok(())
-    }
-
-    /// Explicit `reload-config` IPC entrypoint: resets theme authority to disk before reloading.
-    pub(crate) fn reload_from_disk_explicit(
-        &mut self,
-        now: Instant,
-        wall: WallTime,
-    ) -> Result<(), ShellDriverError> {
-        self.theme_source = ThemeSource::Disk;
-        self.reload_from_disk(now, wall)
     }
 }
 

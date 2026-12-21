@@ -94,7 +94,7 @@ fn cli_plugin_list_enable_disable_are_hermetic() {
     assert!(initial.status.success());
     let initial_json: serde_json::Value =
         serde_json::from_slice(&initial.stdout).expect("list JSON");
-    assert_eq!(initial_json["builtins"], serde_json::json!([]));
+    assert_eq!(initial_json["builtins"], serde_json::json!(["gary.menu"]));
     assert_eq!(initial_json["enabled"], serde_json::json!([]));
 
     let enabled = Command::new(bin)
@@ -113,7 +113,7 @@ fn cli_plugin_list_enable_disable_are_hermetic() {
         .expect("plugin list");
     assert!(listed.status.success());
     let list_json: serde_json::Value = serde_json::from_slice(&listed.stdout).expect("list JSON");
-    assert_eq!(list_json["builtins"], serde_json::json!([]));
+    assert_eq!(list_json["builtins"], serde_json::json!(["gary.menu"]));
     assert_eq!(list_json["enabled"], serde_json::json!(["user.sample"]));
 
     let disabled = Command::new(bin)

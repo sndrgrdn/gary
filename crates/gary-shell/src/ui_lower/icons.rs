@@ -9,7 +9,7 @@ use rune::{Color, El, Pixels, SurfaceFit, SvgRasterOptions, el, svg_rgba_with_op
 use super::SymbolResolver;
 
 const ICON_CACHE_LIMIT: usize = 256;
-const ICON_COUNT: usize = 44;
+const ICON_COUNT: usize = 45;
 pub(crate) const MIN_ICON_SIZE: f32 = 4.0;
 pub(crate) const MAX_ICON_SIZE: f32 = 128.0;
 pub(crate) const DEFAULT_ICON_SIZE: f32 = 14.0;
@@ -246,6 +246,11 @@ const fn icon_spec(icon: Icon) -> IconSpec {
             sf_symbol: Some("arrow.counterclockwise"),
             svg_body: r#"<path d="M3 12a9 9 0 1 0 2.64-6.36"/><polyline points="3 3 3 9 9 9"/>"#,
         },
+        Icon::Cat => IconSpec {
+            id: 44,
+            sf_symbol: Some("cat.fill"),
+            svg_body: r#"<path d="M12 5c.67 0 1.35.09 2 .26 1.78-2 5.03-2.84 6.42-2.26 1.4.58-.42 7-.42 7 .57 1.07 1 2.24 1 3.44C21 17.9 16.97 21 12 21s-9-3-9-7.56c0-1.25.5-2.4 1-3.44 0 0-1.89-6.42-.5-7 1.39-.58 4.72.23 6.5 2.23A9.04 9.04 0 0 1 12 5Z"/><path d="M8 14v.5"/><path d="M16 14v.5"/><path d="M11.25 16.25h1.5L12 17l-.75-.75Z"/>"#,
+        },
     }
 }
 
@@ -440,6 +445,7 @@ mod tests {
         Icon::Lock,
         Icon::Power,
         Icon::RotateCcw,
+        Icon::Cat,
     ];
 
     #[test]

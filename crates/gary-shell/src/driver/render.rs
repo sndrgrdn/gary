@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use gary_core::Shell;
+use gary_plugin_sdk::Surface;
 use gary_types::{
     BarBackground, BarSection, DisplayId, DisplayInfo, PluginId, PluginKind, SlotKey,
 };
@@ -146,12 +147,19 @@ impl ShellDriver {
         let contrast_fg = matches!(theme.bar.background, BarBackground::None)
             .then(|| self.shell.bar().contrast_fg(&display.id))
             .flatten();
+        let open_panels = self
+            .open_surfaces
+            .iter()
+            .filter(|(_, surface)| surface == Surface::Panel.as_str())
+            .map(|(slot, _)| slot.plugin.clone())
+            .collect();
         Some(BarSnapshot {
             display,
             height,
             theme,
             tokens: self.theme_tokens,
             sections,
+            open_panels,
             contrast_fg,
             symbols: Some(self.symbol_resolver.clone()),
             icon_cache: Some(std::rc::Rc::clone(&self.icon_cache)),
@@ -217,6 +225,12 @@ impl ShellDriver {
         None
     }
 
+    pub(crate) fn is_panel_open(&self, plugin: &PluginId) -> bool {
+        self.open_surfaces
+            .iter()
+            .any(|(slot, surface)| &slot.plugin == plugin && surface == Surface::Panel.as_str())
+    }
+
     fn live_render_ctx<'a>(
         &'a self,
         slot: &'a SlotKey,
@@ -232,6 +246,7 @@ impl ShellDriver {
                 .flatten(),
             icon_cache: Some(&self.icon_cache),
             failure_sink: Some((slot, loaded.vm_id, &self.render_failures)),
+            panel_open: self.is_panel_open(&slot.plugin),
         }
     }
 

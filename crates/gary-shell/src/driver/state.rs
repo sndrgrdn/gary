@@ -44,6 +44,7 @@ pub(crate) struct RenderCtx<'a> {
     pub artwork_url: Option<&'a str>,
     pub icon_cache: Option<&'a Rc<RefCell<IconCache>>>,
     pub failure_sink: Option<(&'a SlotKey, VmId, &'a RenderFailures)>,
+    pub panel_open: bool,
 }
 
 /// Catalog-derived bindings installed into a slot's host environment.
@@ -157,6 +158,7 @@ impl SlotRuntime {
             tokens,
             tree,
             RenderOptions::new()
+                .with_panel_open(ctx.panel_open)
                 .with_on_event(ctx.sink)
                 .with_assets(RenderAssets {
                     symbols: ctx.symbols,

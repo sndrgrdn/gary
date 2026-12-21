@@ -70,13 +70,11 @@ pub enum Effect<T = Never> {
     },
     WifiRequestLocation,
     PowerSetAwake(AwakeMode),
-    PowerExecute {
-        id: RequestId,
-        action: PowerAction,
-    },
+    PowerExecute(PowerAction),
     LogInfo(String),
     LogWarn(String),
     LogError(String),
+    ReloadConfig,
 }
 
 /// Host-facing effect produced by [`crate::Runtime`] with typed timer keys lowered to `u64` tokens.
@@ -142,13 +140,11 @@ pub enum HostEffect {
     },
     WifiRequestLocation,
     PowerSetAwake(AwakeMode),
-    PowerExecute {
-        id: RequestId,
-        action: PowerAction,
-    },
+    PowerExecute(PowerAction),
     LogInfo(String),
     LogWarn(String),
     LogError(String),
+    ReloadConfig,
 }
 
 fn fmt_wifi_join(
@@ -179,7 +175,8 @@ macro_rules! impl_effect_methods {
                         | Self::$timer_cancel(_)
                         | Self::LogInfo(_)
                         | Self::LogWarn(_)
-                        | Self::LogError(_) => None,
+                        | Self::LogError(_)
+                        | Self::ReloadConfig => None,
                         Self::AudioSetVolume { .. }
                         | Self::AudioSetMuted { .. }
                         | Self::AudioSetDefaultDevice { .. }
@@ -200,7 +197,7 @@ macro_rules! impl_effect_methods {
                         | Self::WifiJoin { .. }
                         | Self::WifiForget { .. }
                         | Self::WifiRequestLocation => Some(CapabilityName::WiFi),
-                        Self::PowerSetAwake(_) | Self::PowerExecute { .. } => {
+                        Self::PowerSetAwake(_) | Self::PowerExecute(_) => {
                             Some(CapabilityName::Power)
                         }
                     }
@@ -235,10 +232,11 @@ macro_rules! impl_effect_methods {
                         | Self::WifiForget { .. }
                         | Self::WifiRequestLocation
                         | Self::PowerSetAwake(_)
-                        | Self::PowerExecute { .. }
+                        | Self::PowerExecute(_)
                         | Self::LogInfo(_)
                         | Self::LogWarn(_)
-                        | Self::LogError(_) => None,
+                        | Self::LogError(_)
+                        | Self::ReloadConfig => None,
                     }
                 }
 
@@ -253,8 +251,7 @@ macro_rules! impl_effect_methods {
                         | Self::BluetoothPair { id, .. }
                         | Self::WifiScan(id)
                         | Self::WifiJoin { id, .. }
-                        | Self::WifiForget { id, .. }
-                        | Self::PowerExecute { id, .. } => Some(*id),
+                        | Self::WifiForget { id, .. } => Some(*id),
                         Self::SurfaceSummon(_)
                         | Self::SurfaceHide(_)
                         | Self::SurfaceToggle(_)
@@ -272,9 +269,11 @@ macro_rules! impl_effect_methods {
                         | Self::WifiSetPower(_)
                         | Self::WifiRequestLocation
                         | Self::PowerSetAwake(_)
+                        | Self::PowerExecute(_)
                         | Self::LogInfo(_)
                         | Self::LogWarn(_)
-                        | Self::LogError(_) => None,
+                        | Self::LogError(_)
+                        | Self::ReloadConfig => None,
                     }
                 }
             }
@@ -359,14 +358,13 @@ macro_rules! impl_effect_methods {
                             .finish(),
                         Self::WifiRequestLocation => f.write_str("WifiRequestLocation"),
                         Self::PowerSetAwake(m) => f.debug_tuple("PowerSetAwake").field(m).finish(),
-                        Self::PowerExecute { id, action } => f
-                            .debug_struct("PowerExecute")
-                            .field("id", id)
-                            .field("action", action)
-                            .finish(),
+                        Self::PowerExecute(action) => {
+                            f.debug_tuple("PowerExecute").field(action).finish()
+                        }
                         Self::LogInfo(m) => f.debug_tuple("LogInfo").field(m).finish(),
                         Self::LogWarn(m) => f.debug_tuple("LogWarn").field(m).finish(),
                         Self::LogError(m) => f.debug_tuple("LogError").field(m).finish(),
+                        Self::ReloadConfig => f.write_str("ReloadConfig"),
                     }
                 }
             }
