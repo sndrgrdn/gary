@@ -19,6 +19,7 @@ gary-ui = { workspace = true }
 gary-plugins = { workspace = true }
 garyd-core = { workspace = true }
 rune = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

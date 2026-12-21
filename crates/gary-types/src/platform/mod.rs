@@ -14,8 +14,8 @@ pub use dto::{
     BluetoothNearbyDevice, BluetoothSnapshot, BrightnessDisplay, BrightnessSnapshot,
     CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
     EqualizerBand, EqualizerBandType, FocusSnapshot, MediaCommand, NowPlayingSnapshot, PowerAction,
-    RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, WifiNetwork, WifiSnapshot,
-    WmSnapshot, WorkspaceInfo,
+    RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, WeatherHour, WeatherSnapshot,
+    WifiNetwork, WifiSnapshot, WmSnapshot, WorkspaceInfo,
 };
 
 use crate::color::Rgba;

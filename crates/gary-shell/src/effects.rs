@@ -62,12 +62,15 @@ impl ShellDriver {
             Effect::Exit(code) => {
                 self.process_phase = ProcessPhase::Exiting(code);
                 self.wm_bridge = None;
+                self.weather_bridge = None;
                 self.sync_active_plugins(now, next);
                 self.drain_plugin_logs();
             }
             Effect::StartTopicFeed(topic) => {
                 let is_wm =
                     matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Wm);
+                let is_weather =
+                    matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Weather);
                 self.feeds.start(topic, now);
                 if is_wm && self.drives_system && self.wm_bridge.is_none() {
                     self.wm_bridge = Some(crate::wm_bridge::WmBridge::start(
@@ -75,14 +78,23 @@ impl ShellDriver {
                         std::sync::Arc::clone(&self.ui_wake),
                     ));
                 }
+                if is_weather {
+                    self.sync_weather_bridge();
+                }
             }
             Effect::StopTopicFeed(topic) => {
                 let is_wm =
                     matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Wm);
+                let is_weather =
+                    matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Weather);
                 self.feeds.stop(&topic);
                 if is_wm {
                     self.wm_bridge = None;
                     self.last_wm = None;
+                }
+                if is_weather {
+                    self.weather_bridge = None;
+                    self.last_weather = None;
                 }
             }
             Effect::SampleWallpaperBand { display } => {

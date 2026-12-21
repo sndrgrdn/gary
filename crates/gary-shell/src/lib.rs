@@ -16,6 +16,7 @@ pub mod live;
 mod scheduler;
 pub mod symbols;
 pub mod ui_lower;
+mod weather_bridge;
 mod wm_bridge;
 
 pub use daemon_bridge::{DaemonBridge, DaemonBridgeMode};

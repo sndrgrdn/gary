@@ -29,7 +29,7 @@ impl TopicFeedScheduler {
     }
 
     /// Starts polling `topic` immediately (`next_due = now`) at its tuned cadence, or registers
-    /// push-only topics (`wm`) with `next_due = None`.
+    /// push-only topics (`wm`, `weather`) with `next_due = None`.
     pub fn start(&mut self, topic: Topic, now: Instant) {
         let cadence = Self::cadence_for(&topic);
         self.active.entry(topic).or_insert(FeedEntry {
@@ -115,7 +115,7 @@ impl TopicFeedScheduler {
         match topic {
             Topic::Plugin(_) => Some(Duration::from_secs(2)),
             Topic::Capability(tc) => match tc.get() {
-                CapabilityName::Wm => None,
+                CapabilityName::Weather | CapabilityName::Wm => None,
                 CapabilityName::Clock
                 | CapabilityName::Audio
                 | CapabilityName::Brightness
@@ -303,6 +303,7 @@ fn sample_topic_if_changed(
         | CapabilityName::Tray
         | CapabilityName::Vision
         | CapabilityName::Wallpaper
+        | CapabilityName::Weather
         | CapabilityName::Wm => None,
     }
 }

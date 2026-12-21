@@ -321,6 +321,14 @@ pub struct ArtworkProps {
     pub radius: Option<f32>,
 }
 
+/// Properties for a smooth sparkline curve.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SparklineProps {
+    pub values: Vec<f32>,
+    pub width: f32,
+    pub height: f32,
+}
+
 /// One node in a recursive [`UiTree`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiNode {
@@ -338,6 +346,7 @@ pub enum UiNode {
     EmptyState(EmptyStateProps),
     Segmented(SegmentedProps),
     NowPlayingArtwork(ArtworkProps),
+    Sparkline(SparklineProps),
     Symbol(Symbol),
     Label(Label),
     Row(StackProps),
@@ -374,6 +383,7 @@ impl UiNode {
             | Self::EmptyState(_)
             | Self::Segmented(_)
             | Self::NowPlayingArtwork(_)
+            | Self::Sparkline(_)
             | Self::Symbol(_)
             | Self::Label(_)
             | Self::Spacer => None,

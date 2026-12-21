@@ -13,8 +13,8 @@ pub use gary_types::{
     AirPlayTarget, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothDevice,
     BluetoothNearbyDevice, BluetoothSnapshot, BrightnessSnapshot, CapabilityName, ClockSnapshot,
     FocusSnapshot, InvariantViolation, MediaCommand, MediaKey, MediaKeyEvent, Modifiers,
-    NowPlayingSnapshot, PowerAction, TopicCapability, TopicPayload, WifiNetwork, WifiSnapshot,
-    WmSnapshot, WorkspaceInfo,
+    NowPlayingSnapshot, PowerAction, TopicCapability, TopicPayload, WeatherHour, WeatherSnapshot,
+    WifiNetwork, WifiSnapshot, WmSnapshot, WorkspaceInfo,
 };
 
 pub use effects::{Effect, HostEffect, RedactedString};
@@ -28,5 +28,6 @@ pub use scalars::{
 };
 pub use ui::{
     ActionId, DragPhase, EmptyAction, IconButton, Label, ListRow, MenuBarItem, PanelTrailing,
-    ProgressTrack, Segmented, Slider, Stack, Switch, Symbol, Ui, UiEvent, UiNode, UiTree,
+    ProgressTrack, Segmented, Slider, SparklineProps, Stack, Switch, Symbol, Ui, UiEvent, UiNode,
+    UiTree,
 };

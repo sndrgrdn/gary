@@ -92,6 +92,8 @@ pub struct ShellDriver {
     pub(crate) native_async: native_async::NativeAsyncRunner,
     pub(crate) wm_bridge: Option<crate::wm_bridge::WmBridge>,
     pub(crate) last_wm: Option<Arc<gary_types::WmSnapshot>>,
+    pub(crate) weather_bridge: Option<crate::weather_bridge::WeatherBridge>,
+    pub(crate) last_weather: Option<Arc<gary_types::WeatherSnapshot>>,
     pub(crate) artwork_cache: Rc<RefCell<ArtworkCache>>,
     pub(crate) last_artwork_url: Option<String>,
     pub(crate) artwork_ready: Arc<AtomicBool>,
@@ -167,6 +169,8 @@ impl ShellDriver {
             native_async: native_async::NativeAsyncRunner::new(Arc::clone(&ui_wake)),
             wm_bridge: None,
             last_wm: None,
+            weather_bridge: None,
+            last_weather: None,
             artwork_cache,
             last_artwork_url: None,
             artwork_ready,
@@ -240,6 +244,9 @@ impl ShellDriver {
             if self.drain_wm_updates(queue) {
                 progressed = true;
             }
+            if self.drain_weather_updates(queue) {
+                progressed = true;
+            }
             if self.drain_ui_events(now, queue) {
                 progressed = true;
             }
@@ -291,6 +298,7 @@ impl ShellDriver {
             if matches!(ev, Event::ShutdownRequested { .. }) {
                 self.drain_plugin_logs();
             }
+            let is_reload = matches!(ev, Event::ConfigReloaded { .. });
             let effects = self.shell.step(Input {
                 now,
                 wall,
@@ -298,6 +306,9 @@ impl ShellDriver {
             });
             if sync_plugins {
                 self.sync_active_plugins(now, queue);
+            }
+            if is_reload {
+                self.sync_weather_bridge();
             }
             for effect in effects {
                 self.execute_effect(now, effect, queue);
@@ -434,6 +445,10 @@ impl ShellDriver {
                 .wm_bridge
                 .as_ref()
                 .is_some_and(crate::wm_bridge::WmBridge::has_pending)
+            || self
+                .weather_bridge
+                .as_ref()
+                .is_some_and(crate::weather_bridge::WeatherBridge::has_pending)
     }
 
     pub(crate) fn sync_theme(&mut self, theme: &gary_config::Theme) {

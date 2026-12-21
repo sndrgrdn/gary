@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gary_types::platform::{
     AppsSnapshot, AudioSnapshot, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
     ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot, SessionSnapshot,
-    SystemSnapshot, WifiSnapshot,
+    SystemSnapshot, WeatherHour, WeatherSnapshot, WifiSnapshot,
 };
 use gary_types::{
     CAPS_LOCK_KEYCODE, ClockSnapshot, DisplayId, DisplayInfo, HID_USAGE_CAPS_LOCK, HID_USAGE_F18,
@@ -460,6 +460,16 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
                     cpu_count: (n as usize) + 1,
                 })),
                 15 => TopicPayload::Wifi(Arc::new(WifiSnapshot::default())),
+                16 => TopicPayload::Weather(Arc::new(WeatherSnapshot {
+                    temperature_c: 7.0,
+                    weather_code: 2,
+                    condition: "PARTLY CLOUDY".to_owned(),
+                    place: s,
+                    hourly: vec![WeatherHour {
+                        hour: (n % 24) as u8,
+                        temperature_c: 6.0,
+                    }],
+                })),
                 _ => TopicPayload::from(json!({ "custom": s, "flag": flag })),
             };
             let to_json = p.to_json();

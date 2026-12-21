@@ -195,6 +195,7 @@ dependencies = [
  "garyd",
  "garyd-core",
  "rune",
+ "serde",
  "serde_json",
  "tear-pbt",
 ]

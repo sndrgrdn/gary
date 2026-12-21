@@ -16,7 +16,7 @@ macro_rules! capability_table {
 
         impl CapabilityName {
             /// Every built-in capability in declaration order.
-            pub const ALL: [Self; 33] = [$(Self::$variant,)*];
+            pub const ALL: [Self; 34] = [$(Self::$variant,)*];
 
             #[must_use]
             pub const fn as_str(self) -> &'static str {
@@ -84,6 +84,7 @@ capability_table! {
     Tray => "tray", true, true;
     Vision => "vision", true, false;
     Wallpaper => "wallpaper", true, false;
+    Weather => "weather", false, true;
     WiFi => "wifi", true, true;
     Wm => "wm", true, true;
 }

@@ -9,8 +9,8 @@ use gary_config::{ManifestError, PluginManifest};
 use gary_types::{
     AirPlayTarget, AudioSnapshot, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
     CapabilityName, ClockSnapshot, FocusSnapshot, InvariantViolation, MediaKey, MediaKeyEvent,
-    NowPlayingSnapshot, PluginId, SurfaceName, Topic, TopicCapability, TopicPayload, WifiNetwork,
-    WifiSnapshot, WmSnapshot,
+    NowPlayingSnapshot, PluginId, SurfaceName, Topic, TopicCapability, TopicPayload,
+    WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
 };
 
 use crate::effects::{Effect, HostEffect, TimerOp};
@@ -53,6 +53,7 @@ pub struct Topics {
     pub brightness: Option<Arc<BrightnessSnapshot>>,
     pub focus: Option<Arc<FocusSnapshot>>,
     pub now_playing: Option<Arc<NowPlayingSnapshot>>,
+    pub weather: Option<Arc<WeatherSnapshot>>,
     pub wifi: Option<Arc<WifiSnapshot>>,
     pub wm: Option<Arc<WmSnapshot>>,
 }
@@ -68,6 +69,7 @@ impl Topics {
             TopicPayload::Brightness(snap) => self.brightness = Some(Arc::clone(snap)),
             TopicPayload::Focus(snap) => self.focus = Some(Arc::clone(snap)),
             TopicPayload::NowPlaying(snap) => self.now_playing = Some(Arc::clone(snap)),
+            TopicPayload::Weather(snap) => self.weather = Some(Arc::clone(snap)),
             TopicPayload::Wifi(snap) => self.wifi = Some(Arc::clone(snap)),
             TopicPayload::Wm(snap) => self.wm = Some(Arc::clone(snap)),
             TopicPayload::Apps(_)

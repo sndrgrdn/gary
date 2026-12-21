@@ -9,7 +9,7 @@ pub use nodes::{
     ActionId, ActionMap, ArtworkProps, ColProps, DragPhase, EmptyAction, EmptyStateProps,
     IconButtonProps, Label, ListRowProps, MAX_TREE_DEPTH, MenuBarItemProps, OsdProps,
     PanelHeaderProps, PanelProps, PanelTrailing, ProgressTrack, SegmentedProps, SliderProps,
-    StackProps, SwitchProps, Symbol, UiEvent, UiNode, UiTree,
+    SparklineProps, StackProps, SwitchProps, Symbol, UiEvent, UiNode, UiTree,
 };
 
 use crate::scalars::{Align, Icon, Justify, Percent, Surface, Tone};
@@ -619,6 +619,15 @@ impl<E: Clone> Ui<E> {
     /// Emits a host-rendered Now Playing album artwork tile.
     pub fn now_playing_artwork(&mut self, size: f32, radius: Option<f32>) {
         self.push_node(UiNode::NowPlayingArtwork(ArtworkProps { size, radius }));
+    }
+
+    /// Emits a smooth sparkline curve covering `values` within `width` x `height` points.
+    pub fn sparkline(&mut self, values: Vec<f32>, width: f32, height: f32) {
+        self.push_node(UiNode::Sparkline(SparklineProps {
+            values,
+            width,
+            height,
+        }));
     }
 
     /// Emits a typed vector icon node.

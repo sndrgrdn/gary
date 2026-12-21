@@ -15,6 +15,7 @@ pub mod network;
 pub mod now_playing;
 pub mod osd;
 pub mod power;
+pub mod weather;
 pub mod wm;
 
 use gary_config::{ManifestError, PluginManifest};
@@ -58,6 +59,7 @@ pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
         register::<now_playing::NowPlayingPlugin>(),
         register::<osd::OsdPlugin>(),
         register::<power::PowerPlugin>(),
+        register::<weather::WeatherPlugin>(),
         register::<wm::WmPlugin>(),
     ]
 }

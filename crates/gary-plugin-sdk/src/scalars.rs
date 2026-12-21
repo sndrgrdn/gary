@@ -316,6 +316,12 @@ pub enum Icon {
     RotateCcw,
     Cat,
     Dot,
+    Cloud,
+    CloudSun,
+    CloudRain,
+    CloudSnow,
+    CloudBolt,
+    CloudFog,
 }
 
 /// Semantic color tone resolved against the active Gary theme.

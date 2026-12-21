@@ -362,6 +362,26 @@ pub struct WmSnapshot {
     pub workspaces: Vec<WorkspaceInfo>,
 }
 
+/// One hourly temperature forecast entry inside [`WeatherSnapshot`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherHour {
+    pub hour: u8,
+    pub temperature_c: f32,
+}
+
+/// Weather snapshot published on the `weather` topic.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherSnapshot {
+    pub temperature_c: f32,
+    pub weather_code: u16,
+    pub condition: String,
+    pub place: String,
+    #[serde(default)]
+    pub hourly: Vec<WeatherHour>,
+}
+
 /// Snapshot of currently playing media (`nowplaying` topic).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -24,7 +24,7 @@ use controls::{
     render_empty_state, render_icon_button, render_menu_bar_item, render_progress_track,
     render_segmented, render_slider, render_toggle_switch,
 };
-pub use icons::{IconCache, render_icon_with_cache};
+pub use icons::{IconCache, render_icon_with_cache, render_sparkline_with_cache};
 
 pub(crate) const DEFAULT_LABEL_SIZE: f32 = 12.5;
 pub(crate) const DEFAULT_ICON_SIZE: f32 = icons::DEFAULT_ICON_SIZE;
@@ -124,6 +124,21 @@ impl LowerCtx<'_> {
             color,
             self.assets.symbols,
         )
+    }
+
+    pub(super) fn render_sparkline(
+        &mut self,
+        values: &[f32],
+        width: f32,
+        height: f32,
+        color: Color,
+    ) -> El {
+        if let Some(shared) = self.assets.icons
+            && let Ok(mut cache) = shared.try_borrow_mut()
+        {
+            return render_sparkline_with_cache(&mut cache, values, width, height, color);
+        }
+        render_sparkline_with_cache(&mut self.local_icons, values, width, height, color)
     }
 }
 
@@ -366,6 +381,9 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
             }
         }
         UiNode::Segmented(p) => render_segmented(cx, p),
+        UiNode::Sparkline(p) => {
+            cx.render_sparkline(&p.values, p.width, p.height, tokens.fg.alpha(0.85))
+        }
         UiNode::Symbol(p) => {
             let color = resolve_tone(tokens, p.tone.unwrap_or(Tone::Fg));
             cx.render_icon(p.icon, p.size.unwrap_or(DEFAULT_ICON_SIZE), color)

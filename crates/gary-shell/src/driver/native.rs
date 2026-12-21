@@ -33,6 +33,7 @@ fn sample_initial_topic(
     topic: &Topic,
     clock_seed: Option<&gary_types::topic_payload::ClockSnapshot>,
     last_wm: Option<&Arc<gary_types::WmSnapshot>>,
+    last_weather: Option<&Arc<gary_types::WeatherSnapshot>>,
 ) -> Option<TopicPayload> {
     let Topic::Capability(tc) = topic else {
         return None;
@@ -53,6 +54,7 @@ fn sample_initial_topic(
         CapabilityName::NowPlaying => Some(TopicPayload::NowPlaying(Arc::new(
             platform.now_playing_snapshot(),
         ))),
+        CapabilityName::Weather => last_weather.cloned().map(TopicPayload::Weather),
         CapabilityName::WiFi => Some(TopicPayload::Wifi(Arc::new(platform.wifi_snapshot()))),
         CapabilityName::Wm => last_wm.cloned().map(TopicPayload::Wm),
         _ => None,
@@ -157,6 +159,7 @@ impl ShellDriver {
                 topic,
                 clock_seed,
                 self.last_wm.as_ref(),
+                self.last_weather.as_ref(),
             ) else {
                 continue;
             };
@@ -485,6 +488,57 @@ impl ShellDriver {
             value: TopicPayload::Wm(arc),
         });
         true
+    }
+
+    pub(crate) fn drain_weather_updates(&mut self, queue: &mut VecDeque<Event>) -> bool {
+        let Some(snap) = self
+            .weather_bridge
+            .as_ref()
+            .and_then(crate::weather_bridge::WeatherBridge::drain)
+        else {
+            return false;
+        };
+        let Some(tc) = TopicCapability::try_new(CapabilityName::Weather) else {
+            return false;
+        };
+        let arc = Arc::new(snap);
+        self.last_weather = Some(Arc::clone(&arc));
+        queue.push_back(Event::TopicPublished {
+            topic: Topic::Capability(tc),
+            value: TopicPayload::Weather(arc),
+        });
+        true
+    }
+
+    pub(crate) fn sync_weather_bridge(&mut self) {
+        if !self.drives_system {
+            return;
+        }
+        let Some(weather_topic) =
+            TopicCapability::try_new(CapabilityName::Weather).map(Topic::Capability)
+        else {
+            return;
+        };
+        if !self.shell.hub().running_feeds().contains(&weather_topic) {
+            return;
+        }
+        let desired = crate::weather_bridge::weather_settings(self.shell.config());
+        let current = self
+            .weather_bridge
+            .as_ref()
+            .map(crate::weather_bridge::WeatherBridge::settings);
+        if desired.as_ref() == current {
+            return;
+        }
+        self.weather_bridge = None;
+        if let Some(settings) = desired {
+            self.weather_bridge = Some(crate::weather_bridge::WeatherBridge::start(
+                settings,
+                Arc::clone(&self.ui_wake),
+            ));
+        } else {
+            self.last_weather = None;
+        }
     }
 
     pub(crate) fn drain_async_completions(

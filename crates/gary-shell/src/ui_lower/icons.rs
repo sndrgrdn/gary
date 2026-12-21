@@ -1,6 +1,7 @@
 //! Unified SF Symbol / Lucide stroke SVG table and bounded Rune rasterizer for typed SDK icons.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 
 use gary_plugin_sdk::Icon;
 use gary_types::{InvariantViolation, ensure};
@@ -9,14 +10,21 @@ use rune::{Color, El, Pixels, SurfaceFit, SvgRasterOptions, el, svg_rgba_with_op
 use super::SymbolResolver;
 
 const ICON_CACHE_LIMIT: usize = 256;
-const ICON_COUNT: usize = 46;
+const SPARKLINE_CACHE_LIMIT: usize = 32;
+const ICON_COUNT: usize = 52;
 pub(crate) const MIN_ICON_SIZE: f32 = 4.0;
 pub(crate) const MAX_ICON_SIZE: f32 = 128.0;
 pub(crate) const DEFAULT_ICON_SIZE: f32 = 14.0;
 const MIN_RASTER_PX: u32 = 16;
 const MAX_RASTER_PX: u32 = 256;
+const MIN_SPARKLINE_W: f32 = 16.0;
+const MAX_SPARKLINE_W: f32 = 640.0;
+const MIN_SPARKLINE_H: f32 = 12.0;
+const MAX_SPARKLINE_H: f32 = 256.0;
+const MAX_SPARKLINE_RASTER_PX: u32 = 1280;
 
 type IconCacheKey = (u8, u32);
+type SparklineCacheKey = (u64, usize, u32, u32);
 
 struct IconSpec {
     id: u8,
@@ -256,6 +264,36 @@ const fn icon_spec(icon: Icon) -> IconSpec {
             sf_symbol: None,
             svg_body: r##"<circle cx="12" cy="12" r="10" fill="#ffffff" stroke="none"/>"##,
         },
+        Icon::Cloud => IconSpec {
+            id: 46,
+            sf_symbol: Some("cloud.fill"),
+            svg_body: r#"<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>"#,
+        },
+        Icon::CloudSun => IconSpec {
+            id: 47,
+            sf_symbol: Some("cloud.sun.fill"),
+            svg_body: r#"<path d="M12 2v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="M20 12h2"/><path d="m19.07 4.93-1.41 1.41"/><path d="M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/>"#,
+        },
+        Icon::CloudRain => IconSpec {
+            id: 48,
+            sf_symbol: Some("cloud.rain.fill"),
+            svg_body: r#"<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M16 14v6"/><path d="M8 14v6"/><path d="M12 16v6"/>"#,
+        },
+        Icon::CloudSnow => IconSpec {
+            id: 49,
+            sf_symbol: Some("cloud.snow.fill"),
+            svg_body: r#"<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M8 15h.01"/><path d="M8 19h.01"/><path d="M12 17h.01"/><path d="M12 21h.01"/><path d="M16 15h.01"/><path d="M16 19h.01"/>"#,
+        },
+        Icon::CloudBolt => IconSpec {
+            id: 50,
+            sf_symbol: Some("cloud.bolt.fill"),
+            svg_body: r#"<path d="M6 16.326A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 .5 8.973"/><path d="m13 12-3 5h4l-3 5"/>"#,
+        },
+        Icon::CloudFog => IconSpec {
+            id: 51,
+            sf_symbol: Some("cloud.fog.fill"),
+            svg_body: r#"<path d="M4 14.899A7 7 0 1 1 15.71 8h1.79a4.5 4.5 0 0 1 2.5 8.242"/><path d="M16 17H7"/><path d="M17 21H9"/>"#,
+        },
     }
 }
 
@@ -289,10 +327,11 @@ fn build_svg(body: &str) -> String {
     )
 }
 
-/// Bounded raster cache for fallback Lucide stroke SVG icons.
+/// Bounded raster cache for fallback Lucide stroke SVG icons and sparkline curves.
 #[derive(Default)]
 pub struct IconCache {
     entries: BTreeMap<IconCacheKey, Pixels>,
+    sparklines: BTreeMap<SparklineCacheKey, Pixels>,
 }
 
 impl IconCache {
@@ -301,6 +340,7 @@ impl IconCache {
     pub const fn new() -> Self {
         Self {
             entries: BTreeMap::new(),
+            sparklines: BTreeMap::new(),
         }
     }
 
@@ -319,9 +359,10 @@ impl IconCache {
     /// Removes all cached rasters.
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.sparklines.clear();
     }
 
-    /// Verifies icon cache size, key range, and raster pixel invariants.
+    /// Verifies icon and sparkline cache size, key range, and raster pixel invariants.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         ensure(self.entries.len() <= ICON_CACHE_LIMIT, "IconCache", || {
             format!("entries {} > {ICON_CACHE_LIMIT}", self.entries.len())
@@ -337,6 +378,32 @@ impl IconCache {
                 w > 0 && h > 0 && w <= MAX_RASTER_PX && h <= MAX_RASTER_PX,
                 "IconCache",
                 || format!("invalid icon raster size {w}x{h} for key ({id}, {px})"),
+            )?;
+        }
+        ensure(
+            self.sparklines.len() <= SPARKLINE_CACHE_LIMIT,
+            "IconCache",
+            || {
+                format!(
+                    "sparklines {} > {SPARKLINE_CACHE_LIMIT}",
+                    self.sparklines.len()
+                )
+            },
+        )?;
+        for (&(_, _, w_px, h_px), pixels) in &self.sparklines {
+            ensure(
+                w_px > 0
+                    && h_px > 0
+                    && w_px <= MAX_SPARKLINE_RASTER_PX
+                    && h_px <= MAX_SPARKLINE_RASTER_PX,
+                "IconCache",
+                || format!("invalid sparkline cache key size {w_px}x{h_px}"),
+            )?;
+            let (w, h) = pixels.size();
+            ensure(
+                w > 0 && h > 0 && w <= MAX_SPARKLINE_RASTER_PX && h <= MAX_SPARKLINE_RASTER_PX,
+                "IconCache",
+                || format!("invalid sparkline raster size {w}x{h}"),
             )?;
         }
         Ok(())
@@ -402,6 +469,137 @@ pub fn render_icon_with_cache(
     }
 }
 
+fn clamp_sparkline_size(width: f32, height: f32) -> (f32, f32) {
+    let w = if width.is_finite() {
+        width.clamp(MIN_SPARKLINE_W, MAX_SPARKLINE_W)
+    } else {
+        268.0
+    };
+    let h = if height.is_finite() {
+        height.clamp(MIN_SPARKLINE_H, MAX_SPARKLINE_H)
+    } else {
+        68.0
+    };
+    (w, h)
+}
+
+fn hash_sparkline_values(values: &[f32]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for &v in values {
+        let bits = if !v.is_finite() {
+            0x7fc0_0000u32
+        } else if v == 0.0 {
+            0.0f32.to_bits()
+        } else {
+            v.to_bits()
+        };
+        for byte in bits.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash
+}
+
+fn build_sparkline_svg(values: &[f32], w: f32, h: f32) -> Option<String> {
+    let finite: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if finite.len() < 2 {
+        return None;
+    }
+    let mut min_v = finite[0];
+    let mut max_v = finite[0];
+    for &v in &finite[1..] {
+        if v < min_v {
+            min_v = v;
+        }
+        if v > max_v {
+            max_v = v;
+        }
+    }
+    let pad_x = 4.0f32;
+    let pad_y = 6.0f32;
+    let plot_w = (w - pad_x * 2.0).max(1.0);
+    let plot_h = (h - pad_y * 2.0).max(1.0);
+    let span = max_v - min_v;
+    let denom = (finite.len() - 1) as f32;
+    let pts: Vec<(f32, f32)> = finite
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let x = pad_x + plot_w * (i as f32 / denom);
+            let y = if span.abs() < 1e-4 {
+                h * 0.5
+            } else {
+                pad_y + plot_h * (1.0 - (v - min_v) / span)
+            };
+            (x, y)
+        })
+        .collect();
+
+    let mut path = String::with_capacity(pts.len() * 42);
+    write!(path, "M {:.2} {:.2}", pts[0].0, pts[0].1).ok()?;
+    for i in 0..(pts.len() - 1) {
+        let p0 = pts[i.saturating_sub(1)];
+        let p1 = pts[i];
+        let p2 = pts[i + 1];
+        let p3 = pts[(i + 2).min(pts.len() - 1)];
+        let lo_y = p1.1.min(p2.1);
+        let hi_y = p1.1.max(p2.1);
+        let c1x = p1.0 + (p2.0 - p0.0) / 6.0;
+        let c1y = (p1.1 + (p2.1 - p0.1) / 6.0).clamp(lo_y, hi_y);
+        let c2x = p2.0 - (p3.0 - p1.0) / 6.0;
+        let c2y = (p2.1 - (p3.1 - p1.1) / 6.0).clamp(lo_y, hi_y);
+        write!(
+            path,
+            " C {:.2} {:.2}, {:.2} {:.2}, {:.2} {:.2}",
+            c1x, c1y, c2x, c2y, p2.0, p2.1
+        )
+        .ok()?;
+    }
+
+    Some(format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}" fill="none"><path d="{path}" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+    ))
+}
+
+/// Renders a smooth cubic-bezier sparkline into a Retina-crisp cached Rune [`El`].
+#[must_use]
+pub fn render_sparkline_with_cache(
+    cache: &mut IconCache,
+    values: &[f32],
+    width: f32,
+    height: f32,
+    color: Color,
+) -> El {
+    let (w, h) = clamp_sparkline_size(width, height);
+    let w_px = (w * 2.0)
+        .round()
+        .clamp(MIN_RASTER_PX as f32, MAX_SPARKLINE_RASTER_PX as f32) as u32;
+    let h_px = (h * 2.0)
+        .round()
+        .clamp(MIN_RASTER_PX as f32, MAX_SPARKLINE_RASTER_PX as f32) as u32;
+    let key = (hash_sparkline_values(values), values.len(), w_px, h_px);
+    if let Some(pixels) = cache.sparklines.get(&key) {
+        return tinted_pixels(w, h, pixels, color);
+    }
+    let Some(svg) = build_sparkline_svg(values, w, h) else {
+        return el().size(w, h).shrink_by(0.0);
+    };
+    let max_side = w_px.max(h_px);
+    let opts = SvgRasterOptions::new(max_side);
+    match svg_rgba_with_options(svg.as_bytes(), &opts) {
+        Ok((rw, rh, rgba)) => {
+            let pixels = Pixels::from_rgba(rw, rh, rgba);
+            if cache.sparklines.len() >= SPARKLINE_CACHE_LIMIT {
+                cache.sparklines.clear();
+            }
+            cache.sparklines.insert(key, pixels.clone());
+            tinted_pixels(w, h, &pixels, color)
+        }
+        Err(_) => el().size(w, h).shrink_by(0.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -458,6 +656,12 @@ mod tests {
         Icon::RotateCcw,
         Icon::Cat,
         Icon::Dot,
+        Icon::Cloud,
+        Icon::CloudSun,
+        Icon::CloudRain,
+        Icon::CloudSnow,
+        Icon::CloudBolt,
+        Icon::CloudFog,
     ];
     #[tear_pbt::test]
     fn render_icon_handles_all_variants_and_hostile_sizes_safely() {
@@ -505,6 +709,36 @@ mod tests {
 
             let (w, h) = symbol_dimensions(clamped, (40, 20));
             prop_assert!((w - clamped * 2.0).abs() < 1e-3 && (h - clamped).abs() < 1e-3);
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn render_sparkline_handles_hostile_floats_and_caches_safely() {
+        let hostile = gens::constant_from([
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -40.0,
+            -0.0,
+            0.0,
+            6.5,
+            7.0,
+            1e5,
+        ]);
+        let g = gens::tuple((gens::vec(hostile.clone(), 0..=8), hostile.clone(), hostile));
+        property(g, |_cx, (values, w, h)| {
+            let mut cache = IconCache::new();
+            let color = Color::srgba_u8(255, 255, 255, 220);
+            let _el = render_sparkline_with_cache(&mut cache, &values, w, h, color);
+            let _el2 = render_sparkline_with_cache(&mut cache, &values, w, h, color);
+            prop_assert!(cache.check_invariants().is_ok());
+            let finite_count = values.iter().filter(|v| v.is_finite()).count();
+            if finite_count < 2 {
+                prop_assert!(cache.sparklines.is_empty());
+            } else {
+                prop_assert_eq!(cache.sparklines.len(), 1);
+            }
         })
         .check();
     }
