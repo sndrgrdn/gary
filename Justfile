@@ -1,6 +1,36 @@
 build:
     cargo build --workspace
 
+# Build build/Gary.app (default: --soak).
+bundle *args='--soak':
+    scripts/bundle.sh {{args}}
+
+# Build and atomically deploy Gary.app to ~/Applications/Gary.app, then restart login item.
+deploy *args='--soak':
+    #!/usr/bin/env bash
+    set -euo pipefail
+    scripts/bundle.sh {{args}}
+    app="$HOME/Applications/Gary.app"
+    mkdir -p "$HOME/Applications"
+    rm -rf "$app.new" "$app.old"
+    ditto build/Gary.app "$app.new"
+    codesign --verify --deep --strict "$app.new"
+    if [ -x "$HOME/.local/bin/gary" ]; then
+        "$HOME/.local/bin/gary" login off >/dev/null 2>&1 || true
+    fi
+    if [ -d "$app" ]; then mv "$app" "$app.old"; fi
+    mv "$app.new" "$app"
+    rm -rf "$app.old"
+    codesign --verify --deep --strict "$app"
+    mkdir -p "$HOME/.local/bin"
+    ln -sfn "$app/Contents/MacOS/gary" "$HOME/.local/bin/gary"
+    "$HOME/.local/bin/gary" login on
+    for _ in $(seq 1 30); do
+        if "$HOME/.local/bin/gary" ping >/dev/null 2>&1; then break; fi
+        sleep 0.2
+    done
+    "$HOME/.local/bin/gary" ping
+
 # Format all workspace crates.
 fmt *args:
     cargo fmt --all {{args}}

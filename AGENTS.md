@@ -4,8 +4,8 @@ Gary (`Gary.app`, `com.sndrgrdn.gary`) is a macOS 27.3+ Apple Silicon desktop sh
 
 ## Run it
 
-- Build `build/Gary.app` with `scripts/bundle.sh --soak`.
-- Install atomically over a live session: `ditto build/Gary.app ~/Applications/Gary.app.new`, run `codesign --verify --deep --strict ~/Applications/Gary.app.new`, stop with `~/.local/bin/gary login off`, swap with `mv`, re-run `codesign --verify --deep --strict ~/Applications/Gary.app`, and restart with `~/.local/bin/gary login on`.
+- Build `build/Gary.app` with `just bundle` (default `--soak`).
+- Build, codesign-verify, atomically install to `~/Applications/Gary.app`, and restart with `just deploy`.
 - Inspect a running instance with `gary ping`, `gary plugin list`, `gary tree builtin.bar`, and `~/Library/Logs/gary.log`.
 
 ## Check it
