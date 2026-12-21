@@ -2,10 +2,11 @@
 
 use gary_types::{
     AppInfo, AppsSnapshot, AudioScope, AudioSnapshot, AwakeMode, BarcodeResult, BatterySnapshot,
-    BluetoothSnapshot, ClipboardSnapshot, DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge,
-    DockSnapshot, FocusSnapshot, InstalledApp, MediaCommand, MediaKey, NotificationPost,
-    NowPlayingSnapshot, PasteResult, PermissionsPort, Pid, Platform, PowerAction, RasterImage,
-    Rgba, SessionSnapshot, SurfaceLayer, SystemSnapshot, WallpaperInfo, WifiSnapshot,
+    BluetoothSnapshot, BrightnessDisplay, BrightnessSnapshot, ClipboardSnapshot,
+    DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, DockSnapshot, FocusSnapshot,
+    InstalledApp, MediaCommand, MediaKey, NotificationPost, NowPlayingSnapshot, PasteResult,
+    PermissionsPort, Pid, Platform, PowerAction, RasterImage, Rgba, SessionSnapshot, SurfaceLayer,
+    SystemSnapshot, WallpaperInfo, WifiSnapshot,
 };
 
 use crate::permissions::MacosPermissions;
@@ -29,12 +30,34 @@ impl MacosPlatform {
         }
     }
 
-    fn parse_cg_display_id(display: Option<&DisplayId>) -> u32 {
-        display
-            .and_then(|id| id.as_str().strip_prefix("cg-"))
-            .and_then(|num| num.parse::<u32>().ok())
-            .unwrap_or_else(display::main_display_cg_id)
+    fn resolve_cg_display_id(display: Option<&DisplayId>) -> Option<u32> {
+        match display {
+            Some(id) => display::parse_cg_id(id),
+            None => Some(display::main_display_cg_id()),
+        }
     }
+}
+
+fn build_brightness_snapshot(
+    displays: &[DisplayInfo],
+    mut is_builtin: impl FnMut(u32) -> bool,
+    mut read_brightness: impl FnMut(u32) -> Option<f32>,
+) -> BrightnessSnapshot {
+    let displays = displays
+        .iter()
+        .map(|d| {
+            let cg_id = display::parse_cg_id(&d.id);
+            let builtin = cg_id.is_some_and(&mut is_builtin);
+            let brightness = cg_id.and_then(&mut read_brightness);
+            BrightnessDisplay {
+                id: d.id.to_string(),
+                builtin,
+                brightness,
+                control: brightness.map(|_| "displayservices".to_owned()),
+            }
+        })
+        .collect();
+    BrightnessSnapshot { displays }
 }
 
 impl Platform for MacosPlatform {
@@ -70,11 +93,21 @@ impl Platform for MacosPlatform {
     }
 
     fn get_brightness(&self, display: Option<&DisplayId>) -> Option<f32> {
-        spi::get_builtin_brightness(Self::parse_cg_display_id(display))
+        spi::get_builtin_brightness(Self::resolve_cg_display_id(display)?)
     }
 
     fn set_brightness(&self, display: Option<&DisplayId>, level: f32) -> bool {
-        spi::set_builtin_brightness(Self::parse_cg_display_id(display), level)
+        Self::resolve_cg_display_id(display)
+            .is_some_and(|cg_id| spi::set_builtin_brightness(cg_id, level))
+    }
+
+    fn brightness_snapshot(&self) -> BrightnessSnapshot {
+        let displays = display::snapshot_displays();
+        build_brightness_snapshot(
+            &displays,
+            display::display_is_builtin,
+            spi::get_builtin_brightness,
+        )
     }
 
     fn set_menubar_hidden(&self, hidden: bool) -> bool {
@@ -395,5 +428,132 @@ impl Platform for MacosPlatform {
 
     fn write_clipboard_files(&self, paths: &[std::path::PathBuf]) -> Result<isize, String> {
         clipboard::write_files(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gary_types::Rect;
+
+    use super::*;
+
+    fn test_display(id: &str, index: usize) -> DisplayInfo {
+        DisplayInfo {
+            id: DisplayId::parse(id).expect("valid display id"),
+            index,
+            frame: Rect::new(0.0, 0.0, 2560.0, 1440.0),
+            band: 32.0,
+            notch: None,
+            refresh_rate: 60,
+        }
+    }
+
+    #[test]
+    fn brightness_snapshot_uses_builtin_predicate_in_clamshell_mode() {
+        let displays = [test_display("cg-7", 0)];
+        let snap = build_brightness_snapshot(&displays, |_| false, |_| None);
+        assert_eq!(
+            snap,
+            BrightnessSnapshot {
+                displays: vec![BrightnessDisplay {
+                    id: "cg-7".to_owned(),
+                    builtin: false,
+                    brightness: None,
+                    control: None,
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn brightness_snapshot_handles_external_primary_with_builtin_secondary() {
+        let displays = [test_display("cg-20", 0), test_display("cg-1", 1)];
+        let snap = build_brightness_snapshot(
+            &displays,
+            |cg_id| cg_id == 1,
+            |cg_id| (cg_id == 1).then_some(0.65),
+        );
+        assert_eq!(
+            snap,
+            BrightnessSnapshot {
+                displays: vec![
+                    BrightnessDisplay {
+                        id: "cg-20".to_owned(),
+                        builtin: false,
+                        brightness: None,
+                        control: None,
+                    },
+                    BrightnessDisplay {
+                        id: "cg-1".to_owned(),
+                        builtin: true,
+                        brightness: Some(0.65),
+                        control: Some("displayservices".to_owned()),
+                    },
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn brightness_snapshot_preserves_displayservices_for_apple_external_display() {
+        let displays = [test_display("cg-33", 0)];
+        let snap = build_brightness_snapshot(&displays, |_| false, |_| Some(0.8));
+        assert_eq!(
+            snap,
+            BrightnessSnapshot {
+                displays: vec![BrightnessDisplay {
+                    id: "cg-33".to_owned(),
+                    builtin: false,
+                    brightness: Some(0.8),
+                    control: Some("displayservices".to_owned()),
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn brightness_snapshot_skips_callbacks_for_non_cg_display_id() {
+        let displays = [test_display("external-0", 0)];
+        let mut builtin_queried = false;
+        let mut brightness_queried = false;
+        let snap = build_brightness_snapshot(
+            &displays,
+            |_| {
+                builtin_queried = true;
+                true
+            },
+            |_| {
+                brightness_queried = true;
+                Some(0.5)
+            },
+        );
+        assert!(!builtin_queried);
+        assert!(!brightness_queried);
+        assert_eq!(
+            snap,
+            BrightnessSnapshot {
+                displays: vec![BrightnessDisplay {
+                    id: "external-0".to_owned(),
+                    builtin: false,
+                    brightness: None,
+                    control: None,
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn resolve_cg_display_id_parses_explicit_id_and_rejects_malformed() {
+        let explicit = DisplayId::parse("cg-42").expect("valid display id");
+        let malformed = DisplayId::parse("external-1").expect("valid display id");
+        assert_eq!(
+            MacosPlatform::resolve_cg_display_id(Some(&explicit)),
+            Some(42)
+        );
+        assert_eq!(MacosPlatform::resolve_cg_display_id(Some(&malformed)), None);
+        assert_eq!(
+            MacosPlatform::resolve_cg_display_id(None),
+            Some(display::main_display_cg_id())
+        );
     }
 }

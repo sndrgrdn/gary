@@ -25,31 +25,36 @@ const RECONFIG_COALESCE: Duration = Duration::from_millis(50);
 type FnCgDisplayReconfigCallback = unsafe extern "C" fn(u32, u32, *mut c_void);
 type FnCgRegisterReconfig = unsafe extern "C" fn(FnCgDisplayReconfigCallback, *mut c_void) -> c_int;
 type FnCgRemoveReconfig = unsafe extern "C" fn(FnCgDisplayReconfigCallback, *mut c_void) -> c_int;
+type FnCgDisplayIsBuiltin = unsafe extern "C" fn(u32) -> c_int;
 
-struct DisplayReconfigFns {
+struct DisplayCgFns {
     register: Option<FnCgRegisterReconfig>,
     remove: Option<FnCgRemoveReconfig>,
+    is_builtin: Option<FnCgDisplayIsBuiltin>,
 }
 
 // SAFETY: Resolved CoreGraphics function pointers live for the process lifetime and are immutable.
-unsafe impl Send for DisplayReconfigFns {}
+unsafe impl Send for DisplayCgFns {}
 // SAFETY: Function pointers are immutable after initialization.
-unsafe impl Sync for DisplayReconfigFns {}
+unsafe impl Sync for DisplayCgFns {}
 
-static DISPLAY_RECONFIG_FNS: OnceLock<DisplayReconfigFns> = OnceLock::new();
+static DISPLAY_CG_FNS: OnceLock<DisplayCgFns> = OnceLock::new();
 
-fn reconfig_fns() -> &'static DisplayReconfigFns {
-    DISPLAY_RECONFIG_FNS.get_or_init(|| {
+fn cg_fns() -> &'static DisplayCgFns {
+    DISPLAY_CG_FNS.get_or_init(|| {
         let handle =
             spi::dlopen_framework("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics");
         // SAFETY: Symbol signatures match CoreGraphics `CGDisplayConfiguration.h`.
         unsafe {
-            DisplayReconfigFns {
+            DisplayCgFns {
                 register: (!handle.is_null())
                     .then(|| spi::dlsym_fn(handle, "CGDisplayRegisterReconfigurationCallback"))
                     .flatten(),
                 remove: (!handle.is_null())
                     .then(|| spi::dlsym_fn(handle, "CGDisplayRemoveReconfigurationCallback"))
+                    .flatten(),
+                is_builtin: (!handle.is_null())
+                    .then(|| spi::dlsym_fn(handle, "CGDisplayIsBuiltin"))
                     .flatten(),
             }
         }
@@ -136,7 +141,7 @@ impl DisplayReconfigObserver {
     /// Registers a CoreGraphics display reconfiguration callback and runs `on_change` on a
     /// dedicated worker thread after transient begin flags are filtered and bursts coalesce.
     pub fn new(on_change: impl Fn() + Send + 'static) -> Result<Self, String> {
-        let register = reconfig_fns()
+        let register = cg_fns()
             .register
             .ok_or_else(|| "CGDisplayRegisterReconfigurationCallback unavailable".to_owned())?;
         let token = NEXT_RECONFIG_TOKEN.fetch_add(1, Ordering::Relaxed);
@@ -215,7 +220,7 @@ impl Drop for DisplayReconfigObserver {
                 .unwrap_or_else(PoisonError::into_inner);
             slots.remove(&self.token);
         }
-        if let Some(remove) = reconfig_fns().remove {
+        if let Some(remove) = cg_fns().remove {
             // SAFETY: Removes the exact callback + integer token pair registered in `new`.
             let _ = unsafe { remove(display_reconfig_callback, self.token as *mut c_void) };
         }
@@ -313,6 +318,29 @@ pub fn main_display_cg_id() -> u32 {
     CGMainDisplayID()
 }
 
+/// Parses the numeric `CGDirectDisplayID` from a `"cg-<id>"` [`DisplayId`].
+pub(crate) fn parse_cg_id(id: &DisplayId) -> Option<u32> {
+    id.as_str().strip_prefix("cg-")?.parse::<u32>().ok()
+}
+
+const fn interpret_cg_boolean(raw: c_int) -> bool {
+    raw > 0
+}
+
+/// Returns whether `cg_id` refers to a built-in display (`CGDisplayIsBuiltin`).
+#[must_use]
+pub fn display_is_builtin(cg_id: u32) -> bool {
+    if cg_id == 0 {
+        return false;
+    }
+    cg_fns().is_builtin.is_some_and(|func| {
+        // SAFETY: `CGDisplayIsBuiltin` takes a `CGDirectDisplayID` (`u32`) and returns
+        // Mach `boolean_t` (`c_int` on arm64: `1` for built-in, `0` for external, `-1` on
+        // invalid display ID) with no pointer arguments.
+        interpret_cg_boolean(unsafe { func(cg_id) })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -336,5 +364,33 @@ mod tests {
         assert!(is_completed_display_reconfig(
             K_CG_DISPLAY_MOVED_FLAG | K_CG_DISPLAY_SET_MODE_FLAG
         ));
+    }
+
+    #[test]
+    fn parse_cg_id_accepts_cg_prefix_and_rejects_malformed_ids() {
+        let parse = |raw: &str| parse_cg_id(&DisplayId::parse(raw).expect("valid display id"));
+        assert_eq!(parse("cg-0"), Some(0));
+        assert_eq!(parse("cg-1"), Some(1));
+        assert_eq!(parse("cg-4294967295"), Some(u32::MAX));
+        assert_eq!(parse("1"), None);
+        assert_eq!(parse("cg-"), None);
+        assert_eq!(parse("cg-abc"), None);
+        assert_eq!(parse("cg--1"), None);
+        assert_eq!(parse("cg-4294967296"), None);
+        assert_eq!(parse("display-1"), None);
+    }
+
+    #[test]
+    fn interpret_cg_boolean_accepts_positive_and_rejects_zero_or_error() {
+        assert!(interpret_cg_boolean(1));
+        assert!(!interpret_cg_boolean(0));
+        assert!(!interpret_cg_boolean(-1));
+    }
+
+    #[test]
+    fn cg_display_is_builtin_resolves_and_rejects_null_or_invalid_display_ids() {
+        assert!(cg_fns().is_builtin.is_some());
+        assert!(!display_is_builtin(0));
+        assert!(!display_is_builtin(u32::MAX));
     }
 }
