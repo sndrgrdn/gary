@@ -14,6 +14,7 @@ use gary_types::{InvariantViolation, ensure};
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::{CpuPainter, Scene, Target, attach_text};
 use rune::{Color, Cx, El, ElementInfo, Env, Runtime, col, encode_png_rgba8, row};
+use serde::Serialize;
 
 use crate::driver::RenderCtx;
 use crate::ui_lower::{ArtworkCache, IconCache, SymbolResolver};
@@ -30,7 +31,8 @@ pub(crate) struct FrameOptions {
 }
 
 /// Resolved typography for a rendered text element.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HeadlessFont {
     pub family: Option<String>,
     pub size: f32,
@@ -102,62 +104,66 @@ impl HeadlessElement {
     /// Serializes this element to a compact camelCase JSON object.
     #[must_use]
     pub fn to_json(&self) -> serde_json::Value {
-        let mut obj = serde_json::Map::new();
-        obj.insert("path".to_owned(), serde_json::json!(self.path));
-        obj.insert("role".to_owned(), serde_json::json!(self.role));
-        obj.insert("rect".to_owned(), serde_json::json!(self.rect));
-        if self.visible != self.rect {
-            obj.insert("visible".to_owned(), serde_json::json!(self.visible));
+        const fn is_false(v: &bool) -> bool {
+            !*v
         }
-        if let Some(ref key) = self.key {
-            obj.insert("key".to_owned(), serde_json::json!(key));
+
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct HeadlessElementJson<'a> {
+            path: &'a str,
+            role: &'static str,
+            rect: [f32; 4],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            visible: Option<[f32; 4]>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            key: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            test_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            label: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            text: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            parent: Option<usize>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            opacity: Option<f32>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            fill: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            text_color: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            font: Option<&'a HeadlessFont>,
+            #[serde(skip_serializing_if = "is_false")]
+            text_cut: bool,
+            #[serde(skip_serializing_if = "is_false")]
+            clips: bool,
+            #[serde(skip_serializing_if = "is_false")]
+            disabled: bool,
+            #[serde(skip_serializing_if = "is_false")]
+            focused: bool,
         }
-        if let Some(ref test_id) = self.test_id {
-            obj.insert("testId".to_owned(), serde_json::json!(test_id));
-        }
-        if let Some(ref label) = self.label {
-            obj.insert("label".to_owned(), serde_json::json!(label));
-        }
-        if let Some(ref text) = self.text {
-            obj.insert("text".to_owned(), serde_json::json!(text));
-        }
-        if let Some(parent) = self.parent {
-            obj.insert("parent".to_owned(), serde_json::json!(parent));
-        }
-        if (self.opacity - 1.0).abs() > 1e-3 {
-            obj.insert("opacity".to_owned(), serde_json::json!(self.opacity));
-        }
-        if let Some(ref fill) = self.fill {
-            obj.insert("fill".to_owned(), serde_json::json!(fill));
-        }
-        if let Some(ref text_color) = self.text_color {
-            obj.insert("textColor".to_owned(), serde_json::json!(text_color));
-        }
-        if let Some(ref font) = self.font {
-            obj.insert(
-                "font".to_owned(),
-                serde_json::json!({
-                    "family": font.family,
-                    "size": font.size,
-                    "weight": font.weight,
-                    "lineHeight": font.line_height,
-                    "italic": font.italic,
-                }),
-            );
-        }
-        if self.text_cut {
-            obj.insert("textCut".to_owned(), serde_json::json!(true));
-        }
-        if self.clips {
-            obj.insert("clips".to_owned(), serde_json::json!(true));
-        }
-        if self.disabled {
-            obj.insert("disabled".to_owned(), serde_json::json!(true));
-        }
-        if self.focused {
-            obj.insert("focused".to_owned(), serde_json::json!(true));
-        }
-        serde_json::Value::Object(obj)
+
+        let view = HeadlessElementJson {
+            path: &self.path,
+            role: self.role,
+            rect: self.rect,
+            visible: (self.visible != self.rect).then_some(self.visible),
+            key: self.key.as_deref(),
+            test_id: self.test_id.as_deref(),
+            label: self.label.as_deref(),
+            text: self.text.as_deref(),
+            parent: self.parent,
+            opacity: ((self.opacity - 1.0).abs() > 1e-3).then_some(self.opacity),
+            fill: self.fill.as_deref(),
+            text_color: self.text_color.as_deref(),
+            font: self.font.as_ref(),
+            text_cut: self.text_cut,
+            clips: self.clips,
+            disabled: self.disabled,
+            focused: self.focused,
+        };
+        serde_json::to_value(view).unwrap_or(serde_json::Value::Null)
     }
 }
 

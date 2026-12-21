@@ -6,6 +6,7 @@ use std::path::Path;
 
 use crate::driver::ShellDriver;
 use crate::headless::{FrameOptions, HeadlessInteraction, InteractionOutcome, SurfaceSnapshot};
+use gary_core::MountState;
 use gary_plugin_sdk::UiEvent;
 use gary_protocol::{Request, Response};
 use gary_types::{BarSection, Instant, PluginId, SurfaceAddress, WallTime};
@@ -25,7 +26,24 @@ const CAPTURE_FRAME_OPTS: FrameOptions = FrameOptions {
 };
 
 fn is_bar_target(target: &SurfaceAddress) -> bool {
-    matches!(target.plugin.as_str(), "builtin.bar" | "gary.bar")
+    target.plugin.as_str() == "builtin.bar"
+}
+
+const fn bar_section_key(section: BarSection) -> &'static str {
+    match section {
+        BarSection::Left => "left",
+        BarSection::CenterBegin => "centerBegin",
+        BarSection::Center => "center",
+        BarSection::CenterEnd => "centerEnd",
+        BarSection::Right => "right",
+    }
+}
+
+const fn mount_state_label(state: &MountState) -> &'static str {
+    match state {
+        MountState::Mounted { .. } => "mounted",
+        MountState::Parked { .. } => "parked",
+    }
 }
 
 /// Handles UI inspection and automation requests directly on [`ShellDriver`].
@@ -73,7 +91,10 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
                     .get(&section)
                     .map(|ids| ids.iter().map(|id| id.as_str().to_owned()).collect())
                     .unwrap_or_default();
-                sections.insert(format!("{section:?}"), serde_json::json!(widgets));
+                sections.insert(
+                    bar_section_key(section).to_owned(),
+                    serde_json::json!(widgets),
+                );
             }
             let height = driver.bar_height_for(&d);
             let snap = driver.bar_snapshot(idx);
@@ -117,7 +138,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
                 "plugin": k.plugin.as_str(),
                 "surface": k.surface.as_str(),
                 "display": k.display.as_str(),
-                "state": format!("{state:?}"),
+                "state": mount_state_label(state),
             })
         })
         .collect();
@@ -307,7 +328,7 @@ fn handle_capture(
         let Some((_, runtime, size)) =
             driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
         else {
-            return Response::err(format!("capture failed: no loaded VM for {target}"));
+            return Response::err(format!("capture failed: no loaded plugin for {target}"));
         };
         let snap = SurfaceSnapshot {
             runtime,
@@ -351,7 +372,7 @@ fn handle_frames(driver: &mut ShellDriver, seconds: u32) -> Response {
     let presents_per_sec: u64 = surfaces.iter().map(|s| s.presents_per_sec).sum();
     Response::ok_json(serde_json::json!({
         "windowSeconds": seconds,
-        "loadedVms": driver.loaded_plugin_count(),
+        "loadedPlugins": driver.loaded_plugin_count(),
         "activeFeeds": driver.active_feed_count(),
         "mountedSurfaces": driver.shell().surfaces().mounts().len(),
         "displays": driver.shell().surfaces().displays().len(),

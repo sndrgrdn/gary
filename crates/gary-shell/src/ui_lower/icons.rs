@@ -1,4 +1,4 @@
-//! SF Symbol lookup table and bounded raster cache for the two custom SDK SVG icons.
+//! SF Symbol lookup table and bounded raster cache for the custom `BluetoothWave` SVG icon.
 
 use std::collections::BTreeMap;
 
@@ -16,24 +16,7 @@ pub(crate) const DEFAULT_ICON_SIZE: f32 = 14.0;
 pub(super) const MIN_RASTER_PX: u32 = 16;
 const MAX_RASTER_PX: u32 = 256;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum CustomSvgIcon {
-    BluetoothWave,
-    AntennaSlash,
-}
-
-impl CustomSvgIcon {
-    const fn svg_body(self) -> &'static str {
-        match self {
-            Self::BluetoothWave => r#"<path d="m7 7 10 10-5 5V2l5 5L7 17"/>"#,
-            Self::AntennaSlash => {
-                r#"<path d="m17 17-5 5V12l-5 5"/><path d="m2 2 20 20"/><path d="M14.5 9.5 17 7l-5-5v4.5"/>"#
-            }
-        }
-    }
-}
-
-type IconCacheKey = (CustomSvgIcon, u32);
+const BLUETOOTH_WAVE_SVG_BODY: &str = r#"<path d="m7 7 10 10-5 5V2l5 5L7 17"/>"#;
 
 const fn sf_symbol(icon: Icon) -> Option<&'static str> {
     match icon {
@@ -48,19 +31,11 @@ const fn sf_symbol(icon: Icon) -> Option<&'static str> {
         Icon::Iphone => Some("iphone"),
         Icon::Mic => Some("mic.fill"),
         Icon::HifiSpeaker => Some("hifispeaker.fill"),
-        Icon::Checkmark => Some("checkmark"),
         Icon::SunMax => Some("sun.max.fill"),
         Icon::SunMin => Some("sun.min.fill"),
         Icon::Clock => Some("clock"),
         Icon::Wifi => Some("wifi"),
         Icon::BatteryFull => Some("battery.100"),
-        Icon::Warning => Some("exclamationmark.triangle.fill"),
-        Icon::Settings => Some("gearshape"),
-        Icon::AntennaSlash => None,
-        Icon::Keyboard => Some("keyboard"),
-        Icon::Mouse => Some("computermouse"),
-        Icon::Watch => Some("applewatch"),
-        Icon::Ipad => Some("ipad"),
         Icon::LockShield => Some("lock.shield"),
         Icon::WifiSlash => Some("wifi.slash"),
         Icon::WifiWarning => Some("wifi.exclamationmark"),
@@ -122,10 +97,10 @@ fn build_svg(body: &str) -> String {
     )
 }
 
-/// Bounded raster cache for custom SVG icons (`BluetoothWave`, `AntennaSlash`) and sparklines.
+/// Bounded raster cache for the custom `BluetoothWave` SVG icon and sparklines.
 #[derive(Default)]
 pub struct IconCache {
-    entries: BTreeMap<IconCacheKey, Pixels>,
+    entries: BTreeMap<u32, Pixels>,
     pub(super) sparklines: SparklineCache,
 }
 
@@ -162,17 +137,17 @@ impl IconCache {
         ensure(self.entries.len() <= ICON_CACHE_LIMIT, "IconCache", || {
             format!("entries {} > {ICON_CACHE_LIMIT}", self.entries.len())
         })?;
-        for (&(id, px), pixels) in &self.entries {
+        for (&px, pixels) in &self.entries {
             ensure(
                 (MIN_RASTER_PX..=MAX_RASTER_PX).contains(&px),
                 "IconCache",
-                || format!("invalid icon cache key ({id:?}, {px})"),
+                || format!("invalid icon cache key {px}"),
             )?;
             let (w, h) = pixels.size();
             ensure(
                 w > 0 && h > 0 && w <= MAX_RASTER_PX && h <= MAX_RASTER_PX,
                 "IconCache",
-                || format!("invalid icon raster size {w}x{h} for key ({id:?}, {px})"),
+                || format!("invalid icon raster size {w}x{h} for key {px}"),
             )?;
         }
         self.sparklines.check_invariants()
@@ -186,14 +161,13 @@ pub(super) fn tinted_pixels(w: f32, h: f32, pixels: &Pixels, color: Color) -> El
         .pixels_tint(color)
 }
 
-fn render_custom_svg(cache: &mut IconCache, custom: CustomSvgIcon, size: f32, color: Color) -> El {
+fn render_bluetooth_wave(cache: &mut IconCache, size: f32, color: Color) -> El {
     let px = raster_px(size);
-    let key = (custom, px);
-    if let Some(pixels) = cache.entries.get(&key) {
+    if let Some(pixels) = cache.entries.get(&px) {
         return tinted_pixels(size, size, pixels, color);
     }
 
-    let svg = build_svg(custom.svg_body());
+    let svg = build_svg(BLUETOOTH_WAVE_SVG_BODY);
     let opts = SvgRasterOptions::new(px);
     match svg_rgba_with_options(svg.as_bytes(), &opts) {
         Ok((w, h, rgba)) => {
@@ -201,7 +175,7 @@ fn render_custom_svg(cache: &mut IconCache, custom: CustomSvgIcon, size: f32, co
             if cache.entries.len() >= ICON_CACHE_LIMIT {
                 cache.entries.clear();
             }
-            cache.entries.insert(key, pixels.clone());
+            cache.entries.insert(px, pixels.clone());
             tinted_pixels(size, size, &pixels, color)
         }
         Err(_) => el()
@@ -229,14 +203,8 @@ pub fn render_icon_with_cache(
             .fill(color);
     }
 
-    match icon {
-        Icon::BluetoothWave => {
-            return render_custom_svg(cache, CustomSvgIcon::BluetoothWave, size, color);
-        }
-        Icon::AntennaSlash => {
-            return render_custom_svg(cache, CustomSvgIcon::AntennaSlash, size, color);
-        }
-        _ => {}
+    if icon == Icon::BluetoothWave {
+        return render_bluetooth_wave(cache, size, color);
     }
 
     if let Some(resolver) = symbols
@@ -260,7 +228,7 @@ mod tests {
 
     use super::*;
 
-    const ALL_ICONS: [Icon; 52] = [
+    const ALL_ICONS: [Icon; 44] = [
         Icon::SpeakerSlash,
         Icon::SpeakerWave1,
         Icon::SpeakerWave2,
@@ -272,19 +240,11 @@ mod tests {
         Icon::Iphone,
         Icon::Mic,
         Icon::HifiSpeaker,
-        Icon::Checkmark,
         Icon::SunMax,
         Icon::SunMin,
         Icon::Clock,
         Icon::Wifi,
         Icon::BatteryFull,
-        Icon::Warning,
-        Icon::Settings,
-        Icon::AntennaSlash,
-        Icon::Keyboard,
-        Icon::Mouse,
-        Icon::Watch,
-        Icon::Ipad,
         Icon::LockShield,
         Icon::WifiSlash,
         Icon::WifiWarning,
@@ -354,7 +314,7 @@ mod tests {
             let _el = render_icon_with_cache(&mut cache, icon, size, color, symbols);
             prop_assert!(cache.check_invariants().is_ok());
 
-            let is_custom = matches!(icon, Icon::BluetoothWave | Icon::AntennaSlash);
+            let is_custom = icon == Icon::BluetoothWave;
             prop_assert_eq!(sf_symbol(icon).is_some(), !is_custom && icon != Icon::Dot);
             prop_assert_eq!(cache.len(), usize::from(is_custom));
 

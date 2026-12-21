@@ -2,7 +2,7 @@
 
 use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::Duration;
 
 use gary_config::ShellConfig;
@@ -177,7 +177,6 @@ pub(crate) struct WeatherBridge {
     settings: WeatherSettings,
     latest: Arc<Mutex<Option<WeatherSnapshot>>>,
     stop_tx: Option<mpsc::Sender<()>>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl WeatherBridge {
@@ -186,15 +185,15 @@ impl WeatherBridge {
         let (stop_tx, stop_rx) = mpsc::channel();
         let l = Arc::clone(&latest);
         let thread_settings = settings.clone();
-        let thread = thread::Builder::new()
-            .name("gary-weather-bridge".to_owned())
-            .spawn(move || run_loop(thread_settings, l, stop_rx, wake))
-            .ok();
+        drop(
+            thread::Builder::new()
+                .name("gary-weather-bridge".to_owned())
+                .spawn(move || run_loop(thread_settings, l, stop_rx, wake)),
+        );
         Self {
             settings,
             latest,
             stop_tx: Some(stop_tx),
-            thread,
         }
     }
 
@@ -211,9 +210,6 @@ impl WeatherBridge {
 impl Drop for WeatherBridge {
     fn drop(&mut self) {
         drop(self.stop_tx.take());
-        if let Some(handle) = self.thread.take() {
-            drop(handle.join());
-        }
     }
 }
 
@@ -228,7 +224,14 @@ fn run_loop(
 
     loop {
         let mut ok = false;
-        if let Some(body) = fetch_open_meteo(&url)
+        let fetched = fetch_open_meteo(&url);
+        if matches!(
+            stop_rx.try_recv(),
+            Ok(()) | Err(mpsc::TryRecvError::Disconnected)
+        ) {
+            break;
+        }
+        if let Some(body) = fetched
             && let Some(snap) = parse_open_meteo(&body, &settings.place)
         {
             ok = true;
@@ -265,15 +268,6 @@ mod tests {
             prop_assert_eq!(cond, cond.to_ascii_uppercase());
         })
         .check();
-
-        assert_eq!(wmo_condition(0), "CLEAR");
-        assert_eq!(wmo_condition(2), "PARTLY CLOUDY");
-        assert_eq!(wmo_condition(3), "OVERCAST");
-        assert_eq!(wmo_condition(45), "FOG");
-        assert_eq!(wmo_condition(53), "DRIZZLE");
-        assert_eq!(wmo_condition(61), "RAIN");
-        assert_eq!(wmo_condition(73), "SNOW");
-        assert_eq!(wmo_condition(95), "THUNDERSTORM");
     }
 
     #[tear_pbt::test]

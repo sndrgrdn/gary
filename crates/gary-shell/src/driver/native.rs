@@ -453,9 +453,7 @@ impl ShellDriver {
                         self.record_plugin_log(plugin, "error", format!("power {action:?}: {err}"));
                     }
                 }
-                HostEffect::LogInfo(msg) => self.record_plugin_log(plugin, "info", msg),
                 HostEffect::LogWarn(msg) => self.record_plugin_log(plugin, "warn", msg),
-                HostEffect::LogError(msg) => self.record_plugin_log(plugin, "error", msg),
                 HostEffect::ReloadConfig => {
                     if reloaded_disk {
                         continue;

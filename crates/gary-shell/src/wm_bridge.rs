@@ -9,6 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use gary_types::{WmSnapshot, WorkspaceInfo};
+use serde::Deserialize;
 
 use crate::driver::{WakeSlot, fire_wake};
 
@@ -16,13 +17,15 @@ const INITIAL_BACKOFF: Duration = Duration::from_millis(250);
 const MAX_BACKOFF: Duration = Duration::from_secs(4);
 const IO_TIMEOUT: Duration = Duration::from_secs(1);
 
+#[derive(Deserialize)]
+#[serde(tag = "_event")]
+enum WmEvent {
+    #[serde(rename = "workspaces")]
+    Workspaces { workspaces: Vec<WorkspaceInfo> },
+}
+
 pub(crate) fn parse_workspaces_line(raw: &str) -> Option<WmSnapshot> {
-    let mut ev: serde_json::Value = serde_json::from_str(raw).ok()?;
-    if ev.get("_event").and_then(serde_json::Value::as_str) != Some("workspaces") {
-        return None;
-    }
-    let mut workspaces: Vec<WorkspaceInfo> =
-        serde_json::from_value(ev.get_mut("workspaces")?.take()).ok()?;
+    let WmEvent::Workspaces { mut workspaces } = serde_json::from_str(raw).ok()?;
     workspaces.retain(|w| !w.id.is_empty());
     Some(WmSnapshot {
         running: true,
@@ -181,9 +184,18 @@ mod tests {
             occupied,
             monitor: "1".to_owned(),
         });
+        #[derive(serde::Serialize)]
+        struct WireWorkspaces<'a> {
+            #[serde(rename = "_event")]
+            event: &'static str,
+            workspaces: &'a [WorkspaceInfo],
+        }
         property(gens::vec(ws, 0..=6), |_cx, list| {
-            let line =
-                serde_json::json!({ "_event": "workspaces", "workspaces": list }).to_string();
+            let line = serde_json::to_string(&WireWorkspaces {
+                event: "workspaces",
+                workspaces: &list,
+            })
+            .expect("serialize workspaces event");
             let parsed = parse_workspaces_line(&line).expect("valid workspaces event");
             let expected: Vec<WorkspaceInfo> =
                 list.into_iter().filter(|w| !w.id.is_empty()).collect();

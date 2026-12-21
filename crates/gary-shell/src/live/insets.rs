@@ -7,12 +7,13 @@ use std::fs;
 use std::path::PathBuf;
 
 use gary_types::{DisplayId, DisplayInfo, DockEdge, Rect};
+use serde::Serialize;
 
 use super::{BuiltinBar, LiveAppState};
 
 const MAX_INSET_PT: f64 = 10_000.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub(super) struct EdgeInsets {
     pub top: u32,
     pub bottom: u32,
@@ -122,19 +123,12 @@ pub(super) fn compute_display_insets(
 }
 
 pub(super) fn format_insets_json(pid: u32, displays: &BTreeMap<String, EdgeInsets>) -> String {
-    let mut obj = serde_json::Map::new();
-    obj.insert("pid".to_owned(), serde_json::Value::from(pid));
-    let mut disp_map = serde_json::Map::new();
-    for (id, e) in displays {
-        let mut entry = serde_json::Map::new();
-        entry.insert("top".to_owned(), serde_json::Value::from(e.top));
-        entry.insert("bottom".to_owned(), serde_json::Value::from(e.bottom));
-        entry.insert("left".to_owned(), serde_json::Value::from(e.left));
-        entry.insert("right".to_owned(), serde_json::Value::from(e.right));
-        disp_map.insert(id.clone(), serde_json::Value::Object(entry));
+    #[derive(Serialize)]
+    struct InsetsPayload<'a> {
+        pid: u32,
+        displays: &'a BTreeMap<String, EdgeInsets>,
     }
-    obj.insert("displays".to_owned(), serde_json::Value::Object(disp_map));
-    serde_json::to_string_pretty(&serde_json::Value::Object(obj)).unwrap_or_default()
+    serde_json::to_string_pretty(&InsetsPayload { pid, displays }).unwrap_or_default()
 }
 
 pub(super) struct InsetsPublisher {

@@ -7,6 +7,7 @@ mod sparkline;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -34,6 +35,7 @@ pub(crate) const DEFAULT_BAR_PILL_GAP: f32 = 5.0;
 pub(crate) const DEFAULT_BAR_PILL_PX: f32 = 7.0;
 pub(crate) const DEFAULT_ICON_BUTTON_SIZE: f32 = 28.0;
 pub(crate) const DEFAULT_ICON_BUTTON_ICON_SIZE: f32 = 13.5;
+pub const MARQUEE_CHAR_WIDTH_FACTOR: f32 = 0.54;
 
 /// Callback invoked by Rune interactive controls when a plugin UI event fires.
 pub type UiEventSink = Rc<dyn Fn(UiEvent)>;
@@ -79,13 +81,6 @@ impl<'a> RenderOptions<'a> {
         self
     }
 
-    /// Attaches an SF Symbol resolver while keeping other options unchanged.
-    #[must_use]
-    pub fn with_symbols(mut self, symbols: Option<&'a SymbolResolver>) -> Self {
-        self.assets.symbols = symbols;
-        self
-    }
-
     /// Attaches the hovered-marquee key set owned outside `SlotCell` borrow scope.
     #[must_use]
     pub fn with_hovered_marquees(
@@ -112,6 +107,7 @@ pub(super) struct LowerCtx<'a> {
     pub(super) panel_open: bool,
     local_icons: IconCache,
     control_counts: BTreeMap<(&'static str, String), usize>,
+    key_buf: String,
 }
 
 impl LowerCtx<'_> {
@@ -122,7 +118,9 @@ impl LowerCtx<'_> {
             .or_insert(0);
         let occ = *count;
         *count = occ.saturating_add(1);
-        format!("{kind}:{identity}:{occ}")
+        self.key_buf.clear();
+        let _ok = write!(&mut self.key_buf, "{kind}:{identity}:{occ}").is_ok();
+        self.key_buf.clone()
     }
 
     pub(super) fn render_icon(&mut self, icon: Icon, size: f32, color: Color) -> El {
@@ -229,6 +227,7 @@ pub fn render_tree_to_el(tokens: &ThemeTokens, tree: &UiTree, opts: RenderOption
         panel_open: opts.panel_open,
         local_icons: IconCache::new(),
         control_counts: BTreeMap::new(),
+        key_buf: String::new(),
     };
     render_node(&mut cx, tree, 0, false)
 }
@@ -412,9 +411,11 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
             let color = resolve_tone(tokens, p.tone.unwrap_or(Tone::Fg));
             if p.marquee {
                 let w = p.width.or(p.max_width).unwrap_or(200.0);
-                let est_text_px = (p.text.chars().count() as f32) * size * 0.54;
+                let est_text_px =
+                    (p.text.chars().count() as f32) * size * MARQUEE_CHAR_WIDTH_FACTOR;
                 if est_text_px > w && !p.text.is_empty() {
                     let viewport_key = cx.next_key("marquee", &p.text);
+                    let base_len = cx.key_buf.len();
                     let active = cx.hovered_marquees.is_some_and(|set| {
                         set.try_borrow().is_ok_and(|g| g.contains(&viewport_key))
                     });
@@ -445,25 +446,28 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
                         let speed = 44.0;
                         let period =
                             ((f64::from(est_text_px) + f64::from(gap)) / speed).clamp(1.5, 30.0);
-                        let copy = |idx: usize| {
-                            row()
-                                .key(format!("{viewport_key}:c{idx}"))
-                                .pr(gap)
-                                .shrink_by(0.0)
-                                .child(
-                                    text(&p.text)
-                                        .font(style)
-                                        .color(color)
-                                        .nowrap()
-                                        .shrink_by(0.0),
-                                )
+                        let mut copy = |suffix: &str| {
+                            cx.key_buf.truncate(base_len);
+                            cx.key_buf.push_str(suffix);
+                            row().key(cx.key_buf.as_str()).pr(gap).shrink_by(0.0).child(
+                                text(&p.text)
+                                    .font(style)
+                                    .color(color)
+                                    .nowrap()
+                                    .shrink_by(0.0),
+                            )
                         };
+                        let c0 = copy(":c0");
+                        let c1 = copy(":c1");
+                        let c2 = copy(":c2");
+                        cx.key_buf.truncate(base_len);
+                        cx.key_buf.push_str(":track");
                         let track = row()
-                            .key(format!("{viewport_key}:track"))
+                            .key(cx.key_buf.as_str())
                             .shrink_by(0.0)
-                            .child(copy(0))
-                            .child(copy(1))
-                            .child(copy(2))
+                            .child(c0)
+                            .child(c1)
+                            .child(c2)
                             .looping(
                                 LoopSpec::slide(period, [0.0, 0.0], [-1.0 / 3.0, 0.0])
                                     .easing(Easing::LINEAR),

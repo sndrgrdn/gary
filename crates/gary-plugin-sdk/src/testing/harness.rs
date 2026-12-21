@@ -102,34 +102,23 @@ impl<P: GaryPlugin> Harness<P> {
         self.try_send(Input::AsyncCompleted { id, result })
     }
 
-    /// Renders `surface`, returning any declaration error.
-    pub fn try_render(&mut self, surface: Surface) -> Result<Option<UiTree>, RuntimeError> {
-        self.runtime.render(surface)
-    }
-
     /// Renders `surface` and panics on error.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn render(&mut self, surface: Surface) -> Option<UiTree> {
-        match self.try_render(surface) {
+        match self.runtime.render(surface) {
             Ok(tree) => tree,
             Err(err) => panic!("plugin render({surface}) failed: {err}"),
         }
-    }
-
-    /// Dispatches a raw [`UiEvent`], returning any runtime or invariant error.
-    pub fn try_dispatch_ui(&mut self, ev: UiEvent) -> Result<(), RuntimeError> {
-        let effects = self.runtime.dispatch_ui_event(ev)?;
-        self.recorded_effects.extend(effects);
-        Ok(())
     }
 
     /// Dispatches a raw [`UiEvent`] and panics on error.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn dispatch_ui(&mut self, ev: UiEvent) {
-        if let Err(err) = self.try_dispatch_ui(ev) {
-            panic!("plugin ui dispatch failed: {err}");
+        match self.runtime.dispatch_ui_event(ev) {
+            Ok(effects) => self.recorded_effects.extend(effects),
+            Err(err) => panic!("plugin ui dispatch failed: {err}"),
         }
     }
 
@@ -184,28 +173,6 @@ impl<P: GaryPlugin> Harness<P> {
             value,
             phase,
         });
-    }
-
-    /// Renders `surface` and selects option `index` on the first enabled segmented control.
-    #[track_caller]
-    #[expect(clippy::panic, reason = "test harness assertion helper")]
-    pub fn select_segmented(&mut self, surface: Surface, index: u32) {
-        let tree = self.render_tree(surface);
-        let Some(action) = tree.find_map(&mut |node| {
-            if let UiNode::Segmented(p) = node
-                && !p.disabled
-                && (index as usize) < p.options.len()
-            {
-                p.on_select
-            } else {
-                None
-            }
-        }) else {
-            panic!(
-                "surface {surface} has no enabled segmented control accepting option index {index}"
-            );
-        };
-        self.dispatch_ui(UiEvent::Select { action, index });
     }
 
     /// Clears recorded host effects without asserting them.

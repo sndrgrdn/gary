@@ -126,7 +126,7 @@ impl GaryPlugin for FixturePlugin {
                 media_presses: 0,
             },
             vec![
-                Effect::LogInfo("fixture:boot".to_owned()),
+                Effect::LogWarn("fixture:boot".to_owned()),
                 Effect::TimerSet {
                     key: FixtureTimer::Heartbeat,
                     delay: Millis::from_clamped(500),
@@ -175,7 +175,7 @@ impl GaryPlugin for FixturePlugin {
             }
             Input::Action(FixtureEv::ScrollStep(delta)) => {
                 state.scrolls = state.scrolls.saturating_add(delta);
-                effects.push(Effect::LogInfo(format!("fixture:scroll:{}", state.scrolls)));
+                effects.push(Effect::LogWarn(format!("fixture:scroll:{}", state.scrolls)));
             }
             Input::Action(FixtureEv::ArmDebounce) => {
                 state.debounce = DebouncePhase::Armed;
@@ -183,23 +183,23 @@ impl GaryPlugin for FixturePlugin {
                     key: FixtureTimer::Debounce,
                     delay: Millis::from_clamped(250),
                 });
-                effects.push(Effect::LogInfo("fixture:debounce-armed".to_owned()));
+                effects.push(Effect::LogWarn("fixture:debounce-armed".to_owned()));
             }
             Input::Action(FixtureEv::CancelDebounce) => {
                 state.debounce = DebouncePhase::Idle;
                 effects.push(Effect::TimerCancel(FixtureTimer::Debounce));
-                effects.push(Effect::LogInfo("fixture:debounce-cancelled".to_owned()));
+                effects.push(Effect::LogWarn("fixture:debounce-cancelled".to_owned()));
             }
             Input::Action(FixtureEv::StartWifiScan) => {
                 let id = Self::alloc_request_id(&mut state);
                 state.async_phase = AsyncPhase::PendingWifi { id };
-                effects.push(Effect::LogInfo(format!("fixture:async-req:wifi#{}", id.0)));
+                effects.push(Effect::LogWarn(format!("fixture:async-req:wifi#{}", id.0)));
                 effects.push(Effect::WifiScan(id));
             }
             Input::Action(FixtureEv::StartPowerSleep) => {
                 let id = Self::alloc_request_id(&mut state);
                 state.async_phase = AsyncPhase::PendingPower { id };
-                effects.push(Effect::LogInfo(format!("fixture:async-req:power#{}", id.0)));
+                effects.push(Effect::LogWarn(format!("fixture:async-req:power#{}", id.0)));
                 effects.push(Effect::WifiForget {
                     id,
                     ssid: "corp".to_owned(),
@@ -217,7 +217,7 @@ impl GaryPlugin for FixturePlugin {
             Input::Topic(_) => {}
             Input::MediaKey(ev) => {
                 state.media_presses = state.media_presses.saturating_add(1);
-                effects.push(Effect::LogInfo(format!(
+                effects.push(Effect::LogWarn(format!(
                     "fixture:media:{}:{}",
                     ev.key.as_str(),
                     state.media_presses
@@ -225,11 +225,11 @@ impl GaryPlugin for FixturePlugin {
             }
             Input::Surface(SurfaceEvent::Opened(Surface::Panel)) => {
                 state.popover = PopoverPhase::Open;
-                effects.push(Effect::LogInfo("fixture:surface-opened".to_owned()));
+                effects.push(Effect::LogWarn("fixture:surface-opened".to_owned()));
             }
             Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
                 state.popover = PopoverPhase::Closed;
-                effects.push(Effect::LogInfo("fixture:surface-closed".to_owned()));
+                effects.push(Effect::LogWarn("fixture:surface-closed".to_owned()));
             }
             Input::Surface(_) => {}
             Input::TimerFired(FixtureTimer::Heartbeat) => {
@@ -238,7 +238,7 @@ impl GaryPlugin for FixturePlugin {
                     key: FixtureTimer::Heartbeat,
                     delay: Millis::from_clamped(500),
                 });
-                effects.push(Effect::LogInfo(format!(
+                effects.push(Effect::LogWarn(format!(
                     "fixture:heartbeat:{}",
                     state.heartbeat_fires
                 )));
@@ -246,7 +246,7 @@ impl GaryPlugin for FixturePlugin {
             Input::TimerFired(FixtureTimer::Debounce) => {
                 state.debounce = DebouncePhase::Idle;
                 state.debounce_fires = state.debounce_fires.saturating_add(1);
-                effects.push(Effect::LogInfo(format!(
+                effects.push(Effect::LogWarn(format!(
                     "fixture:debounce-fired:{}",
                     state.debounce_fires
                 )));
@@ -267,14 +267,14 @@ impl GaryPlugin for FixturePlugin {
                                 AsyncResult::AirplayTargets(targets) => targets.len(),
                             };
                             state.async_phase = AsyncPhase::LastOk { id, count };
-                            effects.push(Effect::LogInfo(format!(
+                            effects.push(Effect::LogWarn(format!(
                                 "fixture:async-done:ok#{}({count})",
                                 id.0
                             )));
                         }
                         Err(err) => {
                             state.async_phase = AsyncPhase::LastErr { id };
-                            effects.push(Effect::LogInfo(format!(
+                            effects.push(Effect::LogWarn(format!(
                                 "fixture:async-done:err#{}:{err}",
                                 id.0
                             )));

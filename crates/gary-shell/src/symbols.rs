@@ -1,6 +1,6 @@
 //! Zero-allocation-hit, bounded cached symbol provider backed by `gary_types::Platform` and `rune::ImageCache`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -11,7 +11,7 @@ const MAX_CACHED_SYMBOLS: usize = 512;
 
 #[derive(Default)]
 struct MemoCache {
-    entries: HashMap<String, Vec<(u32, Image)>>,
+    entries: BTreeMap<String, Vec<(u32, Image)>>,
     order: VecDeque<(String, u32)>,
 }
 
@@ -36,11 +36,6 @@ impl PlatformSymbolProvider {
             memo: RwLock::new(MemoCache::default()),
             count: AtomicUsize::new(0),
         }
-    }
-
-    #[must_use]
-    pub fn cached_count(&self) -> usize {
-        self.count.load(Ordering::Relaxed)
     }
 
     /// Resolves a vector symbol name and logical point size to a cached Rune [`Image`].

@@ -107,9 +107,7 @@ pub enum Effect<T = Never> {
     WifiRequestLocation,
     PowerSetAwake(AwakeMode),
     PowerExecute(PowerAction),
-    LogInfo(String),
     LogWarn(String),
-    LogError(String),
     ReloadConfig,
     WmSwitchWorkspace(String),
 }
@@ -132,9 +130,7 @@ impl<T> Effect<T> {
             | Self::SurfaceToggle(_)
             | Self::TimerSet { .. }
             | Self::TimerCancel(_)
-            | Self::LogInfo(_)
             | Self::LogWarn(_)
-            | Self::LogError(_)
             | Self::ReloadConfig => None,
             Self::AudioSetVolume { .. }
             | Self::AudioSetMuted { .. }
@@ -189,90 +185,9 @@ impl<T> Effect<T> {
             | Self::WifiRequestLocation
             | Self::PowerSetAwake(_)
             | Self::PowerExecute(_)
-            | Self::LogInfo(_)
             | Self::LogWarn(_)
-            | Self::LogError(_)
             | Self::ReloadConfig
             | Self::WmSwitchWorkspace(_) => None,
-        }
-    }
-
-    /// Returns the correlation [`RequestId`] for async effects.
-    #[must_use]
-    pub const fn async_request_id(&self) -> Option<RequestId> {
-        match self {
-            Self::AudioLoadAirplay(id)
-            | Self::AudioSelectAirplay { id, .. }
-            | Self::BluetoothConnect { id, .. }
-            | Self::BluetoothDisconnect { id, .. }
-            | Self::BluetoothPair { id, .. }
-            | Self::WifiScan(id)
-            | Self::WifiJoin { id, .. }
-            | Self::WifiForget { id, .. } => Some(*id),
-            Self::SurfaceSummon(_)
-            | Self::SurfaceHide(_)
-            | Self::SurfaceToggle(_)
-            | Self::TimerSet { .. }
-            | Self::TimerCancel(_)
-            | Self::AudioSetVolume { .. }
-            | Self::AudioSetMuted { .. }
-            | Self::AudioSetDefaultDevice { .. }
-            | Self::BrightnessSet { .. }
-            | Self::BluetoothSetPower(_)
-            | Self::BluetoothDiscover(_)
-            | Self::BluetoothRequestAccess
-            | Self::NowPlayingControl(_)
-            | Self::NowPlayingSeek(_)
-            | Self::WifiSetPower(_)
-            | Self::WifiRequestLocation
-            | Self::PowerSetAwake(_)
-            | Self::PowerExecute(_)
-            | Self::LogInfo(_)
-            | Self::LogWarn(_)
-            | Self::LogError(_)
-            | Self::ReloadConfig
-            | Self::WmSwitchWorkspace(_) => None,
-        }
-    }
-
-    /// Transforms timer keys while keeping every other effect payload unchanged.
-    pub fn map_timer<U>(self, f: impl FnOnce(T) -> U) -> Effect<U> {
-        match self {
-            Self::SurfaceSummon(s) => Effect::SurfaceSummon(s),
-            Self::SurfaceHide(s) => Effect::SurfaceHide(s),
-            Self::SurfaceToggle(s) => Effect::SurfaceToggle(s),
-            Self::TimerSet { key, delay } => Effect::TimerSet { key: f(key), delay },
-            Self::TimerCancel(key) => Effect::TimerCancel(f(key)),
-            Self::AudioSetVolume { volume, scope } => Effect::AudioSetVolume { volume, scope },
-            Self::AudioSetMuted { muted, scope } => Effect::AudioSetMuted { muted, scope },
-            Self::AudioSetDefaultDevice { id, scope } => {
-                Effect::AudioSetDefaultDevice { id, scope }
-            }
-            Self::AudioLoadAirplay(id) => Effect::AudioLoadAirplay(id),
-            Self::AudioSelectAirplay { id, name } => Effect::AudioSelectAirplay { id, name },
-            Self::BrightnessSet { level, display } => Effect::BrightnessSet { level, display },
-            Self::BluetoothSetPower(b) => Effect::BluetoothSetPower(b),
-            Self::BluetoothDiscover(b) => Effect::BluetoothDiscover(b),
-            Self::BluetoothConnect { id, address } => Effect::BluetoothConnect { id, address },
-            Self::BluetoothDisconnect { id, address } => {
-                Effect::BluetoothDisconnect { id, address }
-            }
-            Self::BluetoothPair { id, address } => Effect::BluetoothPair { id, address },
-            Self::BluetoothRequestAccess => Effect::BluetoothRequestAccess,
-            Self::NowPlayingControl(c) => Effect::NowPlayingControl(c),
-            Self::NowPlayingSeek(s) => Effect::NowPlayingSeek(s),
-            Self::WifiSetPower(b) => Effect::WifiSetPower(b),
-            Self::WifiScan(id) => Effect::WifiScan(id),
-            Self::WifiJoin { id, ssid, password } => Effect::WifiJoin { id, ssid, password },
-            Self::WifiForget { id, ssid } => Effect::WifiForget { id, ssid },
-            Self::WifiRequestLocation => Effect::WifiRequestLocation,
-            Self::PowerSetAwake(m) => Effect::PowerSetAwake(m),
-            Self::PowerExecute(action) => Effect::PowerExecute(action),
-            Self::LogInfo(m) => Effect::LogInfo(m),
-            Self::LogWarn(m) => Effect::LogWarn(m),
-            Self::LogError(m) => Effect::LogError(m),
-            Self::ReloadConfig => Effect::ReloadConfig,
-            Self::WmSwitchWorkspace(id) => Effect::WmSwitchWorkspace(id),
         }
     }
 
@@ -308,9 +223,7 @@ impl<T> Effect<T> {
             Self::WifiRequestLocation => Ok(Effect::WifiRequestLocation),
             Self::PowerSetAwake(m) => Ok(Effect::PowerSetAwake(m)),
             Self::PowerExecute(action) => Ok(Effect::PowerExecute(action)),
-            Self::LogInfo(m) => Ok(Effect::LogInfo(m)),
             Self::LogWarn(m) => Ok(Effect::LogWarn(m)),
-            Self::LogError(m) => Ok(Effect::LogError(m)),
             Self::ReloadConfig => Ok(Effect::ReloadConfig),
             Self::WmSwitchWorkspace(id) => Ok(Effect::WmSwitchWorkspace(id)),
         }

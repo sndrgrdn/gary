@@ -25,7 +25,10 @@ impl ShellDriver {
         let reply = match request {
             Request::Permissions => {
                 let report = self.platform.permissions().check_all();
-                Response::ok_json(serde_json::to_value(report).unwrap_or(serde_json::Value::Null))
+                match serde_json::to_value(report) {
+                    Ok(value) => Response::ok_json(value),
+                    Err(e) => Response::err(format!("permissions encode failed: {e}")),
+                }
             }
             Request::RequestPermission { permission } => {
                 let state = self.platform.permissions().request(permission);
@@ -36,7 +39,10 @@ impl ShellDriver {
             }
             Request::Doctor => {
                 let diag = self.platform.diagnostics();
-                Response::ok_json(serde_json::to_value(diag).unwrap_or(serde_json::Value::Null))
+                match serde_json::to_value(diag) {
+                    Ok(value) => Response::ok_json(value),
+                    Err(e) => Response::err(format!("diagnostics encode failed: {e}")),
+                }
             }
             Request::ReloadConfig => match self.reload_from_disk_explicit(now, wall) {
                 Ok(()) => Response::ok_text("reloaded"),
