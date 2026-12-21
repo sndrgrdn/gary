@@ -95,6 +95,7 @@ interface ui {
         tabular: bool,
         align: option<align>,
         width: option<f32>,
+        max-width: option<f32>,
         truncate: bool,
     }
 
@@ -111,7 +112,6 @@ interface ui {
 
     record popover-props {
         width: f32,
-        animate: bool,
         children: list<node-id>,
     }
 
@@ -120,10 +120,14 @@ interface ui {
         children: list<node-id>,
     }
 
+    variant panel-trailing {
+        subtitle(string),
+        node(node-id),
+    }
+
     record panel-header-props {
         title: string,
-        subtitle: option<string>,
-        trailing: option<node-id>,
+        trailing: option<panel-trailing>,
     }
 
     record list-row-props {
@@ -165,16 +169,20 @@ interface ui {
 
     record progress-track-props {
         value: f32,
-        width: f32,
+        width: option<f32>,
         muted: bool,
         tone: option<tone>,
+    }
+
+    record empty-action {
+        label: string,
+        on-action: action-id,
     }
 
     record empty-state-props {
         icon: icon,
         message: string,
-        action-label: option<string>,
-        on-action: option<action-id>,
+        action: option<empty-action>,
     }
 
     record artwork-props {
@@ -186,6 +194,14 @@ interface ui {
         gap: f32,
         align: option<align>,
         justify: option<justify>,
+        children: list<node-id>,
+    }
+
+    record col-props {
+        gap: f32,
+        align: option<align>,
+        justify: option<justify>,
+        max-height: option<f32>,
         children: list<node-id>,
     }
 
@@ -214,7 +230,7 @@ interface ui {
         symbol(symbol-props),
         label(label-props),
         row(stack-props),
-        col(stack-props),
+        col(col-props),
         spacer,
     }
 
@@ -270,8 +286,6 @@ interface clock {
         text: string,
         formatted: string,
     }
-
-    format: func(unix: s64, pattern: string) -> string;
 }
 
 interface audio {
@@ -335,11 +349,10 @@ interface audio {
         input: option<device-state>,
     }
 
-    latest: func() -> snapshot;
     set-volume: func(volume: f32, scope: scope) -> result<_, string>;
     set-muted: func(muted: bool, scope: scope) -> result<_, string>;
     set-default-device: func(id: string, scope: scope) -> result<_, string>;
-    airplay: func() -> result<list<airplay-target>, string>;
+    load-airplay: func() -> result<_, string>;
     select-airplay: func(name: string) -> result<_, string>;
 }
 
@@ -355,11 +368,17 @@ interface brightness {
         displays: list<display-level>,
     }
 
-    latest: func() -> snapshot;
     set: func(level: f32, display: option<string>) -> result<_, string>;
 }
 
 interface bluetooth {
+    enum permission {
+        unknown,
+        denied,
+        restricted,
+        allowed,
+    }
+
     record device {
         address: string,
         name: option<string>,
@@ -372,20 +391,28 @@ interface bluetooth {
         name: option<string>,
     }
 
-    record snapshot {
-        available: bool,
-        permission: string,
-        power: option<bool>,
+    record powered-state {
         devices: list<device>,
         nearby: list<nearby-device>,
     }
 
-    latest: func() -> snapshot;
+    variant radio-state {
+        unavailable,
+        off,
+        on(powered-state),
+    }
+
+    record snapshot {
+        radio: radio-state,
+        permission: permission,
+    }
+
     set-power: func(enabled: bool) -> result<_, string>;
     discover: func(enabled: bool) -> result<_, string>;
     connect: func(address: string) -> result<_, string>;
     disconnect: func(address: string) -> result<_, string>;
     pair: func(address: string) -> result<_, string>;
+    request-access: func() -> result<_, string>;
 }
 
 interface battery {
@@ -395,6 +422,7 @@ interface battery {
     }
 
     record cell {
+        /// Normalized charge level in 0.0..=1.0.
         percent: f32,
         source: power-source,
         charging: bool,
@@ -404,8 +432,6 @@ interface battery {
         absent,
         present(cell),
     }
-
-    latest: func() -> snapshot;
 }
 
 interface focus {
@@ -418,8 +444,6 @@ interface focus {
         unavailable,
         available(mode),
     }
-
-    latest: func() -> snapshot;
 }
 
 interface now-playing {
@@ -443,7 +467,6 @@ interface now-playing {
 
     type snapshot = option<track>;
 
-    latest: func() -> snapshot;
     control: func(cmd: command) -> result<_, string>;
     seek: func(seconds: f64) -> result<_, string>;
 }
@@ -485,11 +508,11 @@ interface wifi {
         interface-name: option<string>,
     }
 
-    latest: func() -> snapshot;
     set-power: func(enabled: bool) -> result<_, string>;
     scan: func() -> result<_, string>;
     join: func(ssid: string, password: option<string>) -> result<_, string>;
     forget: func(ssid: string) -> result<_, string>;
+    request-location: func() -> result<_, string>;
 }
 
 interface power {
@@ -507,12 +530,11 @@ interface power {
         log-out,
     }
 
-    latest-awake: func() -> awake-mode;
     set-awake: func(mode: awake-mode) -> result<_, string>;
     execute: func(action: action) -> result<_, string>;
 }
 
-interface screen {
+interface surface {
     summon: func(surface: string);
     hide: func(surface: string);
     toggle: func(surface: string);
@@ -531,7 +553,7 @@ interface log {
 
 interface events {
     use clock.{snapshot as clock-snapshot};
-    use audio.{snapshot as audio-snapshot};
+    use audio.{airplay-target as audio-airplay-target, snapshot as audio-snapshot};
     use brightness.{snapshot as brightness-snapshot};
     use bluetooth.{snapshot as bluetooth-snapshot};
     use battery.{snapshot as battery-snapshot};
@@ -569,6 +591,7 @@ interface events {
     variant topic-update {
         clock(clock-snapshot),
         audio(audio-snapshot),
+        airplay-targets(result<list<audio-airplay-target>, string>),
         brightness(brightness-snapshot),
         bluetooth(bluetooth-snapshot),
         battery(battery-snapshot),
@@ -604,7 +627,7 @@ world plugin {
     import now-playing;
     import wifi;
     import power;
-    import screen;
+    import surface;
     import timer;
     import log;
 

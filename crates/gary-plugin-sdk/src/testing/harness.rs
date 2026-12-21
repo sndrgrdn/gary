@@ -6,7 +6,7 @@ use crate::domain::{
     WifiSnapshot,
 };
 use crate::effects::Effect;
-use crate::plugin::{GaryPlugin, Input, Runtime, RuntimeError};
+use crate::plugin::{GaryPlugin, Input, InvariantViolation, Runtime, RuntimeError};
 use crate::testing::MockHost;
 use crate::ui::{DragPhase, UiEvent, UiNode, UiTree};
 
@@ -23,6 +23,7 @@ impl<P: GaryPlugin> Default for Harness<P> {
 }
 
 impl<P: GaryPlugin> Harness<P> {
+    /// Creates a new harness with default plugin state and a fresh [`MockHost`].
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -31,6 +32,7 @@ impl<P: GaryPlugin> Harness<P> {
         }
     }
 
+    /// Seeds both the mock host and cached audio topic with `audio`.
     #[must_use]
     pub fn with_audio(mut self, audio: AudioSnapshot) -> Self {
         self.host.audio = audio.clone();
@@ -38,6 +40,7 @@ impl<P: GaryPlugin> Harness<P> {
         self
     }
 
+    /// Seeds both the mock host and cached brightness topic with `brightness`.
     #[must_use]
     pub fn with_brightness(mut self, brightness: BrightnessSnapshot) -> Self {
         self.host.brightness = brightness.clone();
@@ -45,19 +48,21 @@ impl<P: GaryPlugin> Harness<P> {
         self
     }
 
+    /// Seeds the cached clock topic with `clock`.
     #[must_use]
     pub fn with_clock(mut self, clock: ClockSnapshot) -> Self {
-        self.host.clock = clock.clone();
         self.runtime.topics_mut().clock = Some(clock);
         self
     }
 
+    /// Seeds the mock host's AirPlay target fixture list.
     #[must_use]
     pub fn with_airplay(mut self, targets: Vec<AirplayTarget>) -> Self {
         self.host.airplay_targets = targets;
         self
     }
 
+    /// Seeds both the mock host and cached Bluetooth topic with `bluetooth`.
     #[must_use]
     pub fn with_bluetooth(mut self, bluetooth: BluetoothSnapshot) -> Self {
         self.host.bluetooth = bluetooth.clone();
@@ -65,20 +70,21 @@ impl<P: GaryPlugin> Harness<P> {
         self
     }
 
+    /// Seeds the cached battery topic with `battery`.
     #[must_use]
     pub fn with_battery(mut self, battery: BatterySnapshot) -> Self {
-        self.host.battery = battery;
         self.runtime.topics_mut().battery = Some(battery);
         self
     }
 
+    /// Seeds the cached Focus topic with `focus`.
     #[must_use]
     pub fn with_focus(mut self, focus: FocusSnapshot) -> Self {
-        self.host.focus = focus.clone();
         self.runtime.topics_mut().focus = Some(focus);
         self
     }
 
+    /// Seeds both the mock host and cached Now Playing topic with `now_playing`.
     #[must_use]
     pub fn with_now_playing(mut self, now_playing: NowPlayingSnapshot) -> Self {
         self.host.now_playing = now_playing.clone();
@@ -86,6 +92,7 @@ impl<P: GaryPlugin> Harness<P> {
         self
     }
 
+    /// Seeds both the mock host and cached Wi-Fi topic with `wifi`.
     #[must_use]
     pub fn with_wifi(mut self, wifi: WifiSnapshot) -> Self {
         self.host.wifi = wifi.clone();
@@ -93,12 +100,14 @@ impl<P: GaryPlugin> Harness<P> {
         self
     }
 
+    /// Seeds the mock host's Wi-Fi scan result fixture list.
     #[must_use]
     pub fn with_wifi_networks(mut self, networks: Vec<WifiNetwork>) -> Self {
         self.host.wifi_networks = networks;
         self
     }
 
+    /// Seeds both the mock host and cached stay-awake topic with `mode`.
     #[must_use]
     pub fn with_power_awake(mut self, mode: AwakeMode) -> Self {
         self.host.power_awake = mode;
@@ -106,14 +115,26 @@ impl<P: GaryPlugin> Harness<P> {
         self
     }
 
+    /// Arms a one-shot failure returned by the next fallible host effect.
     pub fn fail_next_effect(&mut self, message: impl Into<String>) {
         self.host.fail_next_effect = Some(message.into());
     }
 
+    /// Verifies runtime, topic, plugin, and mock host invariants.
+    pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        self.runtime.check_invariants()?;
+        self.host.check_invariants()
+    }
+
+    /// Dispatches `input`, returning any runtime or invariant error.
     pub fn try_send(&mut self, input: Input<P::Event>) -> Result<(), RuntimeError> {
+        if let Input::TimerFired(token) = input {
+            self.host.active_timers.remove(&token);
+        }
         self.runtime.dispatch(input, &mut self.host)
     }
 
+    /// Dispatches `input` and panics if the runtime reports an error.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn send(&mut self, input: Input<P::Event>) {
@@ -122,15 +143,18 @@ impl<P: GaryPlugin> Harness<P> {
         }
     }
 
+    /// Shorthand for `send(Input::Action(event))`.
     #[track_caller]
     pub fn send_action(&mut self, event: P::Event) {
         self.send(Input::Action(event));
     }
 
+    /// Renders `surface`, returning any validation error.
     pub fn try_render(&mut self, surface: &str) -> Result<Option<UiTree>, RuntimeError> {
         self.runtime.render(surface)
     }
 
+    /// Renders `surface` and panics if tree validation fails.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn render(&mut self, surface: &str) -> Option<UiTree> {
@@ -140,10 +164,12 @@ impl<P: GaryPlugin> Harness<P> {
         }
     }
 
+    /// Dispatches a raw [`UiEvent`], returning any runtime or invariant error.
     pub fn try_dispatch_ui(&mut self, ev: UiEvent) -> Result<(), RuntimeError> {
         self.runtime.dispatch_ui_event(ev, &mut self.host)
     }
 
+    /// Dispatches a raw [`UiEvent`] and panics if the runtime reports an error.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn dispatch_ui(&mut self, ev: UiEvent) {
@@ -161,6 +187,7 @@ impl<P: GaryPlugin> Harness<P> {
         tree
     }
 
+    /// Renders `surface` and clicks the first bar pill with an `on_press` handler.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn press_bar_pill(&mut self, surface: &str) {
@@ -171,6 +198,7 @@ impl<P: GaryPlugin> Harness<P> {
         self.dispatch_ui(UiEvent::Press(action));
     }
 
+    /// Renders `surface` and middle-clicks the first bar pill with an `on_middle_press` handler.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn middle_press_bar_pill(&mut self, surface: &str) {
@@ -181,6 +209,7 @@ impl<P: GaryPlugin> Harness<P> {
         self.dispatch_ui(UiEvent::MiddlePress(action));
     }
 
+    /// Renders `surface` and scrolls the first bar pill with an `on_scroll` handler.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn scroll_bar_pill(&mut self, surface: &str, dy: f32) {
@@ -191,6 +220,7 @@ impl<P: GaryPlugin> Harness<P> {
         self.dispatch_ui(UiEvent::Scroll { action, dy });
     }
 
+    /// Renders `surface` and clicks the first enabled list row matching `label`.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn click_row(&mut self, surface: &str, label: &str) {
@@ -198,39 +228,49 @@ impl<P: GaryPlugin> Harness<P> {
         let Some(action) = tree.nodes.iter().find_map(|node| {
             if let UiNode::ListRow(p) = node
                 && p.label == label
+                && !p.disabled
             {
                 p.on_press
             } else {
                 None
             }
         }) else {
-            panic!("surface {surface} has no clickable row {label:?}");
+            panic!("surface {surface} has no enabled clickable row {label:?}");
         };
         self.dispatch_ui(UiEvent::Press(action));
     }
 
+    /// Renders `surface` and sends a drag event with `phase` on the first enabled slider matching `label`.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
-    pub fn slide(&mut self, surface: &str, label: &str, value: Percent) {
+    pub fn drag(&mut self, surface: &str, label: &str, value: Percent, phase: DragPhase) {
         let tree = self.render_tree(surface);
         let Some(action) = tree.nodes.iter().find_map(|node| {
             if let UiNode::Slider(p) = node
                 && p.label == label
+                && !p.disabled
             {
                 p.on_change
             } else {
                 None
             }
         }) else {
-            panic!("surface {surface} has no slider {label:?}");
+            panic!("surface {surface} has no enabled slider {label:?}");
         };
         self.dispatch_ui(UiEvent::Change {
             action,
             value,
-            phase: DragPhase::Commit,
+            phase,
         });
     }
 
+    /// Renders `surface` and commits `value` on the first enabled slider matching `label`.
+    #[track_caller]
+    pub fn slide(&mut self, surface: &str, label: &str, value: Percent) {
+        self.drag(surface, label, value, DragPhase::Commit);
+    }
+
+    /// Renders `surface` and clicks the first icon button matching `label`.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn click_icon_button(&mut self, surface: &str, label: &str) {
@@ -249,26 +289,34 @@ impl<P: GaryPlugin> Harness<P> {
         self.dispatch_ui(UiEvent::Press(action));
     }
 
+    /// Renders `surface` and selects option `index` on the first enabled segmented control.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn select_segmented(&mut self, surface: &str, index: u32) {
         let tree = self.render_tree(surface);
         let Some(action) = tree.nodes.iter().find_map(|node| {
-            if let UiNode::Segmented(p) = node {
+            if let UiNode::Segmented(p) = node
+                && !p.disabled
+                && (index as usize) < p.options.len()
+            {
                 p.on_select
             } else {
                 None
             }
         }) else {
-            panic!("surface {surface} has no segmented control with on_select");
+            panic!(
+                "surface {surface} has no enabled segmented control accepting option index {index}"
+            );
         };
         self.dispatch_ui(UiEvent::Select { action, index });
     }
 
+    /// Clears all recorded effects without asserting them.
     pub fn clear_effects(&mut self) {
         self.host.recorded_effects.clear();
     }
 
+    /// Drains recorded effects and asserts they match `expected` exactly.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn observe(&mut self, expected: &[Effect]) {
@@ -278,11 +326,13 @@ impl<P: GaryPlugin> Harness<P> {
         }
     }
 
+    /// Borrows the current plugin state.
     #[must_use]
     pub const fn state(&self) -> &P::State {
         self.runtime.state()
     }
 
+    /// Returns representative [`UiEvent`]s registered during the last render of `surface`.
     #[must_use]
     pub fn registered_ui_events(&self, surface: &str) -> Vec<UiEvent> {
         self.runtime.registered_ui_events(surface)

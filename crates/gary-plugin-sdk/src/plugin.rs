@@ -1,10 +1,12 @@
 //! Core plugin trait, bounded dispatch loop, and invariant checks.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt::{self, Debug};
 
-use crate::domain::{AirplayTarget, MediaKeyEvent, SurfaceEvent, TopicUpdate, Topics, WifiNetwork};
+use crate::domain::{
+    AirplayTarget, MediaKeyEvent, SurfaceEvent, TimerToken, TopicUpdate, Topics, WifiNetwork,
+};
 use crate::effects::{Effect, Effects};
 use crate::ui::{ActionMap, Ui, UiEvent, UiTree};
 
@@ -34,8 +36,8 @@ pub enum Input<E> {
     Topic(TopicUpdate),
     MediaKey(MediaKeyEvent),
     Surface(SurfaceEvent),
-    TimerScheduled(u64),
-    TimerFired(u64),
+    TimerScheduled(TimerToken),
+    TimerFired(TimerToken),
     AirplayLoaded(Vec<AirplayTarget>),
     WifiScanned(Vec<WifiNetwork>),
     EffectFailed(String),
@@ -68,10 +70,16 @@ pub trait GaryPlugin: 'static {
     type State: Default + Clone + Debug + PartialEq;
     type Event: Clone + Debug;
 
+    /// Returns the stable plugin identifier (for example `"sndrgrdn.audio"`).
     fn id() -> &'static str;
+
+    /// Verifies plugin-specific state invariants after boot and every transition.
     fn check_invariants(state: &Self::State) -> Result<(), InvariantViolation>;
+
+    /// Renders `surface` into `ui` without mutating state.
     fn render(state: &Self::State, surface: &str, topics: &Topics, ui: &mut Ui<Self::Event>);
 
+    /// Handles a resolved UI action event.
     fn on_action(
         state: Self::State,
         _event: Self::Event,
@@ -80,6 +88,7 @@ pub trait GaryPlugin: 'static {
         (state, Effects::none())
     }
 
+    /// Handles an incoming host topic snapshot push.
     fn on_topic(
         state: Self::State,
         _update: TopicUpdate,
@@ -88,6 +97,7 @@ pub trait GaryPlugin: 'static {
         (state, Effects::none())
     }
 
+    /// Handles an intercepted hardware media key event.
     fn on_media_key(
         state: Self::State,
         _ev: MediaKeyEvent,
@@ -96,6 +106,7 @@ pub trait GaryPlugin: 'static {
         (state, Effects::none())
     }
 
+    /// Handles a host surface lifecycle notification.
     fn on_surface(
         state: Self::State,
         _ev: SurfaceEvent,
@@ -104,14 +115,17 @@ pub trait GaryPlugin: 'static {
         (state, Effects::none())
     }
 
-    fn on_timer_scheduled(state: Self::State, _token: u64) -> (Self::State, Effects) {
+    /// Handles confirmation that a timer requested via [`Effect::TimerAfter`] was scheduled.
+    fn on_timer_scheduled(state: Self::State, _token: TimerToken) -> (Self::State, Effects) {
         (state, Effects::none())
     }
 
-    fn on_timer_fired(state: Self::State, _token: u64) -> (Self::State, Effects) {
+    /// Handles a timer expiry for `token`.
+    fn on_timer_fired(state: Self::State, _token: TimerToken) -> (Self::State, Effects) {
         (state, Effects::none())
     }
 
+    /// Handles AirPlay targets returned from [`Effect::AudioLoadAirplay`].
     fn on_airplay_loaded(
         state: Self::State,
         _targets: Vec<AirplayTarget>,
@@ -119,10 +133,12 @@ pub trait GaryPlugin: 'static {
         (state, Effects::none())
     }
 
+    /// Handles Wi-Fi networks discovered by [`Effect::WifiScan`].
     fn on_wifi_scanned(state: Self::State, _networks: Vec<WifiNetwork>) -> (Self::State, Effects) {
         (state, Effects::none())
     }
 
+    /// Handles an error reported by a fallible host effect.
     fn on_effect_failed(state: Self::State, _message: String) -> (Self::State, Effects) {
         (state, Effects::none())
     }
@@ -130,6 +146,7 @@ pub trait GaryPlugin: 'static {
 
 /// Host or mock executor for [`Effect`] values returned by transitions.
 pub trait EffectRunner {
+    /// Executes `effect`, optionally returning a synchronous follow-up [`Input`].
     fn run<E>(&mut self, effect: Effect) -> Option<Input<E>>;
 }
 
@@ -138,7 +155,8 @@ pub struct Runtime<P: GaryPlugin> {
     state: P::State,
     topics: Topics,
     actions_by_surface: BTreeMap<String, ActionMap<P::Event>>,
-    next_action_id: u32,
+    surface_slots: BTreeMap<String, u16>,
+    next_surface_slot: u16,
 }
 
 impl<P: GaryPlugin> Default for Runtime<P> {
@@ -148,38 +166,98 @@ impl<P: GaryPlugin> Default for Runtime<P> {
 }
 
 impl<P: GaryPlugin> Runtime<P> {
+    /// Creates a new runtime initialized with `P::State::default()`.
     #[must_use]
     pub fn new() -> Self {
         Self {
             state: P::State::default(),
             topics: Topics::default(),
             actions_by_surface: BTreeMap::new(),
-            next_action_id: 1,
+            surface_slots: BTreeMap::new(),
+            next_surface_slot: 1,
         }
     }
 
+    /// Borrows the current plugin state.
     #[must_use]
     pub const fn state(&self) -> &P::State {
         &self.state
     }
 
+    /// Borrows the cached host topic snapshots.
     #[must_use]
     pub const fn topics(&self) -> &Topics {
         &self.topics
     }
 
-    /// Verifies runtime and plugin state invariants.
+    /// Verifies runtime action-table, cached topic, and plugin state invariants.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        if self.next_action_id < 1 {
-            return Err(InvariantViolation("next_action_id must be >= 1".to_owned()));
+        let mut seen_slots = BTreeSet::new();
+        for (surface, &slot) in &self.surface_slots {
+            if slot < 1 {
+                return Err(InvariantViolation(format!(
+                    "surface {surface:?} has invalid slot 0"
+                )));
+            }
+            if !seen_slots.insert(slot) {
+                return Err(InvariantViolation(format!(
+                    "duplicate surface slot {slot} for surface {surface:?}"
+                )));
+            }
+            if self.next_surface_slot != 0 && slot >= self.next_surface_slot {
+                return Err(InvariantViolation(format!(
+                    "surface {surface:?} slot {slot} must be < next_surface_slot {}",
+                    self.next_surface_slot
+                )));
+            }
         }
+        let mut seen_ids = BTreeSet::new();
+        for (surface, map) in &self.actions_by_surface {
+            let Some(&expected_slot) = self.surface_slots.get(surface) else {
+                return Err(InvariantViolation(format!(
+                    "rendered surface {surface:?} missing assigned surface slot"
+                )));
+            };
+            for id in map.action_ids() {
+                let slot_part = id >> 16;
+                let local_part = id & 0xFFFF;
+                if slot_part != u32::from(expected_slot) || local_part < 1 {
+                    return Err(InvariantViolation(format!(
+                        "surface {surface:?} registered out-of-slot action id {id:#x} (expected slot {expected_slot})"
+                    )));
+                }
+                if !seen_ids.insert(id) {
+                    return Err(InvariantViolation(format!(
+                        "duplicate action id {id:#x} across rendered surfaces"
+                    )));
+                }
+            }
+        }
+        self.topics.check_invariants()?;
         P::check_invariants(&self.state)
     }
 
+    /// Mutably borrows the cached topic snapshots.
     pub fn topics_mut(&mut self) -> &mut Topics {
         &mut self.topics
     }
 
+    fn slot_for_surface(&mut self, surface: &str) -> Result<u16, RuntimeError> {
+        if let Some(&slot) = self.surface_slots.get(surface) {
+            return Ok(slot);
+        }
+        let slot = self.next_surface_slot;
+        if slot == 0 {
+            return Err(RuntimeError::InvalidUiTree(
+                "surface action slot space exhausted".to_owned(),
+            ));
+        }
+        self.next_surface_slot = slot.checked_add(1).unwrap_or(0);
+        self.surface_slots.insert(surface.to_owned(), slot);
+        Ok(slot)
+    }
+
+    /// Dispatches `initial` and any bounded follow-up inputs returned by `runner`.
     pub fn dispatch<R: EffectRunner>(
         &mut self,
         initial: Input<P::Event>,
@@ -195,13 +273,24 @@ impl<P: GaryPlugin> Runtime<P> {
             }
             steps = steps.saturating_add(1);
 
-            if let Input::Topic(ref update) = input {
+            if let Input::Topic(ref update) = input
+                && !matches!(
+                    update,
+                    TopicUpdate::WifiScan(_) | TopicUpdate::AirplayTargets(_)
+                )
+            {
                 self.topics.apply(update.clone());
             }
 
-            let prev = std::mem::take(&mut self.state);
+            let prev = self.state.clone();
             let (next, effects) = match input {
                 Input::Action(event) => P::on_action(prev, event, &self.topics),
+                Input::Topic(TopicUpdate::AirplayTargets(Ok(targets))) => {
+                    P::on_airplay_loaded(prev, targets)
+                }
+                Input::Topic(TopicUpdate::AirplayTargets(Err(message))) => {
+                    P::on_effect_failed(prev, message)
+                }
                 Input::Topic(TopicUpdate::WifiScan(Ok(networks))) => {
                     P::on_wifi_scanned(prev, networks)
                 }
@@ -229,11 +318,12 @@ impl<P: GaryPlugin> Runtime<P> {
         Ok(())
     }
 
+    /// Renders `surface`, validates the emitted [`UiTree`], and records its action bindings.
     pub fn render(&mut self, surface: &str) -> Result<Option<UiTree>, RuntimeError> {
-        let mut ui = Ui::new(self.next_action_id);
+        let slot = self.slot_for_surface(surface)?;
+        let mut ui = Ui::new(slot);
         P::render(&self.state, surface, &self.topics, &mut ui);
-        let (maybe_tree, action_map, next_id) = ui.finish();
-        self.next_action_id = next_id;
+        let (maybe_tree, action_map) = ui.finish().map_err(RuntimeError::InvalidUiTree)?;
         if let Some(ref tree) = maybe_tree {
             tree.validate().map_err(RuntimeError::InvalidUiTree)?;
         }
@@ -242,6 +332,7 @@ impl<P: GaryPlugin> Runtime<P> {
         Ok(maybe_tree)
     }
 
+    /// Resolves `ev` against registered surface actions and dispatches the resulting event.
     pub fn dispatch_ui_event<R: EffectRunner>(
         &mut self,
         ev: UiEvent,
@@ -257,6 +348,7 @@ impl<P: GaryPlugin> Runtime<P> {
         Ok(())
     }
 
+    /// Returns representative [`UiEvent`]s registered during the last render of `surface`.
     #[must_use]
     pub fn registered_ui_events(&self, surface: &str) -> Vec<UiEvent> {
         self.actions_by_surface

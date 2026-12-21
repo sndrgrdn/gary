@@ -8,23 +8,25 @@ pub mod plugin;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod ui;
+#[cfg(not(target_arch = "wasm32"))]
+mod wasm_bridge;
 
 #[cfg(target_arch = "wasm32")]
 extern crate self as gary_plugin_sdk;
 
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
-#[path = "wasm_bridge.rs"]
+#[path = "wasm_bridge/mod.rs"]
 pub mod __wasm_bridge;
 
 pub use domain::{
     AirplayTarget, Align, AudioSnapshot, AwakeMode, BatteryCell, BatterySnapshot, BluetoothDevice,
-    BluetoothNearby, BluetoothSnapshot, BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState,
-    DeviceSummary, DisplayLevel, FocusMode, FocusSnapshot, Icon, Justify, Level,
-    LocationPermission, MediaKey, MediaKeyEvent, Millis, Modifiers, NowPlayingCommand,
-    NowPlayingSnapshot, NowPlayingTrack, Percent, PowerAction, PowerSource, Scope, SurfaceEvent,
-    Tone, TopicUpdate, Topics, Transport, Weight, WifiConnection, WifiNetwork, WifiRadioState,
-    WifiSnapshot,
+    BluetoothNearby, BluetoothPermission, BluetoothPowered, BluetoothRadioState, BluetoothSnapshot,
+    BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState, DeviceSummary, DisplayLevel,
+    FocusMode, FocusSnapshot, Icon, Justify, Level, LocationPermission, MediaKey, MediaKeyEvent,
+    Millis, Modifiers, NonNegF64, NowPlayingCommand, NowPlayingSnapshot, NowPlayingTrack, Percent,
+    PowerAction, PowerSource, Scope, SurfaceEvent, TimerToken, Tone, TopicUpdate, Topics,
+    Transport, Weight, WifiConnection, WifiNetwork, WifiRadioState, WifiSnapshot,
 };
 pub use effects::{Effect, Effects};
 pub use plugin::{
@@ -32,8 +34,8 @@ pub use plugin::{
     RuntimeError,
 };
 pub use ui::{
-    ActionId, ArtworkProps, BarPill, DragPhase, IconButton, Label, ListRow, NodeId, Segmented,
-    SegmentedProps, Slider, Stack, Switch, Symbol, Ui, UiEvent, UiNode, UiTree,
+    ActionId, BarPill, DragPhase, EmptyAction, IconButton, Label, ListRow, NodeId, PanelTrailing,
+    ProgressTrack, Segmented, Slider, Stack, Switch, Symbol, Ui, UiEvent, UiNode, UiTree,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -45,8 +47,9 @@ macro_rules! export_plugin {
             use super::*;
 
             thread_local! {
-                static RUNTIME: ::std::cell::RefCell<Option<$crate::Runtime<$plugin_ty>>> =
-                    const { ::std::cell::RefCell::new(None) };
+                static RUNTIME: ::std::cell::RefCell<
+                    ::std::option::Option<$crate::Runtime<$plugin_ty>>,
+                > = const { ::std::cell::RefCell::new(::std::option::Option::None) };
             }
 
             fn with_runtime<R>(f: impl FnOnce(&mut $crate::Runtime<$plugin_ty>) -> R) -> R {
@@ -61,8 +64,8 @@ macro_rules! export_plugin {
 
             impl $crate::__wasm_bridge::exports::gary::plugin::lifecycle::Guest for Component {
                 fn render(
-                    surface: String,
-                ) -> Option<$crate::__wasm_bridge::gary::plugin::ui::Tree> {
+                    surface: ::std::string::String,
+                ) -> ::std::option::Option<$crate::__wasm_bridge::gary::plugin::ui::Tree> {
                     with_runtime(|rt| {
                         $crate::__wasm_bridge::dispatch_render::<$plugin_ty>(rt, surface)
                     })

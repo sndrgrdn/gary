@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use crate::domain::{Align, Icon, Justify, Percent, Tone, Weight};
+use crate::domain::{Align, Icon, Justify, Percent, Tone};
 use crate::ui::DragPhase;
 
 /// Builder for a menu-bar pill container.
@@ -17,6 +17,7 @@ pub struct BarPill<E> {
 }
 
 impl<E> BarPill<E> {
+    /// Creates a menu-bar pill with a required accessibility `label`.
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -30,139 +31,45 @@ impl<E> BarPill<E> {
         }
     }
 
+    /// Marks the pill as visually active.
     #[must_use]
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
     }
 
+    /// Sets the gap between pill children in points.
     #[must_use]
     pub fn gap(mut self, gap: f32) -> Self {
         self.gap = Some(gap);
         self
     }
 
+    /// Sets horizontal padding in points.
     #[must_use]
     pub fn px(mut self, px: f32) -> Self {
         self.px = Some(px);
         self
     }
 
+    /// Binds primary click to `event`.
     #[must_use]
     pub fn on_press(mut self, event: E) -> Self {
         self.on_press = Some(event);
         self
     }
 
+    /// Binds middle click to `event`.
     #[must_use]
     pub fn on_middle_press(mut self, event: E) -> Self {
         self.on_middle_press = Some(event);
         self
     }
 
+    /// Binds vertical scroll deltas to `map`.
     #[must_use]
     pub fn on_scroll(mut self, map: impl Fn(f32) -> E + 'static) -> Self {
         self.on_scroll = Some(Rc::new(map));
-        self
-    }
-}
-
-/// Builder for a styled text label.
-pub struct Label {
-    pub(crate) text: String,
-    pub(crate) size: Option<f32>,
-    pub(crate) weight: Option<Weight>,
-    pub(crate) tone: Option<Tone>,
-    pub(crate) tabular: bool,
-    pub(crate) align: Option<Align>,
-    pub(crate) width: Option<f32>,
-    pub(crate) truncate: bool,
-}
-
-impl Label {
-    #[must_use]
-    pub fn new(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            size: None,
-            weight: None,
-            tone: None,
-            tabular: false,
-            align: None,
-            width: None,
-            truncate: false,
-        }
-    }
-
-    #[must_use]
-    pub fn size(mut self, size: f32) -> Self {
-        self.size = Some(size);
-        self
-    }
-
-    #[must_use]
-    pub fn weight(mut self, weight: Weight) -> Self {
-        self.weight = Some(weight);
-        self
-    }
-
-    #[must_use]
-    pub fn tone(mut self, tone: Tone) -> Self {
-        self.tone = Some(tone);
-        self
-    }
-
-    #[must_use]
-    pub fn tabular(mut self) -> Self {
-        self.tabular = true;
-        self
-    }
-
-    #[must_use]
-    pub fn align(mut self, align: Align) -> Self {
-        self.align = Some(align);
-        self
-    }
-
-    #[must_use]
-    pub fn width(mut self, width: f32) -> Self {
-        self.width = Some(width);
-        self
-    }
-
-    #[must_use]
-    pub fn truncate(mut self) -> Self {
-        self.truncate = true;
-        self
-    }
-}
-
-/// Builder for a typed vector icon.
-pub struct Symbol {
-    pub(crate) icon: Icon,
-    pub(crate) size: Option<f32>,
-    pub(crate) tone: Option<Tone>,
-}
-
-impl Symbol {
-    #[must_use]
-    pub const fn new(icon: Icon) -> Self {
-        Self {
-            icon,
-            size: None,
-            tone: None,
-        }
-    }
-
-    #[must_use]
-    pub const fn size(mut self, size: f32) -> Self {
-        self.size = Some(size);
-        self
-    }
-
-    #[must_use]
-    pub const fn tone(mut self, tone: Tone) -> Self {
-        self.tone = Some(tone);
         self
     }
 }
@@ -179,6 +86,7 @@ pub struct ListRow<E> {
 }
 
 impl<E> ListRow<E> {
+    /// Creates a list row displaying `label`.
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -192,36 +100,42 @@ impl<E> ListRow<E> {
         }
     }
 
+    /// Sets a leading icon.
     #[must_use]
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self
     }
 
+    /// Overrides the leading icon tone.
     #[must_use]
     pub fn icon_tone(mut self, tone: Tone) -> Self {
         self.icon_tone = Some(tone);
         self
     }
 
+    /// Sets secondary metadata text shown beside the label.
     #[must_use]
     pub fn meta(mut self, meta: impl Into<String>) -> Self {
         self.meta = Some(meta.into());
         self
     }
 
+    /// Marks the row as selected.
     #[must_use]
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
         self
     }
 
+    /// Marks the row as non-interactive.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
+    /// Binds row activation to `event`.
     #[must_use]
     pub fn on_press(mut self, event: E) -> Self {
         self.on_press = Some(event);
@@ -244,6 +158,7 @@ pub struct Slider<E> {
 }
 
 impl<E> Slider<E> {
+    /// Creates a slider at `value` with a required accessibility `label`.
     #[must_use]
     pub fn new(value: Percent, label: impl Into<String>) -> Self {
         Self {
@@ -255,24 +170,28 @@ impl<E> Slider<E> {
         }
     }
 
+    /// Marks the slider as non-interactive.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
+    /// Overrides the filled track tone.
     #[must_use]
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = Some(tone);
         self
     }
 
+    /// Binds non-cancelled slider updates to `map`.
     #[must_use]
     pub fn on_change(mut self, map: impl Fn(Percent) -> E + 'static) -> Self {
         self.on_change = Some(SliderBinding::Change(Rc::new(map)));
         self
     }
 
+    /// Binds all slider drag phases (including [`DragPhase::Cancel`]) to `map`.
     #[must_use]
     pub fn on_drag(mut self, map: impl Fn(Percent, DragPhase) -> E + 'static) -> Self {
         self.on_change = Some(SliderBinding::Drag(Rc::new(map)));
@@ -289,6 +208,7 @@ pub struct Switch<E> {
 }
 
 impl<E> Switch<E> {
+    /// Creates a toggle switch with a required accessibility `label`.
     #[must_use]
     pub fn new(checked: bool, label: impl Into<String>) -> Self {
         Self {
@@ -299,12 +219,14 @@ impl<E> Switch<E> {
         }
     }
 
+    /// Marks the switch as non-interactive.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
+    /// Binds toggle state changes to `map`.
     #[must_use]
     pub fn on_toggle(mut self, map: impl Fn(bool) -> E + 'static) -> Self {
         self.on_toggle = Some(Rc::new(map));
@@ -325,6 +247,7 @@ pub struct IconButton<E> {
 }
 
 impl<E> IconButton<E> {
+    /// Creates an icon button with a required accessibility `label`.
     #[must_use]
     pub fn new(icon: Icon, label: impl Into<String>) -> Self {
         Self {
@@ -339,36 +262,42 @@ impl<E> IconButton<E> {
         }
     }
 
+    /// Marks the button as visually active.
     #[must_use]
     pub fn active(mut self, active: bool) -> Self {
         self.active = active;
         self
     }
 
+    /// Overrides the icon tone.
     #[must_use]
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = Some(tone);
         self
     }
 
+    /// Sets the button hit-target size in points.
     #[must_use]
     pub fn size(mut self, size: f32) -> Self {
         self.size = Some(size);
         self
     }
 
+    /// Sets the rendered icon size in points.
     #[must_use]
     pub fn icon_size(mut self, icon_size: f32) -> Self {
         self.icon_size = Some(icon_size);
         self
     }
 
+    /// Renders a circular pill button when `true`.
     #[must_use]
     pub fn round(mut self, round: bool) -> Self {
         self.round = round;
         self
     }
 
+    /// Binds button press to `event`.
     #[must_use]
     pub fn on_press(mut self, event: E) -> Self {
         self.on_press = Some(event);
@@ -384,6 +313,7 @@ pub struct Stack {
 }
 
 impl Stack {
+    /// Creates a stack with spacing `gap` in points.
     #[must_use]
     pub const fn gap(gap: f32) -> Self {
         Self {
@@ -393,12 +323,14 @@ impl Stack {
         }
     }
 
+    /// Sets cross-axis alignment.
     #[must_use]
     pub const fn align(mut self, align: Align) -> Self {
         self.align = Some(align);
         self
     }
 
+    /// Sets main-axis distribution.
     #[must_use]
     pub const fn justify(mut self, justify: Justify) -> Self {
         self.justify = Some(justify);
@@ -415,6 +347,7 @@ pub struct Segmented<E> {
 }
 
 impl<E> Segmented<E> {
+    /// Creates a segmented control with `options` and active index `selected`.
     #[must_use]
     pub fn new(options: impl IntoIterator<Item = impl Into<String>>, selected: u32) -> Self {
         Self {
@@ -425,12 +358,14 @@ impl<E> Segmented<E> {
         }
     }
 
+    /// Marks the segmented control as non-interactive.
     #[must_use]
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
     }
 
+    /// Binds option selection to `map`.
     #[must_use]
     pub fn on_select(mut self, map: impl Fn(u32) -> E + 'static) -> Self {
         self.on_select = Some(Rc::new(map));
