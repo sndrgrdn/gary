@@ -7,8 +7,8 @@ use gary_core::sim::SimHost;
 use gary_core::{Event, Shell, ShellPhase, Tokens};
 use gary_protocol::{ProcessExit, Request};
 use gary_types::{
-    CapabilityName, DisplayId, DisplayInfo, Pid, PluginId, Rect, Rgba, SurfaceAddress, SurfaceName,
-    Topic, TopicCapability, TopicPayload,
+    CapabilityName, DisplayId, DisplayInfo, NotchRange, Pid, PluginId, Rect, Rgba, SurfaceAddress,
+    SurfaceName, Topic, TopicCapability, TopicPayload,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -43,6 +43,7 @@ pub enum DeepAction {
     },
     WallpaperSampled {
         display: String,
+        dark: bool,
     },
     PublishTopic {
         topic: String,
@@ -50,6 +51,7 @@ pub enum DeepAction {
     },
     SetDisplays {
         ids: Vec<String>,
+        with_notch: bool,
     },
     AdvanceSec {
         secs: u64,
@@ -110,13 +112,18 @@ fn make_catalog(drop_surface: bool, change_sub: bool) -> Result<Vec<PluginManife
     Ok(vec![svc, bar])
 }
 
-fn make_display(id: &str, index: usize) -> Result<DisplayInfo, Failure> {
+fn make_display(id: &str, index: usize, with_notch: bool) -> Result<DisplayInfo, Failure> {
+    let notch = if with_notch && index == 0 {
+        Some(NotchRange::new(656.0, 856.0).ok_or_else(|| Failure::assert("notch", "bad notch"))?)
+    } else {
+        None
+    };
     Ok(DisplayInfo {
         id: DisplayId::parse(id).map_err(|e| Failure::assert("display", e.to_string()))?,
         index,
-        frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+        frame: Rect::new((index as f64) * 1512.0, 0.0, 1512.0, 982.0),
         band: 38.0,
-        notch: None,
+        notch,
         refresh_rate: 120,
     })
 }
@@ -133,7 +140,7 @@ impl DeepApp {
             ..ShellConfig::default()
         };
         let theme = Theme::from_palette(&Palette::default());
-        let displays = vec![make_display("d1", 0)?, make_display("d2", 1)?];
+        let displays = vec![make_display("d1", 0, false)?, make_display("d2", 1, false)?];
         let mut app = Self {
             shell: Shell::new(own_pid),
             sim: SimHost::new(),
@@ -245,25 +252,66 @@ impl DeepApp {
                     .tokens
                     .issue_request()
                     .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
-                let theme_json = format!(
-                    r#"{{ "bar": {{ "height": 32, "paddingX": 10, "background": "{bg}", "glassyAlpha": 0.28 }} }}"#
-                );
-                self.sim.drive(
+                let theme_before = self.shell.theme().clone();
+                let theme_json = match bg.as_str() {
+                    "light" => {
+                        r##"{ "colors": { "background": "#f5f5f7", "foreground": "#1d1d1f", "accent": "#0071e3" }, "bar": { "height": 32, "paddingX": 10, "background": "solid", "glassyAlpha": 0.28 } }"##
+                            .to_owned()
+                    }
+                    "invalid" => "{ not valid json".to_owned(),
+                    _ => format!(
+                        r#"{{ "bar": {{ "height": 32, "paddingX": 10, "background": "{bg}", "glassyAlpha": 0.28 }} }}"#
+                    ),
+                };
+                let was_running = !matches!(self.shell.phase(), ShellPhase::ShuttingDown);
+                let effects = self.sim.drive(
                     &mut self.shell,
                     Event::IpcRequest {
                         id,
                         request: Request::ApplyTheme { theme_json },
                     },
                 );
+                if bg == "invalid" {
+                    if self.shell.theme() != &theme_before {
+                        return Err(Failure::assert(
+                            "invalid-theme-mutated-state",
+                            "malformed ApplyTheme mutated shell theme",
+                        ));
+                    }
+                    if was_running {
+                        let got_err = effects.iter().any(|fx| {
+                            matches!(
+                                fx,
+                                gary_core::Effect::IpcReply {
+                                    id: reply_id,
+                                    response: gary_protocol::Response::Error { .. },
+                                } if *reply_id == id
+                            )
+                        });
+                        if !got_err {
+                            return Err(Failure::assert(
+                                "invalid-theme-missing-err-reply",
+                                format!(
+                                    "malformed ApplyTheme did not emit Error reply: {effects:?}"
+                                ),
+                            ));
+                        }
+                    }
+                }
             }
-            DeepAction::WallpaperSampled { display } => {
+            DeepAction::WallpaperSampled { display, dark } => {
                 let d =
                     DisplayId::parse(&display).map_err(|e| Failure::assert("id", e.to_string()))?;
+                let average = if dark {
+                    Rgba::from_u8(24, 24, 28, 255)
+                } else {
+                    Rgba::from_u8(220, 220, 225, 255)
+                };
                 self.sim.drive(
                     &mut self.shell,
                     Event::WallpaperBandSampled {
                         display: d,
-                        average: Rgba::from_u8(200, 200, 200, 255),
+                        average,
                     },
                 );
             }
@@ -285,10 +333,10 @@ impl DeepApp {
                     },
                 );
             }
-            DeepAction::SetDisplays { ids } => {
+            DeepAction::SetDisplays { ids, with_notch } => {
                 let mut displays = Vec::with_capacity(ids.len());
                 for (i, id) in ids.iter().enumerate() {
-                    displays.push(make_display(id, i)?);
+                    displays.push(make_display(id, i, with_notch)?);
                 }
                 let focused = displays.first().map(|d| d.id.clone());
                 self.sim.drive(
@@ -406,10 +454,29 @@ impl Test for ShellDeepTest {
                 native_shown: false,
             })
             .weight(2),
+            Choice::exact(DeepAction::TopEdgeEnter {
+                display: "d1".to_owned(),
+                native_shown: true,
+            }),
             Choice::exact(DeepAction::RevealSample {
                 display: "d1".to_owned(),
                 in_band: false,
                 native_revealed: false,
+            }),
+            Choice::exact(DeepAction::RevealSample {
+                display: "d1".to_owned(),
+                in_band: true,
+                native_revealed: false,
+            }),
+            Choice::exact(DeepAction::RevealSample {
+                display: "d1".to_owned(),
+                in_band: false,
+                native_revealed: true,
+            }),
+            Choice::exact(DeepAction::RevealSample {
+                display: "d1".to_owned(),
+                in_band: true,
+                native_revealed: true,
             }),
             Choice::exact(DeepAction::ApplyTheme {
                 bg: "none".to_owned(),
@@ -417,8 +484,19 @@ impl Test for ShellDeepTest {
             Choice::exact(DeepAction::ApplyTheme {
                 bg: "solid".to_owned(),
             }),
+            Choice::exact(DeepAction::ApplyTheme {
+                bg: "light".to_owned(),
+            }),
+            Choice::exact(DeepAction::ApplyTheme {
+                bg: "invalid".to_owned(),
+            }),
             Choice::exact(DeepAction::WallpaperSampled {
                 display: "d1".to_owned(),
+                dark: true,
+            }),
+            Choice::exact(DeepAction::WallpaperSampled {
+                display: "d1".to_owned(),
+                dark: false,
             }),
             Choice::exact(DeepAction::PublishTopic {
                 topic: "clock".to_owned(),
@@ -429,10 +507,16 @@ impl Test for ShellDeepTest {
                 seq: 2,
             }),
             Choice::exact(DeepAction::SetDisplays {
+                ids: Vec::new(),
+                with_notch: false,
+            }),
+            Choice::exact(DeepAction::SetDisplays {
                 ids: vec!["d2".to_owned()],
+                with_notch: false,
             }),
             Choice::exact(DeepAction::SetDisplays {
                 ids: vec!["d1".to_owned(), "d2".to_owned()],
+                with_notch: true,
             }),
             Choice::exact(DeepAction::AdvanceSec { secs: 2 }),
             Choice::exact(DeepAction::Shutdown),

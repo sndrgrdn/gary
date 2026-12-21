@@ -138,11 +138,51 @@ impl BootApp {
         self.last_effects = effects;
 
         // While in ShellPhase::Booting, non-Started events must NOT mutate slots, displays, or surfaces!
-        if was_booting && !matches!(action, BootAction::Started) && effects_len > 0 {
-            return Err(Failure::assert(
-                "booting-accepted-non-start-event",
-                format!("Shell in Booting phase emitted {effects_len} effect(s) for {action:?}"),
-            ));
+        if was_booting && !matches!(action, BootAction::Started) {
+            if effects_len > 0 {
+                return Err(Failure::assert(
+                    "booting-accepted-non-start-event",
+                    format!(
+                        "Shell in Booting phase emitted {effects_len} effect(s) for {action:?}"
+                    ),
+                ));
+            }
+            if self.shell.phase() != ShellPhase::Booting
+                || !self.shell.surfaces().displays().is_empty()
+                || !self.shell.active_plugins().is_empty()
+            {
+                return Err(Failure::assert(
+                    "booting-mutated-state",
+                    format!(
+                        "non-Started event {action:?} mutated shell in Booting phase: {:?}",
+                        self.shell.phase()
+                    ),
+                ));
+            }
+        }
+
+        // Event::Started must leave Booting and register the initial display and plugin.
+        if was_booting && matches!(action, BootAction::Started) {
+            if self.shell.phase() == ShellPhase::Booting {
+                return Err(Failure::assert(
+                    "started-stayed-booting",
+                    "Shell remained in Booting phase after Event::Started",
+                ));
+            }
+            if self.shell.surfaces().displays().len() != 1 {
+                return Err(Failure::mismatch(
+                    "started-display-count",
+                    1usize,
+                    self.shell.surfaces().displays().len(),
+                ));
+            }
+            if self.shell.active_plugins().len() != 1 {
+                return Err(Failure::mismatch(
+                    "started-plugin-count",
+                    1usize,
+                    self.shell.active_plugins().len(),
+                ));
+            }
         }
 
         Ok(json!({
@@ -226,8 +266,6 @@ impl Test for ShellBootTest {
         let app = w.app::<BootApp>("boot");
         app.shell
             .check_invariants()
-            .map_err(|v| Failure::assert("invariants", v.to_string()))?;
-        let _ = PluginId::parse;
-        Ok(())
+            .map_err(|v| Failure::assert("invariants", v.to_string()))
     }
 }

@@ -58,6 +58,7 @@ pub struct Label {
     pub max_width: Option<f32>,
     pub truncate: bool,
     pub marquee: bool,
+    pub pill: bool,
 }
 
 impl Label {
@@ -75,6 +76,7 @@ impl Label {
             max_width: None,
             truncate: false,
             marquee: false,
+            pill: false,
         }
     }
 
@@ -138,6 +140,13 @@ impl Label {
     #[must_use]
     pub const fn marquee(mut self) -> Self {
         self.marquee = true;
+        self
+    }
+
+    /// Highlights the label inside a rounded accent pill (e.g. calendar today cell).
+    #[must_use]
+    pub const fn pill(mut self, pill: bool) -> Self {
+        self.pill = pill;
         self
     }
 }

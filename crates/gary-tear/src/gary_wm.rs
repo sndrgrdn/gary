@@ -4,6 +4,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::Event;
 use gary_types::platform::fake::FakePlatform;
@@ -16,9 +17,12 @@ use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::VisualOpts;
 
 const WM_ID: &str = "gary.wm";
 const BAR_TARGET: &str = "builtin.bar";
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -85,8 +89,114 @@ pub struct WmApp {
     workspaces: Vec<WorkspaceInfo>,
 }
 
+fn check_visual_matrix() -> Result<(), Failure> {
+    let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
+    let mut harness = PluginHarness::boot(
+        "wm-mx",
+        &shell_config_json(true),
+        platform,
+        4243,
+        |_| Ok(()),
+    )?;
+    let empty_opts = VisualOpts::bar().allow_empty(true);
+    let _ = harness.check_bar_and_panel_visuals(WM_ID, None, &empty_opts)?;
+
+    let tc = TopicCapability::try_new(CapabilityName::Wm)
+        .ok_or_else(|| Failure::assert("wm-cap", "wm capability has no topic"))?;
+    let many_ids: Vec<String> = (1..=12).map(|i| i.to_string()).collect();
+    let long_ids: Vec<String> = vec![
+        "communication".to_owned(),
+        "development".to_owned(),
+        "monitoring".to_owned(),
+    ];
+    let cases = [
+        (vec!["1".to_owned()], Some(0)),
+        (many_ids, Some(5)),
+        (long_ids, Some(1)),
+    ];
+    let bar_opts = VisualOpts::bar();
+    for (ids, focused) in cases {
+        let snap = WmSnapshot {
+            running: true,
+            workspaces: build_workspaces(&ids, focused),
+        };
+        harness.now_ms += 10;
+        let now = harness.now();
+        harness.driver_mut().dispatch(
+            now,
+            WallTime::EPOCH,
+            Event::TopicPublished {
+                topic: Topic::Capability(tc),
+                value: TopicPayload::Wm(Arc::new(snap)),
+            },
+        );
+        harness
+            .driver_mut()
+            .flush_plugin_events(now, WallTime::EPOCH);
+        let els = harness.check_bar_and_panel_visuals(WM_ID, None, &bar_opts)?;
+        if let Some(fidx) = focused {
+            let fid = &ids[fidx];
+            let want_label = format!("Workspace {fid}");
+            let pill_idx = els
+                .iter()
+                .position(|e| !e.exiting && e.label.as_deref() == Some(want_label.as_str()))
+                .ok_or_else(|| {
+                    Failure::assert(
+                        "wm-focused-pill-missing",
+                        format!("expected pill {want_label:?}"),
+                    )
+                })?;
+            let is_descendant = |mut idx: usize| -> bool {
+                let mut steps = 0usize;
+                while let Some(el) = els.get(idx) {
+                    if idx == pill_idx {
+                        return true;
+                    }
+                    let Some(p) = el.parent else { break };
+                    if steps >= els.len() {
+                        break;
+                    }
+                    idx = p;
+                    steps += 1;
+                }
+                false
+            };
+            let has_dot = els.iter().enumerate().any(|(i, e)| {
+                !e.exiting
+                    && is_descendant(i)
+                    && e.rect[2] > 0.0
+                    && e.rect[2] <= 8.0
+                    && e.rect[3] > 0.0
+                    && e.rect[3] <= 8.0
+                    && e.effective_fill.is_some_and(|c| c.a > 0.5)
+            });
+            if !has_dot {
+                return Err(Failure::assert(
+                    "wm-focused-dot-missing",
+                    format!("expected focused dot icon inside {want_label:?}"),
+                ));
+            }
+            let focused_has_text = els
+                .iter()
+                .enumerate()
+                .any(|(i, e)| !e.exiting && is_descendant(i) && e.text.as_deref() == Some(fid));
+            if focused_has_text {
+                return Err(Failure::assert(
+                    "wm-focused-rendered-text",
+                    format!("focused workspace {want_label:?} should render dot, not text"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl WmApp {
     fn open() -> Result<Self, Failure> {
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
         let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
         let mut bound: Option<UnixListener> = None;
         let harness =
@@ -365,6 +475,19 @@ impl Test for GaryWmTest {
                 focused: Some(2),
             })
             .weight(2),
+            Choice::exact(WmAction::PushWorkspaces {
+                ids: (1..=12).map(|i| i.to_string()).collect(),
+                focused: Some(5),
+            })
+            .weight(2),
+            Choice::exact(WmAction::PushWorkspaces {
+                ids: vec![
+                    "communication".to_owned(),
+                    "development".to_owned(),
+                    "monitoring".to_owned(),
+                ],
+                focused: Some(1),
+            }),
             Choice::exact(WmAction::ClickWorkspace { id: "1".to_owned() }).weight(2),
             Choice::exact(WmAction::ClickWorkspace { id: "3".to_owned() }).weight(2),
             Choice::exact(WmAction::DisconnectServer),

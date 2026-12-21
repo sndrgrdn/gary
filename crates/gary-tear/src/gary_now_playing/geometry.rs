@@ -1,8 +1,170 @@
 //! Geometry-invariance snapshot helpers for the `gary.now-playing` Tear model.
 
+use gary_core::Event;
+use gary_plugin_sdk::ui::{ArtworkProps, PanelProps, UiNode};
+use gary_shell::ui_lower::{RenderAssets, RenderOptions, render_tree_to_el};
 use gary_types::Rect;
+use gary_types::{
+    CapabilityName, NowPlayingSnapshot, Topic, TopicCapability, TopicPayload, WallTime,
+};
+use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
+use rune::{El, Env, Pixels, Runtime, col};
 use serde_json::Value;
 use tear_host::Failure;
+
+use crate::plugin_harness::PluginHarness;
+use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts, dark_tokens};
+
+fn check_artwork_pixels() -> Result<(), Failure> {
+    struct ArtworkState {
+        pixels: Pixels,
+        tokens: gary_ui::ThemeTokens,
+        root: UiNode,
+    }
+    fn view(s: &ArtworkState, _cx: &mut rune::Cx<ArtworkState>) -> El {
+        let opts = RenderOptions {
+            on_event: None,
+            assets: RenderAssets {
+                now_playing_artwork: Some(&s.pixels),
+                ..RenderAssets::default()
+            },
+            hovered_marquees: None,
+            panel_open: true,
+        };
+        col()
+            .w_full()
+            .h_full()
+            .items_start()
+            .child(render_tree_to_el(&s.tokens, &s.root, opts))
+    }
+
+    let mut rgba = Vec::with_capacity(32 * 32 * 4);
+    for _ in 0..(32 * 32) {
+        rgba.extend_from_slice(&[255, 107, 53, 255]);
+    }
+    let pixels = Pixels::from_rgba(32, 32, rgba);
+    let tokens = dark_tokens();
+    let root_node = UiNode::Panel(PanelProps {
+        width: 296.0,
+        children: vec![UiNode::NowPlayingArtwork(ArtworkProps {
+            size: 48.0,
+            radius: Some(8.0),
+        })],
+    });
+    let mut rt = Runtime::new(
+        ArtworkState {
+            pixels,
+            tokens,
+            root: root_node,
+        },
+        view,
+        (360.0, 140.0),
+        Env::new(true, 2.0),
+    );
+    rt.transparent = true;
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+    let elements = rt.elements();
+    let art = elements
+        .iter()
+        .find(|e| {
+            e.role == "image" && (e.rect[2] - 48.0).abs() <= 1.0 && (e.rect[3] - 48.0).abs() <= 1.0
+        })
+        .ok_or_else(|| {
+            Failure::assert(
+                "np-artwork-role-missing",
+                "expected NowPlayingArtwork with role=\"image\" and 48x48 bounds",
+            )
+        })?;
+    let gpu = Gpu::headless();
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let target = Offscreen::new(&gpu.device, 720, 280);
+    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    let buf = target.read(&gpu.device);
+    let cx = ((art.rect[0] + art.rect[2] * 0.5) * 2.0) as usize;
+    let cy = ((art.rect[1] + art.rect[3] * 0.5) * 2.0) as usize;
+    let off = (cy * 720 + cx) * 4;
+    let px = [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
+    if px[0] < 200 || px[1] < 80 || px[1] > 140 || px[2] > 90 || px[3] < 240 {
+        return Err(Failure::assert(
+            "np-artwork-pixels-mismatch",
+            format!(
+                "expected coral artwork pixel near [255,107,53,255] at ({cx},{cy}), got {px:?}"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_visual_matrix(harness: &mut PluginHarness) -> Result<(), Failure> {
+    check_artwork_pixels()?;
+    let tc = TopicCapability::try_new(CapabilityName::NowPlaying)
+        .ok_or_else(|| Failure::assert("np-cap", "now-playing capability has no topic"))?;
+    let cases = [
+        NowPlayingSnapshot {
+            title: Some("Short".to_owned()),
+            artist: Some("Artist".to_owned()),
+            album: Some("Album".to_owned()),
+            is_playing: true,
+            duration: Some(210.0),
+            elapsed: Some(60.0),
+            ..NowPlayingSnapshot::default()
+        },
+        NowPlayingSnapshot {
+            title: Some("A Very Long Song Title That Definitely Overflows The Panel".to_owned()),
+            artist: Some("An Extraordinarily Long Artist Name".to_owned()),
+            album: Some("Deluxe Anniversary Edition Album".to_owned()),
+            is_playing: false,
+            duration: Some(312.0),
+            elapsed: Some(312.0),
+            ..NowPlayingSnapshot::default()
+        },
+    ];
+    let opts = VisualOpts::panel(PANEL_SHADOW_PAD).allow_marquee(true);
+    for (idx, snap) in cases.into_iter().enumerate() {
+        harness.now_ms += 10;
+        let now = harness.now();
+        harness.driver_mut().dispatch(
+            now,
+            WallTime::EPOCH,
+            Event::TopicPublished {
+                topic: Topic::Capability(tc),
+                value: TopicPayload::NowPlaying(std::sync::Arc::new(snap)),
+            },
+        );
+        harness
+            .driver_mut()
+            .flush_plugin_events(now, WallTime::EPOCH);
+        let _ = harness.check_bar_and_panel_visuals("gary.now-playing", Some("panel"), &opts)?;
+        if idx == 1 {
+            let before_hover = harness.check_surface_layout(
+                "gary.now-playing",
+                "panel",
+                crate::ui_check::PANEL_VIEWPORT,
+                &opts,
+            )?;
+            let mkey = before_hover
+                .iter()
+                .find_map(|e| e.key.as_deref().filter(|k| k.starts_with("marquee:")))
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    Failure::assert(
+                        "np-marquee-key-missing",
+                        "expected marquee: element on long song title before hover bounce check",
+                    )
+                })?;
+            let _ = harness.hover("gary.now-playing:panel", mkey)?;
+            let after_hover = harness.check_surface_layout(
+                "gary.now-playing",
+                "panel",
+                crate::ui_check::PANEL_VIEWPORT,
+                &opts,
+            )?;
+            crate::ui_check::assert_no_bounce("np-panel-rune-bounce", &before_hover, &after_hover)?;
+        }
+    }
+    Ok(())
+}
 
 const GEOMETRY_TOL: f32 = 0.01;
 

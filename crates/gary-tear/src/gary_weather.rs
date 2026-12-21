@@ -1,6 +1,7 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.weather` plugin.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::Event;
 use gary_types::platform::fake::FakePlatform;
@@ -8,21 +9,25 @@ use gary_types::{
     CapabilityName, Platform, Topic, TopicCapability, TopicPayload, WallTime, WeatherHour,
     WeatherSnapshot,
 };
+use rune::ElementInfo;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts};
 
 const WEATHER_ID: &str = "gary.weather";
 const BAR_TARGET: &str = "builtin.bar";
 const PANEL_TARGET: &str = "gary.weather:main";
 
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum WeatherAction {
     PublishForecast {
-        temp_c: f32,
+        temp_c: Option<f32>,
         weather_code: u16,
         condition: String,
         place: String,
@@ -79,8 +84,117 @@ pub struct WeatherApp {
     snapshot: Option<WeatherSnapshot>,
 }
 
+fn assert_sparkline_geometry(
+    elements: &[ElementInfo],
+    expect_present: bool,
+    tag: &str,
+) -> Result<(), Failure> {
+    let sparkline = elements
+        .iter()
+        .find(|el| el.role == "image" && el.rect[2] >= 100.0 && el.rect[3] >= 40.0);
+    if sparkline.is_some() != expect_present {
+        return Err(Failure::mismatch(
+            format!("{tag}/sparkline-presence"),
+            expect_present,
+            sparkline.is_some(),
+        ));
+    }
+    if let Some(el) = sparkline {
+        let [_, _, w, h] = el.rect;
+        if !(240.0..=280.0).contains(&w) || !(60.0..=76.0).contains(&h) {
+            return Err(Failure::assert(
+                "weather-sparkline-bounds",
+                format!("{tag}: unexpected sparkline size {w}x{h}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_visual_matrix() -> Result<(), Failure> {
+    let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
+    let mut harness = PluginHarness::boot(
+        "weather-mx",
+        &shell_config_json(true),
+        platform,
+        4647,
+        |_| Ok(()),
+    )?;
+    let empty_opts = VisualOpts::panel(PANEL_SHADOW_PAD).allow_empty(true);
+    let _ = harness.check_bar_and_panel_visuals(WEATHER_ID, Some("main"), &empty_opts)?;
+
+    let tc = TopicCapability::try_new(CapabilityName::Weather)
+        .ok_or_else(|| Failure::assert("weather-cap", "weather capability has no topic"))?;
+    let cases = [
+        (
+            "hourly-5-normal",
+            build_snapshot(
+                7.0,
+                2,
+                "PARTLY CLOUDY".to_owned(),
+                "LEEUWARDEN".to_owned(),
+                5,
+            ),
+        ),
+        (
+            "hourly-0-clear",
+            build_snapshot(21.8, 0, "CLEAR".to_owned(), "UTRECHT".to_owned(), 0),
+        ),
+        (
+            "hourly-1-rain",
+            build_snapshot(12.2, 61, "RAIN".to_owned(), "GRONINGEN".to_owned(), 1),
+        ),
+        (
+            "negative-double-digit",
+            build_snapshot(-12.4, 71, "SNOW".to_owned(), "OSLO".to_owned(), 5),
+        ),
+        (
+            "hot-double-digit",
+            build_snapshot(34.8, 0, "HEAT WAVE".to_owned(), "SEVILLE".to_owned(), 5),
+        ),
+        (
+            "long-city-condition",
+            build_snapshot(
+                18.6,
+                95,
+                "THUNDERSTORMS WITH HEAVY RAIN".to_owned(),
+                "S-HERTOGENBOSCH-NOORD".to_owned(),
+                5,
+            ),
+        ),
+        (
+            "stale-nan-temp",
+            build_snapshot(f32::NAN, 3, "STALE".to_owned(), "OFFLINE".to_owned(), 0),
+        ),
+    ];
+    let panel_opts = VisualOpts::panel(PANEL_SHADOW_PAD);
+    for (tag, snap) in cases {
+        let expect_sparkline = snap.hourly.len() >= 2;
+        harness.now_ms += 10;
+        let now = harness.now();
+        harness.driver_mut().dispatch(
+            now,
+            WallTime::EPOCH,
+            Event::TopicPublished {
+                topic: Topic::Capability(tc),
+                value: TopicPayload::Weather(Arc::new(snap)),
+            },
+        );
+        harness
+            .driver_mut()
+            .flush_plugin_events(now, WallTime::EPOCH);
+        let els = harness.check_bar_and_panel_visuals(WEATHER_ID, Some("main"), &panel_opts)?;
+        assert_sparkline_geometry(&els, expect_sparkline, tag)?;
+    }
+    Ok(())
+}
+
 impl WeatherApp {
     fn open() -> Result<Self, Failure> {
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
         let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
         let harness =
             PluginHarness::boot("weather", &shell_config_json(true), platform, 4646, |_| {
@@ -205,11 +319,23 @@ impl WeatherApp {
                 place,
                 hourly_count,
             } => {
+                let temp_c = temp_c.unwrap_or(f32::NAN);
                 let snap = build_snapshot(temp_c, weather_code, condition, place, hourly_count);
                 self.snapshot = Some(snap.clone());
                 self.publish_weather(snap)?;
                 self.assert_bar_matches()?;
                 self.assert_panel_matches()?;
+                if self.enabled && self.panel_open {
+                    let expect_sparkline =
+                        self.snapshot.as_ref().is_some_and(|s| s.hourly.len() >= 2);
+                    let els = self.harness.check_surface_layout(
+                        WEATHER_ID,
+                        "main",
+                        crate::ui_check::PANEL_VIEWPORT,
+                        &VisualOpts::panel(PANEL_SHADOW_PAD),
+                    )?;
+                    assert_sparkline_geometry(&els, expect_sparkline, "step")?;
+                }
                 Ok(json!({ "published": true, "hourly": hourly_count }))
             }
             WeatherAction::ClickBar => {
@@ -304,7 +430,7 @@ impl Test for GaryWeatherTest {
     fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<WeatherAction>> {
         vec![
             Choice::exact(WeatherAction::PublishForecast {
-                temp_c: 7.0,
+                temp_c: Some(7.0),
                 weather_code: 2,
                 condition: "PARTLY CLOUDY".to_owned(),
                 place: "LEEUWARDEN".to_owned(),
@@ -312,7 +438,7 @@ impl Test for GaryWeatherTest {
             })
             .weight(3),
             Choice::exact(WeatherAction::PublishForecast {
-                temp_c: -2.4,
+                temp_c: Some(-12.4),
                 weather_code: 71,
                 condition: "SNOW".to_owned(),
                 place: "OSLO".to_owned(),
@@ -320,14 +446,28 @@ impl Test for GaryWeatherTest {
             })
             .weight(2),
             Choice::exact(WeatherAction::PublishForecast {
-                temp_c: 21.8,
+                temp_c: Some(18.6),
+                weather_code: 95,
+                condition: "THUNDERSTORMS WITH HEAVY RAIN".to_owned(),
+                place: "S-HERTOGENBOSCH-NOORD".to_owned(),
+                hourly_count: 5,
+            }),
+            Choice::exact(WeatherAction::PublishForecast {
+                temp_c: None,
+                weather_code: 3,
+                condition: "STALE".to_owned(),
+                place: "OFFLINE".to_owned(),
+                hourly_count: 0,
+            }),
+            Choice::exact(WeatherAction::PublishForecast {
+                temp_c: Some(21.8),
                 weather_code: 0,
                 condition: "CLEAR".to_owned(),
                 place: "UTRECHT".to_owned(),
                 hourly_count: 0,
             }),
             Choice::exact(WeatherAction::PublishForecast {
-                temp_c: 12.2,
+                temp_c: Some(12.2),
                 weather_code: 61,
                 condition: "RAIN".to_owned(),
                 place: "GRONINGEN".to_owned(),

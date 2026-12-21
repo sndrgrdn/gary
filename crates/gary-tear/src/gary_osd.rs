@@ -1,6 +1,7 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.osd` plugin.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::{Event, MountState};
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
@@ -12,12 +13,15 @@ use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::{OSD_VIEWPORT, VisualOpts};
 
 const OSD_ID: &str = "gary.osd";
 const OSD_TARGET: &str = "gary.osd:osd";
 const STEP: f32 = 1.0 / 16.0;
 const FINE_STEP: f32 = STEP * 0.5;
 const AUTO_HIDE_MS: u64 = 1400;
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -94,7 +98,7 @@ impl OsdApp {
         let platform: Arc<dyn Platform> = Arc::clone(&fake) as Arc<dyn Platform>;
         let harness =
             PluginHarness::boot("osd", &shell_config_json(true), platform, 4646, |_| Ok(()))?;
-        Ok(Self {
+        let app = Self {
             harness,
             fake,
             enabled: true,
@@ -103,7 +107,63 @@ impl OsdApp {
             volume: initial_volume,
             muted: initial_muted,
             brightness: initial_brightness,
-        })
+        };
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            Self::check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
+        Ok(app)
+    }
+
+    fn check_visual_matrix() -> Result<(), Failure> {
+        let fake = Arc::new(FakePlatform::new());
+        let display = DisplayInfo {
+            id: DisplayId::parse("cg-1").map_err(|e| Failure::assert("disp", e.to_string()))?,
+            index: 0,
+            frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+            band: 38.0,
+            notch: None,
+            refresh_rate: 120,
+        };
+        fake.set_displays(vec![display]);
+        let platform: Arc<dyn Platform> = Arc::clone(&fake) as Arc<dyn Platform>;
+        let mut harness = PluginHarness::boot(
+            "osd-matrix",
+            &shell_config_json(true),
+            platform,
+            4647,
+            |_| Ok(()),
+        )?;
+        let opts = VisualOpts::osd();
+        let cases = [
+            (MediaKey::VolumeUp, false, 0.0),
+            (MediaKey::VolumeUp, false, 0.99),
+            (MediaKey::Mute, false, 0.5),
+            (MediaKey::BrightnessUp, true, 0.5),
+        ];
+        for (key, fine, vol) in cases {
+            let _ = fake.set_audio_volume(AudioScope::Output, vol);
+            let _ = fake.set_audio_muted(AudioScope::Output, false);
+            let _ = fake.set_brightness(None, vol);
+            harness.now_ms += 10;
+            let now = harness.now();
+            harness.driver_mut().dispatch(
+                now,
+                WallTime::EPOCH,
+                Event::MediaKeyPressed {
+                    key,
+                    down: true,
+                    repeat: false,
+                    modifiers: if fine {
+                        Modifiers::SHIFT.union(Modifiers::ALT)
+                    } else {
+                        Modifiers::NONE
+                    },
+                },
+            );
+            harness.check_surface_visuals(OSD_ID, "osd", OSD_VIEWPORT, &opts)?;
+        }
+        Ok(())
     }
 
     fn is_osd_mounted(&self) -> bool {

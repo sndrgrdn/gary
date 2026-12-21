@@ -1,6 +1,7 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.indicators` plugin.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::Event;
 use gary_types::platform::fake::FakePlatform;
@@ -13,11 +14,14 @@ use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::VisualOpts;
 
 const INDICATORS_ID: &str = "gary.indicators";
 const POWER_ID: &str = "gary.power";
 const BAR_TARGET: &str = "builtin.bar";
 const POWER_PANEL_TARGET: &str = "gary.power:main";
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -73,8 +77,111 @@ pub struct IndicatorsApp {
     audio: Option<AudioSnapshot>,
 }
 
+fn check_visual_matrix() -> Result<(), Failure> {
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = Arc::clone(&fake) as Arc<dyn Platform>;
+    let mut harness = PluginHarness::boot(
+        "ind-mx",
+        &shell_config_json(true, true),
+        platform,
+        4445,
+        |_| Ok(()),
+    )?;
+    let empty_opts = VisualOpts::bar().allow_empty(true);
+    let _ = harness.check_bar_and_panel_visuals(INDICATORS_ID, None, &empty_opts)?;
+
+    let focus_tc = TopicCapability::try_new(CapabilityName::Focus)
+        .ok_or_else(|| Failure::assert("topic-cap", "Focus has no topic"))?;
+    let audio_tc = TopicCapability::try_new(CapabilityName::Audio)
+        .ok_or_else(|| Failure::assert("topic-cap", "Audio has no topic"))?;
+    let bar_opts = VisualOpts::bar();
+
+    let push = |h: &mut PluginHarness, tc: TopicCapability, payload: TopicPayload| {
+        h.now_ms += 10;
+        let now = h.now();
+        h.driver_mut().dispatch(
+            now,
+            WallTime::EPOCH,
+            Event::TopicPublished {
+                topic: Topic::Capability(tc),
+                value: payload,
+            },
+        );
+        h.driver_mut().flush_plugin_events(now, WallTime::EPOCH);
+    };
+
+    // Focus only
+    push(
+        &mut harness,
+        focus_tc,
+        TopicPayload::Focus(Arc::new(FocusSnapshot {
+            available: true,
+            active: true,
+            mode: Some("com.apple.donotdisturb.mode.default".to_owned()),
+            name: Some("Do Not Disturb".to_owned()),
+        })),
+    );
+    let _ = harness.check_bar_and_panel_visuals(INDICATORS_ID, None, &bar_opts)?;
+
+    // Focus + >2 mic users
+    push(
+        &mut harness,
+        audio_tc,
+        TopicPayload::Audio(Arc::new(AudioSnapshot {
+            microphone: vec![
+                AudioMicUser {
+                    pid: 1001,
+                    app: Some("Zoom".to_owned()),
+                },
+                AudioMicUser {
+                    pid: 2002,
+                    app: Some("OBS".to_owned()),
+                },
+                AudioMicUser {
+                    pid: 3003,
+                    app: Some("QuickTime Player".to_owned()),
+                },
+            ],
+            ..AudioSnapshot::default()
+        })),
+    );
+    let _ = harness.check_bar_and_panel_visuals(INDICATORS_ID, None, &bar_opts)?;
+
+    // All three active simultaneously (Focus + 3 mic users + Stay Awake)
+    let _ = harness.click(BAR_TARGET, "Power".to_owned())?;
+    let _ = harness.click(POWER_PANEL_TARGET, "Display".to_owned())?;
+    let now = harness.now();
+    harness
+        .driver_mut()
+        .flush_plugin_events(now, WallTime::EPOCH);
+    let _ = harness.check_bar_and_panel_visuals(INDICATORS_ID, None, &bar_opts)?;
+
+    // Stay awake only (clear focus & mic)
+    push(
+        &mut harness,
+        focus_tc,
+        TopicPayload::Focus(Arc::new(FocusSnapshot {
+            available: true,
+            active: false,
+            mode: None,
+            name: None,
+        })),
+    );
+    push(
+        &mut harness,
+        audio_tc,
+        TopicPayload::Audio(Arc::new(AudioSnapshot::default())),
+    );
+    let _ = harness.check_bar_and_panel_visuals(INDICATORS_ID, None, &bar_opts)?;
+    Ok(())
+}
+
 impl IndicatorsApp {
     fn open() -> Result<Self, Failure> {
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
         let fake = Arc::new(FakePlatform::new());
         let platform: Arc<dyn Platform> = Arc::clone(&fake) as Arc<dyn Platform>;
         let harness = PluginHarness::boot(
@@ -375,6 +482,22 @@ impl Test for GaryIndicatorsTest {
                     AudioMicUser {
                         pid: 2002,
                         app: Some("OBS".to_owned()),
+                    },
+                ],
+            }),
+            Choice::exact(IndicatorsAction::Mic {
+                users: vec![
+                    AudioMicUser {
+                        pid: 1001,
+                        app: Some("Zoom".to_owned()),
+                    },
+                    AudioMicUser {
+                        pid: 2002,
+                        app: Some("OBS".to_owned()),
+                    },
+                    AudioMicUser {
+                        pid: 3003,
+                        app: Some("QuickTime Player".to_owned()),
                     },
                 ],
             }),

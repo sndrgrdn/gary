@@ -109,7 +109,9 @@ pub fn section_label(tokens: &ThemeTokens, label: &str) -> El {
     text(label)
         .font(TextStyle::new(11.0, 500.0))
         .color(tokens.fg_muted)
+        .w_full()
         .nowrap()
+        .truncate()
 }
 
 /// Full-width `1px` hairline divider in `tokens.border_subtle`.

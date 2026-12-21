@@ -3,6 +3,7 @@
 mod geometry;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::MountState;
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
@@ -13,6 +14,8 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use self::geometry::{GeometrySnapshot, assert_geometry_unchanged, core_rect_to_arr, parse_rect};
 use crate::plugin_harness::PluginHarness;
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
 
 const NP_ID: &str = "gary.now-playing";
 const PANEL_SURFACE: &str = "panel";
@@ -115,8 +118,12 @@ impl NowPlayingApp {
     fn open() -> Result<Self, Failure> {
         let fake = Arc::new(FakePlatform::new());
         let platform: Arc<dyn Platform> = Arc::clone(&fake) as Arc<dyn Platform>;
-        let harness =
+        let mut harness =
             PluginHarness::boot("np", &shell_config_json(true), platform, 4343, |_| Ok(()))?;
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            geometry::check_visual_matrix(&mut harness)?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
         Ok(Self {
             harness,
             fake,

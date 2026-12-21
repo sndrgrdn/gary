@@ -11,8 +11,14 @@ use gary_shell::{ShellDriver, ShellDriverConfig};
 use gary_types::{
     DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId, Rect, SurfaceAddress, WallTime,
 };
+use rune::ElementInfo;
 use serde_json::Value;
 use tear_host::Failure;
+
+use crate::ui_check::{
+    BAR_VIEWPORT, PANEL_VIEWPORT, SurfaceTarget, VisualOpts, check_surface_layout_only,
+    check_surface_visuals,
+};
 
 static NEXT_HARNESS_DIR: AtomicU64 = AtomicU64::new(1);
 
@@ -167,5 +173,75 @@ impl PluginHarness {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn check_bar_and_panel_visuals(
+        &mut self,
+        plugin_id: &str,
+        panel: Option<&str>,
+        opts: &VisualOpts<'_>,
+    ) -> Result<Vec<ElementInfo>, Failure> {
+        let bar_opts = VisualOpts::bar()
+            .allow_marquee(opts.allow_marquee)
+            .allow_text_cut(opts.allow_text_cut)
+            .allow_empty(opts.allow_empty_surface);
+        let bar_els = check_surface_visuals(
+            &mut self.driver,
+            SurfaceTarget::Bar(0),
+            BAR_VIEWPORT,
+            &bar_opts,
+            &format!("{plugin_id}/bar"),
+        )?;
+        let Some(surface) = panel else {
+            return Ok(bar_els);
+        };
+        check_surface_visuals(
+            &mut self.driver,
+            SurfaceTarget::Surface {
+                plugin: plugin_id.to_owned(),
+                surface: surface.to_owned(),
+            },
+            PANEL_VIEWPORT,
+            opts,
+            &format!("{plugin_id}/{surface}"),
+        )
+    }
+
+    pub(crate) fn check_surface_visuals(
+        &mut self,
+        plugin_id: &str,
+        surface: &str,
+        viewport: (f32, f32),
+        opts: &VisualOpts<'_>,
+    ) -> Result<Vec<ElementInfo>, Failure> {
+        check_surface_visuals(
+            &mut self.driver,
+            SurfaceTarget::Surface {
+                plugin: plugin_id.to_owned(),
+                surface: surface.to_owned(),
+            },
+            viewport,
+            opts,
+            &format!("{plugin_id}/{surface}"),
+        )
+    }
+
+    pub(crate) fn check_surface_layout(
+        &mut self,
+        plugin_id: &str,
+        surface: &str,
+        viewport: (f32, f32),
+        opts: &VisualOpts<'_>,
+    ) -> Result<Vec<ElementInfo>, Failure> {
+        check_surface_layout_only(
+            &mut self.driver,
+            SurfaceTarget::Surface {
+                plugin: plugin_id.to_owned(),
+                surface: surface.to_owned(),
+            },
+            viewport,
+            opts,
+            &format!("{plugin_id}/{surface}"),
+        )
     }
 }

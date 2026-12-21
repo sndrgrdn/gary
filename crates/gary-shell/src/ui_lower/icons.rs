@@ -64,6 +64,7 @@ const fn sf_symbol(icon: Icon) -> Option<&'static str> {
         Icon::CloudSnow => Some("cloud.snow.fill"),
         Icon::CloudBolt => Some("cloud.bolt.fill"),
         Icon::CloudFog => Some("cloud.fog.fill"),
+        Icon::X => Some("xmark"),
     }
 }
 
@@ -157,6 +158,7 @@ impl IconCache {
 pub(super) fn tinted_pixels(w: f32, h: f32, pixels: &Pixels, color: Color) -> El {
     el().size(w, h)
         .shrink_by(0.0)
+        .role("image")
         .pixels_fit(pixels, SurfaceFit::Fit)
         .pixels_tint(color)
 }
@@ -228,7 +230,7 @@ mod tests {
 
     use super::*;
 
-    const ALL_ICONS: [Icon; 44] = [
+    const ALL_ICONS: [Icon; 45] = [
         Icon::SpeakerSlash,
         Icon::SpeakerWave1,
         Icon::SpeakerWave2,
@@ -273,6 +275,7 @@ mod tests {
         Icon::CloudSnow,
         Icon::CloudBolt,
         Icon::CloudFog,
+        Icon::X,
     ];
 
     #[tear_pbt::test]

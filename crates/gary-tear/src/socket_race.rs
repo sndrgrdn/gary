@@ -100,12 +100,82 @@ impl SocketApp {
                 Ok(json!({ "stalled": true }))
             }
             SocketAction::OversizedLine => {
-                if let Ok(mut stream) = UnixStream::connect(&self.sock_path) {
-                    let big = vec![b'x'; 700];
-                    drop(stream.write_all(&big));
-                    drop(stream.write_all(b"\n"));
+                let mut stream = UnixStream::connect(&self.sock_path)
+                    .map_err(|e| Failure::assert("oversized-connect", e.to_string()))?;
+                // OS-level SO_RCVTIMEO guard only; a timeout must fail below instead of passing.
+                drop(stream.set_read_timeout(Some(Duration::from_millis(500))));
+                let big = vec![b'x'; 700];
+                let write_res = stream
+                    .write_all(&big)
+                    .and_then(|()| stream.write_all(b"\n"));
+                let rejected_on_write = match &write_res {
+                    Ok(()) => false,
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::BrokenPipe
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        true
+                    }
+                    Err(err) => {
+                        return Err(Failure::assert(
+                            "oversized-line-write-err",
+                            format!("unexpected write error on oversized line: {err}"),
+                        ));
+                    }
+                };
+                drop(stream.shutdown(std::net::Shutdown::Write));
+                let mut buf = String::new();
+                let read_res = stream.read_to_string(&mut buf);
+                if buf.starts_with("echo:") {
+                    return Err(Failure::assert(
+                        "oversized-line-echoed",
+                        format!(
+                            "server echoed oversized line ({} bytes) despite max_line_bytes=512",
+                            buf.len()
+                        ),
+                    ));
                 }
-                Ok(json!({ "oversized": true }))
+                let closed_or_rejected = match read_res {
+                    Ok(_) => buf.is_empty() || rejected_on_write,
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        return Err(Failure::assert(
+                            "oversized-line-timed-out",
+                            "server stalled instead of closing/rejecting oversized line",
+                        ));
+                    }
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::BrokenPipe
+                                | std::io::ErrorKind::UnexpectedEof
+                        ) =>
+                    {
+                        true
+                    }
+                    Err(err) => {
+                        return Err(Failure::assert(
+                            "oversized-line-unexpected-io-err",
+                            format!("unexpected read error on oversized line: {err}"),
+                        ));
+                    }
+                };
+                if !closed_or_rejected {
+                    return Err(Failure::assert(
+                        "oversized-line-unexpected-reply",
+                        format!("expected close or error on oversized line, got {buf:?}"),
+                    ));
+                }
+                Ok(json!({ "oversized": true, "rejected": true }))
             }
             SocketAction::EmptyClose => {
                 drop(UnixStream::connect(&self.sock_path));

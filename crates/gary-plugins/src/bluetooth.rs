@@ -287,6 +287,7 @@ impl GaryPlugin for BluetoothPlugin {
                     }
 
                     let busy = !state.pending.is_idle();
+                    ui.hairline();
                     render_paired_devices(ui, &snap.devices, &state.pending, busy);
                     ui.hairline();
                     render_nearby_devices(ui, &snap.nearby, &state.pending, state.discovery, busy);

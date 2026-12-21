@@ -1,6 +1,7 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.audio` plugin.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
 use gary_types::{AirPlayTarget, AudioDeviceSummary, AudioScope, Platform, WallTime};
@@ -9,10 +10,13 @@ use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts};
 
 const AUDIO_ID: &str = "gary.audio";
 const BAR_TARGET: &str = "builtin.bar";
 const PANEL_TARGET: &str = "gary.audio:panel";
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -122,7 +126,7 @@ impl AudioApp {
             4545,
             |_| Ok(()),
         )?;
-        Ok(Self {
+        let mut app = Self {
             harness,
             fake,
             enabled: true,
@@ -130,7 +134,79 @@ impl AudioApp {
             with_input: true,
             multi_input: false,
             airplay: AirplayModel::Idle,
-        })
+        };
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            app.check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
+        Ok(app)
+    }
+
+    fn check_visual_matrix(&mut self) -> Result<(), Failure> {
+        let long_name = "Studio Monitor Thunderbolt Audio Interface Pro Ultra Edition";
+        let mut many: Vec<AudioDeviceSummary> = (0..6)
+            .map(|i| AudioDeviceSummary {
+                id: format!("out-{i}"),
+                name: if i == 0 {
+                    long_name.to_owned()
+                } else {
+                    format!("Audio Output Device #{i}")
+                },
+                transport: if i % 2 == 0 { "builtin" } else { "bluetooth" }.to_owned(),
+                output: true,
+                input: false,
+            })
+            .collect();
+        many.push(AudioDeviceSummary {
+            id: "builtin-in".to_owned(),
+            name: "MacBook Pro Microphone".to_owned(),
+            transport: "builtIn".to_owned(),
+            output: false,
+            input: true,
+        });
+        many.push(AudioDeviceSummary {
+            id: "usb-in".to_owned(),
+            name: "USB Studio Condenser Microphone".to_owned(),
+            transport: "usb".to_owned(),
+            output: false,
+            input: true,
+        });
+        self.fake.set_audio_devices(
+            many,
+            Some("out-0".to_owned()),
+            Some("builtin-in".to_owned()),
+        );
+        let _ = self.fake.set_audio_volume(AudioScope::Output, 0.0);
+        let _ = self.fake.set_audio_muted(AudioScope::Output, true);
+        self.tick();
+        let allowed = [long_name];
+        let opts = VisualOpts::panel(PANEL_SHADOW_PAD).allow_text_cut(&allowed);
+        let elements = self
+            .harness
+            .check_bar_and_panel_visuals(AUDIO_ID, Some("panel"), &opts)?;
+        let has_idle_hint = elements.iter().any(|e| {
+            !e.exiting && e.text.as_deref() == Some("Refresh to search for AirPlay devices")
+        });
+        if !has_idle_hint {
+            return Err(Failure::assert(
+                "audio-airplay-idle-hint-missing",
+                "expected idle AirPlay hint text instead of blank space",
+            ));
+        }
+        let _ = self.fake.set_audio_volume(AudioScope::Output, 1.0);
+        let _ = self.fake.set_audio_muted(AudioScope::Output, false);
+        self.tick();
+        let _ = self
+            .harness
+            .check_bar_and_panel_visuals(AUDIO_ID, Some("panel"), &opts)?;
+        self.fake.set_audio_devices(
+            build_devices(true, false),
+            Some("builtin-out".to_owned()),
+            Some("builtin-in".to_owned()),
+        );
+        self.tick();
+        drop(self.fake.take_mutations());
+        Ok(())
     }
 
     fn tick(&mut self) {

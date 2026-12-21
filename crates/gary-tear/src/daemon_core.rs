@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gary_config::{Palette, Theme};
 use gary_types::{Hotkey, Rgba};
@@ -28,7 +28,7 @@ pub enum DaemonAction {
     ThemeRevert { client: u64 },
 }
 
-fn make_theme(idx: u8) -> Theme {
+fn make_theme(idx: u8) -> Result<Theme, Failure> {
     let mut theme = Theme::from_palette(&Palette::default());
     match idx {
         1 => {
@@ -38,14 +38,16 @@ fn make_theme(idx: u8) -> Theme {
             theme.bar.height = 36.0;
         }
         2 => {
-            theme
-                .colors
-                .insert("accent".to_owned(), Rgba::from_u8(0x00, 0xaa, 0x88, 0xff));
+            let light = Palette::parse_toml(
+                "background = \"#f5f5f7\"\nforeground = \"#1d1d1f\"\naccent = \"#0071e3\"\ngood = \"#1e8e3e\"\nwarn = \"#b45309\"\nbad = \"#c5221f\"\nmuted = \"#6e6e73\"\nsurface = \"#ffffff\"\n",
+            )
+            .map_err(|e| Failure::assert("daemon-light-palette-parse", e.to_string()))?;
+            theme = Theme::from_palette(&light);
             theme.bar.height = 40.0;
         }
         _ => {}
     }
-    theme
+    Ok(theme)
 }
 
 fn make_keys_config(profile: u8) -> Result<KeysConfig, Failure> {
@@ -80,6 +82,7 @@ pub struct DaemonCoreApp {
     core: DaemonCore,
     connected: BTreeSet<ClientId>,
     theme_subscribers: BTreeSet<ClientId>,
+    client_hotkeys: BTreeMap<ClientId, BTreeSet<Hotkey>>,
     builtin_hotkeys: BTreeSet<Hotkey>,
     synced_hotkeys: BTreeSet<Hotkey>,
 }
@@ -88,7 +91,7 @@ impl DaemonCoreApp {
     fn open() -> Result<Self, Failure> {
         let keys = make_keys_config(1)?;
         let builtin_hotkeys: BTreeSet<Hotkey> = keys.shortcuts.keys().copied().collect();
-        let core = DaemonCore::new(make_theme(0), keys);
+        let core = DaemonCore::new(make_theme(0)?, keys);
         let mut synced_hotkeys = BTreeSet::new();
         for effect in core.boot_effects() {
             if let DaemonEffect::SyncHotkeys { hotkeys } = effect {
@@ -99,6 +102,7 @@ impl DaemonCoreApp {
             core,
             connected: BTreeSet::new(),
             theme_subscribers: BTreeSet::new(),
+            client_hotkeys: BTreeMap::new(),
             builtin_hotkeys,
             synced_hotkeys,
         })
@@ -164,14 +168,14 @@ impl DaemonCoreApp {
             DaemonAction::ThemePreview { client, theme_idx } => (
                 DaemonEvent::ThemePreview {
                     client: ClientId(client),
-                    theme: make_theme(theme_idx),
+                    theme: make_theme(theme_idx)?,
                 },
                 None,
             ),
             DaemonAction::ThemeCommit { client, theme_idx } => (
                 DaemonEvent::ThemeCommit {
                     client: ClientId(client),
-                    theme: make_theme(theme_idx),
+                    theme: make_theme(theme_idx)?,
                 },
                 None,
             ),
@@ -191,11 +195,13 @@ impl DaemonCoreApp {
                 let cid = ClientId(*client);
                 self.connected.insert(cid);
                 self.theme_subscribers.remove(&cid);
+                self.client_hotkeys.remove(&cid);
             }
             DaemonAction::Disconnect { client } => {
                 let cid = ClientId(*client);
                 self.connected.remove(&cid);
                 self.theme_subscribers.remove(&cid);
+                self.client_hotkeys.remove(&cid);
             }
             DaemonAction::SubscribeTheme { client } => {
                 let cid = ClientId(*client);
@@ -206,10 +212,55 @@ impl DaemonCoreApp {
             DaemonAction::UnsubscribeAll { client } => {
                 self.theme_subscribers.remove(&ClientId(*client));
             }
+            DaemonAction::SetHotkeys { client, mask } => {
+                let cid = ClientId(*client);
+                if self.connected.contains(&cid) {
+                    let mut accepted = BTreeSet::new();
+                    let mut conflicts = 0usize;
+                    for bit in 0u8..3 {
+                        if (mask & (1 << bit)) != 0 {
+                            let hk = hotkey_at(bit)?;
+                            let taken_by_other = self.client_hotkeys.iter().any(|(other, keys)| {
+                                *other != cid
+                                    && self.connected.contains(other)
+                                    && keys.contains(&hk)
+                            });
+                            if self.builtin_hotkeys.contains(&hk) || taken_by_other {
+                                conflicts += 1;
+                            } else {
+                                accepted.insert(hk);
+                            }
+                        }
+                    }
+                    let err_count = effects
+                        .iter()
+                        .filter(|fx| {
+                            matches!(
+                                fx,
+                                DaemonEffect::SendToClient {
+                                    client: target,
+                                    message: BusMessage::Error { .. },
+                                } if *target == cid
+                            )
+                        })
+                        .count();
+                    if err_count != conflicts {
+                        return Err(Failure::mismatch(
+                            "hotkey-conflict-error-count",
+                            conflicts,
+                            err_count,
+                        ));
+                    }
+                    self.client_hotkeys.insert(cid, accepted);
+                }
+            }
             _ => {}
         }
         if let Some(builtins) = next_builtins {
             self.builtin_hotkeys = builtins;
+            for keys in self.client_hotkeys.values_mut() {
+                keys.retain(|hk| !self.builtin_hotkeys.contains(hk));
+            }
         }
         for effect in &effects {
             if let DaemonEffect::SyncHotkeys { hotkeys } = effect {
@@ -318,11 +369,60 @@ impl DaemonCoreApp {
             }
         }
 
-        // Verify built-in hotkeys take precedence on HotkeyPressed.
+        // Verify ThemePreview broadcast reaches all connected theme subscribers when accepted,
+        // and rejects with BusMessage::Error without stealing ownership when another client owns it.
+        if let DaemonAction::ThemePreview { client, theme_idx } = action
+            && self.connected.contains(&ClientId(client))
+        {
+            let cid = ClientId(client);
+            let blocked_by_other = matches!(
+                &prev_theme,
+                ThemeState::Previewing { owner, .. } if *owner != cid
+            );
+            if blocked_by_other {
+                let got_error = effects.iter().any(|fx| {
+                    matches!(
+                        fx,
+                        DaemonEffect::SendToClient {
+                            client: target,
+                            message: BusMessage::Error { .. },
+                        } if *target == cid
+                    )
+                });
+                if !got_error {
+                    return Err(Failure::assert(
+                        "preview-takeover-missing-error",
+                        format!("client {client} preview blocked by another owner without Error"),
+                    ));
+                }
+            } else {
+                let expected_theme = make_theme(theme_idx)?;
+                for &sub in &self.theme_subscribers {
+                    let received = effects.iter().any(|fx| {
+                        matches!(
+                            fx,
+                            DaemonEffect::SendToClient {
+                                client: target,
+                                message: BusMessage::Theme { theme, preview: true },
+                            } if *target == sub && theme == &expected_theme
+                        )
+                    });
+                    if !received {
+                        return Err(Failure::assert(
+                            "preview-broadcast-missing",
+                            format!("subscriber {sub:?} missed ThemePreview from client {client}"),
+                        ));
+                    }
+                }
+            }
+        }
+
+        // Verify built-in hotkeys take precedence on HotkeyPressed, and client hotkeys route
+        // strictly to the owning client(s) while preserving partial-disconnect isolation.
         if let DaemonAction::HotkeyPressed { key_idx } = action {
             let hk = hotkey_at(key_idx)?;
-            if self.builtin_hotkeys.contains(&hk)
-                && effects.iter().any(|fx| {
+            if self.builtin_hotkeys.contains(&hk) {
+                if effects.iter().any(|fx| {
                     matches!(
                         fx,
                         DaemonEffect::SendToClient {
@@ -330,13 +430,62 @@ impl DaemonCoreApp {
                             ..
                         }
                     )
-                })
-            {
-                return Err(Failure::assert(
-                    "builtin-hotkey-routed-to-client",
-                    format!("built-in hotkey {hk} was routed as client Hotkey message"),
-                ));
+                }) {
+                    return Err(Failure::assert(
+                        "builtin-hotkey-routed-to-client",
+                        format!("built-in hotkey {hk} was routed as client Hotkey message"),
+                    ));
+                }
+            } else {
+                let owners: BTreeSet<ClientId> = self
+                    .client_hotkeys
+                    .iter()
+                    .filter(|(cid, keys)| self.connected.contains(cid) && keys.contains(&hk))
+                    .map(|(cid, _)| *cid)
+                    .collect();
+                let sent_to: BTreeSet<ClientId> = effects
+                    .iter()
+                    .filter_map(|fx| match fx {
+                        DaemonEffect::SendToClient {
+                            client,
+                            message: BusMessage::Hotkey { .. },
+                        } => Some(*client),
+                        _ => None,
+                    })
+                    .collect();
+                if !sent_to.is_subset(&owners) {
+                    return Err(Failure::assert(
+                        "hotkey-routed-to-non-owner",
+                        format!(
+                            "hotkey {hk} sent to {sent_to:?}, expected subset of owners {owners:?}"
+                        ),
+                    ));
+                }
+                if !owners.is_empty() && sent_to.is_empty() {
+                    return Err(Failure::assert(
+                        "hotkey-dropped-for-owner",
+                        format!("hotkey {hk} has owners {owners:?} but was not routed"),
+                    ));
+                }
             }
+        }
+
+        // Partial-disconnect cleanup: active_hotkeys must match builtins + remaining clients' keys.
+        let mut expected_active = self.builtin_hotkeys.clone();
+        for (cid, keys) in &self.client_hotkeys {
+            if self.connected.contains(cid) {
+                expected_active.extend(keys.iter().copied());
+            }
+        }
+        if self.core.active_hotkeys() != expected_active {
+            return Err(Failure::assert(
+                "active-hotkeys-shadow-mismatch",
+                format!(
+                    "core active hotkeys {:?} != expected {:?}",
+                    self.core.active_hotkeys(),
+                    expected_active
+                ),
+            ));
         }
 
         // When all clients are disconnected: zero leaked client hotkeys and no stuck preview.

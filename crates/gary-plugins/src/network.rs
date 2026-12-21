@@ -408,7 +408,7 @@ fn render_networks(
 
 fn forget_button(ssid: &str, ui: &mut Ui<NetworkEvent>) {
     ui.icon_button(
-        IconButton::new(Icon::WifiSlash, format!("Forget {ssid}"))
+        IconButton::new(Icon::X, format!("Forget {ssid}"))
             .size(22.0)
             .icon_size(12.0)
             .on_press(NetworkEvent::Forget(ssid.to_owned())),

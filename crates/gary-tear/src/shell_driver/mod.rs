@@ -16,12 +16,14 @@ use gary_protocol::{Request, Response};
 use gary_shell::{ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    Instant, MediaKeyEvent, Modifiers, Pid, Platform, PluginId, SurfaceAddress, Topic,
-    TopicPayload, WallTime,
+    BarBackground, Instant, MediaKeyEvent, Modifiers, Pid, Platform, PluginId, SurfaceAddress,
+    Topic, TopicPayload, WallTime,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
+
+use crate::ui_check::{BAR_VIEWPORT, SurfaceTarget, VisualOpts, check_surface_visuals};
 
 use fixture::{
     BAR_TARGET, FIXTURE_BAR_KEY, FIXTURE_ID, FIXTURE_SURFACE, ToggleFailPlatform, WIFI_TOPIC,
@@ -78,13 +80,30 @@ pub struct DriverApp {
     paths: GaryPaths,
     platform: Arc<ToggleFailPlatform>,
     fail_power: Arc<AtomicBool>,
-    driver: ShellDriver,
+    driver: Option<ShellDriver>,
     now_ms: u64,
     enabled: bool,
+    last_overlay_cmds: usize,
     log_cursor: usize,
 }
 
 impl DriverApp {
+    fn driver(&self) -> &ShellDriver {
+        #[expect(clippy::expect_used, reason = "driver is only taken during Drop")]
+        self.driver.as_ref().expect("driver alive")
+    }
+
+    fn driver_mut(&mut self) -> &mut ShellDriver {
+        #[expect(clippy::expect_used, reason = "driver is only taken during Drop")]
+        self.driver.as_mut().expect("driver alive")
+    }
+
+    fn drain_overlays(&mut self) -> usize {
+        let cmds = self.driver_mut().drain_overlay_commands();
+        let n = cmds.len();
+        self.last_overlay_cmds = n;
+        n
+    }
     fn open() -> Result<Self, Failure> {
         let id = NEXT_DRV_DIR.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("gary-tear-drv-{}-{id}", std::process::id()));
@@ -124,16 +143,17 @@ impl DriverApp {
                 "expected Heartbeat boot timer to be armed",
             ));
         }
-        drop(driver.drain_overlay_commands());
+        let boot_overlays = driver.drain_overlay_commands().len();
 
         Ok(Self {
             root,
             paths,
             platform: wrapped,
             fail_power,
-            driver,
+            driver: Some(driver),
             now_ms: 1_000,
             enabled: true,
+            last_overlay_cmds: boot_overlays,
             log_cursor: boot_log.len(),
         })
     }
@@ -147,7 +167,7 @@ impl DriverApp {
     }
 
     fn drain_new_logs(&mut self) -> String {
-        self.driver.drain_plugin_logs();
+        self.driver_mut().drain_plugin_logs();
         let Ok(mut file) = File::open(&self.paths.log_path) else {
             return String::new();
         };
@@ -164,8 +184,10 @@ impl DriverApp {
         let line = req
             .encode_line()
             .map_err(|e| Failure::assert("enc", e.to_string()))?;
-        let raw = self.driver.handle_ipc_line(self.now(), self.wall(), &line);
-        drop(self.driver.drain_overlay_commands());
+        let now = self.now();
+        let wall = self.wall();
+        let raw = self.driver_mut().handle_ipc_line(now, wall, &line);
+        let _ = self.drain_overlays();
         Response::decode_line(&raw).map_err(|e| Failure::assert("dec", e.to_string()))
     }
 
@@ -180,7 +202,9 @@ impl DriverApp {
                 format!("expected handled=true while enabled, got: {value}"),
             ));
         }
-        self.driver.flush_plugin_events(self.now(), self.wall());
+        let now = self.now();
+        let wall = self.wall();
+        self.driver_mut().flush_plugin_events(now, wall);
         let logs = self.drain_new_logs();
         let req_id = logs
             .lines()
@@ -237,7 +261,9 @@ impl DriverApp {
             }
             "arm-debounce" => {
                 self.assert_handled(&value, "arm-debounce-unhandled")?;
-                self.driver.flush_plugin_events(self.now(), self.wall());
+                let now = self.now();
+                let wall = self.wall();
+                self.driver_mut().flush_plugin_events(now, wall);
                 let logs = self.drain_new_logs();
                 if !logs.contains("fixture:debounce-armed") {
                     return Err(Failure::assert(
@@ -249,7 +275,9 @@ impl DriverApp {
             }
             "cancel-debounce" => {
                 self.assert_handled(&value, "cancel-debounce-unhandled")?;
-                self.driver.flush_plugin_events(self.now(), self.wall());
+                let now = self.now();
+                let wall = self.wall();
+                self.driver_mut().flush_plugin_events(now, wall);
                 let logs = self.drain_new_logs();
                 if !logs.contains("fixture:debounce-cancelled") {
                     return Err(Failure::assert(
@@ -261,12 +289,16 @@ impl DriverApp {
             }
             "wifi-power" => {
                 self.assert_handled(&value, "wifi-power-unhandled")?;
-                self.driver.flush_plugin_events(self.now(), self.wall());
+                let now = self.now();
+                let wall = self.wall();
+                self.driver_mut().flush_plugin_events(now, wall);
                 let _ = self.drain_new_logs();
                 Ok(())
             }
             _ => {
-                self.driver.flush_plugin_events(self.now(), self.wall());
+                let now = self.now();
+                let wall = self.wall();
+                self.driver_mut().flush_plugin_events(now, wall);
                 let _ = self.drain_new_logs();
                 Ok(())
             }
@@ -285,7 +317,9 @@ impl DriverApp {
                 if self.enabled {
                     self.assert_handled(&value, "toggle-bar-pill-unhandled")?;
                 }
-                self.driver.flush_plugin_events(self.now(), self.wall());
+                let now = self.now();
+                let wall = self.wall();
+                self.driver_mut().flush_plugin_events(now, wall);
                 let _ = self.drain_new_logs();
                 Ok(json!({ "ok": true }))
             }
@@ -334,9 +368,11 @@ impl DriverApp {
                 let mut snap = self.platform.inner.wifi_snapshot();
                 snap.power = Some(power);
                 let topic = Topic::Capability(WIFI_TOPIC);
-                self.driver.dispatch(
-                    self.now(),
-                    self.wall(),
+                let now = self.now();
+                let wall = self.wall();
+                self.driver_mut().dispatch(
+                    now,
+                    wall,
                     Event::TopicPublished {
                         topic,
                         value: TopicPayload::Wifi(Arc::new(snap)),
@@ -347,20 +383,26 @@ impl DriverApp {
             }
             DriverAction::TickFeeds { dt_ms } => {
                 self.now_ms += dt_ms;
-                let n = self.driver.tick_feeds(self.now(), self.wall());
+                let now = self.now();
+                let wall = self.wall();
+                let n = self.driver_mut().tick_feeds(now, wall);
                 let _ = self.drain_new_logs();
                 Ok(json!({ "updates": n }))
             }
             DriverAction::FireDueTimers { dt_ms } => {
                 self.now_ms += dt_ms;
-                let n = self.driver.fire_due_timers(self.now(), self.wall());
+                let now = self.now();
+                let wall = self.wall();
+                let n = self.driver_mut().fire_due_timers(now, wall);
                 let _ = self.drain_new_logs();
                 Ok(json!({ "fired": n }))
             }
             DriverAction::PressMediaKey => {
-                let handled = self.driver.handle_media_key_event(
-                    self.now(),
-                    self.wall(),
+                let now = self.now();
+                let wall = self.wall();
+                let handled = self.driver_mut().handle_media_key_event(
+                    now,
+                    wall,
                     MediaKeyEvent {
                         key: MediaKey::Play,
                         down: true,
@@ -411,9 +453,11 @@ impl DriverApp {
                 Ok(json!({ "ok": matches!(resp, Response::Ok { .. }) }))
             }
             DriverAction::DesktopClick => {
-                let dismissed =
-                    self.driver
-                        .handle_desktop_click(self.now(), self.wall(), 200.0, 500.0);
+                let now = self.now();
+                let wall = self.wall();
+                let dismissed = self
+                    .driver_mut()
+                    .handle_desktop_click(now, wall, 200.0, 500.0);
                 let _ = self.drain_new_logs();
                 Ok(json!({ "dismissed": dismissed }))
             }
@@ -436,18 +480,40 @@ impl DriverApp {
                     ),
                 })?;
                 require_ok(resp, &format!("apply-theme({bg})"))?;
+                let expected_bg = if bg == "solid" {
+                    BarBackground::Solid
+                } else {
+                    BarBackground::None
+                };
+                if self.driver().shell().theme().bar.background != expected_bg {
+                    return Err(Failure::mismatch(
+                        "apply-theme-did-not-update-bar-bg",
+                        format!("{expected_bg:?}"),
+                        format!("{:?}", self.driver().shell().theme().bar.background),
+                    ));
+                }
+                let bar_opts = VisualOpts::bar().allow_empty(!self.enabled);
+                let _ = check_surface_visuals(
+                    &mut self.driver,
+                    SurfaceTarget::Bar(0),
+                    (BAR_VIEWPORT.0, 38.0),
+                    &bar_opts,
+                    "shell-driver/bar",
+                )?;
                 Ok(json!({ "bg": bg }))
             }
             DriverAction::ReloadConfigFromDisk { enabled } => {
                 self.enabled = enabled;
                 fs::write(self.paths.shell_config(), shell_config_json(enabled))
                     .map_err(|e| Failure::assert("write-cfg", e.to_string()))?;
-                self.driver
-                    .reload_from_disk(self.now(), self.wall())
+                let now = self.now();
+                let wall = self.wall();
+                self.driver_mut()
+                    .reload_from_disk(now, wall)
                     .map_err(|e| Failure::assert("reload-disk", e.to_string()))?;
-                drop(self.driver.drain_overlay_commands());
+                let _ = self.drain_overlays();
                 let _ = self.drain_new_logs();
-                Ok(json!({ "enabled": enabled, "plugins": self.driver.loaded_plugin_count() }))
+                Ok(json!({ "enabled": enabled, "plugins": self.driver().loaded_plugin_count() }))
             }
             DriverAction::InspectIpc { verb } => {
                 let req = match verb {
@@ -502,6 +568,7 @@ impl DriverApp {
 
 impl Drop for DriverApp {
     fn drop(&mut self) {
+        drop(self.driver.take());
         drop(fs::remove_dir_all(&self.root));
     }
 }
@@ -530,10 +597,11 @@ impl Host for DriverHost {
     fn observe(&self, app: &DriverApp, _ctx: &HostCtx) -> Option<Value> {
         Some(json!({
             "enabled": app.enabled,
-            "plugins": app.driver.loaded_plugin_count(),
-            "feeds": app.driver.active_feed_count(),
+            "plugins": app.driver().loaded_plugin_count(),
+            "feeds": app.driver().active_feed_count(),
             "fail_power": app.fail_power.load(Ordering::Acquire),
-            "mounts": app.driver.shell().surfaces().mounts().len(),
+            "mounts": app.driver().shell().surfaces().mounts().len(),
+            "last_overlay_cmds": app.last_overlay_cmds,
         }))
     }
 }
@@ -633,7 +701,7 @@ impl Test for ShellDriverTest {
 
     fn check(&self, w: &World<'_, ()>) -> Result<(), Failure> {
         let app = w.app::<DriverApp>("drv");
-        app.driver
+        app.driver()
             .check_invariants()
             .map_err(|v| Failure::assert("driver-invariants", v.to_string()))?;
 
@@ -641,32 +709,32 @@ impl Test for ShellDriverTest {
             PluginId::parse(FIXTURE_ID).map_err(|e| Failure::assert("id", e.to_string()))?;
 
         if app.enabled {
-            if app.driver.loaded_plugin_count() != 1 {
+            if app.driver().loaded_plugin_count() != 1 {
                 return Err(Failure::mismatch(
                     "enabled-one-plugin",
                     1usize,
-                    app.driver.loaded_plugin_count(),
+                    app.driver().loaded_plugin_count(),
                 ));
             }
-            if !app.driver.has_plugin(&fixture_id) {
+            if !app.driver().has_plugin(&fixture_id) {
                 return Err(Failure::assert(
                     "enabled-has-fixture-plugin",
                     "tear.fixture missing from loaded plugins while enabled",
                 ));
             }
         } else {
-            if app.driver.loaded_plugin_count() != 0 {
+            if app.driver().loaded_plugin_count() != 0 {
                 return Err(Failure::mismatch(
                     "disabled-zero-plugins",
                     0usize,
-                    app.driver.loaded_plugin_count(),
+                    app.driver().loaded_plugin_count(),
                 ));
             }
-            if app.driver.active_feed_count() != 0 {
+            if app.driver().active_feed_count() != 0 {
                 return Err(Failure::mismatch(
                     "disabled-zero-feeds",
                     0usize,
-                    app.driver.active_feed_count(),
+                    app.driver().active_feed_count(),
                 ));
             }
         }

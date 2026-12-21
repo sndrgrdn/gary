@@ -341,7 +341,9 @@ fn render_airplay_section(ui: &mut Ui<AudioEvent>, phase: &AirplayPhase) {
         );
     });
     match phase {
-        AirplayPhase::Idle => {}
+        AirplayPhase::Idle => {
+            ui.text("Refresh to search for AirPlay devices", 11.5, Tone::FgMuted);
+        }
         AirplayPhase::Loading(_) => {
             ui.text("Searching...", 11.5, Tone::FgMuted);
         }

@@ -229,7 +229,8 @@ fn render_calendar_grid(ui: &mut Ui<ClockEvent>, year: i64, month: u8, today: Ci
                                 .tone(tone)
                                 .tabular()
                                 .width(CELL_WIDTH)
-                                .align(Align::Center),
+                                .align(Align::Center)
+                                .pill(is_today),
                         );
                     }
                 },

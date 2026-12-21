@@ -1,21 +1,26 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.network` plugin.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::Event;
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
 use gary_types::{
-    CapabilityName, Platform, Topic, TopicCapability, TopicPayload, WallTime, WifiSnapshot,
+    CapabilityName, Platform, Topic, TopicCapability, TopicPayload, WallTime, WifiNetwork,
+    WifiSnapshot,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts};
 
 const NETWORK_ID: &str = "gary.network";
 const BAR_TARGET: &str = "builtin.bar";
 const PANEL_TARGET: &str = "gary.network:main";
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -83,7 +88,76 @@ impl NetworkApp {
             wifi: Some(initial_wifi),
         };
         app.prime_feeds();
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            app.check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
         Ok(app)
+    }
+
+    fn check_visual_matrix(&mut self) -> Result<(), Failure> {
+        let long_ssid = "ABCDEFGHIJKLMNOPQRSTUVWXYZ012345";
+        let allowed = [long_ssid];
+        let opts = VisualOpts::panel(PANEL_SHADOW_PAD).allow_text_cut(&allowed);
+        let states = [
+            WifiSnapshot {
+                powered: true,
+                power: Some(true),
+                available: true,
+                location: "authorized".to_owned(),
+                connected: true,
+                ssid: Some(long_ssid.to_owned()),
+                rssi: Some(-42),
+                channel: Some(36),
+                networks: Some(vec![
+                    WifiNetwork {
+                        ssid: Some(long_ssid.to_owned()),
+                        bssid: None,
+                        rssi: -42,
+                        noise: -90,
+                        channel: Some(36),
+                        secure: true,
+                        known: true,
+                    },
+                    WifiNetwork {
+                        ssid: Some("OpenGuest".to_owned()),
+                        bssid: None,
+                        rssi: -68,
+                        noise: -90,
+                        channel: Some(6),
+                        secure: false,
+                        known: false,
+                    },
+                ]),
+                ..WifiSnapshot::default()
+            },
+            WifiSnapshot {
+                powered: true,
+                power: Some(true),
+                available: true,
+                location: "denied".to_owned(),
+                connected: false,
+                ..WifiSnapshot::default()
+            },
+            WifiSnapshot {
+                powered: false,
+                power: Some(false),
+                available: true,
+                location: "authorized".to_owned(),
+                ..WifiSnapshot::default()
+            },
+        ];
+        for snap in states {
+            self.publish_wifi(snap)?;
+            let _ = self
+                .harness
+                .check_bar_and_panel_visuals(NETWORK_ID, Some("main"), &opts)?;
+        }
+        if let Some(init) = self.wifi.clone() {
+            self.publish_wifi(init)?;
+        }
+        drop(self.fake.take_mutations());
+        Ok(())
     }
 
     fn prime_feeds(&mut self) {

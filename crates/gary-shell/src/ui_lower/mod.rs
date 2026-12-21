@@ -401,6 +401,7 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
             if let Some(pixels) = cx.assets.now_playing_artwork {
                 el().size(p.size, p.size)
                     .shrink_by(0.0)
+                    .role("image")
                     .radius(r)
                     .clip_rounded(r)
                     .border(1.0, tokens.border_subtle)
@@ -515,6 +516,33 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
                     .max_w(w)
                     .nowrap()
                     .truncate();
+            }
+            if p.pill {
+                let mut inner = text(&p.text)
+                    .font(style)
+                    .color(color)
+                    .align(map_align(p.align));
+                inner = if p.truncate {
+                    inner.nowrap().truncate()
+                } else {
+                    inner.nowrap()
+                };
+                let mut pill_el = el()
+                    .h(22.0)
+                    .radius(11.0)
+                    .fill(tokens.accent.alpha(0.22))
+                    .border(1.0, tokens.accent.alpha(0.55))
+                    .center()
+                    .child(inner);
+                if let Some(w) = p.width {
+                    pill_el = pill_el.w(w);
+                } else {
+                    if let Some(mw) = p.max_width {
+                        pill_el = pill_el.max_w(mw);
+                    }
+                    pill_el = pill_el.px(6.0);
+                }
+                return pill_el;
             }
             let mut lbl = text(&p.text)
                 .font(style)

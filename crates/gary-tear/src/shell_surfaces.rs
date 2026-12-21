@@ -5,7 +5,9 @@ use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::sim::SimHost;
 use gary_core::{Event, Shell, ShellPhase, Tokens};
 use gary_protocol::{ProcessExit, Request};
-use gary_types::{DisplayId, DisplayInfo, Pid, PluginId, Rect, SurfaceAddress, SurfaceName};
+use gary_types::{
+    DisplayId, DisplayInfo, NotchRange, Pid, PluginId, Rect, SurfaceAddress, SurfaceName,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
@@ -14,10 +16,12 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 #[serde(tag = "op")]
 pub enum SurfaceAction {
     Summon { plugin: String, surface: String },
+    DuplicateSummon { plugin: String, surface: String },
+    Escape { plugin: String, surface: String },
     Hide { plugin: String, surface: String },
     Toggle { plugin: String, surface: String },
     ClickOutside,
-    SetDisplays { ids: Vec<String> },
+    SetDisplays { ids: Vec<String>, with_notch: bool },
     ToggleEnabled { plugin: String },
     AdvanceSec { secs: u64 },
     Shutdown,
@@ -63,13 +67,18 @@ fn build_catalog() -> Result<Vec<PluginManifest>, Failure> {
     Ok(vec![menu, panel])
 }
 
-fn make_display(id: &str, index: usize) -> Result<DisplayInfo, Failure> {
+fn make_display(id: &str, index: usize, with_notch: bool) -> Result<DisplayInfo, Failure> {
+    let notch = if with_notch && index == 0 {
+        Some(NotchRange::new(656.0, 856.0).ok_or_else(|| Failure::assert("notch", "bad notch"))?)
+    } else {
+        None
+    };
     Ok(DisplayInfo {
         id: DisplayId::parse(id).map_err(|e| Failure::assert("display-id", e.to_string()))?,
         index,
-        frame: Rect::new(0.0, 0.0, 1512.0, 982.0),
+        frame: Rect::new((index as f64) * 1512.0, 0.0, 1512.0, 982.0),
         band: 38.0,
-        notch: None,
+        notch,
         refresh_rate: 120,
     })
 }
@@ -84,7 +93,7 @@ impl SurfaceApp {
             ..ShellConfig::default()
         };
         let theme = Theme::from_palette(&Palette::default());
-        let displays = vec![make_display("d1", 0)?, make_display("d2", 1)?];
+        let displays = vec![make_display("d1", 0, false)?, make_display("d2", 1, false)?];
 
         let mut app = Self {
             shell: Shell::new(own_pid),
@@ -125,6 +134,94 @@ impl SurfaceApp {
                     },
                 );
             }
+            SurfaceAction::DuplicateSummon { plugin, surface } => {
+                let target = SurfaceAddress::parse(&format!("{plugin}:{surface}"))
+                    .map_err(|e| Failure::assert("addr", e.to_string()))?;
+                let mut counts = [0usize; 2];
+                for slot in &mut counts {
+                    let id = self
+                        .tokens
+                        .issue_request()
+                        .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
+                    self.sim.drive(
+                        &mut self.shell,
+                        Event::IpcRequest {
+                            id,
+                            request: Request::Summon {
+                                target: target.clone(),
+                            },
+                        },
+                    );
+                    *slot = self
+                        .shell
+                        .surfaces()
+                        .mounts()
+                        .keys()
+                        .filter(|k| k.plugin.as_str() == plugin && k.surface.as_str() == surface)
+                        .count();
+                }
+                if counts[0] != counts[1] {
+                    return Err(Failure::assert(
+                        "duplicate-summon-not-idempotent",
+                        format!(
+                            "repeated summon of {plugin}:{surface} changed mount count from {} to {}",
+                            counts[0], counts[1]
+                        ),
+                    ));
+                }
+                let display_count = self.shell.surfaces().displays().len();
+                if counts[1] > display_count {
+                    return Err(Failure::assert(
+                        "duplicate-summon-exceeds-displays",
+                        format!(
+                            "expected at most {display_count} mounts for {plugin}:{surface}, got {}",
+                            counts[1]
+                        ),
+                    ));
+                }
+            }
+            SurfaceAction::Escape { plugin, surface } => {
+                let target = SurfaceAddress::parse(&format!("{plugin}:{surface}"))
+                    .map_err(|e| Failure::assert("addr", e.to_string()))?;
+                let id = self
+                    .tokens
+                    .issue_request()
+                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
+                let mounts_before = self.shell.surfaces().mounts().len();
+                let effects = self.sim.drive(
+                    &mut self.shell,
+                    Event::IpcRequest {
+                        id,
+                        request: Request::Key {
+                            target,
+                            key: "escape".to_owned(),
+                        },
+                    },
+                );
+                // gary-core delegates Request::Key to ShellDriver without mutating mounts.
+                let delegated_err = effects.iter().any(|fx| {
+                    matches!(
+                        fx,
+                        gary_core::Effect::IpcReply {
+                            id: reply_id,
+                            response: gary_protocol::Response::Error { .. },
+                        } if *reply_id == id
+                    )
+                });
+                if !delegated_err {
+                    return Err(Failure::assert(
+                        "escape-missing-driver-delegation-err",
+                        format!("expected Request::Key delegation Error reply in {effects:?}"),
+                    ));
+                }
+                if self.shell.surfaces().mounts().len() != mounts_before {
+                    return Err(Failure::mismatch(
+                        "escape-mutated-core-mounts",
+                        mounts_before,
+                        self.shell.surfaces().mounts().len(),
+                    ));
+                }
+            }
             SurfaceAction::Hide { plugin, surface } => {
                 let target = SurfaceAddress::parse(&format!("{plugin}:{surface}"))
                     .map_err(|e| Failure::assert("addr", e.to_string()))?;
@@ -158,10 +255,10 @@ impl SurfaceApp {
             SurfaceAction::ClickOutside => {
                 self.sim.drive(&mut self.shell, Event::ClickOutside);
             }
-            SurfaceAction::SetDisplays { ids } => {
+            SurfaceAction::SetDisplays { ids, with_notch } => {
                 let mut displays = Vec::with_capacity(ids.len());
                 for (i, id) in ids.iter().enumerate() {
-                    displays.push(make_display(id, i)?);
+                    displays.push(make_display(id, i, with_notch)?);
                 }
                 let focused = displays.first().map(|d| d.id.clone());
                 self.sim.drive(
@@ -288,6 +385,18 @@ impl Test for ShellSurfacesTest {
                 surface: "main".to_owned(),
             })
             .weight(3),
+            Choice::exact(SurfaceAction::DuplicateSummon {
+                plugin: "test.panel".to_owned(),
+                surface: "main".to_owned(),
+            }),
+            Choice::exact(SurfaceAction::Escape {
+                plugin: "test.panel".to_owned(),
+                surface: "main".to_owned(),
+            }),
+            Choice::exact(SurfaceAction::Escape {
+                plugin: "test.menu".to_owned(),
+                surface: "main".to_owned(),
+            }),
             Choice::exact(SurfaceAction::Hide {
                 plugin: "test.menu".to_owned(),
                 surface: "main".to_owned(),
@@ -301,11 +410,16 @@ impl Test for ShellSurfacesTest {
             Choice::exact(SurfaceAction::ClickOutside),
             Choice::exact(SurfaceAction::SetDisplays {
                 ids: vec!["d2".to_owned()],
+                with_notch: false,
             }),
             Choice::exact(SurfaceAction::SetDisplays {
                 ids: vec!["d1".to_owned(), "d2".to_owned()],
+                with_notch: true,
             }),
-            Choice::exact(SurfaceAction::SetDisplays { ids: vec![] }),
+            Choice::exact(SurfaceAction::SetDisplays {
+                ids: vec![],
+                with_notch: false,
+            }),
             Choice::exact(SurfaceAction::ToggleEnabled {
                 plugin: "test.menu".to_owned(),
             }),

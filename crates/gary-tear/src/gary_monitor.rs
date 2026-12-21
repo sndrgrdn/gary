@@ -1,6 +1,7 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.monitor` plugin.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::Event;
 use gary_protocol::Request;
@@ -14,11 +15,15 @@ use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::{PANEL_SHADOW_PAD, PANEL_VIEWPORT, VisualOpts};
 
 const MONITOR_ID: &str = "gary.monitor";
 const BAR_TARGET: &str = "builtin.bar";
 const PANEL_TARGET: &str = "gary.monitor:panel";
 const BRIGHTNESS_STEP: f32 = 0.05;
+const LONG_DISPLAY_NAME: &str = "Studio Display 5K Ultra-Fine Reference Monitor (HDMI-2)";
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -94,8 +99,82 @@ pub struct MonitorApp {
     last_feed: Option<BrightnessSnapshot>,
 }
 
+fn check_visual_matrix() -> Result<(), Failure> {
+    let fake = Arc::new(FakePlatform::new());
+    let platform: Arc<dyn Platform> = Arc::clone(&fake) as Arc<dyn Platform>;
+    let mut harness = PluginHarness::boot(
+        "monitor-mx",
+        &shell_config_json(true),
+        platform,
+        4648,
+        |_| Ok(()),
+    )?;
+    let tc = TopicCapability::try_new(CapabilityName::Brightness)
+        .ok_or_else(|| Failure::assert("topic-cap", "Brightness has no topic"))?;
+    let cases = [
+        vec![],
+        vec![BrightnessDisplay {
+            id: "ext-none".to_owned(),
+            builtin: false,
+            brightness: None,
+        }],
+        vec![BrightnessDisplay {
+            id: "cg-1".to_owned(),
+            builtin: true,
+            brightness: Some(0.0),
+        }],
+        vec![BrightnessDisplay {
+            id: "cg-1".to_owned(),
+            builtin: true,
+            brightness: Some(1.0),
+        }],
+        vec![
+            BrightnessDisplay {
+                id: "cg-1".to_owned(),
+                builtin: true,
+                brightness: Some(0.42),
+            },
+            BrightnessDisplay {
+                id: LONG_DISPLAY_NAME.to_owned(),
+                builtin: false,
+                brightness: Some(0.85),
+            },
+        ],
+    ];
+    let allowed = [LONG_DISPLAY_NAME];
+    let opts = VisualOpts::panel(PANEL_SHADOW_PAD);
+    for displays in cases {
+        let has_long = displays.iter().any(|d| d.id == LONG_DISPLAY_NAME);
+        let case_opts = if has_long {
+            opts.allow_text_cut(&allowed)
+        } else {
+            opts
+        };
+        let snap = BrightnessSnapshot { displays };
+        harness.now_ms += 10;
+        let now = harness.now();
+        harness.driver_mut().dispatch(
+            now,
+            WallTime::EPOCH,
+            Event::TopicPublished {
+                topic: Topic::Capability(tc),
+                value: TopicPayload::Brightness(Arc::new(snap)),
+            },
+        );
+        harness
+            .driver_mut()
+            .flush_plugin_events(now, WallTime::EPOCH);
+        let _ = harness.check_bar_and_panel_visuals(MONITOR_ID, Some("panel"), &case_opts)?;
+    }
+    Ok(())
+}
+
 impl MonitorApp {
     fn open() -> Result<Self, Failure> {
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
         let fake = Arc::new(FakePlatform::new());
         let display = DisplayInfo {
             id: DisplayId::parse("cg-1").map_err(|e| Failure::assert("disp", e.to_string()))?,
@@ -213,6 +292,25 @@ impl MonitorApp {
                 self.publish_brightness(snap)?;
                 self.assert_bar_matches()?;
                 self.assert_panel_matches()?;
+                if self.enabled && self.panel_open {
+                    let has_long = self
+                        .brightness
+                        .as_ref()
+                        .is_some_and(|b| b.displays.iter().any(|d| d.id == LONG_DISPLAY_NAME));
+                    let allowed = [LONG_DISPLAY_NAME];
+                    let base = VisualOpts::panel(PANEL_SHADOW_PAD);
+                    let opts = if has_long {
+                        base.allow_text_cut(&allowed)
+                    } else {
+                        base
+                    };
+                    let _ = self.harness.check_surface_layout(
+                        MONITOR_ID,
+                        "panel",
+                        PANEL_VIEWPORT,
+                        &opts,
+                    )?;
+                }
                 Ok(json!({ "displays": count }))
             }
             MonitorAction::ClickBar => {
@@ -361,6 +459,20 @@ impl Test for GaryMonitorTest {
             })
             .weight(3),
             Choice::exact(MonitorAction::PublishBrightness {
+                displays: vec![BrightnessDisplay {
+                    id: "cg-1".to_owned(),
+                    builtin: true,
+                    brightness: Some(0.0),
+                }],
+            }),
+            Choice::exact(MonitorAction::PublishBrightness {
+                displays: vec![BrightnessDisplay {
+                    id: "cg-1".to_owned(),
+                    builtin: true,
+                    brightness: Some(1.0),
+                }],
+            }),
+            Choice::exact(MonitorAction::PublishBrightness {
                 displays: vec![
                     BrightnessDisplay {
                         id: "cg-1".to_owned(),
@@ -368,7 +480,7 @@ impl Test for GaryMonitorTest {
                         brightness: Some(0.4),
                     },
                     BrightnessDisplay {
-                        id: "cg-2".to_owned(),
+                        id: LONG_DISPLAY_NAME.to_owned(),
                         builtin: false,
                         brightness: Some(0.85),
                     },

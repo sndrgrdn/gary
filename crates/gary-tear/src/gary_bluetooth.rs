@@ -1,6 +1,7 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.bluetooth` plugin.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::Event;
 use gary_protocol::Request;
@@ -14,10 +15,13 @@ use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts};
 
 const BT_ID: &str = "gary.bluetooth";
 const BAR_TARGET: &str = "builtin.bar";
 const PANEL_TARGET: &str = "gary.bluetooth:main";
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -72,7 +76,7 @@ impl BluetoothApp {
         let harness =
             PluginHarness::boot("bt", &shell_config_json(true), platform, 4646, |_| Ok(()))?;
         let boot_snap = fake.bluetooth_snapshot();
-        Ok(Self {
+        let mut app = Self {
             harness,
             fake,
             enabled: true,
@@ -80,7 +84,99 @@ impl BluetoothApp {
             discovering: false,
             snapshot: Some(boot_snap),
             last_feed: None,
-        })
+        };
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            app.check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
+        Ok(app)
+    }
+
+    fn check_visual_matrix(&mut self) -> Result<(), Failure> {
+        let long_name = "Noise-Cancelling Wireless Studio Headphones Pro Edition";
+        let allowed = [long_name];
+        let opts = VisualOpts::panel(PANEL_SHADOW_PAD).allow_text_cut(&allowed);
+        let states = [
+            BluetoothSnapshot {
+                available: true,
+                permission: "allowed".to_owned(),
+                power: Some(true),
+                devices: vec![BluetoothDevice {
+                    address: "aa-01".to_owned(),
+                    name: Some(long_name.to_owned()),
+                    connected: true,
+                    battery: Some(100),
+                }],
+                nearby: vec![BluetoothNearbyDevice {
+                    address: "bb-02".to_owned(),
+                    name: Some("Magic Trackpad".to_owned()),
+                }],
+                missing: Vec::new(),
+            },
+            BluetoothSnapshot {
+                available: true,
+                permission: "allowed".to_owned(),
+                power: Some(false),
+                devices: Vec::new(),
+                nearby: Vec::new(),
+                missing: Vec::new(),
+            },
+            BluetoothSnapshot {
+                available: true,
+                permission: "denied".to_owned(),
+                power: None,
+                devices: Vec::new(),
+                nearby: Vec::new(),
+                missing: Vec::new(),
+            },
+        ];
+        for (idx, snap) in states.into_iter().enumerate() {
+            self.publish_bluetooth(snap)?;
+            let elements = self
+                .harness
+                .check_bar_and_panel_visuals(BT_ID, Some("main"), &opts)?;
+            if idx == 0 {
+                let header_y = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.text.as_deref() == Some("Bluetooth"))
+                    .map(|e| e.rect[1] + e.rect[3])
+                    .ok_or_else(|| {
+                        Failure::assert(
+                            "bluetooth-header-missing",
+                            "missing \"Bluetooth\" header text element",
+                        )
+                    })?;
+                let devices_y = elements
+                    .iter()
+                    .find(|e| !e.exiting && e.text.as_deref() == Some("Devices"))
+                    .map(|e| e.rect[1])
+                    .ok_or_else(|| {
+                        Failure::assert(
+                            "bluetooth-devices-missing",
+                            "missing \"Devices\" section label element",
+                        )
+                    })?;
+                let has_hairline = elements.iter().any(|e| {
+                    !e.exiting
+                        && (e.rect[3] - 1.0).abs() <= 0.5
+                        && e.rect[1] >= header_y - 1.0
+                        && e.rect[1] <= devices_y + 1.0
+                });
+                if !has_hairline {
+                    return Err(Failure::assert(
+                        "bluetooth-header-hairline-missing",
+                        format!(
+                            "expected hairline between Bluetooth ({header_y:.1}) and Devices ({devices_y:.1})"
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some(boot) = self.snapshot.clone() {
+            self.publish_bluetooth(boot)?;
+        }
+        drop(self.fake.take_mutations());
+        Ok(())
     }
 
     fn apply_feed_refresh(&mut self) {

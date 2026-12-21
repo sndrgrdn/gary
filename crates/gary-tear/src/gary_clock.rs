@@ -1,6 +1,7 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.clock` plugin.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::Event;
 use gary_protocol::Request;
@@ -14,12 +15,15 @@ use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts};
 
 const CLOCK_ID: &str = "gary.clock";
 const BAR_TARGET: &str = "builtin.bar";
 const PANEL_TARGET: &str = "gary.clock:main";
 const MIN_OFFSET_MONTHS: i32 = -1200;
 const MAX_OFFSET_MONTHS: i32 = 1200;
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -142,13 +146,69 @@ impl ClockApp {
             4545,
             |_| Ok(()),
         )?;
-        Ok(Self {
+        let mut app = Self {
             harness,
             enabled: true,
             panel_open: false,
             offset_months: 0,
             clock: None,
-        })
+        };
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            app.check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
+        Ok(app)
+    }
+
+    fn check_visual_matrix(&mut self) -> Result<(), Failure> {
+        let opts = VisualOpts::panel(PANEL_SHADOW_PAD);
+        let _ = self.harness.check_surface_visuals(
+            CLOCK_ID,
+            "main",
+            crate::ui_check::PANEL_VIEWPORT,
+            &opts,
+        )?;
+        for (unix, hour, minute, offset) in [
+            (1_795_445_340, 14, 49, 0),
+            (1_709_197_500, 9, 5, 0),
+            (1_798_759_800, 1, 30, 7_200),
+        ] {
+            let formatted: Arc<str> = Arc::from(format!("{hour:02}:{minute:02}"));
+            self.publish_clock(ClockSnapshot {
+                unix,
+                hour,
+                minute,
+                second: 0,
+                utc_offset_secs: offset,
+                text: Arc::clone(&formatted),
+                formatted,
+            })?;
+            let (_, _, day, _) = expected_date(unix, offset);
+            let today_str = day.to_string();
+            let elements =
+                self.harness
+                    .check_bar_and_panel_visuals(CLOCK_ID, Some("main"), &opts)?;
+            let has_today_pill = elements.iter().any(|e| {
+                !e.exiting
+                    && e.text.as_deref() == Some(today_str.as_str())
+                    && e.parent
+                        .and_then(|p| elements.get(p))
+                        .is_some_and(|parent| {
+                            !parent.exiting
+                                && parent
+                                    .effective_fill
+                                    .is_some_and(|c| c.a > 0.1 && c.b > c.r)
+                                && (parent.rect[3] - 22.0).abs() <= 2.0
+                        })
+            });
+            if !has_today_pill {
+                return Err(Failure::assert(
+                    "clock-today-pill-missing",
+                    format!("expected accent pill highlight wrapping today's date {today_str:?}"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn publish_clock(&mut self, snap: ClockSnapshot) -> Result<(), Failure> {

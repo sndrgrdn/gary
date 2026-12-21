@@ -8,6 +8,7 @@ mod gary_bluetooth;
 mod gary_clock;
 mod gary_indicators;
 mod gary_launcher;
+mod gary_menu;
 mod gary_monitor;
 mod gary_network;
 mod gary_now_playing;
@@ -21,6 +22,7 @@ mod shell_deep;
 mod shell_driver;
 mod shell_surfaces;
 mod socket_race;
+mod ui_check;
 
 use tear_host::serve_tests;
 
@@ -37,6 +39,7 @@ fn main() {
         Box::new(gary_clock::GaryClockTest),
         Box::new(gary_indicators::GaryIndicatorsTest),
         Box::new(gary_launcher::GaryLauncherTest),
+        Box::new(gary_menu::GaryMenuTest),
         Box::new(gary_monitor::GaryMonitorTest),
         Box::new(gary_network::GaryNetworkTest),
         Box::new(gary_now_playing::GaryNowPlayingTest),

@@ -146,6 +146,9 @@ fn battery_icon_and_tone(snap: Option<&BatterySnapshot>) -> (Icon, Tone) {
     if bat.charging {
         return (Icon::BatteryCharging, Tone::Good);
     }
+    if bat.source.eq_ignore_ascii_case("ac") {
+        return (Icon::BatteryCharging, Tone::Fg);
+    }
     let pct = clamped_percent(bat.percent);
     let icon = match pct {
         Some(p) if p >= 87.5 => Icon::BatteryFull,
@@ -287,6 +290,9 @@ mod tests {
                         }
                         None => prop_assert_eq!(subtitle, Some("Charging".to_owned())),
                     }
+                } else if source.eq_ignore_ascii_case("ac") {
+                    prop_assert_eq!(icon, Icon::BatteryCharging);
+                    prop_assert_eq!(tone, Tone::Fg);
                 } else {
                     let norm = clamped_percent(percent);
                     match norm {

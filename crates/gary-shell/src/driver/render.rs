@@ -283,6 +283,12 @@ impl ShellDriver {
         })
     }
 
+    /// Replaces the active [`gary_ui::ThemeTokens`] used by render calls and returns the prior
+    /// value so callers (such as Tear visual checks) can temporarily render another theme.
+    pub fn swap_theme_tokens(&mut self, next: gary_ui::ThemeTokens) -> gary_ui::ThemeTokens {
+        std::mem::replace(&mut self.theme_tokens, next)
+    }
+
     #[must_use]
     pub const fn shell(&self) -> &Shell {
         &self.shell

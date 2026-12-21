@@ -1,23 +1,209 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.power` plugin.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gary_core::Event;
 use gary_protocol::Request;
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
 use gary_types::{
-    AwakeMode, BatterySnapshot, CapabilityName, Platform, PowerAction, SurfaceAddress, Topic,
-    TopicCapability, TopicPayload, WallTime,
+    AwakeMode, BatterySnapshot, CapabilityName, DiagnosticsSnapshot, DisplayId, DisplayInfo,
+    DockEdge, PermissionsPort, Platform, PowerAction, RasterImage, SurfaceAddress, SurfaceLayer,
+    Topic, TopicCapability, TopicPayload, WallTime,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
+use crate::ui_check::{PANEL_SHADOW_PAD, PANEL_VIEWPORT, VisualOpts};
 
 const POWER_ID: &str = "gary.power";
 const BAR_TARGET: &str = "builtin.bar";
 const PANEL_TARGET: &str = "gary.power:main";
+
+static MATRIX_CHECKED: AtomicBool = AtomicBool::new(false);
+
+struct SymbolSpyPlatform {
+    inner: Arc<FakePlatform>,
+    symbols: Arc<Mutex<Vec<String>>>,
+}
+
+impl Platform for SymbolSpyPlatform {
+    fn permissions(&self) -> &dyn PermissionsPort {
+        self.inner.permissions()
+    }
+    fn window_level(&self, layer: SurfaceLayer) -> isize {
+        self.inner.window_level(layer)
+    }
+    fn snapshot_displays(&self) -> Vec<DisplayInfo> {
+        self.inner.snapshot_displays()
+    }
+    fn get_brightness(&self, display: Option<&DisplayId>) -> Option<f32> {
+        self.inner.get_brightness(display)
+    }
+    fn set_brightness(&self, display: Option<&DisplayId>, level: f32) -> bool {
+        self.inner.set_brightness(display, level)
+    }
+    fn set_menubar_hidden(&self, hidden: bool) -> bool {
+        self.inner.set_menubar_hidden(hidden)
+    }
+    fn get_dock_autohide(&self) -> Option<bool> {
+        self.inner.get_dock_autohide()
+    }
+    fn set_dock_autohide(&self, enabled: bool) -> bool {
+        self.inner.set_dock_autohide(enabled)
+    }
+    fn set_dock_reserve(&self, reserve: Option<(DockEdge, f64)>) -> bool {
+        self.inner.set_dock_reserve(reserve)
+    }
+    fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
+        let mut guard = self.symbols.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.push(name.to_owned());
+        drop(guard);
+        self.inner.rasterize_symbol(name, point_size, scale)
+    }
+    fn diagnostics(&self) -> DiagnosticsSnapshot {
+        self.inner.diagnostics()
+    }
+}
+
+fn check_visual_matrix() -> Result<(), Failure> {
+    let fake = Arc::new(FakePlatform::new());
+    let symbols = Arc::new(Mutex::new(Vec::new()));
+    let spy: Arc<dyn Platform> = Arc::new(SymbolSpyPlatform {
+        inner: Arc::clone(&fake),
+        symbols: Arc::clone(&symbols),
+    });
+    let mut harness =
+        PluginHarness::boot("power-mx", &shell_config_json(true), spy, 4649, |_| Ok(()))?;
+    let tc = TopicCapability::try_new(CapabilityName::Battery)
+        .ok_or_else(|| Failure::assert("battery-cap", "battery capability has no topic"))?;
+    let opts = VisualOpts::panel(PANEL_SHADOW_PAD);
+
+    let cases = [
+        (
+            "discharging-50",
+            BatterySnapshot {
+                present: true,
+                percent: Some(50.0),
+                charging: false,
+                source: "battery".to_owned(),
+            },
+            "battery.50",
+        ),
+        (
+            "ac-full-100",
+            BatterySnapshot {
+                present: true,
+                percent: Some(100.0),
+                charging: false,
+                source: "ac".to_owned(),
+            },
+            "battery.100.bolt",
+        ),
+        (
+            "ac-50",
+            BatterySnapshot {
+                present: true,
+                percent: Some(50.0),
+                charging: false,
+                source: "ac".to_owned(),
+            },
+            "battery.100.bolt",
+        ),
+        (
+            "low-power-15",
+            BatterySnapshot {
+                present: true,
+                percent: Some(15.0),
+                charging: false,
+                source: "battery".to_owned(),
+            },
+            "battery.25",
+        ),
+        (
+            "zero-percent",
+            BatterySnapshot {
+                present: true,
+                percent: Some(0.0),
+                charging: false,
+                source: "battery".to_owned(),
+            },
+            "battery.0",
+        ),
+        (
+            "charging-84",
+            BatterySnapshot {
+                present: true,
+                percent: Some(84.0),
+                charging: true,
+                source: "ac".to_owned(),
+            },
+            "battery.100.bolt",
+        ),
+        (
+            "desktop-no-battery",
+            BatterySnapshot {
+                present: false,
+                percent: None,
+                charging: false,
+                source: "ac".to_owned(),
+            },
+            "bolt.fill",
+        ),
+    ];
+
+    // Use a fresh harness/SymbolResolver per case so cached symbols never skip spy verification.
+    for (idx, (tag, snap, expected_symbol)) in cases.into_iter().enumerate() {
+        let case_fake = Arc::new(FakePlatform::new());
+        let case_symbols = Arc::new(Mutex::new(Vec::new()));
+        let case_spy: Arc<dyn Platform> = Arc::new(SymbolSpyPlatform {
+            inner: Arc::clone(&case_fake),
+            symbols: Arc::clone(&case_symbols),
+        });
+        let mut case_harness = PluginHarness::boot(
+            &format!("power-mx-{idx}"),
+            &shell_config_json(true),
+            case_spy,
+            4650 + idx as i32,
+            |_| Ok(()),
+        )?;
+        case_harness.now_ms += 10;
+        let now = case_harness.now();
+        case_harness.driver_mut().dispatch(
+            now,
+            WallTime::EPOCH,
+            Event::TopicPublished {
+                topic: Topic::Capability(tc),
+                value: TopicPayload::Battery(Arc::new(snap)),
+            },
+        );
+        case_harness
+            .driver_mut()
+            .flush_plugin_events(now, WallTime::EPOCH);
+        let _ = case_harness.check_bar_and_panel_visuals(POWER_ID, Some("main"), &opts)?;
+        let guard = case_symbols.lock().unwrap_or_else(PoisonError::into_inner);
+        if !guard.iter().any(|s| s == expected_symbol) {
+            return Err(Failure::assert(
+                "power-bar-symbol",
+                format!("{tag}: expected bar symbol {expected_symbol:?}, saw {guard:?}"),
+            ));
+        }
+    }
+
+    drop(symbols);
+
+    for mode in ["System", "Display", "Off"] {
+        let _ = harness.click(PANEL_TARGET, mode.to_owned())?;
+        let now = harness.now();
+        harness
+            .driver_mut()
+            .flush_plugin_events(now, WallTime::EPOCH);
+        let _ = harness.check_bar_and_panel_visuals(POWER_ID, Some("main"), &opts)?;
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -101,6 +287,10 @@ pub struct PowerApp {
 
 impl PowerApp {
     fn open() -> Result<Self, Failure> {
+        if !MATRIX_CHECKED.load(Ordering::Relaxed) {
+            check_visual_matrix()?;
+            MATRIX_CHECKED.store(true, Ordering::Relaxed);
+        }
         let fake = Arc::new(FakePlatform::new());
         let platform: Arc<dyn Platform> = Arc::clone(&fake) as Arc<dyn Platform>;
         let harness = PluginHarness::boot(
@@ -207,6 +397,14 @@ impl PowerApp {
                 self.publish_battery(snap)?;
                 self.assert_bar_matches()?;
                 self.assert_panel_matches()?;
+                if self.enabled && self.panel_open {
+                    let _ = self.harness.check_surface_layout(
+                        POWER_ID,
+                        "main",
+                        PANEL_VIEWPORT,
+                        &VisualOpts::panel(PANEL_SHADOW_PAD),
+                    )?;
+                }
                 Ok(json!({ "published": true }))
             }
             PowerTestAction::ClickBar => {
@@ -407,6 +605,18 @@ impl Test for GaryPowerTest {
             Choice::exact(PowerTestAction::PublishBattery {
                 present: true,
                 percent: Some(50.0),
+                charging: false,
+                source: "ac".to_owned(),
+            }),
+            Choice::exact(PowerTestAction::PublishBattery {
+                present: true,
+                percent: Some(0.0),
+                charging: false,
+                source: "battery".to_owned(),
+            }),
+            Choice::exact(PowerTestAction::PublishBattery {
+                present: true,
+                percent: Some(100.0),
                 charging: false,
                 source: "ac".to_owned(),
             }),
