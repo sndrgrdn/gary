@@ -61,6 +61,7 @@ pub enum AudioEvent {
     ScrollOutput(f32),
     SetVolume(AudioScope, Percent, DragPhase),
     SelectDevice(AudioScope, String),
+    RefreshAirplay,
     SelectAirplay(String),
 }
 
@@ -165,29 +166,27 @@ impl GaryPlugin for AudioPlugin {
                     vec![Effect::LogWarn("audio request id exhausted".to_owned())],
                 ),
             },
-            Input::Surface(SurfaceEvent::Opened(Surface::Panel)) => {
-                match alloc_request(state.next_req) {
-                    Some((id, next_req)) => {
-                        state.next_req = next_req;
-                        state.airplay = AirplayPhase::Loading(id);
-                        (state, vec![Effect::AudioLoadAirplay(id)])
-                    }
-                    None => {
-                        state.airplay = AirplayPhase::Error("request id exhausted".to_owned());
-                        (
-                            state,
-                            vec![Effect::LogWarn("audio request id exhausted".to_owned())],
-                        )
-                    }
+            Input::Action(AudioEvent::RefreshAirplay) => match alloc_request(state.next_req) {
+                Some((id, next_req)) => {
+                    state.next_req = next_req;
+                    state.airplay = AirplayPhase::Loading(id);
+                    (state, vec![Effect::AudioLoadAirplay(id)])
                 }
-            }
+                None => {
+                    state.airplay = AirplayPhase::Error("request id exhausted".to_owned());
+                    (
+                        state,
+                        vec![Effect::LogWarn("audio request id exhausted".to_owned())],
+                    )
+                }
+            },
             Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
                 state.scrub = ScrubPhase::Idle;
                 state.airplay = AirplayPhase::Idle;
                 (state, Vec::new())
             }
             Input::Surface(
-                SurfaceEvent::Opened(Surface::MenuBarItem | Surface::Osd)
+                SurfaceEvent::Opened(Surface::Panel | Surface::MenuBarItem | Surface::Osd)
                 | SurfaceEvent::Closed(Surface::MenuBarItem | Surface::Osd),
             ) => (state, Vec::new()),
             Input::AsyncCompleted { id, result } => {
@@ -355,31 +354,36 @@ fn render_volume_section(ui: &mut Ui<AudioEvent>, scope: AudioScope, volume: Per
 }
 
 fn render_airplay_section(ui: &mut Ui<AudioEvent>, phase: &AirplayPhase) {
+    ui.hairline();
+    ui.row_between(|ui| {
+        ui.section_label("AIRPLAY");
+        ui.icon_button(
+            IconButton::new(Icon::Refresh, "Refresh AirPlay")
+                .size(22.0)
+                .icon_size(13.0)
+                .on_press(AudioEvent::RefreshAirplay),
+        );
+    });
     match phase {
         AirplayPhase::Idle => {}
         AirplayPhase::Loading(_) => {
-            ui.hairline();
-            ui.section_label("AIRPLAY");
-            ui.text("Loading AirPlay targets…", 11.5, Tone::FgMuted);
+            ui.text("Searching...", 11.5, Tone::FgMuted);
         }
         AirplayPhase::Error(msg) => {
-            ui.hairline();
-            ui.section_label("AIRPLAY");
-            ui.text(msg, 11.5, Tone::Bad);
+            ui.text(msg, 11.5, Tone::FgMuted);
         }
         AirplayPhase::Loaded(targets) => {
             if targets.is_empty() {
-                return;
-            }
-            ui.hairline();
-            ui.section_label("AIRPLAY");
-            for target in targets {
-                ui.list_row(
-                    ListRow::new(&target.name)
-                        .icon(Icon::AirplayAudio)
-                        .selected(target.selected)
-                        .on_press(AudioEvent::SelectAirplay(target.name.clone())),
-                );
+                ui.text("No AirPlay devices", 11.5, Tone::FgMuted);
+            } else {
+                for target in targets {
+                    ui.list_row(
+                        ListRow::new(&target.name)
+                            .icon(Icon::AirplayAudio)
+                            .selected(target.selected)
+                            .on_press(AudioEvent::SelectAirplay(target.name.clone())),
+                    );
+                }
             }
         }
     }
@@ -498,6 +502,19 @@ mod tests {
                 None
             }
         })
+    }
+
+    fn has_label_text(tree: &UiNode, text: &str) -> bool {
+        tree.find_map(&mut |n| {
+            if let UiNode::Label(l) = n
+                && l.text == text
+            {
+                Some(())
+            } else {
+                None
+            }
+        })
+        .is_some()
     }
 
     fn sample_snapshot(
@@ -749,7 +766,7 @@ mod tests {
     }
 
     #[tear_pbt::test]
-    fn airplay_ignores_stale_request_ids_and_selects_targets() {
+    fn airplay_loads_only_on_refresh_ignores_stale_ids_and_resets_on_close() {
         property(
             gens::tuple((
                 gens::bool(),
@@ -759,14 +776,27 @@ mod tests {
                 let mut h = Harness::<AudioPlugin>::new();
                 h.try_send(Input::Surface(SurfaceEvent::Opened(Surface::Panel)))
                     .expect("open panel");
+                prop_assert_eq!(h.state().airplay, AirplayPhase::Idle);
+                h.observe(&[]);
+
+                let idle_panel = h.render(Surface::Panel).expect("panel");
+                let refresh_id =
+                    find_icon_button(&idle_panel, "Refresh AirPlay").expect("refresh button");
+                prop_assert!(!has_label_text(&idle_panel, "Searching..."));
+                prop_assert!(!has_label_text(&idle_panel, "No AirPlay devices"));
+
+                h.dispatch_ui(UiEvent::Press(refresh_id));
                 let first_id = match h.state().airplay {
                     AirplayPhase::Loading(id) => id,
                     AirplayPhase::Idle | AirplayPhase::Loaded(_) | AirplayPhase::Error(_) => {
-                        prop_assert!(false, "expected loading after panel open");
+                        prop_assert!(false, "expected loading after refresh");
                         return;
                     }
                 };
                 h.observe(&[HostEffect::AudioLoadAirplay(first_id)]);
+
+                let loading_panel = h.render(Surface::Panel).expect("loading panel");
+                prop_assert!(has_label_text(&loading_panel, "Searching..."));
 
                 h.try_send(Input::Surface(SurfaceEvent::Closed(Surface::Panel)))
                     .expect("close panel");
@@ -775,10 +805,15 @@ mod tests {
 
                 h.try_send(Input::Surface(SurfaceEvent::Opened(Surface::Panel)))
                     .expect("reopen panel");
+                prop_assert_eq!(h.state().airplay, AirplayPhase::Idle);
+                h.observe(&[]);
+
+                h.try_send(Input::Action(AudioEvent::RefreshAirplay))
+                    .expect("refresh after reopen");
                 let second_id = match h.state().airplay {
                     AirplayPhase::Loading(id) => id,
                     AirplayPhase::Idle | AirplayPhase::Loaded(_) | AirplayPhase::Error(_) => {
-                        prop_assert!(false, "expected loading after reopen");
+                        prop_assert!(false, "expected loading after second refresh");
                         return;
                     }
                 };
@@ -811,8 +846,8 @@ mod tests {
                     .expect("fresh reply");
                     prop_assert_eq!(h.state().airplay, AirplayPhase::Loaded(targets.clone()));
 
+                    let panel = h.render(Surface::Panel).expect("panel");
                     if let Some(first) = targets.first() {
-                        let panel = h.render(Surface::Panel).expect("panel");
                         let (row_id, selected) =
                             find_list_row(&panel, &first.name).expect("airplay row");
                         prop_assert_eq!(selected, first.selected);
@@ -822,6 +857,8 @@ mod tests {
                             id: expected_sel_id,
                             name: first.name.clone(),
                         }]);
+                    } else {
+                        prop_assert!(has_label_text(&panel, "No AirPlay devices"));
                     }
                 } else {
                     h.try_send(Input::AsyncCompleted {
@@ -830,7 +867,10 @@ mod tests {
                     })
                     .expect("error reply");
                     prop_assert_eq!(h.state().airplay, AirplayPhase::Error("boom".to_owned()));
+                    let panel = h.render(Surface::Panel).expect("error panel");
+                    prop_assert!(has_label_text(&panel, "boom"));
                 }
+                prop_assert!(h.check_invariants().is_ok());
             },
         )
         .check();

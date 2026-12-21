@@ -88,6 +88,13 @@ fn build_devices(with_input: bool, multi_input: bool) -> Vec<AudioDeviceSummary>
     devices
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AirplayModel {
+    Idle,
+    Loaded(Vec<AirPlayTarget>),
+    Error(String),
+}
+
 pub struct AudioApp {
     harness: PluginHarness,
     fake: Arc<FakePlatform>,
@@ -95,7 +102,7 @@ pub struct AudioApp {
     panel_open: bool,
     with_input: bool,
     multi_input: bool,
-    airplay_loaded: Result<Vec<AirPlayTarget>, String>,
+    airplay: AirplayModel,
 }
 
 impl AudioApp {
@@ -115,7 +122,6 @@ impl AudioApp {
             4545,
             |_| Ok(()),
         )?;
-        let initial_airplay = fake.airplay_targets();
         Ok(Self {
             harness,
             fake,
@@ -123,7 +129,7 @@ impl AudioApp {
             panel_open: false,
             with_input: true,
             multi_input: false,
-            airplay_loaded: initial_airplay,
+            airplay: AirplayModel::Idle,
         })
     }
 
@@ -152,18 +158,23 @@ impl AudioApp {
             return Ok(());
         }
         let elements = self.harness.surface_elements(PANEL_TARGET)?;
-        let has_output = elements
-            .iter()
-            .any(|el| el.get("label").and_then(Value::as_str) == Some("Output volume"));
-        if !has_output {
+        let has_label = |needle: &str| {
+            elements
+                .iter()
+                .any(|el| el.get("label").and_then(Value::as_str) == Some(needle))
+        };
+        let has_text = |needle: &str| {
+            elements
+                .iter()
+                .any(|el| el.get("text").and_then(Value::as_str) == Some(needle))
+        };
+        if !has_label("Output volume") {
             return Err(Failure::assert(
                 "missing-output-slider",
                 "expected 'Output volume' slider in panel",
             ));
         }
-        let has_input = elements
-            .iter()
-            .any(|el| el.get("label").and_then(Value::as_str) == Some("Input volume"));
+        let has_input = has_label("Input volume");
         if has_input != self.with_input {
             return Err(Failure::mismatch(
                 "audio-input-slider",
@@ -171,9 +182,7 @@ impl AudioApp {
                 has_input,
             ));
         }
-        let has_second_mic = elements
-            .iter()
-            .any(|el| el.get("label").and_then(Value::as_str) == Some("USB Studio Mic"));
+        let has_second_mic = has_label("USB Studio Mic");
         let expect_second_mic = self.with_input && self.multi_input;
         if has_second_mic != expect_second_mic {
             return Err(Failure::mismatch(
@@ -182,25 +191,65 @@ impl AudioApp {
                 has_second_mic,
             ));
         }
-        match &self.airplay_loaded {
-            Ok(targets) => {
-                for target in targets {
-                    let present = elements.iter().any(|el| {
-                        el.get("label").and_then(Value::as_str) == Some(target.name.as_str())
-                    });
-                    if !present {
-                        return Err(Failure::assert(
-                            "missing-airplay-row",
-                            format!("expected AirPlay target {:?}", target.name),
-                        ));
+        if !has_label("Refresh AirPlay") {
+            return Err(Failure::assert(
+                "missing-airplay-refresh",
+                "expected 'Refresh AirPlay' button in panel",
+            ));
+        }
+        match &self.airplay {
+            AirplayModel::Idle => {
+                if has_text("Searching...") || has_text("No AirPlay devices") {
+                    return Err(Failure::assert(
+                        "unexpected-airplay-status",
+                        "expected no AirPlay status text while Idle",
+                    ));
+                }
+                match self.fake.airplay_targets() {
+                    Ok(targets) => {
+                        for target in targets {
+                            if has_label(&target.name) {
+                                return Err(Failure::assert(
+                                    "unexpected-airplay-autoload",
+                                    format!(
+                                        "AirPlay target {:?} appeared before Refresh AirPlay",
+                                        target.name
+                                    ),
+                                ));
+                            }
+                        }
+                    }
+                    Err(msg) => {
+                        if has_text(&msg) {
+                            return Err(Failure::assert(
+                                "unexpected-airplay-autoload-error",
+                                format!("AirPlay error {msg:?} appeared before Refresh AirPlay"),
+                            ));
+                        }
                     }
                 }
             }
-            Err(msg) => {
-                let present = elements
-                    .iter()
-                    .any(|el| el.get("text").and_then(Value::as_str) == Some(msg.as_str()));
-                if !present {
+            AirplayModel::Loaded(targets) => {
+                if targets.is_empty() {
+                    if !has_text("No AirPlay devices") {
+                        return Err(Failure::assert(
+                            "missing-no-airplay-devices",
+                            "expected 'No AirPlay devices' when refreshed list is empty",
+                        ));
+                    }
+                } else {
+                    for target in targets {
+                        if !has_label(&target.name) {
+                            return Err(Failure::assert(
+                                "missing-airplay-row",
+                                format!("expected AirPlay target {:?}", target.name),
+                            ));
+                        }
+                    }
+                }
+            }
+            AirplayModel::Error(msg) => {
+                if !has_text(msg) {
                     return Err(Failure::assert(
                         "missing-airplay-error",
                         format!("expected AirPlay error {msg:?}"),
@@ -255,7 +304,8 @@ impl AudioApp {
                     self.panel_open = !self.panel_open;
                     if self.panel_open {
                         self.tick();
-                        self.airplay_loaded = self.fake.airplay_targets();
+                    } else {
+                        self.airplay = AirplayModel::Idle;
                     }
                     self.assert_panel_matches()?;
                 }
@@ -309,12 +359,19 @@ impl AudioApp {
                     "USB Studio Mic" if self.with_input && self.multi_input => Some(
                         FakeMutation::SetDefaultAudioDevice(AudioScope::Input, "usb-in".to_owned()),
                     ),
+                    "Refresh AirPlay" => {
+                        self.airplay = match self.fake.airplay_targets() {
+                            Ok(targets) => AirplayModel::Loaded(targets),
+                            Err(msg) => AirplayModel::Error(msg),
+                        };
+                        self.assert_panel_matches()?;
+                        None
+                    }
                     "Living Room"
-                        if self.panel_open
-                            && self
-                                .airplay_loaded
-                                .as_ref()
-                                .is_ok_and(|ts| ts.iter().any(|t| t.name == "Living Room")) =>
+                        if matches!(
+                            &self.airplay,
+                            AirplayModel::Loaded(ts) if ts.iter().any(|t| t.name == "Living Room")
+                        ) =>
                     {
                         Some(FakeMutation::SelectAirPlay("Living Room".to_owned()))
                     }
@@ -341,6 +398,7 @@ impl AudioApp {
                 self.enabled = enabled;
                 if !enabled {
                     self.panel_open = false;
+                    self.airplay = AirplayModel::Idle;
                 }
                 self.harness.reload_config(&shell_config_json(enabled))?;
                 self.tick();
@@ -465,12 +523,21 @@ impl Test for GaryAudioTest {
                     selected: false,
                 }],
                 error: None,
+            })
+            .weight(2),
+            Choice::exact(AudioAction::SetAirplay {
+                targets: Vec::new(),
+                error: None,
             }),
             Choice::exact(AudioAction::SetAirplay {
                 targets: Vec::new(),
                 error: Some("airplay unavailable".to_owned()),
             }),
             Choice::exact(AudioAction::ClickBar).weight(3),
+            Choice::exact(AudioAction::ClickPanelControl {
+                label: "Refresh AirPlay".to_owned(),
+            })
+            .weight(3),
             Choice::exact(AudioAction::ClickPanelControl {
                 label: "Mute output".to_owned(),
             }),
@@ -494,7 +561,8 @@ impl Test for GaryAudioTest {
             }),
             Choice::exact(AudioAction::ClickPanelControl {
                 label: "Living Room".to_owned(),
-            }),
+            })
+            .weight(2),
             Choice::exact(AudioAction::SetEnabled { enabled: false }),
             Choice::exact(AudioAction::SetEnabled { enabled: true }),
         ]
