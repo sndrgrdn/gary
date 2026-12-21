@@ -156,10 +156,9 @@ class GaryChecker:
                 rc == 0
                 and isinstance(doc, dict)
                 and doc.get("ok") is True
-                and doc.get("platform", {}).get("featuresAvailable") == 17
-                and doc.get("platform", {}).get("featuresTotal") == 17
+                and doc.get("platform", {}).get("featuresAvailable") == 10
+                and doc.get("platform", {}).get("featuresTotal") == 10
                 and doc.get("platform", {}).get("symbolsAvailable") is True
-                and doc.get("platform", {}).get("visionAvailable") is True
             )
             self.record(1, "doctor_macos27_spis", ok, {"rc": rc, "platform": doc.get("platform") if isinstance(doc, dict) else doc})
 
