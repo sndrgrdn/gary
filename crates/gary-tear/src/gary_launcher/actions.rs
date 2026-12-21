@@ -6,11 +6,12 @@ use tear_host::Choice;
 
 use super::edit_ref::INSERTS;
 
-const ALL_APPS: [(&str, &str); 12] = [
+const ALL_APPS: [(&str, &str); 13] = [
     ("Safari", "/Applications/Safari.app"),
     ("Slack", "/Applications/Slack.app"),
     ("Visual Studio Code", "/Applications/Visual Studio Code.app"),
     ("Mail", "/Applications/Mail.app"),
+    ("1Password", "/Applications/1Password.app"),
     ("Calendar", "/System/Applications/Calendar.app"),
     ("Calculator", "/System/Applications/Calculator.app"),
     ("Contacts", "/System/Applications/Contacts.app"),
@@ -27,7 +28,7 @@ const ALL_APPS: [(&str, &str); 12] = [
     ("Signal", "/Applications/Signal.app"),
 ];
 
-const QUERIES: [&str; 24] = [
+const QUERIES: [&str; 31] = [
     "",
     "   \t ",
     "sa",
@@ -36,13 +37,20 @@ const QUERIES: [&str; 24] = [
     "0.1 + 0.2",
     "15% of 240",
     "2^10",
+    "sqrt(144)",
+    "0xFF + 1",
     "100 km to mi",
     "0 c to f",
+    "100 c to f",
+    "1024 mib to gib",
+    "16 px to rem",
     "255 to hex",
     "#ff5500 to rgb",
     "1700000000 to date",
     "now in tokyo",
     "100 usd to eur",
+    "zzzznonexistent",
+    "café résumé 日本語 — super long launcher query to verify zero bounce",
     "restart",
     "shut down",
     "quit gary",
@@ -88,7 +96,7 @@ pub enum LauncherAction {
 pub(super) fn apps_for_preset(preset: AppsPreset) -> Vec<AppEntry> {
     let slice = match preset {
         AppsPreset::Empty => &ALL_APPS[..0],
-        AppsPreset::Sample => &ALL_APPS[..4],
+        AppsPreset::Sample => &ALL_APPS[..5],
         AppsPreset::Many => &ALL_APPS[..],
     };
     slice

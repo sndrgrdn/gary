@@ -2,6 +2,7 @@
 
 mod actions;
 mod edit_ref;
+mod render_check;
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
@@ -20,6 +21,7 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use actions::{AppsPreset, LauncherAction, apps_for_preset, launcher_choices};
 use edit_ref::{apply_ref_edit, check_selection_invariant, expected_copy_value};
+use render_check::{RenderCtx, check_render_matrix_once, check_rendered_frame};
 
 const BASE_NOW_UNIX: u64 = 1_700_000_000;
 const STEP_SECS: u64 = 10;
@@ -166,6 +168,7 @@ pub struct LauncherApp {
     machine: LauncherMachine,
     fake: FakePlatform,
     now_unix: u64,
+    last_eval_unix: u64,
     apps_preset: AppsPreset,
     fx_loaded: bool,
     utc_offset: i32,
@@ -180,6 +183,7 @@ pub struct LauncherApp {
 
 impl LauncherApp {
     fn open() -> Result<Self, Failure> {
+        check_render_matrix_once()?;
         let tempdir = TempDir::new()?;
         let frecency_path = tempdir.0.join("frecency.json");
         let fx_path = tempdir.0.join("fx-rates.json");
@@ -196,6 +200,7 @@ impl LauncherApp {
             machine: LauncherMachine::new(apps_for_preset(AppsPreset::Sample), frecency),
             fake: FakePlatform::new(),
             now_unix: BASE_NOW_UNIX,
+            last_eval_unix: BASE_NOW_UNIX,
             apps_preset: AppsPreset::Sample,
             fx_loaded: false,
             utc_offset: 0,
@@ -465,6 +470,15 @@ impl LauncherApp {
             }
         }
         self.check_query_expectations()?;
+        check_rendered_frame(
+            self.machine.phase(),
+            RenderCtx {
+                now_unix: self.last_eval_unix,
+                utc_offset_secs: self.utc_offset,
+                fx_loaded: self.fx_loaded,
+                apps_preset: self.apps_preset,
+            },
+        )?;
         self.check_state()
     }
 
@@ -527,8 +541,25 @@ impl LauncherApp {
 
     fn apply_event(&mut self, event: LauncherEvent) -> Result<Value, Failure> {
         self.now_unix = self.now_unix.saturating_add(STEP_SECS);
+        let prev_query = match self.machine.phase() {
+            LauncherPhase::Open { query, .. } => Some(query.clone()),
+            LauncherPhase::Hidden => None,
+        };
         let prev = StepSnapshot::from_phase(self.machine.phase());
         let effects = self.machine.step(event.clone(), self.now_unix);
+        let reevaluated = matches!(
+            event,
+            LauncherEvent::SetQuery(_)
+                | LauncherEvent::SetApps(_)
+                | LauncherEvent::SetFxRates(_)
+                | LauncherEvent::SetUtcOffset(_)
+        ) || matches!(
+            (&prev_query, self.machine.phase()),
+            (Some(before), LauncherPhase::Open { query: after, .. }) if before != after
+        );
+        if reevaluated {
+            self.last_eval_unix = self.now_unix;
+        }
         self.advance_ref_phase(&event, &prev);
         let want_muts = self.apply_effects(&effects)?;
         self.verify_after_step(&prev, &event, &effects, &want_muts)?;

@@ -368,6 +368,7 @@ fn launcher_view(state: &LauncherOverlayState, _cx: &mut rune::Cx<LauncherOverla
     )
 }
 
+#[derive(Debug, PartialEq)]
 enum KeyAction {
     Dispatch(LauncherEvent),
     Paste,
@@ -435,19 +436,22 @@ fn on_launcher_key(state: &mut LauncherOverlayState, ev: &KeyEvent, tx: &mut Tx)
     true
 }
 
+fn step_panel_focus(focus: PanelFocus, focused: bool) -> (PanelFocus, bool) {
+    match (focus, focused) {
+        (PanelFocus::Waiting, true) => (PanelFocus::Focused, false),
+        (PanelFocus::Focused, false) => (PanelFocus::Focused, true),
+        (PanelFocus::Waiting, false) | (PanelFocus::Focused, true) | (PanelFocus::Hidden, _) => {
+            (focus, false)
+        }
+    }
+}
+
 fn on_launcher_focus(state: &mut LauncherOverlayState, focused: bool, tx: &mut Tx) {
     let should_dismiss = {
         let mut core = state.core.borrow_mut();
-        match (core.focus, focused) {
-            (PanelFocus::Waiting, true) => {
-                core.focus = PanelFocus::Focused;
-                false
-            }
-            (PanelFocus::Focused, false) => true,
-            (PanelFocus::Waiting, false)
-            | (PanelFocus::Focused, true)
-            | (PanelFocus::Hidden, _) => false,
-        }
+        let (next, dismiss) = step_panel_focus(core.focus, focused);
+        core.focus = next;
+        dismiss
     };
     if should_dismiss {
         state.dispatch(LauncherEvent::Dismiss, tx);
@@ -525,9 +529,43 @@ fn now_unix_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use gary_types::Rect;
+    use rune::{Key, KeyEvent, Mods};
     use tear_pbt::prelude::*;
 
-    use super::{MAX_PASTE_CHARS, MIN_TOP_MARGIN, sanitize_paste_text, top_margin_for_display};
+    use super::{
+        KeyAction, MAX_PASTE_CHARS, MIN_TOP_MARGIN, PanelFocus, map_key_action,
+        sanitize_paste_text, step_panel_focus, top_margin_for_display,
+    };
+    use crate::state::LauncherEvent;
+
+    fn key_event(key: Key, mods: Mods) -> KeyEvent {
+        KeyEvent { key, mods }
+    }
+
+    fn no_mods() -> Mods {
+        Mods::default()
+    }
+
+    fn cmd_mods() -> Mods {
+        Mods {
+            cmd: true,
+            ..Mods::default()
+        }
+    }
+
+    fn ctrl_mods() -> Mods {
+        Mods {
+            ctrl: true,
+            ..Mods::default()
+        }
+    }
+
+    fn alt_mods() -> Mods {
+        Mods {
+            alt: true,
+            ..Mods::default()
+        }
+    }
 
     #[tear_pbt::test]
     fn sanitize_paste_strips_control_chars_and_bounds_length() {
@@ -562,6 +600,174 @@ mod tests {
                 prop_assert_eq!(margin, expected);
             },
         )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn panel_focus_guards_initial_blur_and_dismisses_only_after_focus() {
+        property(gens::constant(()), |_cx, ()| {
+            prop_assert_eq!(
+                step_panel_focus(PanelFocus::Waiting, false),
+                (PanelFocus::Waiting, false)
+            );
+            let (after_gain, dismiss_on_gain) = step_panel_focus(PanelFocus::Waiting, true);
+            prop_assert_eq!(after_gain, PanelFocus::Focused);
+            prop_assert!(!dismiss_on_gain);
+
+            prop_assert_eq!(
+                step_panel_focus(after_gain, true),
+                (PanelFocus::Focused, false)
+            );
+            prop_assert_eq!(
+                step_panel_focus(after_gain, false),
+                (PanelFocus::Focused, true)
+            );
+
+            prop_assert_eq!(
+                step_panel_focus(PanelFocus::Hidden, false),
+                (PanelFocus::Hidden, false)
+            );
+            prop_assert_eq!(
+                step_panel_focus(PanelFocus::Hidden, true),
+                (PanelFocus::Hidden, false)
+            );
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn map_key_action_covers_all_launcher_keys_and_chords() {
+        property(gens::constant(()), |_cx, ()| {
+            let cases = [
+                (
+                    key_event(Key::Escape, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::Dismiss)),
+                ),
+                (
+                    key_event(Key::Up, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveSelection(-1))),
+                ),
+                (
+                    key_event(Key::Down, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveSelection(1))),
+                ),
+                (
+                    key_event(Key::Text("n".to_owned()), ctrl_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveSelection(1))),
+                ),
+                (
+                    key_event(Key::Text("P".to_owned()), ctrl_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveSelection(-1))),
+                ),
+                (
+                    key_event(Key::Enter, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::Submit)),
+                ),
+                (
+                    key_event(Key::Enter, cmd_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::RevealSelected)),
+                ),
+                (
+                    key_event(Key::Backspace, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::Backspace)),
+                ),
+                (
+                    key_event(Key::Backspace, alt_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::DeleteWordBackward)),
+                ),
+                (
+                    key_event(Key::Backspace, cmd_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::ClearQuery)),
+                ),
+                (
+                    key_event(Key::Delete, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::DeleteForward)),
+                ),
+                (
+                    key_event(Key::Left, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveCaretLeft)),
+                ),
+                (
+                    key_event(Key::Right, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveCaretRight)),
+                ),
+                (
+                    key_event(Key::Home, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveCaretHome)),
+                ),
+                (
+                    key_event(Key::End, no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveCaretEnd)),
+                ),
+                (
+                    key_event(Key::Left, cmd_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveCaretHome)),
+                ),
+                (
+                    key_event(Key::Right, cmd_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::MoveCaretEnd)),
+                ),
+                (
+                    key_event(Key::Command('a'), cmd_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::SelectAll)),
+                ),
+                (
+                    key_event(Key::Command('c'), cmd_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::CopySelected)),
+                ),
+                (
+                    key_event(Key::Command('v'), cmd_mods()),
+                    Some(KeyAction::Paste),
+                ),
+                (
+                    key_event(Key::Text("a".to_owned()), cmd_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::SelectAll)),
+                ),
+                (
+                    key_event(Key::Text("C".to_owned()), cmd_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::CopySelected)),
+                ),
+                (
+                    key_event(Key::Text("v".to_owned()), cmd_mods()),
+                    Some(KeyAction::Paste),
+                ),
+                (
+                    key_event(Key::Text("café".to_owned()), no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::InsertText(
+                        "café".to_owned(),
+                    ))),
+                ),
+                (
+                    key_event(Key::Text(" ".to_owned()), no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::InsertText(
+                        " ".to_owned(),
+                    ))),
+                ),
+                (
+                    key_event(Key::Text("a\nb".to_owned()), no_mods()),
+                    Some(KeyAction::Dispatch(LauncherEvent::InsertText(
+                        "ab".to_owned(),
+                    ))),
+                ),
+                (key_event(Key::Text("\n".to_owned()), no_mods()), None),
+                (key_event(Key::Text("x".to_owned()), ctrl_mods()), None),
+                (key_event(Key::Command('x'), cmd_mods()), None),
+                (
+                    key_event(
+                        Key::Command('a'),
+                        Mods {
+                            cmd: true,
+                            shift: true,
+                            ..Mods::default()
+                        },
+                    ),
+                    None,
+                ),
+            ];
+            for (ev, want) in cases {
+                prop_assert_eq!(map_key_action(&ev), want);
+            }
+        })
         .check();
     }
 }

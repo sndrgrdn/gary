@@ -15,7 +15,9 @@ gary-protocol.workspace = true
 gary-shell.workspace = true
 gary-socket.workspace = true
 gary-types = { workspace = true, features = ["test-support"] }
+gary-ui.workspace = true
 garyd-core.workspace = true
+rune.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tear-host = { workspace = true }
