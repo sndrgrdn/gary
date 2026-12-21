@@ -1,7 +1,7 @@
 //! Core Tinted Glass Rune element builders.
 
 use rune::{
-    Color, Cursor, Curve, Easing, El, Shadow, SystemMaterial, TextStyle, col, el, row, text,
+    Align, Color, Cursor, Curve, Easing, El, Shadow, SystemMaterial, TextStyle, col, el, row, text,
 };
 
 use crate::tokens::ThemeTokens;
@@ -209,4 +209,79 @@ pub fn list_row_with_interactive(
     }
 
     r
+}
+
+/// Keycap pill (`5pt` radius, `1px` `tokens.border_subtle`).
+#[must_use]
+pub fn kbd(tokens: &ThemeTokens, label: &str) -> El {
+    el().px(5.0)
+        .py(1.5)
+        .min_w(18.0)
+        .radius(5.0)
+        .fill(tokens.hover)
+        .border(1.0, tokens.border_subtle)
+        .center()
+        .child(
+            text(label)
+                .font(TextStyle::new(10.0, 500.0))
+                .color(tokens.fg_secondary)
+                .nowrap(),
+        )
+}
+
+/// One keyboard shortcut hint rendered inside [`action_footer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionHint<'a> {
+    /// Keycap label (for example `"↩"` or `"Esc"`).
+    pub key: &'a str,
+    /// Action description shown beside the keycap.
+    pub label: &'a str,
+}
+
+impl<'a> ActionHint<'a> {
+    /// Creates a new action hint pair.
+    #[must_use]
+    pub const fn new(key: &'a str, label: &'a str) -> Self {
+        Self { key, label }
+    }
+}
+
+/// Top hairline plus `32pt` footer row of [`kbd`] pills and `11pt` muted hint labels.
+#[must_use]
+pub fn action_footer(tokens: &ThemeTokens, hints: &[ActionHint<'_>]) -> El {
+    let items = hints.iter().map(|hint| {
+        row()
+            .gap(5.0)
+            .items_center()
+            .child(kbd(tokens, hint.key))
+            .child(
+                text(hint.label)
+                    .font(TextStyle::new(11.0, 400.0))
+                    .color(tokens.fg_muted)
+                    .nowrap(),
+            )
+    });
+
+    col().w_full().child(hairline(tokens)).child(
+        row()
+            .w_full()
+            .h(32.0)
+            .px(16.0)
+            .gap(14.0)
+            .items_center()
+            .children(items),
+    )
+}
+
+/// Centered empty-state message.
+#[must_use]
+pub fn empty_state(tokens: &ThemeTokens, message: &str) -> El {
+    col().w_full().py(16.0).gap(8.0).items_center().child(
+        text(message)
+            .w_full()
+            .font(TextStyle::new(12.0, 400.0))
+            .color(tokens.fg_secondary)
+            .align(Align::Center)
+            .wrap(),
+    )
 }

@@ -1,4 +1,4 @@
-//! Explicit state machine driving the Gary launcher lifecycle and effects.
+//! Explicit state machine driving the Gary launcher lifecycle, query editing, and effects.
 
 use gary_types::{InvariantViolation, ensure};
 
@@ -9,12 +9,37 @@ use crate::search::{
     AppEntry, BuiltInCommand, LauncherRow, MAX_VISIBLE_ROWS, search_rows_with_context,
 };
 
+/// Stable Rune element key for the calculator/conversion result row.
+pub const CALC_ROW_KEY: &str = "launcher.calc.row";
+
+/// Stable Rune element key for a non-calculator result row at `idx`.
+#[must_use]
+pub fn result_row_key(idx: usize) -> String {
+    format!("launcher.row.{idx}")
+}
+
+/// Cursor or selection state for the launcher's single-line search query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuerySelection {
+    /// Caret positioned at a valid UTF-8 byte boundary `<= query.len()`.
+    Caret(usize),
+    /// Entire non-empty query string is selected.
+    All,
+}
+
+impl Default for QuerySelection {
+    fn default() -> Self {
+        Self::Caret(0)
+    }
+}
+
 /// Visible phase of [`LauncherMachine`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LauncherPhase {
     Hidden,
     Open {
         query: String,
+        selection: QuerySelection,
         results: Vec<LauncherRow>,
         selected: usize,
         confirming: Option<BuiltInCommand>,
@@ -31,10 +56,21 @@ pub enum LauncherEvent {
     SetFxRates(FxRates),
     SetUtcOffset(i32),
     SetQuery(String),
+    InsertText(String),
+    Backspace,
+    DeleteForward,
+    DeleteWordBackward,
+    ClearQuery,
+    MoveCaretLeft,
+    MoveCaretRight,
+    MoveCaretHome,
+    MoveCaretEnd,
+    SelectAll,
     MoveSelection(i32),
     SelectIndex(usize),
     Submit,
     RevealSelected,
+    CopySelected,
 }
 
 /// Side effects emitted as data by [`LauncherMachine::step`].
@@ -108,6 +144,21 @@ impl LauncherMachine {
         &self.frecency
     }
 
+    /// Returns the stable Rune element key for the currently selected result row, if open.
+    #[must_use]
+    pub fn selected_row_key(&self) -> Option<String> {
+        let LauncherPhase::Open {
+            results, selected, ..
+        } = &self.phase
+        else {
+            return None;
+        };
+        match results.get(*selected)? {
+            LauncherRow::Math(_) => Some(CALC_ROW_KEY.to_owned()),
+            LauncherRow::App(_) | LauncherRow::Command(_) => Some(result_row_key(*selected)),
+        }
+    }
+
     /// Drives one total transition and returns side effects as data.
     pub fn step(&mut self, event: LauncherEvent, now_secs: u64) -> Vec<LauncherEffect> {
         match event {
@@ -151,28 +202,124 @@ impl LauncherMachine {
                 Vec::new()
             }
             LauncherEvent::SetQuery(new_query) => {
-                let ctx = ConvertContext {
-                    now_unix: now_secs,
-                    utc_offset_secs: self.utc_offset_secs,
-                    fx: &self.fx,
-                };
+                let selection = QuerySelection::Caret(new_query.len());
+                self.apply_query_change(new_query, selection, now_secs);
+                Vec::new()
+            }
+            LauncherEvent::InsertText(raw) => {
+                self.edit_query(now_secs, |query, selection| {
+                    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+                    if cleaned.is_empty() {
+                        return false;
+                    }
+                    match *selection {
+                        QuerySelection::All => {
+                            *query = cleaned;
+                            *selection = QuerySelection::Caret(query.len());
+                        }
+                        QuerySelection::Caret(pos) => {
+                            let at = clamp_char_boundary(query, pos);
+                            query.insert_str(at, &cleaned);
+                            *selection = QuerySelection::Caret(at + cleaned.len());
+                        }
+                    }
+                    true
+                });
+                Vec::new()
+            }
+            LauncherEvent::Backspace => {
+                self.edit_query(now_secs, |query, selection| {
+                    delete_selection_or_range(query, selection, |q, pos| {
+                        (pos > 0)
+                            .then(|| (prev_char_boundary(q, pos), pos, prev_char_boundary(q, pos)))
+                    })
+                });
+                Vec::new()
+            }
+            LauncherEvent::DeleteForward => {
+                self.edit_query(now_secs, |query, selection| {
+                    delete_selection_or_range(query, selection, |q, pos| {
+                        (pos < q.len()).then(|| (pos, next_char_boundary(q, pos), pos))
+                    })
+                });
+                Vec::new()
+            }
+            LauncherEvent::DeleteWordBackward => {
+                self.edit_query(now_secs, |query, selection| {
+                    delete_selection_or_range(query, selection, |q, pos| {
+                        (pos > 0).then(|| {
+                            let start = prev_word_boundary(q, pos);
+                            (start, pos, start)
+                        })
+                    })
+                });
+                Vec::new()
+            }
+            LauncherEvent::ClearQuery => {
+                self.edit_query(now_secs, |query, selection| {
+                    *selection = QuerySelection::Caret(0);
+                    if query.is_empty() {
+                        false
+                    } else {
+                        query.clear();
+                        true
+                    }
+                });
+                Vec::new()
+            }
+            LauncherEvent::MoveCaretLeft => {
                 if let LauncherPhase::Open {
-                    query,
-                    results,
-                    selected,
-                    confirming,
+                    query, selection, ..
                 } = &mut self.phase
                 {
-                    *confirming = None;
-                    *results = search_rows_with_context(
-                        &new_query,
-                        &self.apps,
-                        &self.frecency,
-                        now_secs,
-                        &ctx,
-                    );
-                    *query = new_query;
-                    *selected = 0;
+                    *selection = match *selection {
+                        QuerySelection::All => QuerySelection::Caret(0),
+                        QuerySelection::Caret(pos) => {
+                            QuerySelection::Caret(prev_char_boundary(query, pos))
+                        }
+                    };
+                }
+                Vec::new()
+            }
+            LauncherEvent::MoveCaretRight => {
+                if let LauncherPhase::Open {
+                    query, selection, ..
+                } = &mut self.phase
+                {
+                    *selection = match *selection {
+                        QuerySelection::All => QuerySelection::Caret(query.len()),
+                        QuerySelection::Caret(pos) => {
+                            QuerySelection::Caret(next_char_boundary(query, pos))
+                        }
+                    };
+                }
+                Vec::new()
+            }
+            LauncherEvent::MoveCaretHome => {
+                if let LauncherPhase::Open { selection, .. } = &mut self.phase {
+                    *selection = QuerySelection::Caret(0);
+                }
+                Vec::new()
+            }
+            LauncherEvent::MoveCaretEnd => {
+                if let LauncherPhase::Open {
+                    query, selection, ..
+                } = &mut self.phase
+                {
+                    *selection = QuerySelection::Caret(query.len());
+                }
+                Vec::new()
+            }
+            LauncherEvent::SelectAll => {
+                if let LauncherPhase::Open {
+                    query, selection, ..
+                } = &mut self.phase
+                {
+                    *selection = if query.is_empty() {
+                        QuerySelection::Caret(0)
+                    } else {
+                        QuerySelection::All
+                    };
                 }
                 Vec::new()
             }
@@ -227,6 +374,79 @@ impl LauncherMachine {
                     Vec::new()
                 }
             }
+            LauncherEvent::CopySelected => {
+                let copied = match &self.phase {
+                    LauncherPhase::Hidden => None,
+                    LauncherPhase::Open {
+                        results, selected, ..
+                    } => match results.get(*selected) {
+                        Some(LauncherRow::Math(math)) => Some(math.copy_value.clone()),
+                        Some(LauncherRow::App(app)) => Some(app.path.clone()),
+                        Some(LauncherRow::Command(cmd)) => Some(cmd.title().to_owned()),
+                        None => None,
+                    },
+                };
+                if let Some(value) = copied {
+                    self.phase = LauncherPhase::Hidden;
+                    vec![LauncherEffect::CopyClipboard(value), LauncherEffect::Hide]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+    }
+
+    fn apply_query_change(
+        &mut self,
+        new_query: String,
+        new_selection: QuerySelection,
+        now_secs: u64,
+    ) {
+        let ctx = ConvertContext {
+            now_unix: now_secs,
+            utc_offset_secs: self.utc_offset_secs,
+            fx: &self.fx,
+        };
+        if let LauncherPhase::Open {
+            query,
+            selection,
+            results,
+            selected,
+            confirming,
+        } = &mut self.phase
+        {
+            *confirming = None;
+            *results =
+                search_rows_with_context(&new_query, &self.apps, &self.frecency, now_secs, &ctx);
+            *query = new_query;
+            *selection = sanitize_selection(query, new_selection);
+            *selected = 0;
+        }
+    }
+
+    fn edit_query(
+        &mut self,
+        now_secs: u64,
+        mutate: impl FnOnce(&mut String, &mut QuerySelection) -> bool,
+    ) {
+        let ctx = ConvertContext {
+            now_unix: now_secs,
+            utc_offset_secs: self.utc_offset_secs,
+            fx: &self.fx,
+        };
+        if let LauncherPhase::Open {
+            query,
+            selection,
+            results,
+            selected,
+            confirming,
+        } = &mut self.phase
+            && mutate(query, selection)
+        {
+            *confirming = None;
+            *selection = sanitize_selection(query, *selection);
+            *results = search_rows_with_context(query, &self.apps, &self.frecency, now_secs, &ctx);
+            *selected = 0;
         }
     }
 
@@ -241,6 +461,7 @@ impl LauncherMachine {
             results,
             selected,
             confirming,
+            ..
         } = &mut self.phase
         {
             *results = search_rows_with_context(query, &self.apps, &self.frecency, now_secs, &ctx);
@@ -315,17 +536,37 @@ impl LauncherMachine {
         }
     }
 
-    /// Verifies phase bounds, selection indices, empty-query clearing, and confirmation invariants.
+    /// Verifies phase bounds, UTF-8 selection boundaries, empty-query clearing, and confirmation invariants.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         self.frecency.check_invariants()?;
         match &self.phase {
             LauncherPhase::Hidden => Ok(()),
             LauncherPhase::Open {
                 query,
+                selection,
                 results,
                 selected,
                 confirming,
             } => {
+                match selection {
+                    QuerySelection::Caret(pos) => {
+                        ensure(
+                            *pos <= query.len() && query.is_char_boundary(*pos),
+                            "LauncherMachine",
+                            || {
+                                format!(
+                                    "caret {pos} is not a valid UTF-8 boundary for len {}",
+                                    query.len()
+                                )
+                            },
+                        )?;
+                    }
+                    QuerySelection::All => {
+                        ensure(!query.is_empty(), "LauncherMachine", || {
+                            "QuerySelection::All is invalid for empty query".to_owned()
+                        })?;
+                    }
+                }
                 ensure(results.len() <= MAX_VISIBLE_ROWS, "LauncherMachine", || {
                     format!(
                         "results length {} exceeds {MAX_VISIBLE_ROWS}",
@@ -364,9 +605,87 @@ impl LauncherMachine {
     }
 }
 
+/// Clamps `byte_idx` down to the nearest valid UTF-8 char boundary inside `s`.
+#[must_use]
+pub(crate) fn clamp_char_boundary(s: &str, byte_idx: usize) -> usize {
+    let mut idx = byte_idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn prev_char_boundary(s: &str, pos: usize) -> usize {
+    let clamped = clamp_char_boundary(s, pos);
+    s.get(..clamped)
+        .and_then(|prefix| prefix.char_indices().next_back().map(|(idx, _)| idx))
+        .unwrap_or(0)
+}
+
+fn next_char_boundary(s: &str, pos: usize) -> usize {
+    let clamped = clamp_char_boundary(s, pos);
+    s.get(clamped..)
+        .and_then(|suffix| suffix.chars().next().map(|ch| clamped + ch.len_utf8()))
+        .unwrap_or(s.len())
+}
+
+fn prev_word_boundary(s: &str, pos: usize) -> usize {
+    let clamped = clamp_char_boundary(s, pos);
+    let Some(prefix) = s.get(..clamped) else {
+        return 0;
+    };
+    let mut saw_non_space = false;
+    for (idx, ch) in prefix.char_indices().rev() {
+        if ch.is_whitespace() {
+            if saw_non_space {
+                return idx + ch.len_utf8();
+            }
+        } else {
+            saw_non_space = true;
+        }
+    }
+    0
+}
+
+fn delete_selection_or_range(
+    query: &mut String,
+    selection: &mut QuerySelection,
+    range_for_caret: impl FnOnce(&str, usize) -> Option<(usize, usize, usize)>,
+) -> bool {
+    if query.is_empty() {
+        *selection = QuerySelection::Caret(0);
+        return false;
+    }
+    match *selection {
+        QuerySelection::All => {
+            query.clear();
+            *selection = QuerySelection::Caret(0);
+            true
+        }
+        QuerySelection::Caret(pos) => {
+            let clamped = clamp_char_boundary(query, pos);
+            let Some((start, end, next_caret)) = range_for_caret(query, clamped) else {
+                return false;
+            };
+            query.drain(start..end);
+            *selection = QuerySelection::Caret(next_caret);
+            true
+        }
+    }
+}
+
+fn sanitize_selection(query: &str, selection: QuerySelection) -> QuerySelection {
+    match selection {
+        QuerySelection::All if !query.is_empty() => QuerySelection::All,
+        QuerySelection::All => QuerySelection::Caret(0),
+        QuerySelection::Caret(pos) => QuerySelection::Caret(clamp_char_boundary(query, pos)),
+    }
+}
+
 fn fresh_open() -> LauncherPhase {
     LauncherPhase::Open {
         query: String::new(),
+        selection: QuerySelection::Caret(0),
         results: Vec::new(),
         selected: 0,
         confirming: None,
@@ -387,7 +706,7 @@ fn wrap_index(selected: usize, delta: i32, len: usize) -> usize {
 mod tests {
     use tear_pbt::prelude::*;
 
-    use super::{LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase};
+    use super::{LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, QuerySelection};
     use crate::frecency::FrecencyStore;
     use crate::fx::FxRates;
     use crate::search::{AppEntry, BuiltInCommand, LauncherRow};
@@ -427,17 +746,31 @@ mod tests {
             "2+2",
             "100 usd to eur",
             "0 c to f",
+            "café",
+            "€10",
             "nope",
         ];
+        let inserts = ["a", " ", "€", "é", "日", "to ", "c\nf", "😀"];
         gens::one_of(vec![
             gens::constant(LauncherEvent::Toggle),
             gens::constant(LauncherEvent::Open),
             gens::constant(LauncherEvent::Dismiss),
             gens::constant_from(queries).map(|q| LauncherEvent::SetQuery(q.to_owned())),
+            gens::constant_from(inserts).map(|s| LauncherEvent::InsertText(s.to_owned())),
+            gens::constant(LauncherEvent::Backspace),
+            gens::constant(LauncherEvent::DeleteForward),
+            gens::constant(LauncherEvent::DeleteWordBackward),
+            gens::constant(LauncherEvent::ClearQuery),
+            gens::constant(LauncherEvent::MoveCaretLeft),
+            gens::constant(LauncherEvent::MoveCaretRight),
+            gens::constant(LauncherEvent::MoveCaretHome),
+            gens::constant(LauncherEvent::MoveCaretEnd),
+            gens::constant(LauncherEvent::SelectAll),
             gens::i32_range(-10..=10).map(LauncherEvent::MoveSelection),
             gens::usize_range(0..=10).map(LauncherEvent::SelectIndex),
             gens::constant(LauncherEvent::Submit),
             gens::constant(LauncherEvent::RevealSelected),
+            gens::constant(LauncherEvent::CopySelected),
             gens::bool().map(|empty| {
                 LauncherEvent::SetApps(if empty { Vec::new() } else { sample_apps() })
             }),
@@ -483,6 +816,72 @@ mod tests {
     }
 
     #[tear_pbt::test]
+    fn utf8_editing_and_copy_selected_work_across_row_kinds() {
+        property(gens::constant(()), |_cx, ()| {
+            let mut machine = LauncherMachine::new(sample_apps(), FrecencyStore::new());
+            let _ = machine.step(LauncherEvent::Open, 100);
+            let _ = machine.step(LauncherEvent::InsertText("café €\n10".to_owned()), 101);
+            prop_assert!(matches!(
+                machine.phase(),
+                LauncherPhase::Open { query, selection: QuerySelection::Caret(pos), .. }
+                    if query == "café €10" && *pos == query.len()
+            ));
+            let _ = machine.step(LauncherEvent::MoveCaretLeft, 102);
+            let _ = machine.step(LauncherEvent::MoveCaretLeft, 103);
+            let _ = machine.step(LauncherEvent::Backspace, 104);
+            prop_assert!(matches!(
+                machine.phase(),
+                LauncherPhase::Open { query, .. } if query == "café 10"
+            ));
+            let _ = machine.step(LauncherEvent::MoveCaretEnd, 105);
+            let _ = machine.step(LauncherEvent::DeleteWordBackward, 106);
+            prop_assert!(matches!(
+                machine.phase(),
+                LauncherPhase::Open { query, .. } if query == "café "
+            ));
+            let _ = machine.step(LauncherEvent::SelectAll, 107);
+            prop_assert!(matches!(
+                machine.phase(),
+                LauncherPhase::Open {
+                    selection: QuerySelection::All,
+                    ..
+                }
+            ));
+            let _ = machine.step(LauncherEvent::InsertText("2+2".to_owned()), 108);
+            prop_assert_eq!(
+                machine.step(LauncherEvent::CopySelected, 109),
+                vec![
+                    LauncherEffect::CopyClipboard("4".to_owned()),
+                    LauncherEffect::Hide,
+                ]
+            );
+            prop_assert!(!machine.is_open());
+
+            let _ = machine.step(LauncherEvent::Open, 110);
+            let _ = machine.step(LauncherEvent::SetQuery("safari".to_owned()), 111);
+            prop_assert_eq!(
+                machine.step(LauncherEvent::CopySelected, 112),
+                vec![
+                    LauncherEffect::CopyClipboard("/Applications/Safari.app".to_owned()),
+                    LauncherEffect::Hide,
+                ]
+            );
+
+            let _ = machine.step(LauncherEvent::Open, 113);
+            let _ = machine.step(LauncherEvent::SetQuery("restart".to_owned()), 114);
+            prop_assert_eq!(
+                machine.step(LauncherEvent::CopySelected, 115),
+                vec![
+                    LauncherEffect::CopyClipboard("Restart".to_owned()),
+                    LauncherEffect::Hide,
+                ]
+            );
+            prop_assert!(machine.check_invariants().is_ok());
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
     fn destructive_commands_require_two_enters_and_dismiss_resets_state() {
         property(
             gens::constant_from([
@@ -523,7 +922,13 @@ mod tests {
                 machine.step(LauncherEvent::Open, 104);
                 prop_assert!(matches!(
                     machine.phase(),
-                    LauncherPhase::Open { query, results, selected: 0, confirming: None }
+                    LauncherPhase::Open {
+                        query,
+                        selection: QuerySelection::Caret(0),
+                        results,
+                        selected: 0,
+                        confirming: None
+                    }
                         if query.is_empty() && results.is_empty()
                 ));
                 machine.step(LauncherEvent::SetQuery("safari".to_owned()), 105);

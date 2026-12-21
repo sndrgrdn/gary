@@ -135,6 +135,10 @@ impl Platform for MacosPlatform {
         apps::write_clipboard_text(text)
     }
 
+    fn read_clipboard_text(&self) -> Option<String> {
+        apps::read_clipboard_text()
+    }
+
     fn local_utc_offset_secs(&self) -> i32 {
         telemetry::local_utc_offset_secs()
     }

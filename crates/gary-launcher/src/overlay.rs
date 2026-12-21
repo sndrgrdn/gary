@@ -1,9 +1,8 @@
-//! Minimal Spotlight-style Tinted Glass Rune overlay wrapping [`LauncherMachine`].
+//! Floating Rune overlay host wrapping [`LauncherMachine`] with zero-race content sizing.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use gary_shell::live::{LiveAppState, LiveShellBridge};
@@ -11,40 +10,37 @@ use gary_shell::now_wall;
 use gary_types::{
     AwakeMode, InstalledApp, InvariantViolation, Platform, PowerAction, Rect, SurfaceLayer, ensure,
 };
-use gary_ui::{GlassKind, ThemeTokens, glass_surface_with_kind, hairline};
+use gary_ui::ThemeTokens;
 use rune::{
-    Align, App, Cursor, Curve, DisplayTarget, Easing, El, Key, KeyEvent, KeyPolicy, OverlayHandle,
-    OverlayInput, OverlayOptions, OverlaySpec, Pixels, ScreenEdge, SurfaceFit, TextEdit, TextStyle,
-    Tx, col, el, row, text, text_input,
+    Align, App, DisplayTarget, El, Key, KeyEvent, KeyPolicy, OverlayHandle, OverlayInput,
+    OverlayLevel, OverlayOptions, OverlaySpec, Pixels, ScreenEdge, Tx, WindowBackdrop,
 };
 
 use crate::frecency::FrecencyStore;
 use crate::fx::{FxBridge, FxRates};
 use crate::search::{AppEntry, BuiltInCommand, LauncherRow};
 use crate::state::{LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase};
+use crate::view::{ActivateRowFn, LAUNCHER_WIDTH, SEARCH_BAR_HEIGHT, render_launcher_interactive};
 
-/// Fixed horizontal width of the Spotlight launcher card in logical points.
-pub const LAUNCHER_WIDTH: f32 = 580.0;
-
-const CARD_RADIUS: f32 = 16.0;
-const CARD_PX: f32 = 14.0;
-const CARD_PY: f32 = 12.0;
-const CARD_GAP: f32 = 8.0;
-const INPUT_ROW_HEIGHT: f32 = 32.0;
-const INPUT_BAR_HEIGHT: f32 = CARD_PY + INPUT_ROW_HEIGHT + CARD_PY;
-const HAIRLINE_HEIGHT: f32 = 1.0;
-const ROW_HEIGHT: f32 = 40.0;
-const ICON_SIZE: f32 = 24.0;
+const LAUNCHER_MAX_HEIGHT: f32 = 520.0;
+const ICON_SIZE: f64 = 18.0;
 const ICON_SCALE: usize = 2;
 const MAX_ICON_CACHE: usize = 128;
-const INPUT_KEY: &str = "launcher-query";
-const PLACEHOLDER_TEXT: &str = "Search apps, math, conversions, commands...";
+const MAX_PASTE_CHARS: usize = 512;
 const DEFAULT_DISPLAY_HEIGHT: f32 = 900.0;
 const MIN_TOP_MARGIN: f32 = 80.0;
 const TOP_MARGIN_RATIO: f32 = 0.22;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelFocus {
+    Hidden,
+    Waiting,
+    Focused,
+}
+
 struct LauncherCore {
     machine: LauncherMachine,
+    focus: PanelFocus,
     tokens: ThemeTokens,
     bridge: LiveShellBridge,
     platform: Arc<dyn Platform>,
@@ -52,23 +48,27 @@ struct LauncherCore {
     fx_path: PathBuf,
     fx_bridge: FxBridge,
     icon_cache: BTreeMap<String, Pixels>,
-    last_height: f32,
 }
 
 impl LauncherCore {
-    fn sync_height(&mut self, handle: &OverlayHandle<LauncherOverlayState>) {
-        let next_h = card_height(self.row_count());
-        if (next_h - self.last_height).abs() > 0.5 {
-            self.last_height = next_h;
-            handle.resize((LAUNCHER_WIDTH, next_h));
+    fn resolve_visible_icons(&mut self) -> BTreeMap<String, Pixels> {
+        let paths: Vec<String> = match self.machine.phase() {
+            LauncherPhase::Hidden => return BTreeMap::new(),
+            LauncherPhase::Open { results, .. } => results
+                .iter()
+                .filter_map(|row| match row {
+                    LauncherRow::App(app) => Some(app.path.clone()),
+                    LauncherRow::Math(_) | LauncherRow::Command(_) => None,
+                })
+                .collect(),
+        };
+        let mut out = BTreeMap::new();
+        for path in paths {
+            if let Some(pixels) = self.resolve_app_icon(&path) {
+                out.insert(path, pixels);
+            }
         }
-    }
-
-    fn row_count(&self) -> usize {
-        match self.machine.phase() {
-            LauncherPhase::Hidden => 0,
-            LauncherPhase::Open { results, .. } => results.len(),
-        }
+        out
     }
 
     fn resolve_app_icon(&mut self, path: &str) -> Option<Pixels> {
@@ -77,7 +77,7 @@ impl LauncherCore {
         }
         let raster = self
             .platform
-            .rasterize_app_icon(path, f64::from(ICON_SIZE), ICON_SCALE)?;
+            .rasterize_app_icon(path, ICON_SIZE, ICON_SCALE)?;
         let pixels = Pixels::from_rgba(raster.width, raster.height, raster.rgba);
         while self.icon_cache.len() >= MAX_ICON_CACHE {
             drop(self.icon_cache.pop_first());
@@ -107,15 +107,15 @@ impl LauncherCore {
     }
 }
 
-/// Overlay state owning the launcher [`TextEdit`] and interior-mutable [`LauncherCore`].
+/// Overlay state owning the interior-mutable [`LauncherCore`] and overlay handle slot.
 pub struct LauncherOverlayState {
-    input: TextEdit,
     core: RefCell<LauncherCore>,
-    handle: Rc<OnceLock<OverlayHandle<Self>>>,
+    handle: Arc<OnceLock<OverlayHandle<Self>>>,
+    on_activate: ActivateRowFn,
 }
 
 impl LauncherOverlayState {
-    /// Checks state-machine and bounded icon-cache invariants.
+    /// Checks state-machine, focus-phase, and bounded icon-cache invariants.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         let core = self.core.borrow();
         ensure(
@@ -128,10 +128,18 @@ impl LauncherOverlayState {
                 )
             },
         )?;
+        let focus_matches = (core.focus == PanelFocus::Hidden) == !core.machine.is_open();
+        ensure(focus_matches, "LauncherOverlayState", || {
+            format!(
+                "focus {:?} diverges from machine.is_open() == {}",
+                core.focus,
+                core.machine.is_open()
+            )
+        })?;
         core.machine.check_invariants()
     }
 
-    /// Toggles the launcher open or closed, refreshing apps/timezone/FX when opening.
+    /// Toggles the launcher open or closed, refreshing apps, timezone, and FX when opening.
     pub fn toggle(&mut self, tx: &mut Tx) {
         let now_unix = now_unix_secs();
         let (opened, effects) = {
@@ -164,45 +172,52 @@ impl LauncherOverlayState {
             core.machine
                 .step(LauncherEvent::SetFxRates(rates), now_unix),
         );
-        if let Some(handle) = self.handle.get() {
-            core.sync_height(handle);
-        }
     }
 
     fn dispatch(&mut self, event: LauncherEvent, tx: &mut Tx) {
-        self.sync_query_from_input();
+        let is_nav = matches!(event, LauncherEvent::MoveSelection(_));
         let now_unix = now_unix_secs();
-        let effects = self.core.borrow_mut().machine.step(event, now_unix);
+        let (effects, scroll_key) = {
+            let mut core = self.core.borrow_mut();
+            let effects = core.machine.step(event, now_unix);
+            let scroll_key = is_nav.then(|| core.machine.selected_row_key()).flatten();
+            (effects, scroll_key)
+        };
         self.apply_effects(effects, tx);
+        if let Some(key) = scroll_key {
+            tx.scroll_into_view(key);
+        }
     }
 
-    fn apply_effects(&mut self, effects: Vec<LauncherEffect>, tx: &mut Tx) {
+    fn paste_from_clipboard(&mut self, tx: &mut Tx) {
+        let raw = self.core.borrow().platform.read_clipboard_text();
+        let Some(raw) = raw else {
+            return;
+        };
+        let cleaned = sanitize_paste_text(&raw);
+        if !cleaned.is_empty() {
+            self.dispatch(LauncherEvent::InsertText(cleaned), tx);
+        }
+    }
+
+    fn apply_effects(&mut self, effects: Vec<LauncherEffect>, _tx: &mut Tx) {
         for effect in effects {
             match effect {
                 LauncherEffect::Show => {
-                    self.input.replace_text("");
-                    self.input.focused = true;
+                    let margin = {
+                        let mut core = self.core.borrow_mut();
+                        core.focus = PanelFocus::Waiting;
+                        top_margin_for_display(core.bridge.display_frame_for_pointer())
+                    };
                     if let Some(handle) = self.handle.get() {
-                        let (margin, height) = {
-                            let mut core = self.core.borrow_mut();
-                            let margin =
-                                top_margin_for_display(core.bridge.display_frame_for_pointer());
-                            let height = card_height(core.row_count());
-                            core.last_height = height;
-                            (margin, height)
-                        };
                         handle.set_display(DisplayTarget::UnderPointer);
                         handle.place(ScreenEdge::Top, margin);
-                        handle.resize((LAUNCHER_WIDTH, height));
                         handle.show();
                         handle.request_keys();
                     }
-                    tx.focus(INPUT_KEY, false);
                 }
                 LauncherEffect::Hide => {
-                    self.input.replace_text("");
-                    self.input.focused = false;
-                    self.core.borrow_mut().last_height = INPUT_BAR_HEIGHT;
+                    self.core.borrow_mut().focus = PanelFocus::Hidden;
                     if let Some(handle) = self.handle.get() {
                         handle.release_keys();
                         handle.hide();
@@ -236,27 +251,6 @@ impl LauncherOverlayState {
                 }
             }
         }
-        if let Some(handle) = self.handle.get() {
-            self.core.borrow_mut().sync_height(handle);
-        }
-    }
-
-    fn sync_query_from_input(&self) {
-        let mut core = self.core.borrow_mut();
-        let needs_sync = match core.machine.phase() {
-            LauncherPhase::Hidden => false,
-            LauncherPhase::Open { query, .. } => query != &self.input.text,
-        };
-        if needs_sync {
-            let now_unix = now_unix_secs();
-            drop(
-                core.machine
-                    .step(LauncherEvent::SetQuery(self.input.text.clone()), now_unix),
-            );
-            if let Some(handle) = self.handle.get() {
-                core.sync_height(handle);
-            }
-        }
     }
 }
 
@@ -285,10 +279,20 @@ pub fn attach_launcher_overlay(
         now_unix,
     ));
 
-    let handle_slot: Rc<OnceLock<OverlayHandle<LauncherOverlayState>>> = Rc::new(OnceLock::new());
+    let handle_slot: Arc<OnceLock<OverlayHandle<LauncherOverlayState>>> = Arc::new(OnceLock::new());
+    let activate_slot = Arc::clone(&handle_slot);
+    let on_activate: ActivateRowFn = Arc::new(move |idx| {
+        if let Some(handle) = activate_slot.get() {
+            handle.update(move |state, tx| {
+                state.dispatch(LauncherEvent::SelectIndex(idx), tx);
+                tx.instant();
+            });
+        }
+    });
+
     let mut spec = OverlaySpec::new(
         "gary-launcher",
-        (LAUNCHER_WIDTH, INPUT_BAR_HEIGHT),
+        (LAUNCHER_WIDTH, SEARCH_BAR_HEIGHT),
         launcher_view,
     )
     .edge(ScreenEdge::Top)
@@ -296,8 +300,14 @@ pub fn attach_launcher_overlay(
     .margin(initial_margin)
     .interactive(true)
     .macos_level(level)
+    .window_backdrop(WindowBackdrop::None)
+    .release_gpu_when_hidden()
+    .fit_content_height()
+    .min_size((LAUNCHER_WIDTH, 1.0))
+    .max_size((LAUNCHER_WIDTH, LAUNCHER_MAX_HEIGHT))
     .options(OverlayOptions {
         display: DisplayTarget::UnderPointer,
+        level: OverlayLevel::AboveOverlays,
         keys: KeyPolicy::OnDemand,
         input: OverlayInput::All,
         prewarm: true,
@@ -305,11 +315,12 @@ pub fn attach_launcher_overlay(
     });
     spec.on_key = Some(on_launcher_key);
     spec.on_outside_press = Some(on_launcher_outside_press);
+    spec = spec.on_focus(on_launcher_focus);
 
     let state = LauncherOverlayState {
-        input: TextEdit::default(),
         core: RefCell::new(LauncherCore {
             machine,
+            focus: PanelFocus::Hidden,
             tokens,
             bridge: bridge.clone(),
             platform,
@@ -317,9 +328,9 @@ pub fn attach_launcher_overlay(
             fx_path,
             fx_bridge: FxBridge::default(),
             icon_cache: BTreeMap::new(),
-            last_height: INPUT_BAR_HEIGHT,
         }),
-        handle: Rc::clone(&handle_slot),
+        handle: Arc::clone(&handle_slot),
+        on_activate,
     };
     let handle = app.overlay(spec, state);
     drop(handle_slot.set(handle.clone()));
@@ -347,229 +358,100 @@ pub fn attach_launcher_overlay(
 }
 
 fn launcher_view(state: &LauncherOverlayState, _cx: &mut rune::Cx<LauncherOverlayState>) -> El {
-    state.sync_query_from_input();
-
-    let (tokens, rows, selected, confirming) = {
-        let core = state.core.borrow();
-        let (rows, selected, confirming) = match core.machine.phase() {
-            LauncherPhase::Hidden => (Vec::new(), 0, None),
-            LauncherPhase::Open {
-                results,
-                selected,
-                confirming,
-                ..
-            } => (results.clone(), *selected, *confirming),
-        };
-        (core.tokens, rows, selected, confirming)
-    };
-
-    let input_row = row().w_full().h(INPUT_ROW_HEIGHT).items_center().child(
-        text_input(&state.input, TextStyle::new(17.0, 400.0))
-            .key(INPUT_KEY)
-            .label("Launcher search")
-            .single_line()
-            .grow(1.0)
-            .shrink()
-            .color(tokens.fg)
-            .caret_color(tokens.accent)
-            .placeholder(PLACEHOLDER_TEXT, tokens.fg_muted)
-            .on_edit(|s: &mut LauncherOverlayState| &mut s.input)
-            .on_input_key(on_launcher_key),
-    );
-
-    let mut children = Vec::with_capacity(if rows.is_empty() { 1 } else { 2 });
-    children.push(input_row);
-
-    if !rows.is_empty() {
-        let mut row_els = Vec::with_capacity(rows.len());
-        let mut core = state.core.borrow_mut();
-        for (idx, item) in rows.iter().enumerate() {
-            let is_selected = idx == selected;
-            let row_el = render_row(&mut core, item, idx, is_selected, confirming);
-            row_els.push(row_el);
-        }
-        drop(core);
-
-        let results_section = col()
-            .w_full()
-            .gap(CARD_GAP)
-            .child(hairline(&tokens))
-            .child(col().w_full().children(row_els));
-        children.push(results_section);
-    }
-
-    glass_surface_with_kind(
-        &tokens,
-        GlassKind::Glass,
-        LAUNCHER_WIDTH,
-        CARD_RADIUS,
-        CARD_PX,
-        CARD_PY,
-        CARD_GAP,
-        children,
+    let mut core = state.core.borrow_mut();
+    let icons = core.resolve_visible_icons();
+    render_launcher_interactive(
+        core.machine.phase(),
+        &core.tokens,
+        &icons,
+        Some(&state.on_activate),
     )
 }
 
-fn render_row(
-    core: &mut LauncherCore,
-    item: &LauncherRow,
-    idx: usize,
-    selected: bool,
-    confirming: Option<BuiltInCommand>,
-) -> El {
-    let tokens = core.tokens;
-    let hover_anim = Curve::tween_proportional(0.1, Easing::EASE_OUT);
-    let hover_fill = if selected {
-        tokens.selected_hover
-    } else {
-        tokens.hover
-    };
+enum KeyAction {
+    Dispatch(LauncherEvent),
+    Paste,
+}
 
-    let mut r = row()
-        .key(format!("launcher-row-{idx}"))
-        .w_full()
-        .h(ROW_HEIGHT)
-        .px(10.0)
-        .gap(10.0)
-        .radius(8.0)
-        .items_center()
-        .cursor(Cursor::Pointer)
-        .hover(hover_fill)
-        .press(tokens.press)
-        .hover_motion(hover_anim, hover_anim)
-        .on_press(move |s: &mut LauncherOverlayState, tx: &mut Tx| {
-            s.dispatch(LauncherEvent::SelectIndex(idx), tx);
-        });
-
-    if selected {
-        r = r.fill(tokens.selected).focus_selected(true);
+fn map_command_char(ch: char) -> Option<KeyAction> {
+    match ch.to_ascii_lowercase() {
+        'a' => Some(KeyAction::Dispatch(LauncherEvent::SelectAll)),
+        'c' => Some(KeyAction::Dispatch(LauncherEvent::CopySelected)),
+        'v' => Some(KeyAction::Paste),
+        _ => None,
     }
+}
 
-    match item {
-        LauncherRow::Math(m) => r
-            .label(m.display.as_str())
-            .child(
-                el().size(ICON_SIZE, ICON_SIZE)
-                    .shrink_by(0.0)
-                    .radius(6.0)
-                    .fill(tokens.hover)
-                    .center()
-                    .child(
-                        text("=")
-                            .font(TextStyle::new(14.0, 600.0))
-                            .color(tokens.accent)
-                            .nowrap(),
-                    ),
-            )
-            .child(
-                text(m.display.as_str())
-                    .grow(1.0)
-                    .font(TextStyle::new(16.0, 600.0).features("'tnum' 1"))
-                    .color(tokens.fg)
-                    .nowrap()
-                    .truncate(),
-            )
-            .child(
-                text("Copy")
-                    .font(TextStyle::new(11.0, 500.0))
-                    .color(tokens.fg_muted)
-                    .nowrap()
-                    .shrink_by(0.0),
-            ),
-        LauncherRow::App(app) => {
-            let icon = match core.resolve_app_icon(&app.path) {
-                Some(pixels) => el()
-                    .size(ICON_SIZE, ICON_SIZE)
-                    .shrink_by(0.0)
-                    .pixels_fit(&pixels, SurfaceFit::Fit),
-                None => el()
-                    .size(ICON_SIZE, ICON_SIZE)
-                    .shrink_by(0.0)
-                    .radius(6.0)
-                    .fill(tokens.hover),
-            };
-            r.label(app.name.as_str()).child(icon).child(
-                text(app.name.as_str())
-                    .grow(1.0)
-                    .font(TextStyle::new(14.0, if selected { 500.0 } else { 400.0 }))
-                    .color(tokens.fg)
-                    .nowrap()
-                    .truncate(),
-            )
+fn map_key_action(ev: &KeyEvent) -> Option<KeyAction> {
+    match &ev.key {
+        Key::Escape => Some(KeyAction::Dispatch(LauncherEvent::Dismiss)),
+        Key::Up => Some(KeyAction::Dispatch(LauncherEvent::MoveSelection(-1))),
+        Key::Down => Some(KeyAction::Dispatch(LauncherEvent::MoveSelection(1))),
+        Key::Text(s) if ev.mods.ctrl && !ev.mods.cmd && s.eq_ignore_ascii_case("p") => {
+            Some(KeyAction::Dispatch(LauncherEvent::MoveSelection(-1)))
         }
-        LauncherRow::Command(cmd) => {
-            let is_confirming = confirming == Some(*cmd);
-            let title_text = if is_confirming {
-                cmd.confirm_prompt()
-            } else {
-                cmd.title()
-            };
-            let title_color = if is_confirming {
-                tokens.warn
-            } else {
-                tokens.fg
-            };
-            let indicator_color = if is_confirming {
-                tokens.warn
-            } else {
-                tokens.fg_muted
-            };
-            r.label(title_text)
-                .child(
-                    el().size(ICON_SIZE, ICON_SIZE)
-                        .shrink_by(0.0)
-                        .radius(6.0)
-                        .fill(tokens.hover)
-                        .center()
-                        .child(el().size(6.0, 6.0).radius(3.0).fill(indicator_color)),
-                )
-                .child(
-                    col()
-                        .grow(1.0)
-                        .gap(1.0)
-                        .child(
-                            text(title_text)
-                                .font(TextStyle::new(
-                                    13.5,
-                                    if is_confirming || selected {
-                                        600.0
-                                    } else {
-                                        500.0
-                                    },
-                                ))
-                                .color(title_color)
-                                .nowrap()
-                                .truncate(),
-                        )
-                        .child(
-                            text(cmd.subtitle())
-                                .font(TextStyle::new(11.0, 400.0))
-                                .color(tokens.fg_muted)
-                                .nowrap()
-                                .truncate(),
-                        ),
-                )
+        Key::Text(s) if ev.mods.ctrl && !ev.mods.cmd && s.eq_ignore_ascii_case("n") => {
+            Some(KeyAction::Dispatch(LauncherEvent::MoveSelection(1)))
         }
+        Key::Enter if ev.mods.cmd => Some(KeyAction::Dispatch(LauncherEvent::RevealSelected)),
+        Key::Enter => Some(KeyAction::Dispatch(LauncherEvent::Submit)),
+        Key::Backspace if ev.mods.cmd => Some(KeyAction::Dispatch(LauncherEvent::ClearQuery)),
+        Key::Backspace if ev.mods.alt => {
+            Some(KeyAction::Dispatch(LauncherEvent::DeleteWordBackward))
+        }
+        Key::Backspace => Some(KeyAction::Dispatch(LauncherEvent::Backspace)),
+        Key::Delete => Some(KeyAction::Dispatch(LauncherEvent::DeleteForward)),
+        Key::Left if ev.mods.cmd => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretHome)),
+        Key::Right if ev.mods.cmd => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretEnd)),
+        Key::Left => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretLeft)),
+        Key::Right => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretRight)),
+        Key::Home => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretHome)),
+        Key::End => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretEnd)),
+        Key::Command(ch) if !ev.mods.shift && !ev.mods.alt => map_command_char(*ch),
+        Key::Text(s) if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt => {
+            let mut chars = s.chars();
+            let ch = chars.next()?;
+            chars.next().is_none().then(|| map_command_char(ch))?
+        }
+        Key::Text(s) if !ev.mods.cmd && !ev.mods.ctrl => {
+            let cleaned: String = s.chars().filter(|ch| !ch.is_control()).collect();
+            (!cleaned.is_empty()).then_some(KeyAction::Dispatch(LauncherEvent::InsertText(cleaned)))
+        }
+        _ => None,
     }
 }
 
 fn on_launcher_key(state: &mut LauncherOverlayState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    let event = match &ev.key {
-        Key::Escape => LauncherEvent::Dismiss,
-        Key::Up => LauncherEvent::MoveSelection(-1),
-        Key::Down => LauncherEvent::MoveSelection(1),
-        Key::Text(s) if ev.mods.ctrl && !ev.mods.cmd && s.eq_ignore_ascii_case("p") => {
-            LauncherEvent::MoveSelection(-1)
-        }
-        Key::Text(s) if ev.mods.ctrl && !ev.mods.cmd && s.eq_ignore_ascii_case("n") => {
-            LauncherEvent::MoveSelection(1)
-        }
-        Key::Enter if ev.mods.cmd => LauncherEvent::RevealSelected,
-        Key::Enter => LauncherEvent::Submit,
-        _ => return false,
+    if !state.core.borrow().machine.is_open() {
+        return false;
+    }
+    let Some(action) = map_key_action(ev) else {
+        return false;
     };
-    state.dispatch(event, tx);
+    match action {
+        KeyAction::Dispatch(event) => state.dispatch(event, tx),
+        KeyAction::Paste => state.paste_from_clipboard(tx),
+    }
     true
+}
+
+fn on_launcher_focus(state: &mut LauncherOverlayState, focused: bool, tx: &mut Tx) {
+    let should_dismiss = {
+        let mut core = state.core.borrow_mut();
+        match (core.focus, focused) {
+            (PanelFocus::Waiting, true) => {
+                core.focus = PanelFocus::Focused;
+                false
+            }
+            (PanelFocus::Focused, false) => true,
+            (PanelFocus::Waiting, false)
+            | (PanelFocus::Focused, true)
+            | (PanelFocus::Hidden, _) => false,
+        }
+    };
+    if should_dismiss {
+        state.dispatch(LauncherEvent::Dismiss, tx);
+    }
 }
 
 fn on_launcher_outside_press(
@@ -578,6 +460,13 @@ fn on_launcher_outside_press(
     tx: &mut Tx,
 ) {
     state.dispatch(LauncherEvent::Dismiss, tx);
+}
+
+fn sanitize_paste_text(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| !ch.is_control())
+        .take(MAX_PASTE_CHARS)
+        .collect()
 }
 
 fn run_command(cmd: BuiltInCommand, platform: &dyn Platform, bridge: &LiveShellBridge) {
@@ -624,14 +513,6 @@ fn installed_to_entries(apps: Vec<InstalledApp>) -> Vec<AppEntry> {
         .collect()
 }
 
-fn card_height(row_count: usize) -> f32 {
-    if row_count == 0 {
-        INPUT_BAR_HEIGHT
-    } else {
-        INPUT_BAR_HEIGHT + HAIRLINE_HEIGHT + CARD_GAP + (row_count as f32 * ROW_HEIGHT) + CARD_GAP
-    }
-}
-
 fn top_margin_for_display(display: Option<Rect>) -> f32 {
     let display_h = display.map_or(DEFAULT_DISPLAY_HEIGHT, |r| r.size.height as f32);
     (display_h * TOP_MARGIN_RATIO).round().max(MIN_TOP_MARGIN)
@@ -646,26 +527,25 @@ mod tests {
     use gary_types::Rect;
     use tear_pbt::prelude::*;
 
-    use super::{
-        HAIRLINE_HEIGHT, INPUT_BAR_HEIGHT, MIN_TOP_MARGIN, ROW_HEIGHT, card_height,
-        top_margin_for_display,
-    };
+    use super::{MAX_PASTE_CHARS, MIN_TOP_MARGIN, sanitize_paste_text, top_margin_for_display};
 
     #[tear_pbt::test]
-    fn card_height_is_input_only_when_empty_and_expands_monotonically() {
-        property(gens::usize_range(0..=8), |_cx, rows| {
-            let h = card_height(rows);
-            if rows == 0 {
-                prop_assert_eq!(h, INPUT_BAR_HEIGHT);
-            } else {
-                prop_assert!(h > INPUT_BAR_HEIGHT + HAIRLINE_HEIGHT);
-                let prev = card_height(rows - 1);
-                if rows == 1 {
-                    prop_assert!(h - prev >= ROW_HEIGHT);
-                } else {
-                    prop_assert_eq!(h - prev, ROW_HEIGHT);
+    fn sanitize_paste_strips_control_chars_and_bounds_length() {
+        property(gens::usize_range(0..=700), |_cx, count| {
+            let mut raw = String::new();
+            for i in 0..count {
+                if i % 5 == 0 {
+                    raw.push('\n');
                 }
+                if i % 7 == 0 {
+                    raw.push('\r');
+                }
+                raw.push(if i % 11 == 0 { 'é' } else { 'a' });
             }
+            let cleaned = sanitize_paste_text(&raw);
+            prop_assert!(cleaned.chars().count() <= MAX_PASTE_CHARS);
+            prop_assert!(cleaned.chars().all(|ch| !ch.is_control()));
+            prop_assert_eq!(cleaned.chars().count(), count.min(MAX_PASTE_CHARS));
         })
         .check();
     }

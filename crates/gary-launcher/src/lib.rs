@@ -10,13 +10,21 @@ pub mod math;
 pub mod overlay;
 pub mod search;
 pub mod state;
+pub mod view;
 
 pub use convert::{ConvertContext, eval_conversion};
 pub use frecency::{FrecencyEntry, FrecencyStore, MAX_FRECENCY_ENTRIES};
 pub use fx::{FX_STALE_SECS, FxBridge, FxRates};
 pub use math::{MathResult, eval_math};
-pub use overlay::{LAUNCHER_WIDTH, LauncherOverlayState, attach_launcher_overlay};
+pub use overlay::{LauncherOverlayState, attach_launcher_overlay};
 pub use search::{
     AppEntry, BuiltInCommand, LauncherRow, MAX_VISIBLE_ROWS, search_rows, search_rows_with_context,
 };
-pub use state::{LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase};
+pub use state::{
+    CALC_ROW_KEY, LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, QuerySelection,
+    result_row_key,
+};
+pub use view::{
+    ActivateRowFn, LAUNCHER_WIDTH, RESULTS_MAX_HEIGHT, SEARCH_BAR_HEIGHT, render_launcher,
+    render_launcher_interactive,
+};

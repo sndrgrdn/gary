@@ -35,6 +35,7 @@ struct Inner {
     awake_mode: AwakeMode,
     now_playing: NowPlayingSnapshot,
     installed_apps: Vec<InstalledApp>,
+    clipboard_text: Option<String>,
     mutations: Vec<FakeMutation>,
 }
 
@@ -49,6 +50,7 @@ impl Default for Inner {
             awake_mode: AwakeMode::Off,
             now_playing: NowPlayingSnapshot::default(),
             installed_apps: Vec::new(),
+            clipboard_text: None,
             mutations: Vec::new(),
         }
     }
@@ -241,7 +243,13 @@ impl Platform for FakePlatform {
         Ok(())
     }
     fn write_clipboard_text(&self, text: &str) -> bool {
-        self.mutate_record(|_| FakeMutation::WriteClipboard(text.to_owned()))
+        self.mutate_record(|g| {
+            g.clipboard_text = Some(text.to_owned());
+            FakeMutation::WriteClipboard(text.to_owned())
+        })
+    }
+    fn read_clipboard_text(&self) -> Option<String> {
+        self.with_state(|g| g.clipboard_text.clone()).flatten()
     }
     fn diagnostics(&self) -> DiagnosticsSnapshot {
         system::diagnostics(self.with_state(|g| g.desktop.displays.len()).unwrap_or(0))

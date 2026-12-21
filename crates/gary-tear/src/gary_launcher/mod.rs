@@ -1,5 +1,8 @@
 //! Synchronous zero-wait Tear model for `gary-launcher`.
 
+mod actions;
+mod edit_ref;
+
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::fs;
@@ -7,66 +10,20 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_launcher::{
-    AppEntry, BuiltInCommand, FrecencyStore, FxRates, LauncherEffect, LauncherEvent,
-    LauncherMachine, LauncherPhase, LauncherRow, MAX_VISIBLE_ROWS, MathResult,
+    BuiltInCommand, FrecencyStore, FxRates, LauncherEffect, LauncherEvent, LauncherMachine,
+    LauncherPhase, LauncherRow, MAX_VISIBLE_ROWS, MathResult, QuerySelection,
 };
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
 use gary_types::{AwakeMode, Platform, PowerAction};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
+
+use actions::{AppsPreset, LauncherAction, apps_for_preset, launcher_choices};
+use edit_ref::{apply_ref_edit, check_selection_invariant, expected_copy_value};
 
 const BASE_NOW_UNIX: u64 = 1_700_000_000;
 const STEP_SECS: u64 = 10;
 const SAMPLE_FX_JSON: &str = r#"{"base":"EUR","rates":{"USD":1.10,"GBP":0.85,"JPY":165.0}}"#;
-
-const ALL_APPS: [(&str, &str); 12] = [
-    ("Safari", "/Applications/Safari.app"),
-    ("Slack", "/Applications/Slack.app"),
-    ("Visual Studio Code", "/Applications/Visual Studio Code.app"),
-    ("Mail", "/Applications/Mail.app"),
-    ("Calendar", "/System/Applications/Calendar.app"),
-    ("Calculator", "/System/Applications/Calculator.app"),
-    ("Contacts", "/System/Applications/Contacts.app"),
-    (
-        "System Settings",
-        "/System/Applications/System Settings.app",
-    ),
-    (
-        "System Information",
-        "/System/Applications/Utilities/System Information.app",
-    ),
-    ("Sublime Text", "/Applications/Sublime Text.app"),
-    ("Spotify", "/Applications/Spotify.app"),
-    ("Signal", "/Applications/Signal.app"),
-];
-
-const QUERIES: [&str; 24] = [
-    "",
-    "   \t ",
-    "sa",
-    "vsc",
-    "1",
-    "0.1 + 0.2",
-    "15% of 240",
-    "2^10",
-    "100 km to mi",
-    "0 c to f",
-    "255 to hex",
-    "#ff5500 to rgb",
-    "1700000000 to date",
-    "now in tokyo",
-    "100 usd to eur",
-    "restart",
-    "shut down",
-    "quit gary",
-    "lock screen",
-    "sleep",
-    "stay awake: system",
-    "stay awake: display",
-    "stay awake: off",
-    "reload gary",
-];
 
 static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -89,35 +46,12 @@ impl Drop for TempDir {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AppsPreset {
-    Empty,
-    Sample,
-    Many,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(tag = "op")]
-pub enum LauncherAction {
-    Toggle,
-    Open,
-    Dismiss,
-    SetApps { preset: AppsPreset },
-    SetFxRates { loaded: bool },
-    SetUtcOffset { offset_secs: i32 },
-    TypeQuery { query: String },
-    MoveSelection { delta: i32 },
-    SelectIndex { index: usize },
-    Submit,
-    RevealSelected,
-    ReloadFrecency,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RefPhase {
     Hidden,
     Open {
         query: String,
+        selection: QuerySelection,
         selected: usize,
         confirming: Option<BuiltInCommand>,
     },
@@ -152,22 +86,6 @@ impl StepSnapshot {
             },
         }
     }
-}
-
-fn apps_for_preset(preset: AppsPreset) -> Vec<AppEntry> {
-    let slice = match preset {
-        AppsPreset::Empty => &ALL_APPS[..0],
-        AppsPreset::Sample => &ALL_APPS[..4],
-        AppsPreset::Many => &ALL_APPS[..],
-    };
-    slice
-        .iter()
-        .map(|&(name, path)| AppEntry {
-            name: name.to_owned(),
-            path: path.to_owned(),
-            bundle_id: None,
-        })
-        .collect()
 }
 
 fn wrap_index(selected: usize, delta: i32, len: usize) -> usize {
@@ -345,6 +263,7 @@ impl LauncherApp {
                 LauncherEffect::Show => {
                     self.phase = RefPhase::Open {
                         query: String::new(),
+                        selection: QuerySelection::Caret(0),
                         selected: 0,
                         confirming: None,
                     };
@@ -386,15 +305,24 @@ impl LauncherApp {
     fn advance_ref_phase(&mut self, event: &LauncherEvent, prev: &StepSnapshot) {
         let RefPhase::Open {
             query,
+            selection,
             selected,
             confirming,
         } = &mut self.phase
         else {
             return;
         };
+        if let Some(changed) = apply_ref_edit(event, query, selection) {
+            if changed {
+                *selected = 0;
+                *confirming = None;
+            }
+            return;
+        }
         match event {
             LauncherEvent::SetQuery(q) => {
                 query.clone_from(q);
+                *selection = QuerySelection::Caret(q.len());
                 *selected = 0;
                 *confirming = None;
             }
@@ -519,6 +447,23 @@ impl LauncherApp {
                 .any(|e| matches!(e, LauncherEffect::RevealInFinder(_)));
             expect_eq("reveal-selected", &want, &got)?;
         }
+        if let LauncherEvent::CopySelected = event
+            && prev.open
+        {
+            let want = prev.results.get(prev.selected).map(expected_copy_value);
+            let got = effects.iter().find_map(|e| match e {
+                LauncherEffect::CopyClipboard(val) => Some(val.clone()),
+                _ => None,
+            });
+            expect_eq("copy-selected", &want, &got)?;
+            if want.is_some() {
+                expect_eq(
+                    "copy-selected-readback",
+                    &want,
+                    &self.fake.read_clipboard_text(),
+                )?;
+            }
+        }
         self.check_query_expectations()?;
         self.check_state()
     }
@@ -545,16 +490,19 @@ impl LauncherApp {
             (
                 RefPhase::Open {
                     query: wq,
+                    selection: wsel,
                     selected: ws,
                     confirming: wc,
                 },
                 LauncherPhase::Open {
                     query,
+                    selection,
                     results,
                     selected,
                     confirming,
                 },
             ) => {
+                check_selection_invariant(query, *selection)?;
                 assert_true(results.len() <= MAX_VISIBLE_ROWS, "results-cap", "over cap")?;
                 assert_true(
                     !query.trim().is_empty() || results.is_empty(),
@@ -562,6 +510,7 @@ impl LauncherApp {
                     "non-empty",
                 )?;
                 expect_eq("query", wq, query)?;
+                expect_eq("selection", wsel, selection)?;
                 expect_eq("selected", ws, selected)?;
                 expect_eq("confirming", wc, confirming)?;
             }
@@ -598,6 +547,7 @@ impl LauncherApp {
                 query,
                 selected,
                 confirming,
+                ..
             } => {
                 json!({ "open": true, "query": query, "selected": selected, "confirming": confirming })
             }
@@ -632,6 +582,16 @@ impl LauncherApp {
                 self.apply_event(LauncherEvent::SetUtcOffset(offset_secs))
             }
             LauncherAction::TypeQuery { query } => self.apply_event(LauncherEvent::SetQuery(query)),
+            LauncherAction::InsertText { text } => {
+                self.apply_event(LauncherEvent::InsertText(text))
+            }
+            LauncherAction::Backspace => self.apply_event(LauncherEvent::Backspace),
+            LauncherAction::DeleteWordBackward => {
+                self.apply_event(LauncherEvent::DeleteWordBackward)
+            }
+            LauncherAction::SelectAll => self.apply_event(LauncherEvent::SelectAll),
+            LauncherAction::MoveCaretLeft => self.apply_event(LauncherEvent::MoveCaretLeft),
+            LauncherAction::MoveCaretRight => self.apply_event(LauncherEvent::MoveCaretRight),
             LauncherAction::MoveSelection { delta } => {
                 self.apply_event(LauncherEvent::MoveSelection(delta))
             }
@@ -640,6 +600,7 @@ impl LauncherApp {
             }
             LauncherAction::Submit => self.apply_event(LauncherEvent::Submit),
             LauncherAction::RevealSelected => self.apply_event(LauncherEvent::RevealSelected),
+            LauncherAction::CopySelected => self.apply_event(LauncherEvent::CopySelected),
             LauncherAction::ReloadFrecency => {
                 self.machine
                     .frecency()
@@ -703,8 +664,8 @@ impl Test for GaryLauncherTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "gary-launcher".to_owned(),
-            description: Some("gary-launcher state machine, conversions, confirm gate, FakePlatform mutations, and hermetic persistence".to_owned()),
-            max_steps: Some(24),
+            description: Some("gary-launcher state machine, UTF-8 editing, conversions, confirm gate, CopySelected, FakePlatform mutations, and hermetic persistence".to_owned()),
+            max_steps: Some(28),
             bug: None,
             services: None,
             hosts: vec!["launcher".to_owned()],
@@ -722,55 +683,7 @@ impl Test for GaryLauncherTest {
     fn state(&self) {}
 
     fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<LauncherAction>> {
-        let mut out = vec![
-            Choice::exact(LauncherAction::Open).weight(4),
-            Choice::exact(LauncherAction::Toggle).weight(3),
-            Choice::exact(LauncherAction::Dismiss).weight(2),
-            Choice::exact(LauncherAction::Submit).weight(5),
-            Choice::exact(LauncherAction::RevealSelected).weight(2),
-            Choice::exact(LauncherAction::ReloadFrecency).weight(2),
-            Choice::exact(LauncherAction::SetApps {
-                preset: AppsPreset::Empty,
-            }),
-            Choice::exact(LauncherAction::SetApps {
-                preset: AppsPreset::Sample,
-            }),
-            Choice::exact(LauncherAction::SetApps {
-                preset: AppsPreset::Many,
-            })
-            .weight(2),
-            Choice::exact(LauncherAction::SetFxRates { loaded: false }),
-            Choice::exact(LauncherAction::SetFxRates { loaded: true }).weight(2),
-        ];
-        out.extend(
-            [0, 3_600, -18_000, 32_400]
-                .into_iter()
-                .map(|o| Choice::exact(LauncherAction::SetUtcOffset { offset_secs: o })),
-        );
-        out.extend(
-            [
-                (-1, 2),
-                (1, 2),
-                (-100, 1),
-                (100, 1),
-                (i32::MIN, 1),
-                (i32::MAX, 1),
-            ]
-            .into_iter()
-            .map(|(d, w)| Choice::exact(LauncherAction::MoveSelection { delta: d }).weight(w)),
-        );
-        out.extend(
-            [0, 1, 7, 9]
-                .into_iter()
-                .map(|i| Choice::exact(LauncherAction::SelectIndex { index: i })),
-        );
-        out.extend(QUERIES.into_iter().map(|q| {
-            Choice::exact(LauncherAction::TypeQuery {
-                query: q.to_owned(),
-            })
-            .weight(2)
-        }));
-        out
+        launcher_choices()
     }
 
     fn act(&self, w: &mut World<'_, ()>, action: LauncherAction) -> Result<(), Failure> {

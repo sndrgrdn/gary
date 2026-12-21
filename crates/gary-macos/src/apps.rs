@@ -371,6 +371,19 @@ pub fn write_clipboard_text(text: &str) -> bool {
     })
 }
 
+/// Reads plain UTF-8 text from the macOS general pasteboard, if available.
+#[must_use]
+pub fn read_clipboard_text() -> Option<String> {
+    autoreleasepool(|_| {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        // SAFETY: `NSPasteboardTypeString` is an immutable AppKit string constant symbol.
+        let data_type = unsafe { NSPasteboardTypeString };
+        pasteboard
+            .stringForType(data_type)
+            .map(|ns_str| ns_str.to_string())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
