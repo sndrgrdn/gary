@@ -146,7 +146,7 @@ pub fn hairline(tokens: &ThemeTokens) -> El {
     el().w_full().h(1.0).fill(tokens.border_subtle)
 }
 
-/// Properties for [`list_row`].
+/// Properties for [`list_row`] and [`list_row_with_interactive`].
 #[derive(Default)]
 pub struct ListRowProps<'a> {
     /// Primary row label text.
@@ -169,7 +169,21 @@ pub struct ListRowProps<'a> {
 /// optional metadata or trailing element, monochrome `fg` when selected).
 #[must_use]
 pub fn list_row(tokens: &ThemeTokens, props: ListRowProps<'_>) -> El {
-    let hover_anim = Curve::tween_proportional(0.1, Easing::EASE_OUT);
+    let interactive = !props.disabled;
+    list_row_with_interactive(tokens, props, interactive)
+}
+
+/// Taut `30pt` list row with explicit interactivity control.
+///
+/// When `interactive` is `false` (or `props.disabled` is `true`), hover/press overlays, hover
+/// motion, and the pointer cursor are omitted so non-clickable rows do not present fake click
+/// affordances.
+#[must_use]
+pub fn list_row_with_interactive(
+    tokens: &ThemeTokens,
+    props: ListRowProps<'_>,
+    interactive: bool,
+) -> El {
     let mut r = row()
         .w_full()
         .h(30.0)
@@ -187,7 +201,8 @@ pub fn list_row(tokens: &ThemeTokens, props: ListRowProps<'_>) -> El {
     }
     if props.disabled {
         r = r.disabled(true);
-    } else {
+    } else if interactive {
+        let hover_anim = Curve::tween_proportional(0.1, Easing::EASE_OUT);
         let hover_fill = if props.selected {
             tokens.selected_hover
         } else {
@@ -228,7 +243,8 @@ pub fn list_row(tokens: &ThemeTokens, props: ListRowProps<'_>) -> El {
                 .color(tokens.fg_muted)
                 .nowrap()
                 .truncate()
-                .max_w(140.0),
+                .shrink_by(0.0)
+                .max_w(120.0),
         );
     }
 
@@ -302,8 +318,10 @@ pub fn action_footer(tokens: &ThemeTokens, hints: &[ActionHint<'_>]) -> El {
 pub fn empty_state(tokens: &ThemeTokens, message: &str) -> El {
     col().w_full().py(16.0).gap(8.0).items_center().child(
         text(message)
+            .w_full()
             .font(TextStyle::new(12.0, 400.0))
             .color(tokens.fg_secondary)
-            .align(Align::Center),
+            .align(Align::Center)
+            .wrap(),
     )
 }

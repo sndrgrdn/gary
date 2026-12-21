@@ -6,9 +6,10 @@ use gary_config::{BarTheme, FontTheme, Palette, RadiusTheme, SpacingTheme, Theme
 use gary_types::Rgba;
 use gary_ui::{
     ActionHint, GlassKind, ListRowProps, ThemeTokens, action_footer, empty_state, glass_surface,
-    glass_surface_with_kind, hairline, inset, kbd, list_row, panel_header, section_label,
+    glass_surface_with_kind, hairline, inset, kbd, list_row, list_row_with_interactive,
+    panel_header, section_label,
 };
-use rune::{Cx, El, ElementInfo, Env, Runtime, el, text};
+use rune::{Cursor, Cx, El, ElementInfo, Env, Runtime, el, text};
 
 type ViewBuilder = Box<dyn Fn(&mut Cx<ViewState>) -> El>;
 
@@ -349,4 +350,287 @@ fn list_row_truncates_long_labels_and_meta_without_overflow_or_icon_crush() {
             "short meta hint should remain visible beside long label: {short_meta:?}"
         );
     }
+}
+
+#[test]
+fn empty_state_wraps_long_message_within_popover_width() {
+    let long_hint = "Location Services permission is required to scan nearby Wi-Fi networks and display signal strength.";
+
+    for (theme, dark) in [(dark_theme(), true), (light_theme(), false)] {
+        let tokens = ThemeTokens::from_theme(&theme);
+        let (elements, warnings) = render_headless((340.0, 240.0), dark, move |_| {
+            glass_surface(
+                &tokens,
+                304.0,
+                14.0,
+                8.0,
+                12.0,
+                8.0,
+                [empty_state(&tokens, long_hint)],
+            )
+        });
+
+        assert!(
+            warnings.is_empty(),
+            "empty_state overflow warnings (dark={dark}): {warnings:?}"
+        );
+
+        let message = find_by_text(&elements, long_hint);
+        assert!(message.is_some(), "empty_state message missing");
+        if let Some(el) = message {
+            assert!(el.wrap, "empty_state text must wrap");
+            assert!(
+                el.rect[2] <= 288.01,
+                "empty_state text width {} must fit inside 304pt popover content (288pt)",
+                el.rect[2]
+            );
+            assert!(
+                el.rect[3] > 24.0,
+                "long empty_state message should wrap across multiple lines, got height {}",
+                el.rect[3]
+            );
+        }
+    }
+}
+
+#[test]
+fn list_row_preserves_short_meta_and_caps_ultra_long_meta() {
+    let long_ssid = "Conference-Room-North-Wing-5GHz-Enterprise-Guest-Network-Extended-SSID";
+    let ultra_long_meta =
+        "Connected · 866 Mbps · 5 GHz · WPA3 Enterprise · Additional Diagnostic Detail";
+
+    for (theme, dark) in [(dark_theme(), true), (light_theme(), false)] {
+        let tokens = ThemeTokens::from_theme(&theme);
+        let (elements, warnings) = render_headless((340.0, 240.0), dark, move |_| {
+            glass_surface(
+                &tokens,
+                304.0,
+                14.0,
+                8.0,
+                12.0,
+                4.0,
+                [
+                    list_row(
+                        &tokens,
+                        ListRowProps {
+                            label: long_ssid,
+                            meta: Some("Connecting…"),
+                            key: Some("row.connecting"),
+                            ..ListRowProps::default()
+                        },
+                    ),
+                    list_row(
+                        &tokens,
+                        ListRowProps {
+                            label: long_ssid,
+                            meta: Some("866 Mbps"),
+                            key: Some("row.speed"),
+                            ..ListRowProps::default()
+                        },
+                    ),
+                    list_row(
+                        &tokens,
+                        ListRowProps {
+                            label: long_ssid,
+                            meta: Some("Connected"),
+                            key: Some("row.connected"),
+                            ..ListRowProps::default()
+                        },
+                    ),
+                    list_row(
+                        &tokens,
+                        ListRowProps {
+                            label: long_ssid,
+                            meta: Some(ultra_long_meta),
+                            key: Some("row.long_meta"),
+                            ..ListRowProps::default()
+                        },
+                    ),
+                ],
+            )
+        });
+
+        assert!(
+            warnings.is_empty(),
+            "list_row meta overflow warnings (dark={dark}): {warnings:?}"
+        );
+
+        for short_meta in ["Connecting…", "866 Mbps", "Connected"] {
+            let meta_el = find_by_text(&elements, short_meta);
+            assert!(meta_el.is_some(), "missing short meta {short_meta:?}");
+            if let Some(el) = meta_el {
+                assert!(
+                    !el.text_cut,
+                    "short meta {short_meta:?} must not be truncated beside a long label (rect={:?})",
+                    el.rect
+                );
+            }
+        }
+
+        let long_meta_el = find_by_text(&elements, ultra_long_meta);
+        assert!(long_meta_el.is_some(), "missing ultra-long meta");
+        if let Some(el) = long_meta_el {
+            assert!(
+                el.rect[2] <= 120.01,
+                "ultra-long meta width {} must be capped at 120pt",
+                el.rect[2]
+            );
+            assert!(
+                el.text_cut,
+                "ultra-long meta should truncate inside its 120pt cap"
+            );
+        }
+
+        let truncated_labels = elements
+            .iter()
+            .filter(|e| e.text.as_deref() == Some(long_ssid))
+            .collect::<Vec<_>>();
+        assert_eq!(truncated_labels.len(), 4);
+        for label_el in truncated_labels {
+            assert!(
+                label_el.text_cut,
+                "long label should shrink and truncate while short meta stays intact"
+            );
+        }
+    }
+}
+
+#[test]
+fn list_row_with_interactive_false_omits_hover_press_and_pointer_cursor() {
+    let tokens = ThemeTokens::from_theme(&dark_theme());
+    let mut rt = Runtime::new(
+        ViewState {
+            build: Box::new(move |_| {
+                glass_surface(
+                    &tokens,
+                    304.0,
+                    14.0,
+                    8.0,
+                    12.0,
+                    4.0,
+                    [
+                        list_row(
+                            &tokens,
+                            ListRowProps {
+                                label: "Interactive Row",
+                                key: Some("row.interactive"),
+                                ..ListRowProps::default()
+                            },
+                        )
+                        .on_press(|_: &mut ViewState| {}),
+                        list_row_with_interactive(
+                            &tokens,
+                            ListRowProps {
+                                label: "Static Info Row",
+                                key: Some("row.static"),
+                                ..ListRowProps::default()
+                            },
+                            false,
+                        ),
+                        list_row_with_interactive(
+                            &tokens,
+                            ListRowProps {
+                                label: "Disabled Row",
+                                disabled: true,
+                                key: Some("row.disabled"),
+                                ..ListRowProps::default()
+                            },
+                            true,
+                        ),
+                    ],
+                )
+                .hit()
+            }),
+        },
+        render_view,
+        (340.0, 200.0),
+        Env::new(true, 2.0),
+    );
+    rt.transparent = true;
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let center_of = |rt: &Runtime<ViewState>, key: &str| -> (f32, f32) {
+        let elements = rt.elements();
+        let el = find_by_key(&elements, key);
+        assert!(el.is_some(), "missing element {key}");
+        let r = el.map_or([0.0; 4], |e| e.rect);
+        (r[0] + r[2] * 0.5, r[1] + r[3] * 0.5)
+    };
+
+    let (ix, iy) = center_of(&rt, "row.interactive");
+    rt.pointer_move(ix, iy);
+    rt.frame(0.2);
+    rt.settle_all();
+    rt.frame(0.2);
+    assert_eq!(rt.cursor(), Cursor::Pointer);
+    let elements = rt.elements();
+    let interactive_el = find_by_key(&elements, "row.interactive");
+    assert!(
+        interactive_el.is_some_and(|e| e.hover > 0.0 && e.effective_fill.is_some()),
+        "interactive row should activate hover overlay: {interactive_el:?}"
+    );
+    rt.pointer_down(ix, iy);
+    rt.frame(0.4);
+    rt.settle_all();
+    rt.frame(0.4);
+    let elements = rt.elements();
+    let interactive_pressed = find_by_key(&elements, "row.interactive");
+    assert!(
+        interactive_pressed.is_some_and(|e| e.press > 0.0),
+        "interactive row should activate press overlay: {interactive_pressed:?}"
+    );
+    rt.pointer_up(ix, iy);
+    rt.frame(0.6);
+    rt.settle_all();
+    rt.frame(0.6);
+
+    let (sx, sy) = center_of(&rt, "row.static");
+    rt.pointer_move(sx, sy);
+    rt.frame(0.8);
+    rt.settle_all();
+    rt.frame(0.8);
+    assert_eq!(rt.cursor(), Cursor::Default);
+    let elements = rt.elements();
+    let static_el = find_by_key(&elements, "row.static");
+    assert!(
+        static_el.is_some_and(|e| !e.disabled && e.hover == 0.0 && e.effective_fill.is_none()),
+        "static row must not be disabled or activate hover overlay: {static_el:?}"
+    );
+    let static_label = find_by_text(&elements, "Static Info Row");
+    assert_eq!(static_label.and_then(|e| e.text_color), Some(tokens.fg));
+
+    rt.pointer_down(sx, sy);
+    rt.frame(1.0);
+    rt.settle_all();
+    rt.frame(1.0);
+    let elements = rt.elements();
+    let static_pressed = find_by_key(&elements, "row.static");
+    assert!(
+        static_pressed.is_some_and(|e| e.press == 0.0 && e.effective_fill.is_none()),
+        "static row must not activate press overlay: {static_pressed:?}"
+    );
+    rt.pointer_up(sx, sy);
+    rt.frame(1.2);
+    rt.settle_all();
+    rt.frame(1.2);
+
+    let (dx, dy) = center_of(&rt, "row.disabled");
+    rt.pointer_move(dx, dy);
+    rt.frame(1.4);
+    rt.settle_all();
+    rt.frame(1.4);
+    assert_eq!(rt.cursor(), Cursor::Default);
+    let elements = rt.elements();
+    let disabled_el = find_by_key(&elements, "row.disabled");
+    assert!(
+        disabled_el.is_some_and(|e| e.disabled && e.hover == 0.0 && e.effective_fill.is_none()),
+        "disabled row must omit hover overlay even when interactive=true: {disabled_el:?}"
+    );
+    let disabled_label = find_by_text(&elements, "Disabled Row");
+    assert_eq!(
+        disabled_label.and_then(|e| e.text_color),
+        Some(tokens.fg_faint)
+    );
 }

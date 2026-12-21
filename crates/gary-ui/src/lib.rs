@@ -9,7 +9,8 @@ pub mod tokens;
 
 pub use components::{
     ActionHint, GlassKind, ListRowProps, action_footer, empty_state, glass_surface,
-    glass_surface_with_kind, hairline, inset, kbd, list_row, panel_header, section_label,
+    glass_surface_with_kind, hairline, inset, kbd, list_row, list_row_with_interactive,
+    panel_header, section_label,
 };
 pub use overlay::{
     DEFAULT_OVERLAY_LEVEL, DEFAULT_UPPER_THIRD_MARGIN, OverlayAnchor, OverlayApp, OverlayDelegate,
