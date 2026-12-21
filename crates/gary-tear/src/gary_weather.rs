@@ -4,18 +4,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::Event;
+use gary_plugin_sdk::ui::{SparklineProps, UiNode};
+use gary_shell::ui_lower::{RenderOptions, render_tree_to_el};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     CapabilityName, Platform, Topic, TopicCapability, TopicPayload, WallTime, WeatherHour,
     WeatherSnapshot,
 };
-use rune::ElementInfo;
+use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
+use rune::{El, ElementInfo, Env, Runtime, col};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
-use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts};
+use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts, dark_tokens};
 
 const WEATHER_ID: &str = "gary.weather";
 const BAR_TARGET: &str = "builtin.bar";
@@ -111,7 +114,87 @@ fn assert_sparkline_geometry(
     Ok(())
 }
 
+fn check_sparkline_plateau_and_fill_pixels() -> Result<(), Failure> {
+    struct SparkState {
+        tokens: gary_ui::ThemeTokens,
+        root: UiNode,
+    }
+    fn view(s: &SparkState, _cx: &mut rune::Cx<SparkState>) -> El {
+        col()
+            .w_full()
+            .h_full()
+            .items_start()
+            .child(render_tree_to_el(
+                &s.tokens,
+                &s.root,
+                RenderOptions::default(),
+            ))
+    }
+
+    let root = UiNode::Sparkline(SparklineProps {
+        values: vec![7.0, 5.0, 5.0, 5.0, 5.0],
+        width: 268.0,
+        height: 68.0,
+    });
+    let mut rt = Runtime::new(
+        SparkState {
+            tokens: dark_tokens(),
+            root,
+        },
+        view,
+        (268.0, 68.0),
+        Env::new(true, 2.0),
+    );
+    rt.transparent = true;
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+    let gpu = Gpu::headless();
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let target = Offscreen::new(&gpu.device, 536, 136);
+    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+    let buf = target.read(&gpu.device);
+    let alpha_at = |x: usize, y: usize| buf[(y * 536 + x) * 4 + 3];
+
+    // Values [7, 5, 5, 5, 5] with MIN_SPARKLINE_SPAN=4.0 map 5.0 to y = 6 + 56 * 0.75 = 48pt (96px).
+    let mut stroke_hits = 0usize;
+    let mut fill_hits = 0usize;
+    let mut overshoot_hits = 0usize;
+    for x in 320..500 {
+        if (92..=100).any(|y| alpha_at(x, y) >= 150) {
+            stroke_hits += 1;
+        }
+        // Soft area gradient below the plateau stroke must stay translucent, never a wobbling stroke.
+        let below_max = (108..=130).map(|y| alpha_at(x, y)).max().unwrap_or(0);
+        if (4..=100).contains(&below_max) {
+            fill_hits += 1;
+        }
+        if (104..=135).any(|y| alpha_at(x, y) >= 140) {
+            overshoot_hits += 1;
+        }
+    }
+    if stroke_hits < 120 {
+        return Err(Failure::assert(
+            "weather-sparkline-stroke-missing",
+            format!("expected solid plateau stroke along y=96px, got {stroke_hits} hits"),
+        ));
+    }
+    if fill_hits < 120 {
+        return Err(Failure::assert(
+            "weather-sparkline-fill-missing",
+            format!("expected translucent area fill below plateau stroke, got {fill_hits} hits"),
+        ));
+    }
+    if overshoot_hits > 0 {
+        return Err(Failure::assert(
+            "weather-sparkline-overshoot",
+            format!("monotonic plateau overshot below y=5.0 baseline ({overshoot_hits} cols)"),
+        ));
+    }
+    Ok(())
+}
+
 fn check_visual_matrix() -> Result<(), Failure> {
+    check_sparkline_plateau_and_fill_pixels()?;
     let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
     let mut harness = PluginHarness::boot(
         "weather-mx",

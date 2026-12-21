@@ -30,6 +30,9 @@ impl ShellDriver {
                 match &value {
                     TopicPayload::NowPlaying(snap) => {
                         self.last_artwork_url = snap.artwork.clone();
+                        if let Some(url) = snap.artwork.as_deref() {
+                            let _ = self.artwork_cache.borrow_mut().resolve(url);
+                        }
                     }
                     TopicPayload::Clock(snap) => {
                         self.last_clock = Some(snap.clone());

@@ -530,8 +530,8 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
                 let mut pill_el = el()
                     .h(22.0)
                     .radius(11.0)
-                    .fill(tokens.accent.alpha(0.22))
-                    .border(1.0, tokens.accent.alpha(0.55))
+                    .fill(tokens.accent.alpha(0.28))
+                    .border(1.0, tokens.accent.alpha(0.65))
                     .center()
                     .child(inner);
                 if let Some(w) = p.width {

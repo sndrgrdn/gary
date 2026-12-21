@@ -1,9 +1,9 @@
 //! Built-in `gary.monitor` plugin: menu bar display brightness item and per-display panel.
 
 use gary_plugin_sdk::{
-    Align, CapabilityName, DragPhase, Effect, GaryPlugin, Icon, Input, Label, MenuBarItem, Never,
-    Percent, PluginPresence, Slider, Stack, Surface, SurfaceEvent, Symbol, Tone, TopicCapability,
-    Topics, Ui,
+    Align, CapabilityName, DragPhase, Effect, GaryPlugin, Icon, IconButton, Input, Label,
+    MenuBarItem, Never, Percent, PluginPresence, Slider, Stack, Surface, SurfaceEvent, Symbol,
+    Tone, TopicCapability, Topics, Ui,
 };
 use gary_types::BrightnessDisplay;
 
@@ -155,7 +155,12 @@ impl GaryPlugin for MonitorPlugin {
                         ui.col(Stack::gap(6.0), |ui| {
                             ui.section_label(label);
                             ui.row(Stack::gap(8.0).align(Align::Center), |ui| {
-                                ui.icon(brightness_icon(level), 13.5, Tone::FgMuted);
+                                ui.icon_button(
+                                    IconButton::new(brightness_icon(level), label)
+                                        .size(26.0)
+                                        .icon_size(13.5)
+                                        .tone(Tone::Fg),
+                                );
                                 ui.slider(Slider::new(level, label).on_drag(move |pct, phase| {
                                     MonitorEvent::SetBrightness {
                                         display: display_id.clone(),

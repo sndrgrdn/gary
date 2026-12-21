@@ -214,7 +214,7 @@ fn render_calendar_grid(ui: &mut Ui<ClockEvent>, year: i64, month: u8, today: Ci
                             && cell.month == today.month
                             && cell.day == today.day;
                         let (tone, weight) = if is_today {
-                            (Tone::Accent, Weight::Semibold)
+                            (Tone::Fg, Weight::Semibold)
                         } else if !in_month {
                             (Tone::FgFaint, Weight::Regular)
                         } else if dow >= 5 {
@@ -597,7 +597,7 @@ mod tests {
                             && cell.month == today.month
                             && cell.day == today.day;
                         if is_today {
-                            prop_assert_eq!(*tone, Some(Tone::Accent));
+                            prop_assert_eq!(*tone, Some(Tone::Fg));
                             prop_assert_eq!(*weight, Some(Weight::Semibold));
                         } else if !in_month {
                             prop_assert_eq!(*tone, Some(Tone::FgFaint));

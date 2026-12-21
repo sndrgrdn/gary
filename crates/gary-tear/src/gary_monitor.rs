@@ -150,6 +150,7 @@ fn check_visual_matrix() -> Result<(), Failure> {
         } else {
             opts
         };
+        let has_display = displays.iter().any(|d| d.brightness.is_some());
         let snap = BrightnessSnapshot { displays };
         harness.now_ms += 10;
         let now = harness.now();
@@ -164,7 +165,18 @@ fn check_visual_matrix() -> Result<(), Failure> {
         harness
             .driver_mut()
             .flush_plugin_events(now, WallTime::EPOCH);
-        let _ = harness.check_bar_and_panel_visuals(MONITOR_ID, Some("panel"), &case_opts)?;
+        let els = harness.check_bar_and_panel_visuals(MONITOR_ID, Some("panel"), &case_opts)?;
+        if has_display {
+            let has_icon_slot = els.iter().any(|e| {
+                !e.exiting && (e.rect[2] - 26.0).abs() <= 0.5 && (e.rect[3] - 26.0).abs() <= 0.5
+            });
+            if !has_icon_slot {
+                return Err(Failure::assert(
+                    "monitor-slider-icon-slot",
+                    "expected 26x26 leading brightness icon slot matching gary.audio",
+                ));
+            }
+        }
     }
     Ok(())
 }

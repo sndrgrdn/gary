@@ -191,20 +191,27 @@ impl ClockApp {
             let has_today_pill = elements.iter().any(|e| {
                 !e.exiting
                     && e.text.as_deref() == Some(today_str.as_str())
+                    && e.text_color.is_some_and(|c| {
+                        let max = c.r.max(c.g).max(c.b);
+                        let min = c.r.min(c.g).min(c.b);
+                        (max - min) <= 0.12 && max >= 0.75
+                    })
                     && e.parent
                         .and_then(|p| elements.get(p))
                         .is_some_and(|parent| {
                             !parent.exiting
                                 && parent
                                     .effective_fill
-                                    .is_some_and(|c| c.a > 0.1 && c.b > c.r)
+                                    .is_some_and(|c| c.a > 0.2 && c.b > c.r)
                                 && (parent.rect[3] - 22.0).abs() <= 2.0
                         })
             });
             if !has_today_pill {
                 return Err(Failure::assert(
-                    "clock-today-pill-missing",
-                    format!("expected accent pill highlight wrapping today's date {today_str:?}"),
+                    "clock-today-pill-high-contrast",
+                    format!(
+                        "expected bright high-contrast today numeral {today_str:?} inside accent pill"
+                    ),
                 ));
             }
         }

@@ -116,7 +116,7 @@ fn collect_excluded_rects(elements: &[ElementInfo], surface: &ElementInfo) -> Ve
         let in_icon_col = (x - (sx + 16.0)).abs() <= 2.0;
         let is_special_key = matches!(
             el.key.as_deref(),
-            Some("launcher.query.caret" | "launcher.calc.swatch")
+            Some("launcher.query.caret" | "launcher.calc.swatch" | "launcher.query.selected")
         );
         if is_special_key || (is_slot_size && in_icon_col) {
             rects.push(PxRect::from_pt(el.rect, 4));
@@ -316,6 +316,47 @@ fn check_swatch_pixels(
     )
 }
 
+fn check_selection_pill_pixels(
+    buf: &[u8],
+    width: usize,
+    elements: &[ElementInfo],
+    tokens: &ThemeTokens,
+    step_name: &str,
+) -> Result<(), Failure> {
+    let sel = find_by_key(elements, "launcher.query.selected").ok_or_else(|| {
+        Failure::assert(
+            "gpu-selection-element",
+            format!("{step_name}: missing launcher.query.selected"),
+        )
+    })?;
+    let accent = [
+        linear_to_srgb_u8(tokens.accent.r),
+        linear_to_srgb_u8(tokens.accent.g),
+        linear_to_srgb_u8(tokens.accent.b),
+    ];
+    let rect = PxRect::from_pt(sel.rect, 0);
+    let mut hits = 0usize;
+    for y in rect.y0..rect.y1 {
+        for x in rect.x0..rect.x1 {
+            if let Some(px) = pixel_at(buf, width, x, y)
+                && px[3] >= 120
+                && chroma(px) >= 18
+                && px[2] >= px[0]
+            {
+                hits += 1;
+            }
+        }
+    }
+    assert_true(
+        hits >= 40,
+        "gpu-selection-pill-pixels",
+        format!(
+            "{step_name}: expected accent-tinted selection pixels (accent {accent:?}) inside {:?}, got {hits}",
+            sel.rect
+        ),
+    )
+}
+
 fn check_closed_transparent(
     buf: &[u8],
     width: usize,
@@ -405,6 +446,14 @@ fn render_and_check(
                     w,
                     &elements,
                     [255, 107, 53],
+                    step_name,
+                ));
+            } else if step_name.contains("/cmd_a_select_all/") {
+                rec(check_selection_pill_pixels(
+                    &buf,
+                    w,
+                    &elements,
+                    &rt.state.tokens,
                     step_name,
                 ));
             }

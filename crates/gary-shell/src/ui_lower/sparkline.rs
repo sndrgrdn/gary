@@ -97,6 +97,46 @@ fn hash_sparkline_values(values: &[f32]) -> u64 {
     hash
 }
 
+const MIN_SPARKLINE_SPAN: f32 = 4.0;
+
+fn compute_monotonic_tangents(pts: &[(f32, f32)]) -> Vec<f32> {
+    let n = pts.len();
+    let mut slopes = Vec::with_capacity(n.saturating_sub(1));
+    for i in 0..n.saturating_sub(1) {
+        let dx = (pts[i + 1].0 - pts[i].0).max(1e-4);
+        slopes.push((pts[i + 1].1 - pts[i].1) / dx);
+    }
+    let mut tangents = vec![0.0f32; n];
+    if n >= 2 {
+        tangents[0] = slopes[0];
+        tangents[n - 1] = slopes[n - 2];
+        for i in 1..(n - 1) {
+            if slopes[i - 1] * slopes[i] > 0.0 {
+                tangents[i] = (slopes[i - 1] + slopes[i]) * 0.5;
+            }
+        }
+        // Fritsch-Carlson clamp: zero tangents on flat segments and cap steepness so
+        // curves never overshoot local extrema or wobble along plateaus.
+        for i in 0..(n - 1) {
+            let d = slopes[i];
+            if d.abs() < 1e-6 {
+                tangents[i] = 0.0;
+                tangents[i + 1] = 0.0;
+                continue;
+            }
+            let a = tangents[i] / d;
+            let b = tangents[i + 1] / d;
+            let s2 = a * a + b * b;
+            if s2 > 9.0 {
+                let tau = 3.0 / s2.sqrt();
+                tangents[i] = tau * a * d;
+                tangents[i + 1] = tau * b * d;
+            }
+        }
+    }
+    tangents
+}
+
 fn build_sparkline_svg(values: &[f32], w: f32, h: f32) -> Option<String> {
     let finite: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
     if finite.len() < 2 {
@@ -116,45 +156,52 @@ fn build_sparkline_svg(values: &[f32], w: f32, h: f32) -> Option<String> {
     let pad_y = 6.0f32;
     let plot_w = (w - pad_x * 2.0).max(1.0);
     let plot_h = (h - pad_y * 2.0).max(1.0);
-    let span = max_v - min_v;
+    let raw_span = max_v - min_v;
+    let eff_span = raw_span.max(MIN_SPARKLINE_SPAN);
+    let mid_v = (min_v + max_v) * 0.5;
+    let lo_v = mid_v - eff_span * 0.5;
     let denom = (finite.len() - 1) as f32;
     let pts: Vec<(f32, f32)> = finite
         .iter()
         .enumerate()
         .map(|(i, &v)| {
             let x = pad_x + plot_w * (i as f32 / denom);
-            let y = if span.abs() < 1e-4 {
+            let y = if raw_span.abs() < 1e-4 {
                 h * 0.5
             } else {
-                pad_y + plot_h * (1.0 - (v - min_v) / span)
+                pad_y + plot_h * (1.0 - (v - lo_v) / eff_span)
             };
             (x, y)
         })
         .collect();
 
-    let mut path = String::with_capacity(pts.len() * 42);
-    write!(path, "M {:.2} {:.2}", pts[0].0, pts[0].1).ok()?;
+    let tangents = compute_monotonic_tangents(&pts);
+    let mut stroke_path = String::with_capacity(pts.len() * 42);
+    write!(stroke_path, "M {:.2} {:.2}", pts[0].0, pts[0].1).ok()?;
     for i in 0..(pts.len() - 1) {
-        let p0 = pts[i.saturating_sub(1)];
         let p1 = pts[i];
         let p2 = pts[i + 1];
-        let p3 = pts[(i + 2).min(pts.len() - 1)];
+        let dx = p2.0 - p1.0;
         let lo_y = p1.1.min(p2.1);
         let hi_y = p1.1.max(p2.1);
-        let c1x = p1.0 + (p2.0 - p0.0) / 6.0;
-        let c1y = (p1.1 + (p2.1 - p0.1) / 6.0).clamp(lo_y, hi_y);
-        let c2x = p2.0 - (p3.0 - p1.0) / 6.0;
-        let c2y = (p2.1 - (p3.1 - p1.1) / 6.0).clamp(lo_y, hi_y);
+        let c1x = p1.0 + dx / 3.0;
+        let c1y = (p1.1 + tangents[i] * dx / 3.0).clamp(lo_y, hi_y);
+        let c2x = p2.0 - dx / 3.0;
+        let c2y = (p2.1 - tangents[i + 1] * dx / 3.0).clamp(lo_y, hi_y);
         write!(
-            path,
+            stroke_path,
             " C {:.2} {:.2}, {:.2} {:.2}, {:.2} {:.2}",
             c1x, c1y, c2x, c2y, p2.0, p2.1
         )
         .ok()?;
     }
 
+    let first_x = pts[0].0;
+    let last_x = pts[pts.len() - 1].0;
+    let area_path = format!("{stroke_path} L {last_x:.2} {h:.2} L {first_x:.2} {h:.2} Z");
+
     Some(format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}" fill="none"><path d="{path}" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w:.0}" height="{h:.0}" viewBox="0 0 {w:.0} {h:.0}" fill="none"><defs><linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#ffffff" stop-opacity="0.22"/><stop offset="100%" stop-color="#ffffff" stop-opacity="0.0"/></linearGradient></defs><path d="{area_path}" fill="url(#spark-fill)"/><path d="{stroke_path}" stroke="#ffffff" stroke-width="2.0" stroke-linecap="round" stroke-linejoin="round"/></svg>"##
     ))
 }
 

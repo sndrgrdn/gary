@@ -260,7 +260,7 @@ fn render_search_bar(query: &str, selection: QuerySelection, tokens: &ThemeToken
                         .shrink()
                         .py(1.0)
                         .radius(4.0)
-                        .fill(tokens.selected)
+                        .fill(tokens.accent.alpha(0.32))
                         .clip_rounded(4.0)
                         .child(
                             text(query)

@@ -169,6 +169,9 @@ impl ShellDriver {
             };
             if let TopicPayload::NowPlaying(ref snap) = payload {
                 self.last_artwork_url = snap.artwork.clone();
+                if let Some(url) = snap.artwork.as_deref() {
+                    let _ = self.artwork_cache.borrow_mut().resolve(url);
+                }
             }
             match runtime.dispatch(|s| s.dispatch_topic(payload)) {
                 Ok(mut more) => effects.append(&mut more),
