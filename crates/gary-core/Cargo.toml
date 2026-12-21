@@ -14,6 +14,7 @@ sim = []
 gary-config = { workspace = true }
 gary-protocol = { workspace = true }
 gary-types = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

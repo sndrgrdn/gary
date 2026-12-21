@@ -356,18 +356,6 @@ impl GaryClient {
         self.writer.emit_action(action)
     }
 
-    /// Publishes a JSON payload on a custom topic.
-    pub fn publish_custom(
-        &mut self,
-        topic: impl Into<String>,
-        payload: serde_json::Value,
-    ) -> Result<(), ClientError> {
-        self.send(&BusRequest::PublishCustom {
-            topic: topic.into(),
-            payload,
-        })
-    }
-
     /// Sends a heartbeat ping.
     pub fn ping(&mut self) -> Result<(), ClientError> {
         self.send(&BusRequest::Ping)

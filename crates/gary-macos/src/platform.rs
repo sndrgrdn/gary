@@ -50,7 +50,6 @@ fn build_brightness_snapshot(
                 id: d.id.to_string(),
                 builtin,
                 brightness,
-                control: brightness.map(|_| "displayservices".to_owned()),
             }
         })
         .collect();

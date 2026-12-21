@@ -130,6 +130,7 @@ dependencies = [
  "gary-core",
  "gary-protocol",
  "gary-types",
+ "serde",
  "serde_json",
  "tear-pbt",
 ]
@@ -146,6 +147,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation",
+ "serde",
  "serde_json",
  "tear-pbt",
 ]

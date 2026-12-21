@@ -686,13 +686,6 @@ fn run_event_loop(
                     BusRequest::ActivateApp { bundle_id } => {
                         core.step(DaemonEvent::ActivateApp { client, bundle_id })
                     }
-                    BusRequest::PublishCustom { topic, payload } => {
-                        core.step(DaemonEvent::PublishCustom {
-                            client,
-                            topic,
-                            payload,
-                        })
-                    }
                 };
                 dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
             }

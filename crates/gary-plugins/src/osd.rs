@@ -283,7 +283,6 @@ mod tests {
                 id: "cg-1".to_owned(),
                 builtin: true,
                 brightness: level,
-                control: level.map(|_| "displayservices".to_owned()),
             }],
         }))
     }

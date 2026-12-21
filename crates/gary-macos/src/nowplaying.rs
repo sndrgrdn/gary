@@ -4,6 +4,7 @@
 //! dedicated background thread for sub-100ms play/pause/track/artwork updates, plus non-blocking
 //! bounded command/seek dispatch.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
@@ -17,6 +18,7 @@ use objc2::msg_send;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2_foundation::{NSData, NSDictionary, NSString};
+use serde::Deserialize;
 
 use crate::cache::{lock_unpoisoned, wait_unpoisoned};
 
@@ -321,11 +323,50 @@ fn parse_rfc3339_epoch(raw: &str) -> Option<f64> {
     Some(whole_secs as f64 + frac_secs)
 }
 
-fn parse_timestamp_epoch(value: &serde_json::Value) -> Option<f64> {
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawTimestamp<'a> {
+    Number(f64),
+    String(#[serde(borrow)] Cow<'a, str>),
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawPayload<'a> {
+    #[serde(borrow)]
+    title: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    artist: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    album: Option<Cow<'a, str>>,
+    playing: Option<bool>,
+    duration: Option<f64>,
+    elapsed_time: Option<f64>,
+    #[serde(borrow)]
+    timestamp: Option<RawTimestamp<'a>>,
+    playback_rate: Option<f64>,
+    #[serde(borrow)]
+    artwork_mime_type: Option<Cow<'a, str>>,
+    #[serde(borrow)]
+    artwork_data: Option<Cow<'a, str>>,
+}
+
+fn some_option<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Deserialize)]
+struct RawEnvelope<'a> {
+    #[serde(borrow, default, deserialize_with = "some_option")]
+    payload: Option<Option<RawPayload<'a>>>,
+}
+
+fn parse_timestamp_epoch(value: RawTimestamp<'_>) -> Option<f64> {
     match value {
-        serde_json::Value::Number(n) => n.as_f64().filter(|v| v.is_finite()),
-        serde_json::Value::String(s) => parse_rfc3339_epoch(s),
-        _ => None,
+        RawTimestamp::Number(n) => n.is_finite().then_some(n),
+        RawTimestamp::String(s) => parse_rfc3339_epoch(&s),
     }
 }
 
@@ -550,43 +591,43 @@ fn normalize_artwork(raw_b64: &str, declared_mime: Option<&str>) -> Option<Strin
     None
 }
 
-fn non_empty_str<'a>(obj: &'a serde_json::Value, key: &str) -> Option<&'a str> {
-    obj.get(key)
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
+fn non_empty_owned(value: Option<Cow<'_, str>>) -> Option<String> {
+    value.filter(|s| !s.is_empty()).map(Cow::into_owned)
 }
 
-fn non_negative_f64(obj: &serde_json::Value, key: &str) -> Option<f64> {
-    obj.get(key)
-        .and_then(serde_json::Value::as_f64)
-        .filter(|v| v.is_finite() && *v >= 0.0)
+fn non_negative_f64(value: Option<f64>) -> Option<f64> {
+    value.filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 fn parse_cached_snapshot(raw: &str) -> Option<CachedSnapshot> {
-    let v = serde_json::from_str::<serde_json::Value>(raw).ok()?;
-    let payload = v.get("payload").unwrap_or(&v);
-    if payload.is_null() {
-        return Some(CachedSnapshot::EMPTY);
-    }
-    let declared_mime = non_empty_str(payload, "artworkMimeType");
-    let artwork = non_empty_str(payload, "artworkData")
+    let envelope = serde_json::from_str::<RawEnvelope<'_>>(raw).ok()?;
+    let payload = match envelope.payload {
+        Some(Some(payload)) => payload,
+        Some(None) => return Some(CachedSnapshot::EMPTY),
+        None => serde_json::from_str::<RawPayload<'_>>(raw).ok()?,
+    };
+    let declared_mime = payload
+        .artwork_mime_type
+        .as_deref()
+        .filter(|s| !s.is_empty());
+    let artwork = payload
+        .artwork_data
+        .as_deref()
+        .filter(|s| !s.is_empty())
         .and_then(|data| normalize_artwork(data, declared_mime));
     let snapshot = NowPlayingSnapshot {
-        title: non_empty_str(payload, "title").map(ToOwned::to_owned),
-        artist: non_empty_str(payload, "artist").map(ToOwned::to_owned),
-        album: non_empty_str(payload, "album").map(ToOwned::to_owned),
-        is_playing: payload
-            .get("playing")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
-        duration: non_negative_f64(payload, "duration"),
-        elapsed: non_negative_f64(payload, "elapsedTime"),
+        title: non_empty_owned(payload.title),
+        artist: non_empty_owned(payload.artist),
+        album: non_empty_owned(payload.album),
+        is_playing: payload.playing.unwrap_or(false),
+        duration: non_negative_f64(payload.duration),
+        elapsed: non_negative_f64(payload.elapsed_time),
         artwork,
     };
     Some(CachedSnapshot {
         snapshot,
-        timestamp_epoch: payload.get("timestamp").and_then(parse_timestamp_epoch),
-        playback_rate: non_negative_f64(payload, "playbackRate"),
+        timestamp_epoch: payload.timestamp.and_then(parse_timestamp_epoch),
+        playback_rate: non_negative_f64(payload.playback_rate),
     })
 }
 
@@ -649,7 +690,11 @@ fn stream_loop() {
                     if !trimmed.is_empty()
                         && let Some(cached) = parse_cached_snapshot(trimmed)
                     {
-                        *lock_unpoisoned(&LATEST) = cached;
+                        let prev = {
+                            let mut guard = lock_unpoisoned(&LATEST);
+                            std::mem::replace(&mut *guard, cached)
+                        };
+                        drop(prev);
                     }
                 }
             }

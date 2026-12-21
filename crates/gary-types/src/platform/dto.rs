@@ -156,7 +156,6 @@ pub struct BrightnessDisplay {
     pub id: String,
     pub builtin: bool,
     pub brightness: Option<f32>,
-    pub control: Option<String>,
 }
 
 /// Snapshot of all display brightness levels (`brightness` topic).
@@ -371,7 +370,6 @@ impl MediaCommand {
 pub struct AudioMicUser {
     pub pid: i32,
     pub app: Option<String>,
-    pub bundle_id: Option<String>,
 }
 
 /// One AirPlay output route returned by `audio.airplay()`.

@@ -99,12 +99,10 @@ mod tests {
         let mic_user = gens::tuple((
             gens::i32_range(1..=99_999),
             gens::constant_from([None, Some("Zoom"), Some("OBS")]),
-            gens::constant_from([None, Some("us.zoom.xos")]),
         ))
-        .map(|(pid, app, bundle_id)| AudioMicUser {
+        .map(|(pid, app)| AudioMicUser {
             pid,
             app: app.map(str::to_owned),
-            bundle_id: bundle_id.map(str::to_owned),
         });
 
         property(

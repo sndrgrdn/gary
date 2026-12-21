@@ -2,6 +2,7 @@
 
 //! Native, zero-subprocess macOS telemetry snapshots (Focus/DND stat-cached, local UTC offset).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,6 +10,57 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gary_types::FocusSnapshot;
+use serde::Deserialize;
+
+#[derive(Deserialize)]
+struct AssertionsFile<'a> {
+    #[serde(borrow, default)]
+    data: Vec<AssertionsData<'a>>,
+}
+
+#[derive(Deserialize)]
+struct AssertionsData<'a> {
+    #[serde(borrow, rename = "storeAssertionRecords", default)]
+    store_assertion_records: Vec<AssertionRecord<'a>>,
+}
+
+#[derive(Deserialize)]
+struct AssertionRecord<'a> {
+    #[serde(borrow, rename = "assertionDetails")]
+    assertion_details: Option<AssertionDetails<'a>>,
+}
+
+#[derive(Deserialize)]
+struct AssertionDetails<'a> {
+    #[serde(borrow, rename = "assertionDetailsModeIdentifier")]
+    mode_identifier: Option<Cow<'a, str>>,
+}
+
+#[derive(Deserialize)]
+struct ModeConfigurationsFile<'a> {
+    #[serde(borrow, default)]
+    data: Vec<ModeConfigurationsData<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ModeConfigurationsData<'a> {
+    #[serde(borrow, rename = "modeConfigurations", default)]
+    mode_configurations: BTreeMap<Cow<'a, str>, ModeConfigurationEntry<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ModeConfigurationEntry<'a> {
+    #[serde(borrow)]
+    mode: Option<ModeInfo<'a>>,
+}
+
+#[derive(Deserialize)]
+struct ModeInfo<'a> {
+    #[serde(borrow)]
+    name: Option<Cow<'a, str>>,
+    #[serde(borrow, rename = "modeIdentifier")]
+    mode_identifier: Option<Cow<'a, str>>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
@@ -66,15 +118,12 @@ fn file_stamp(path: &Path) -> Option<FileStamp> {
 }
 
 fn parse_active_focus_mode(assertions_json: &str) -> Option<String> {
-    let json = serde_json::from_str::<serde_json::Value>(assertions_json).ok()?;
-    let data = json.get("data")?.as_array()?;
-    data.iter().find_map(|entry| {
-        let recs = entry.get("storeAssertionRecords")?.as_array()?;
-        recs.iter().find_map(|record| {
-            record
-                .get("assertionDetails")?
-                .get("assertionDetailsModeIdentifier")?
-                .as_str()
+    let parsed = serde_json::from_str::<AssertionsFile<'_>>(assertions_json).ok()?;
+    parsed.data.into_iter().find_map(|entry| {
+        entry.store_assertion_records.into_iter().find_map(|rec| {
+            rec.assertion_details?
+                .mode_identifier
+                .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToOwned::to_owned)
@@ -83,32 +132,26 @@ fn parse_active_focus_mode(assertions_json: &str) -> Option<String> {
 }
 
 fn parse_mode_configurations(configs_json: &str) -> BTreeMap<String, String> {
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(configs_json) else {
+    let Ok(parsed) = serde_json::from_str::<ModeConfigurationsFile<'_>>(configs_json) else {
         return BTreeMap::new();
     };
     let mut map = BTreeMap::new();
-    let Some(data) = json.get("data").and_then(|d| d.as_array()) else {
-        return map;
-    };
-    for entry in data {
-        let Some(configs) = entry.get("modeConfigurations").and_then(|c| c.as_object()) else {
-            continue;
-        };
-        for (key, cfg) in configs {
-            let Some(mode) = cfg.get("mode") else {
+    for entry in parsed.data {
+        for (key, cfg) in entry.mode_configurations {
+            let Some(mode) = cfg.mode else {
                 continue;
             };
             let Some(name) = mode
-                .get("name")
-                .and_then(|n| n.as_str())
+                .name
+                .as_deref()
                 .map(str::trim)
                 .filter(|n| !n.is_empty())
             else {
                 continue;
             };
             let mode_id = mode
-                .get("modeIdentifier")
-                .and_then(|id| id.as_str())
+                .mode_identifier
+                .as_deref()
                 .map(str::trim)
                 .filter(|id| !id.is_empty());
             if let Some(id) = mode_id {

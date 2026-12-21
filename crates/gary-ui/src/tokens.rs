@@ -288,10 +288,7 @@ fn channel_u8(value: f64) -> u8 {
     (value.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-/// Converts a Gary [`Rgba`] color and alpha override into a Rune [`Color`] using sRGB 8-bit
-/// channel quantization matching `@gary/theme.tokens()`.
-#[must_use]
-pub fn rgba_to_color(color: Rgba, alpha: f64) -> Color {
+fn rgba_to_color(color: Rgba, alpha: f64) -> Color {
     Color::srgba_u8(
         channel_u8(color.r()),
         channel_u8(color.g()),
@@ -300,9 +297,7 @@ pub fn rgba_to_color(color: Rgba, alpha: f64) -> Color {
     )
 }
 
-/// Linearly interpolates RGB channels between `a` and `b` in sRGB space (`t` clamped to `0..=1`).
-#[must_use]
-pub fn mix_rgba(a: Rgba, b: Rgba, t: f64) -> Rgba {
+fn mix_rgba(a: Rgba, b: Rgba, t: f64) -> Rgba {
     let k = t.clamp(0.0, 1.0);
     let inv = 1.0 - k;
     Rgba::new(

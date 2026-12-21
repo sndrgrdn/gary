@@ -46,13 +46,6 @@ impl SupervisorConfig {
         self.subscriptions = subscriptions;
         self
     }
-
-    /// Sets the hotkeys automatically re-claimed on every connect/reconnect.
-    #[must_use]
-    pub fn with_hotkeys(mut self, hotkeys: Vec<HotkeyBinding>) -> Self {
-        self.hotkeys = hotkeys;
-        self
-    }
 }
 
 /// Lifecycle and bus message events delivered by [`ClientSupervisor`].

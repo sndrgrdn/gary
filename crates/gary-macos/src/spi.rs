@@ -6,7 +6,7 @@
 //! `CString` allocation, zero `dlopen` handle leak, `u8` C `Boolean` ABI soundness, and RAII
 //! `CFRetained` wrappers on all CoreFoundation return values).
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::ffi::{CString, c_int, c_void};
 use std::sync::OnceLock;
 
@@ -34,8 +34,6 @@ type FnSetBluetoothPower = unsafe extern "C" fn(c_int);
 type FnTccPreflight = unsafe extern "C" fn(*const c_void, *const c_void) -> c_int;
 type FnAxTrusted = unsafe extern "C" fn() -> u8;
 type FnAxTrustedOpts = unsafe extern "C" fn(*const c_void) -> u8;
-type FnCgPreflightScreen = unsafe extern "C" fn() -> u8;
-type FnCgRequestScreen = unsafe extern "C" fn() -> u8;
 type FnCgPreflightPost = unsafe extern "C" fn() -> u8;
 
 type FnIopmFind = unsafe extern "C" fn(u32) -> u32;
@@ -85,7 +83,7 @@ macro_rules! spi_symbols {
 
         impl SpiTable {
             fn resolve(
-                handles: &mut HashMap<&'static str, Option<*mut c_void>>,
+                handles: &mut BTreeMap<&'static str, Option<*mut c_void>>,
                 probes: Vec<CapabilityProbe>,
             ) -> Self {
                 // SAFETY: Each `transmute` binds a verified system framework symbol pointer to its exact
@@ -118,8 +116,6 @@ spi_symbols! {
     tcc_preflight: FnTccPreflight => (TCC, "TCCAccessPreflight"),
     ax_trusted: FnAxTrusted => (APP_SERVICES, "AXIsProcessTrusted"),
     ax_trusted_opts: FnAxTrustedOpts => (APP_SERVICES, "AXIsProcessTrustedWithOptions"),
-    cg_preflight_screen: FnCgPreflightScreen => (CORE_GRAPHICS, "CGPreflightScreenCaptureAccess"),
-    cg_request_screen: FnCgRequestScreen => (CORE_GRAPHICS, "CGRequestScreenCaptureAccess"),
     cg_preflight_post: FnCgPreflightPost => (CORE_GRAPHICS, "CGPreflightPostEventAccess"),
 
     pub(crate) iopm_find: FnIopmFind => (IOKIT, "IOPMFindPowerManagement"),
@@ -235,7 +231,7 @@ pub(crate) unsafe fn dlsym_fn<F: Copy>(handle: *mut c_void, name: &str) -> Optio
 }
 
 fn dlsym_cached(
-    handles: &mut HashMap<&'static str, Option<*mut c_void>>,
+    handles: &mut BTreeMap<&'static str, Option<*mut c_void>>,
     library: &'static str,
     symbol: &str,
 ) -> Option<*mut c_void> {
@@ -252,7 +248,7 @@ fn dlsym_cached(
 
 pub(crate) fn table() -> &'static SpiTable {
     SPI.get_or_init(|| {
-        let mut handles: HashMap<&'static str, Option<*mut c_void>> = HashMap::new();
+        let mut handles: BTreeMap<&'static str, Option<*mut c_void>> = BTreeMap::new();
         let probes = PROBE_LIST
             .iter()
             .map(|&(lib, sym, feature)| CapabilityProbe {
@@ -457,20 +453,6 @@ pub fn ax_request_trust_prompt() -> Option<bool> {
     let raw: *const CFDictionary<CFString, CFBoolean> = &*dict;
     // SAFETY: `CFDictionary` reference address is the exact `CFDictionaryRef` expected by AX.
     Some(unsafe { func(raw.cast()) != 0 })
-}
-
-#[must_use]
-pub fn cg_preflight_screen_capture() -> Option<bool> {
-    let func = table().cg_preflight_screen?;
-    // SAFETY: Read-only Screen Recording preflight check returning C `Boolean` (`u8`).
-    Some(unsafe { func() != 0 })
-}
-
-#[must_use]
-pub fn cg_request_screen_capture() -> Option<bool> {
-    let func = table().cg_request_screen?;
-    // SAFETY: Triggers native macOS Screen Recording prompt returning C `Boolean` (`u8`).
-    Some(unsafe { func() != 0 })
 }
 
 #[must_use]

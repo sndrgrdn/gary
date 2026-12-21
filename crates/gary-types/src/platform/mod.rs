@@ -53,7 +53,6 @@ pub trait Platform: Send + Sync + 'static {
                     id: d.id.to_string(),
                     builtin: d.index == 0,
                     brightness: b,
-                    control: b.map(|_| "displayservices".to_owned()),
                 }
             })
             .collect();

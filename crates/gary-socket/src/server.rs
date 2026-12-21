@@ -174,14 +174,6 @@ impl Server {
         Self::launch(cfg, true, DispatchHandler::Sync(Box::new(handler)))
     }
 
-    /// Binds `cfg.path` and serves requests through the non-blocking async handler API.
-    pub fn start_async(
-        cfg: ServerConfig,
-        handler: impl FnMut(&str, ReplyHandle) + Send + 'static,
-    ) -> Result<Self, SocketError> {
-        Self::launch(cfg, false, DispatchHandler::Async(Box::new(handler)))
-    }
-
     /// Starts exclusively and serves requests through the non-blocking async handler API.
     pub fn start_exclusive_async(
         cfg: ServerConfig,

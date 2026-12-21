@@ -363,7 +363,6 @@ impl Test for GaryIndicatorsTest {
                 users: vec![AudioMicUser {
                     pid: 1001,
                     app: Some("Zoom".to_owned()),
-                    bundle_id: Some("us.zoom.xos".to_owned()),
                 }],
             })
             .weight(3),
@@ -372,12 +371,10 @@ impl Test for GaryIndicatorsTest {
                     AudioMicUser {
                         pid: 1001,
                         app: Some("Zoom".to_owned()),
-                        bundle_id: Some("us.zoom.xos".to_owned()),
                     },
                     AudioMicUser {
                         pid: 2002,
                         app: Some("OBS".to_owned()),
-                        bundle_id: None,
                     },
                 ],
             }),

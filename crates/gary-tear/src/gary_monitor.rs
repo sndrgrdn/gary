@@ -357,7 +357,6 @@ impl Test for GaryMonitorTest {
                     id: "cg-1".to_owned(),
                     builtin: true,
                     brightness: Some(0.75),
-                    control: Some("displayservices".to_owned()),
                 }],
             })
             .weight(3),
@@ -367,13 +366,11 @@ impl Test for GaryMonitorTest {
                         id: "cg-1".to_owned(),
                         builtin: true,
                         brightness: Some(0.4),
-                        control: Some("displayservices".to_owned()),
                     },
                     BrightnessDisplay {
                         id: "cg-2".to_owned(),
                         builtin: false,
                         brightness: Some(0.85),
-                        control: Some("ddc".to_owned()),
                     },
                 ],
             })
@@ -383,7 +380,6 @@ impl Test for GaryMonitorTest {
                     id: "cg-3".to_owned(),
                     builtin: false,
                     brightness: None,
-                    control: None,
                 }],
             })
             .weight(2),

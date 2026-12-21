@@ -2,7 +2,7 @@
 
 //! Wallpaper lookup, setting, and 48×6 top-band luminance sampling for clear-bar AAA contrast.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
@@ -16,7 +16,7 @@ use objc2_core_graphics::{
 };
 use objc2_foundation::NSString;
 
-type BandCacheMap = HashMap<(String, u128, u64), Rgba>;
+type BandCacheMap = BTreeMap<(String, u128, u64), Rgba>;
 
 static BAND_CACHE: Mutex<Option<BandCacheMap>> = Mutex::new(None);
 
@@ -30,9 +30,7 @@ fn first_wallpaper_path() -> Option<String> {
     })
 }
 
-/// Samples the top menu-bar band of `image_path` downscaled to 48×6 RGBA pixels.
-#[must_use]
-pub fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
+fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
     if image_path.is_empty() {
         return None;
     }
@@ -102,7 +100,7 @@ pub fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
     );
     let lock = BAND_CACHE.lock();
     if let Ok(mut guard) = lock {
-        let map = guard.get_or_insert_with(HashMap::new);
+        let map = guard.get_or_insert_with(BTreeMap::new);
         let evicted = (map.len() >= 16).then(|| std::mem::take(map));
         map.insert(cache_key, avg);
         drop(guard);

@@ -15,55 +15,35 @@ use crate::id::IdError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Permission {
     Accessibility,
-    AudioCapture,
     Automation,
     Bluetooth,
-    Calendars,
-    FullDiskAccess,
     Location,
-    Notifications,
-    ScreenRecording,
 }
 
 impl Permission {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 4] = [
         Self::Accessibility,
-        Self::AudioCapture,
         Self::Automation,
         Self::Bluetooth,
-        Self::Calendars,
-        Self::FullDiskAccess,
         Self::Location,
-        Self::Notifications,
-        Self::ScreenRecording,
     ];
 
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Accessibility => "accessibility",
-            Self::AudioCapture => "audio-capture",
             Self::Automation => "automation",
             Self::Bluetooth => "bluetooth",
-            Self::Calendars => "calendars",
-            Self::FullDiskAccess => "full-disk-access",
             Self::Location => "location",
-            Self::Notifications => "notifications",
-            Self::ScreenRecording => "screen-recording",
         }
     }
 
     pub fn parse(raw: &str) -> Result<Self, IdError> {
         match raw {
             "accessibility" => Ok(Self::Accessibility),
-            "audio-capture" => Ok(Self::AudioCapture),
             "automation" => Ok(Self::Automation),
             "bluetooth" => Ok(Self::Bluetooth),
-            "calendars" => Ok(Self::Calendars),
-            "full-disk-access" => Ok(Self::FullDiskAccess),
             "location" => Ok(Self::Location),
-            "notifications" => Ok(Self::Notifications),
-            "screen-recording" => Ok(Self::ScreenRecording),
             _ => Err(IdError::UnknownPermission(raw.to_owned())),
         }
     }

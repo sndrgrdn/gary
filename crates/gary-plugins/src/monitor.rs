@@ -294,7 +294,6 @@ mod tests {
                 id: "cg-1".to_owned(),
                 builtin: true,
                 brightness: Some(level),
-                control: Some("displayservices".to_owned()),
             });
         }
         if let Some(level) = ext_level {
@@ -302,7 +301,6 @@ mod tests {
                 id: "cg-2".to_owned(),
                 builtin: false,
                 brightness: Some(level),
-                control: Some("ddc".to_owned()),
             });
         }
         BrightnessSnapshot { displays }
@@ -484,7 +482,6 @@ mod tests {
                             id: "cg-9".to_owned(),
                             builtin: false,
                             brightness: None,
-                            control: None,
                         }],
                     })))
                     .expect("uncontrollable topic");

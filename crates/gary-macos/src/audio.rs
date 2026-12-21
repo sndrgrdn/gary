@@ -38,7 +38,6 @@ const SEL_STREAMS: u32 = fourcc(b"stm#");
 const SEL_MUTE: u32 = fourcc(b"mute");
 const SEL_VIRTUAL_MAIN_VOL: u32 = fourcc(b"vmvc");
 const SEL_PROCESS_PID: u32 = fourcc(b"ppid");
-const SEL_PROCESS_BUNDLE_ID: u32 = fourcc(b"pbid");
 const SEL_PROCESS_RUNNING_IN: u32 = fourcc(b"piri");
 
 struct DeviceMeta {
@@ -278,19 +277,9 @@ fn read_mic_users() -> Vec<AudioMicUser> {
             .and_then(NSRunningApplication::localizedName)
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty());
-        let app_bundle = running
-            .as_deref()
-            .and_then(NSRunningApplication::bundleIdentifier)
-            .map(|s| s.to_string())
-            .filter(|s| !s.is_empty());
-        let bundle_id = get_cfstring(proc_obj, SEL_PROCESS_BUNDLE_ID, SCOPE_GLOBAL)
-            .filter(|s| !s.is_empty())
-            .or(app_bundle);
-
         microphone.push(AudioMicUser {
             pid,
             app: localized,
-            bundle_id,
         });
     }
 

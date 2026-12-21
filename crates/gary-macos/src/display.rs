@@ -105,7 +105,7 @@ fn reconfig_slots() -> &'static Mutex<BTreeMap<usize, Arc<ReconfigSignal>>> {
 
 /// Returns `true` when `flags` represents a completed display reconfiguration (not the transient
 /// `kCGDisplayBeginConfigurationFlag` pre-change notification).
-pub(crate) fn is_completed_display_reconfig(flags: u32) -> bool {
+fn is_completed_display_reconfig(flags: u32) -> bool {
     (flags & K_CG_DISPLAY_BEGIN_CONFIGURATION_FLAG) == 0
 }
 

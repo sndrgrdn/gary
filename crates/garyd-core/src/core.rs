@@ -112,11 +112,6 @@ pub enum DaemonEvent {
         client: ClientId,
         bundle_id: String,
     },
-    PublishCustom {
-        client: ClientId,
-        topic: String,
-        payload: serde_json::Value,
-    },
 }
 
 /// Pure side-effect data returned by [`DaemonCore::step`] for the imperative daemon shell to run.
@@ -316,7 +311,7 @@ impl DaemonCore {
                                 },
                             });
                         }
-                        BusTopic::Actions | BusTopic::Custom(_) => {}
+                        BusTopic::Actions => {}
                     }
                 }
             }
@@ -589,20 +584,6 @@ impl DaemonCore {
                 } else {
                     effects.push(DaemonEffect::ActivateApp { target: bundle_id });
                 }
-            }
-            DaemonEvent::PublishCustom {
-                client,
-                topic,
-                payload,
-            } => {
-                if !self.clients.contains_key(&client) {
-                    return effects;
-                }
-                self.broadcast_topic(
-                    &BusTopic::Custom(topic.clone()),
-                    BusMessage::Custom { topic, payload },
-                    &mut effects,
-                );
             }
         }
         effects

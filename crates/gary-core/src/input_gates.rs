@@ -78,12 +78,6 @@ impl InputGates {
         }
     }
 
-    /// Returns the deterministic set of hardware media keys currently claimed.
-    #[must_use]
-    pub fn claimed_media_keys(&self) -> BTreeSet<MediaKey> {
-        self.media_targets.keys().copied().collect()
-    }
-
     /// Returns the ordered plugins subscribed to `key`.
     #[must_use]
     pub fn media_key_targets(&self, key: MediaKey) -> &[PluginId] {

@@ -228,13 +228,6 @@ impl SurfaceManager {
         }
     }
 
-    /// Records the frontmost non-Gary app to restore focus to when all focusable surfaces close.
-    pub fn remember_previous_app(&mut self, pid: Pid) {
-        if pid != self.own_pid {
-            self.previous_app = Some(pid);
-        }
-    }
-
     #[must_use]
     pub fn displays(&self) -> &[DisplayInfo] {
         &self.displays

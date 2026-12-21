@@ -3,11 +3,37 @@
 use gary_config::Theme;
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_types::{Instant, SurfaceLayer};
+use serde::Serialize;
 
 use crate::effect::Effect;
 use crate::timer::RequestId;
 
 use super::Shell;
+
+#[derive(Serialize)]
+struct PluginEntry<'a> {
+    plugin: &'a str,
+}
+
+#[derive(Serialize)]
+struct StatsReply {
+    plugins: usize,
+    mounts: usize,
+}
+
+#[derive(Serialize)]
+struct TraceReplyEntry<'a> {
+    seq: u64,
+    at: u64,
+    summary: &'a str,
+}
+
+fn json_response(value: &impl Serialize) -> Response {
+    match serde_json::to_value(value) {
+        Ok(json) => Response::ok_json(json),
+        Err(error) => Response::err(error.to_string()),
+    }
+}
 
 impl Shell {
     pub(super) fn handle_ipc(
@@ -87,41 +113,42 @@ impl Shell {
                 effects.push(Effect::IpcReply { id, response });
             }
             Request::ListPlugins => {
-                let list: Vec<serde_json::Value> = self
+                let list: Vec<PluginEntry<'_>> = self
                     .active_plugins
                     .iter()
-                    .map(|plugin| serde_json::json!({ "plugin": plugin.as_str() }))
-                    .collect();
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_json(serde_json::Value::Array(list)),
-                });
-            }
-            Request::Stats => {
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_json(serde_json::json!({
-                        "plugins": self.active_plugins.len(),
-                        "mounts": self.surfaces.mounts().len(),
-                    })),
-                });
-            }
-            Request::Trace { cursor } => {
-                let entries: Vec<serde_json::Value> = self
-                    .diagnostics
-                    .trace_since(cursor)
-                    .into_iter()
-                    .map(|entry| {
-                        serde_json::json!({
-                            "seq": entry.seq,
-                            "at": entry.at.as_nanos(),
-                            "summary": entry.summary.as_ref(),
-                        })
+                    .map(|plugin| PluginEntry {
+                        plugin: plugin.as_str(),
                     })
                     .collect();
                 effects.push(Effect::IpcReply {
                     id,
-                    response: Response::ok_json(serde_json::Value::Array(entries)),
+                    response: json_response(&list),
+                });
+            }
+            Request::Stats => {
+                let stats = StatsReply {
+                    plugins: self.active_plugins.len(),
+                    mounts: self.surfaces.mounts().len(),
+                };
+                effects.push(Effect::IpcReply {
+                    id,
+                    response: json_response(&stats),
+                });
+            }
+            Request::Trace { cursor } => {
+                let entries: Vec<TraceReplyEntry<'_>> = self
+                    .diagnostics
+                    .trace_since(cursor)
+                    .into_iter()
+                    .map(|entry| TraceReplyEntry {
+                        seq: entry.seq,
+                        at: entry.at.as_nanos(),
+                        summary: entry.summary.as_ref(),
+                    })
+                    .collect();
+                effects.push(Effect::IpcReply {
+                    id,
+                    response: json_response(&entries),
                 });
             }
             Request::ApplyTheme { theme_json } => {
