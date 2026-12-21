@@ -9,7 +9,7 @@ publish = false
 [dependencies]
 gary-config.workspace = true
 gary-core = { workspace = true, features = ["sim"] }
-gary-plugin-sdk = { workspace = true, features = ["test-support"] }
+gary-plugin-sdk.workspace = true
 gary-protocol.workspace = true
 gary-shell.workspace = true
 gary-socket.workspace = true

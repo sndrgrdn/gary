@@ -9,16 +9,13 @@ mod interact;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gary_plugin_sdk::UiTree;
 use gary_types::{InvariantViolation, ensure};
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::{CpuPainter, Scene, Target, attach_text};
 use rune::{Color, Cx, El, ElementInfo, Env, Runtime, col, encode_png_rgba8, row};
 
 use crate::driver::RenderCtx;
-use crate::ui_lower::{
-    ArtworkCache, IconCache, RenderAssets, RenderOptions, SymbolResolver, render_tree_to_el,
-};
+use crate::ui_lower::{ArtworkCache, IconCache, SymbolResolver};
 
 pub(crate) use interact::{HeadlessInteraction, InteractionOutcome};
 
@@ -377,30 +374,6 @@ impl HeadlessEngine {
                         failure_sink: None,
                     },
                 ))
-        })
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn render_ui_tree(
-        &mut self,
-        tree: UiTree,
-        tokens: ThemeTokens,
-        logical_size: (f32, f32),
-        opts: FrameOptions,
-    ) -> Result<HeadlessFrame, String> {
-        let symbols = self.symbols.clone();
-        let icon_cache = self.icon_cache.clone();
-        self.render_el(logical_size, opts, move |_cx| {
-            let body = render_tree_to_el(
-                &tokens,
-                &tree,
-                RenderOptions::new().with_assets(RenderAssets {
-                    symbols: symbols.as_ref(),
-                    now_playing_artwork: None,
-                    icons: icon_cache.as_ref(),
-                }),
-            );
-            col().w_full().h_full().center().child(body)
         })
     }
 

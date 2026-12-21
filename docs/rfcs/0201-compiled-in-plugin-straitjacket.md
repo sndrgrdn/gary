@@ -16,7 +16,7 @@ status: enforced
 
 ## Rationale
 
-Gary's Plugins are first-party desktop features written under tight compile-time constraints and verified directly by running Gary. Hosting them directly in Rust deletes ~25k lines of TypeScript/Wasm/package-store machinery, removes the `allow-unsigned-executable-memory` entitlement, keeps the straitjacket intact via Rust types and crate-local Clippy lints, and preserves a clean boundary if external plugins are ever warranted later.
+Gary's Plugins are first-party desktop features written under tight compile-time constraints and verified directly by running Gary. Hosting them directly in Rust deletes ~39k net lines of TypeScript/Wasm/package-store and legacy app machinery, removes the `allow-unsigned-executable-memory` entitlement, keeps the straitjacket intact via Rust types and crate-local Clippy lints, and preserves a clean boundary if external plugins are ever warranted later.
 
 ## Considered options
 

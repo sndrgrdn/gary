@@ -1,5 +1,4 @@
-//! Shared Tinted Glass Rune UI kit for native Rust Gary clients (`gary-launcher`, `gary-theme`,
-//! `gary-bar`).
+//! Shared Tinted Glass Rune UI kit for the Shell, Menu Bar, Panels, OSDs, and Gary Apps.
 
 #![forbid(unsafe_code)]
 

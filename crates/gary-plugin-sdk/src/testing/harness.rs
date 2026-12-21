@@ -134,8 +134,12 @@ impl<P: GaryPlugin> Harness<P> {
         let Some(result) = self.host.peek_async_ok(id) else {
             return Ok(false);
         };
-        self.try_async_completed(id, Ok(result))?;
+        let effects = self.runtime.dispatch(Input::AsyncCompleted {
+            id,
+            result: Ok(result),
+        })?;
         self.host.commit_async_ok(id);
+        self.host.ingest(effects)?;
         Ok(true)
     }
 
@@ -148,8 +152,12 @@ impl<P: GaryPlugin> Harness<P> {
         if !self.host.pending_async.contains_key(&id) {
             return Ok(false);
         }
-        self.try_async_completed(id, Err(message.into()))?;
+        let effects = self.runtime.dispatch(Input::AsyncCompleted {
+            id,
+            result: Err(message.into()),
+        })?;
         self.host.pending_async.remove(&id);
+        self.host.ingest(effects)?;
         Ok(true)
     }
 

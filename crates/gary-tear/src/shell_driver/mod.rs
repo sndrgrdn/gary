@@ -207,6 +207,16 @@ impl DriverApp {
         Ok(())
     }
 
+    fn assert_handled(&self, value: &Value, label: &str) -> Result<(), Failure> {
+        if value["handled"].as_bool() != Some(true) {
+            return Err(Failure::assert(
+                label,
+                format!("expected handled=true while enabled, got: {value}"),
+            ));
+        }
+        Ok(())
+    }
+
     fn run_row_ipc(&mut self, req: Request, row: &str) -> Result<(), Failure> {
         let resp = self.send_ipc(req)?;
         if !self.enabled {
@@ -219,6 +229,36 @@ impl DriverApp {
             "power-sleep" => {
                 let expect_ok = !self.fail_power.load(Ordering::Acquire);
                 self.assert_async_roundtrip(&value, expect_ok)
+            }
+            "arm-debounce" => {
+                self.assert_handled(&value, "arm-debounce-unhandled")?;
+                self.driver.flush_plugin_events(self.now(), self.wall());
+                let logs = self.drain_new_logs();
+                if !logs.contains("fixture:debounce-armed") {
+                    return Err(Failure::assert(
+                        "missing-debounce-armed-log",
+                        format!("expected fixture:debounce-armed in logs: {logs}"),
+                    ));
+                }
+                Ok(())
+            }
+            "cancel-debounce" => {
+                self.assert_handled(&value, "cancel-debounce-unhandled")?;
+                self.driver.flush_plugin_events(self.now(), self.wall());
+                let logs = self.drain_new_logs();
+                if !logs.contains("fixture:debounce-cancelled") {
+                    return Err(Failure::assert(
+                        "missing-debounce-cancelled-log",
+                        format!("expected fixture:debounce-cancelled in logs: {logs}"),
+                    ));
+                }
+                Ok(())
+            }
+            "wifi-power" => {
+                self.assert_handled(&value, "wifi-power-unhandled")?;
+                self.driver.flush_plugin_events(self.now(), self.wall());
+                let _ = self.drain_new_logs();
+                Ok(())
             }
             _ => {
                 self.driver.flush_plugin_events(self.now(), self.wall());
@@ -236,7 +276,10 @@ impl DriverApp {
                     target: Self::parse_addr(BAR_TARGET)?,
                     key: FIXTURE_BAR_KEY.to_owned(),
                 })?;
-                require_ok(resp, "toggle-bar-pill-failed")?;
+                let value = require_ok(resp, "toggle-bar-pill-failed")?;
+                if self.enabled {
+                    self.assert_handled(&value, "toggle-bar-pill-unhandled")?;
+                }
                 self.driver.flush_plugin_events(self.now(), self.wall());
                 let _ = self.drain_new_logs();
                 Ok(json!({ "ok": true }))
@@ -247,8 +290,17 @@ impl DriverApp {
                     dx: 0.0,
                     dy,
                 })?;
-                require_ok(resp, "scroll-bar-failed")?;
-                let _ = self.drain_new_logs();
+                let value = require_ok(resp, "scroll-bar-failed")?;
+                if self.enabled {
+                    self.assert_handled(&value, "scroll-bar-unhandled")?;
+                }
+                let logs = self.drain_new_logs();
+                if self.enabled && !logs.contains("fixture:scroll:") {
+                    return Err(Failure::assert(
+                        "missing-scroll-log",
+                        format!("expected fixture:scroll: in logs: {logs}"),
+                    ));
+                }
                 Ok(json!({ "dy": dy }))
             }
             DriverAction::TriggerAction { name } => {
