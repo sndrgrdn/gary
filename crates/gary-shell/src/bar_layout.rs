@@ -32,12 +32,21 @@ pub(crate) struct BarSnapshot {
 
 impl BarSnapshot {
     pub(crate) fn render<S: 'static>(&self, cx: &mut rune::Cx<S>) -> rune::El {
-        self.render_with_sinks(cx, |_| None)
+        self.render_inner(cx, false, |_| None)
     }
 
     pub(crate) fn render_with_sinks<S: 'static>(
         &self,
         cx: &mut rune::Cx<S>,
+        sink_for: impl FnMut(&PluginId) -> Option<UiEventSink>,
+    ) -> rune::El {
+        self.render_inner(cx, true, sink_for)
+    }
+
+    fn render_inner<S: 'static>(
+        &self,
+        cx: &mut rune::Cx<S>,
+        live_hover: bool,
         mut sink_for: impl FnMut(&PluginId) -> Option<UiEventSink>,
     ) -> rune::El {
         if matches!(self.theme.bar.background, BarBackground::None)
@@ -54,6 +63,12 @@ impl BarSnapshot {
             if let Some(entries) = self.sections.get(&section) {
                 for (plugin, runtime) in entries {
                     let sink = sink_for(plugin);
+                    let readonly_hover = (!live_hover).then(|| runtime.hovered_marquees_snapshot());
+                    let hovered_marquees = if live_hover {
+                        Some(runtime.hovered_marquees())
+                    } else {
+                        readonly_hover.as_ref()
+                    };
                     group = group.child(runtime.render_bar_el(
                         plugin,
                         &self.tokens,
@@ -63,6 +78,7 @@ impl BarSnapshot {
                             artwork_cache: None,
                             artwork_url: None,
                             icon_cache: self.icon_cache.as_ref(),
+                            hovered_marquees,
                             panel_open: self.open_panels.contains(plugin),
                         },
                     ));

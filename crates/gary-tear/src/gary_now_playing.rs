@@ -13,6 +13,36 @@ use crate::plugin_harness::PluginHarness;
 const NP_ID: &str = "gary.now-playing";
 const BAR_TARGET: &str = "builtin.bar";
 const PANEL_TARGET: &str = "gary.now-playing:panel";
+const MARQUEE_MAX_W: f32 = 200.0;
+const BAR_FONT_PX: f32 = 12.5;
+const TITLE_FONT_PX: f32 = 14.0;
+const SUBTITLE_FONT_PX: f32 = 12.5;
+
+fn marquee_overflows(text: &str, size_px: f32) -> bool {
+    !text.is_empty() && (text.chars().count() as f32) * size_px * 0.62 > MARQUEE_MAX_W
+}
+
+fn assert_marquee_tracks(
+    tag: &'static str,
+    elements: &[Value],
+    expected_key: Option<&str>,
+) -> Result<(), Failure> {
+    let actual_tracks: Vec<&str> = elements
+        .iter()
+        .filter_map(|el| el.get("key").and_then(Value::as_str))
+        .filter(|k| k.starts_with("marquee:") && k.ends_with(":track"))
+        .collect();
+    let expected_track = expected_key.map(|k| format!("{k}:track"));
+    let expected_slice: Vec<&str> = expected_track.as_deref().into_iter().collect();
+    if actual_tracks != expected_slice {
+        return Err(Failure::mismatch(
+            tag,
+            format!("{expected_slice:?}"),
+            format!("{actual_tracks:?}"),
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
@@ -27,6 +57,11 @@ pub enum NowPlayingAction {
     },
     ClearTrack,
     ClickBar,
+    HoverBar,
+    UnhoverBar,
+    HoverPanelTitle,
+    HoverPanelSubtitle,
+    UnhoverPanel,
     ClickPanelControl {
         label: String,
     },
@@ -43,12 +78,23 @@ fn shell_config_json(enabled: bool) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PanelPointer {
+    Elsewhere,
+    Title,
+    Subtitle,
+}
+
 pub struct NowPlayingApp {
     harness: PluginHarness,
     fake: Arc<FakePlatform>,
     enabled: bool,
     panel_open: bool,
     track: Option<NowPlayingSnapshot>,
+    hovered_bar: Option<String>,
+    hovered_panel: Option<String>,
+    pointer_on_bar: bool,
+    panel_pointer: PanelPointer,
 }
 
 impl NowPlayingApp {
@@ -63,6 +109,10 @@ impl NowPlayingApp {
             enabled: true,
             panel_open: false,
             track: None,
+            hovered_bar: None,
+            hovered_panel: None,
+            pointer_on_bar: false,
+            panel_pointer: PanelPointer::Elsewhere,
         })
     }
 
@@ -86,6 +136,41 @@ impl NowPlayingApp {
             Some(a) => format!("{a} · {title}"),
             None => title.to_owned(),
         })
+    }
+
+    fn subtitle(&self) -> Option<String> {
+        let track = self.track.as_ref()?;
+        let artist = track
+            .artist
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let album = track
+            .album
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (artist, album) {
+            (Some(a), Some(b)) => Some(format!("{a} · {b}")),
+            (Some(a), None) => Some(a.to_owned()),
+            (None, Some(b)) => Some(b.to_owned()),
+            (None, None) => None,
+        }
+    }
+
+    fn bar_marquee_key(&self) -> Option<String> {
+        let label = self.bar_label()?;
+        marquee_overflows(&label, BAR_FONT_PX).then(|| format!("marquee:{label}:0"))
+    }
+
+    fn panel_title_marquee_key(&self) -> Option<String> {
+        let title = self.active_title()?;
+        marquee_overflows(title, TITLE_FONT_PX).then(|| format!("marquee:{title}:0"))
+    }
+
+    fn panel_subtitle_marquee_key(&self) -> Option<String> {
+        let sub = self.subtitle()?;
+        marquee_overflows(&sub, SUBTITLE_FONT_PX).then(|| format!("marquee:{sub}:0"))
     }
 
     fn tick(&mut self) {
@@ -117,7 +202,11 @@ impl NowPlayingApp {
                 ));
             }
         }
-        Ok(())
+        let expected_key = expect_pill
+            .then(|| self.bar_marquee_key())
+            .flatten()
+            .filter(|k| self.hovered_bar.as_deref() == Some(k.as_str()));
+        assert_marquee_tracks("bar-marquee-tracks", &elements, expected_key.as_deref())
     }
 
     fn assert_panel_matches(&mut self) -> Result<(), Failure> {
@@ -150,6 +239,13 @@ impl NowPlayingApp {
                         format!("expected panel button {toggle:?}"),
                     ));
                 }
+                let title_key = self.panel_title_marquee_key();
+                let sub_key = self.panel_subtitle_marquee_key();
+                let expected_key = self
+                    .hovered_panel
+                    .as_deref()
+                    .filter(|h| title_key.as_deref() == Some(*h) || sub_key.as_deref() == Some(*h));
+                assert_marquee_tracks("panel-marquee-tracks", &elements, expected_key)?;
             }
             None => {
                 let has_empty = elements
@@ -164,6 +260,29 @@ impl NowPlayingApp {
             }
         }
         Ok(())
+    }
+
+    fn hover_marquee(
+        &mut self,
+        target: &str,
+        key: &str,
+        err_tag: &'static str,
+    ) -> Result<Value, Failure> {
+        let res = self.harness.hover(target, key.to_owned())?;
+        if res.get("handled").and_then(Value::as_bool) != Some(true) {
+            return Err(Failure::assert(
+                err_tag,
+                format!("expected hover on {key:?} to match"),
+            ));
+        }
+        Ok(res)
+    }
+
+    fn clear_hover(&mut self) {
+        self.hovered_bar = None;
+        self.hovered_panel = None;
+        self.pointer_on_bar = false;
+        self.panel_pointer = PanelPointer::Elsewhere;
     }
 
     fn apply(&mut self, action: NowPlayingAction) -> Result<Value, Failure> {
@@ -187,6 +306,19 @@ impl NowPlayingApp {
                 };
                 self.fake.set_now_playing(snap.clone());
                 self.track = Some(snap);
+                let next_bar = self.bar_marquee_key();
+                self.hovered_bar = if self.pointer_on_bar {
+                    next_bar
+                } else {
+                    self.hovered_bar
+                        .take()
+                        .filter(|h| next_bar.as_ref() == Some(h))
+                };
+                self.hovered_panel = match self.panel_pointer {
+                    PanelPointer::Elsewhere => None,
+                    PanelPointer::Title => self.panel_title_marquee_key(),
+                    PanelPointer::Subtitle => self.panel_subtitle_marquee_key(),
+                };
                 self.tick();
                 self.assert_bar_matches()?;
                 self.assert_panel_matches()?;
@@ -195,6 +327,8 @@ impl NowPlayingApp {
             NowPlayingAction::ClearTrack => {
                 self.fake.set_now_playing(NowPlayingSnapshot::default());
                 self.track = None;
+                self.hovered_bar = None;
+                self.hovered_panel = None;
                 self.tick();
                 self.assert_bar_matches()?;
                 self.assert_panel_matches()?;
@@ -203,14 +337,86 @@ impl NowPlayingApp {
             NowPlayingAction::ClickBar => {
                 let res = self.harness.click(BAR_TARGET, "Now Playing".to_owned())?;
                 if self.enabled && self.active_title().is_some() {
+                    let was_open = self.panel_open;
                     self.panel_open = !self.panel_open;
+                    if was_open {
+                        self.clear_hover();
+                    } else {
+                        self.pointer_on_bar = true;
+                        self.hovered_bar = self.bar_marquee_key();
+                    }
+                    self.assert_bar_matches()?;
                     self.assert_panel_matches()?;
                 }
                 Ok(res)
             }
+            NowPlayingAction::HoverBar => {
+                if self.enabled
+                    && let Some(key) = self.bar_marquee_key()
+                {
+                    let res = self.hover_marquee(BAR_TARGET, &key, "hover-bar-unhandled")?;
+                    self.pointer_on_bar = true;
+                    self.hovered_bar = Some(key);
+                    self.assert_bar_matches()?;
+                    return Ok(res);
+                }
+                Ok(json!({ "skipped": true }))
+            }
+            NowPlayingAction::UnhoverBar => {
+                if self.enabled && self.active_title().is_some() {
+                    let res = self.harness.hover(BAR_TARGET, "bar.root".to_owned())?;
+                    self.pointer_on_bar = false;
+                    self.hovered_bar = None;
+                    self.assert_bar_matches()?;
+                    return Ok(res);
+                }
+                Ok(json!({ "skipped": true }))
+            }
+            NowPlayingAction::HoverPanelTitle => {
+                if self.enabled
+                    && self.panel_open
+                    && let Some(key) = self.panel_title_marquee_key()
+                {
+                    let res =
+                        self.hover_marquee(PANEL_TARGET, &key, "hover-panel-title-unhandled")?;
+                    self.panel_pointer = PanelPointer::Title;
+                    self.hovered_panel = Some(key);
+                    self.assert_panel_matches()?;
+                    return Ok(res);
+                }
+                Ok(json!({ "skipped": true }))
+            }
+            NowPlayingAction::HoverPanelSubtitle => {
+                if self.enabled
+                    && self.panel_open
+                    && let Some(key) = self.panel_subtitle_marquee_key()
+                {
+                    let res =
+                        self.hover_marquee(PANEL_TARGET, &key, "hover-panel-subtitle-unhandled")?;
+                    self.panel_pointer = PanelPointer::Subtitle;
+                    self.hovered_panel = Some(key);
+                    self.assert_panel_matches()?;
+                    return Ok(res);
+                }
+                Ok(json!({ "skipped": true }))
+            }
+            NowPlayingAction::UnhoverPanel => {
+                if self.enabled && self.panel_open && self.active_title().is_some() {
+                    let res = self.harness.hover(PANEL_TARGET, "Previous".to_owned())?;
+                    self.panel_pointer = PanelPointer::Elsewhere;
+                    self.hovered_panel = None;
+                    self.assert_panel_matches()?;
+                    return Ok(res);
+                }
+                Ok(json!({ "skipped": true }))
+            }
             NowPlayingAction::ClickPanelControl { label } => {
                 let _ignored = self.fake.take_mutations();
                 let res = self.harness.click(PANEL_TARGET, label.clone())?;
+                if res.get("events").and_then(Value::as_u64).unwrap_or(0) > 0 {
+                    self.panel_pointer = PanelPointer::Elsewhere;
+                    self.hovered_panel = None;
+                }
                 let expected = if self.enabled && self.active_title().is_some() {
                     let playing = self.track.as_ref().is_some_and(|t| t.is_playing);
                     match label.as_str() {
@@ -249,6 +455,7 @@ impl NowPlayingApp {
                 self.enabled = enabled;
                 if !enabled {
                     self.panel_open = false;
+                    self.clear_hover();
                 }
                 self.harness.reload_config(&shell_config_json(enabled))?;
                 self.tick();
@@ -322,6 +529,15 @@ impl Test for GaryNowPlayingTest {
     fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<NowPlayingAction>> {
         vec![
             Choice::exact(NowPlayingAction::SetTrack {
+                title: "A Very Long Song Title That Definitely Overflows".to_owned(),
+                artist: Some("An Extraordinarily Long Artist Name".to_owned()),
+                album: Some("Deluxe Anniversary Edition Album".to_owned()),
+                is_playing: true,
+                duration: Some(312.0),
+                elapsed: Some(42.0),
+            })
+            .weight(3),
+            Choice::exact(NowPlayingAction::SetTrack {
                 title: "Duality".to_owned(),
                 artist: Some("Waywell".to_owned()),
                 album: Some("Single".to_owned()),
@@ -329,7 +545,7 @@ impl Test for GaryNowPlayingTest {
                 duration: Some(187.0),
                 elapsed: Some(135.0),
             })
-            .weight(3),
+            .weight(2),
             Choice::exact(NowPlayingAction::SetTrack {
                 title: "Paused Song".to_owned(),
                 artist: Some("Artist".to_owned()),
@@ -349,6 +565,11 @@ impl Test for GaryNowPlayingTest {
             }),
             Choice::exact(NowPlayingAction::ClearTrack).weight(2),
             Choice::exact(NowPlayingAction::ClickBar).weight(3),
+            Choice::exact(NowPlayingAction::HoverBar).weight(3),
+            Choice::exact(NowPlayingAction::UnhoverBar).weight(2),
+            Choice::exact(NowPlayingAction::HoverPanelTitle).weight(3),
+            Choice::exact(NowPlayingAction::HoverPanelSubtitle).weight(3),
+            Choice::exact(NowPlayingAction::UnhoverPanel).weight(2),
             Choice::exact(NowPlayingAction::ClickPanelControl {
                 label: "Previous".to_owned(),
             }),

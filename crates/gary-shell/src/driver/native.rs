@@ -72,7 +72,10 @@ impl ShellDriver {
             .cloned()
             .collect();
         for plugin in removed {
-            self.plugins.remove(&plugin);
+            if let Some(runtime) = self.plugins.remove(&plugin) {
+                runtime.clear_hovered_marquees();
+            }
+            self.headless.evict_plugin(&plugin);
             self.plugin_timers.retain(|(owner, _), _| owner != &plugin);
             if let Ok(mut queue) = self.ui_event_queue.try_borrow_mut() {
                 queue.retain(|(owner, _)| owner != &plugin);
@@ -618,6 +621,12 @@ impl ShellDriver {
         label: &str,
         next: &mut VecDeque<Event>,
     ) {
+        if matches!(ev, SurfaceEvent::Closed(_)) {
+            if let Some(rt) = self.plugins.get(plugin) {
+                rt.clear_hovered_marquees();
+            }
+            self.headless.clear_interactive();
+        }
         self.invoke_native_plugin(now, plugin, label, next, |rt| {
             rt.dispatch(|s| s.dispatch_surface(ev))
         });

@@ -133,6 +133,12 @@ impl PluginHarness {
         self.ipc(Request::Click { target, key })
     }
 
+    pub(crate) fn hover(&mut self, target_str: &str, key: String) -> Result<Value, Failure> {
+        let target = SurfaceAddress::parse(target_str)
+            .map_err(|e| Failure::assert("addr", e.to_string()))?;
+        self.ipc(Request::Hover { target, key })
+    }
+
     pub(crate) fn reload_config(&mut self, config_json: &str) -> Result<(), Failure> {
         fs::write(self.paths.shell_config(), config_json)
             .map_err(|e| Failure::assert("write-cfg", e.to_string()))?;

@@ -1,7 +1,7 @@
 //! Explicit runtime state types owned by [`crate::driver::ShellDriver`].
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -45,6 +45,7 @@ pub(crate) struct RenderCtx<'a> {
     pub artwork_cache: Option<&'a Rc<RefCell<ArtworkCache>>>,
     pub artwork_url: Option<&'a str>,
     pub icon_cache: Option<&'a Rc<RefCell<IconCache>>>,
+    pub hovered_marquees: Option<&'a Rc<RefCell<BTreeSet<String>>>>,
     pub panel_open: bool,
 }
 
@@ -57,6 +58,7 @@ struct SlotCell {
 #[derive(Clone)]
 pub(crate) struct SlotRuntime {
     inner: Rc<RefCell<SlotCell>>,
+    hovered_marquees: Rc<RefCell<BTreeSet<String>>>,
     bar_widget_key: Arc<str>,
 }
 
@@ -68,7 +70,27 @@ impl SlotRuntime {
                 slot,
                 cached_trees: BTreeMap::new(),
             })),
+            hovered_marquees: Rc::new(RefCell::new(BTreeSet::new())),
             bar_widget_key,
+        }
+    }
+
+    pub(crate) fn hovered_marquees(&self) -> &Rc<RefCell<BTreeSet<String>>> {
+        &self.hovered_marquees
+    }
+
+    pub(crate) fn hovered_marquees_snapshot(&self) -> Rc<RefCell<BTreeSet<String>>> {
+        let copy = self
+            .hovered_marquees
+            .try_borrow()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        Rc::new(RefCell::new(copy))
+    }
+
+    pub(crate) fn clear_hovered_marquees(&self) {
+        if let Ok(mut g) = self.hovered_marquees.try_borrow_mut() {
+            g.clear();
         }
     }
 
@@ -151,6 +173,7 @@ impl SlotRuntime {
             tree,
             RenderOptions::new()
                 .with_panel_open(ctx.panel_open)
+                .with_hovered_marquees(ctx.hovered_marquees)
                 .with_on_event(ctx.sink)
                 .with_assets(RenderAssets {
                     symbols: ctx.symbols,

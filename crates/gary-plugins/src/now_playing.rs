@@ -209,14 +209,16 @@ impl GaryPlugin for NowPlayingPlugin {
                                     .size(14.0)
                                     .weight(Weight::Semibold)
                                     .tone(Tone::Fg)
-                                    .truncate(),
+                                    .max_width(200.0)
+                                    .marquee(),
                             );
                             if let Some(sub) = subtitle(snap) {
                                 ui.label(
                                     Label::new(sub)
                                         .size(12.5)
                                         .tone(Tone::FgSecondary)
-                                        .truncate(),
+                                        .max_width(200.0)
+                                        .marquee(),
                                 );
                             }
                         });
@@ -541,6 +543,20 @@ mod tests {
                 });
                 prop_assert_eq!(actual_bar_label, Some(expected_bar_label));
 
+                let expected_title = trimmed_non_empty(title).map(str::to_owned);
+                let actual_title = panel.find_map(&mut |n| {
+                    if let UiNode::Label(l) = n
+                        && l.weight == Some(Weight::Semibold)
+                    {
+                        prop_assert!(l.marquee);
+                        prop_assert_eq!(l.max_width, Some(200.0));
+                        Some(l.text.clone())
+                    } else {
+                        None
+                    }
+                });
+                prop_assert_eq!(actual_title, expected_title);
+
                 let expected_subtitle = match (trimmed_non_empty(artist), trimmed_non_empty(album))
                 {
                     (Some(a), Some(b)) => Some(format!("{a} · {b}")),
@@ -552,6 +568,8 @@ mod tests {
                     if let UiNode::Label(l) = n
                         && l.tone == Some(Tone::FgSecondary)
                     {
+                        prop_assert!(l.marquee);
+                        prop_assert_eq!(l.max_width, Some(200.0));
                         Some(l.text.clone())
                     } else {
                         None

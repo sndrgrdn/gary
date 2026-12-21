@@ -5,7 +5,7 @@ mod controls;
 mod icons;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -52,6 +52,7 @@ pub struct RenderAssets<'a> {
 pub struct RenderOptions<'a> {
     pub on_event: Option<UiEventSink>,
     pub assets: RenderAssets<'a>,
+    pub hovered_marquees: Option<&'a Rc<RefCell<BTreeSet<String>>>>,
     pub panel_open: bool,
 }
 
@@ -83,6 +84,16 @@ impl<'a> RenderOptions<'a> {
         self
     }
 
+    /// Attaches the hovered-marquee key set owned outside `SlotCell` borrow scope.
+    #[must_use]
+    pub fn with_hovered_marquees(
+        mut self,
+        hovered_marquees: Option<&'a Rc<RefCell<BTreeSet<String>>>>,
+    ) -> Self {
+        self.hovered_marquees = hovered_marquees;
+        self
+    }
+
     /// Marks the rendered menu bar item as active when its panel surface is currently open.
     #[must_use]
     pub fn with_panel_open(mut self, panel_open: bool) -> Self {
@@ -95,6 +106,7 @@ pub(super) struct LowerCtx<'a> {
     pub(super) tokens: &'a ThemeTokens,
     pub(super) on_event: Option<&'a UiEventSink>,
     pub(super) assets: RenderAssets<'a>,
+    pub(super) hovered_marquees: Option<&'a Rc<RefCell<BTreeSet<String>>>>,
     pub(super) panel_open: bool,
     local_icons: IconCache,
     control_counts: BTreeMap<(&'static str, String), usize>,
@@ -211,6 +223,7 @@ pub fn render_tree_to_el(tokens: &ThemeTokens, tree: &UiTree, opts: RenderOption
         tokens,
         on_event: opts.on_event.as_ref(),
         assets: opts.assets,
+        hovered_marquees: opts.hovered_marquees,
         panel_open: opts.panel_open,
         local_icons: IconCache::new(),
         control_counts: BTreeMap::new(),
@@ -399,35 +412,67 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
                 let w = p.width.or(p.max_width).unwrap_or(200.0);
                 let est_text_px = (p.text.chars().count() as f32) * size * 0.62;
                 if est_text_px > w && !p.text.is_empty() {
-                    let gap = 36.0;
-                    let speed = 44.0;
-                    let period =
-                        ((f64::from(est_text_px) + f64::from(gap)) / speed).clamp(1.5, 30.0);
                     let viewport_key = cx.next_key("marquee", &p.text);
-                    let copy = |idx: usize| {
-                        row()
-                            .key(format!("{viewport_key}:c{idx}"))
-                            .pr(gap)
+                    let active = cx.hovered_marquees.is_some_and(|set| {
+                        set.try_borrow().is_ok_and(|g| g.contains(&viewport_key))
+                    });
+                    let mut vp = row().key(viewport_key.clone()).w(w).clip_x();
+                    if let Some(set) = cx.hovered_marquees {
+                        let set = Rc::clone(set);
+                        let key = viewport_key.clone();
+                        vp = vp.on_hover_change_any(move |inside, tx| {
+                            if let Ok(mut g) = set.try_borrow_mut() {
+                                let changed = if inside {
+                                    g.insert(key.clone())
+                                } else {
+                                    g.remove(&key)
+                                };
+                                if changed {
+                                    tx.instant();
+                                }
+                            }
+                        });
+                    }
+                    if active {
+                        let gap = 36.0;
+                        let speed = 44.0;
+                        let period =
+                            ((f64::from(est_text_px) + f64::from(gap)) / speed).clamp(1.5, 30.0);
+                        let copy = |idx: usize| {
+                            row()
+                                .key(format!("{viewport_key}:c{idx}"))
+                                .pr(gap)
+                                .shrink_by(0.0)
+                                .child(
+                                    text(&p.text)
+                                        .font(style)
+                                        .color(color)
+                                        .nowrap()
+                                        .shrink_by(0.0),
+                                )
+                        };
+                        let track = row()
+                            .key(format!("{viewport_key}:track"))
                             .shrink_by(0.0)
-                            .child(
-                                text(&p.text)
-                                    .font(style)
-                                    .color(color)
-                                    .nowrap()
-                                    .shrink_by(0.0),
-                            )
-                    };
-                    let track = row()
-                        .key(format!("{viewport_key}:track"))
-                        .shrink_by(0.0)
-                        .child(copy(0))
-                        .child(copy(1))
-                        .child(copy(2))
-                        .looping(
-                            LoopSpec::slide(period, [0.0, 0.0], [-1.0 / 3.0, 0.0])
-                                .easing(Easing::LINEAR),
+                            .child(copy(0))
+                            .child(copy(1))
+                            .child(copy(2))
+                            .looping(
+                                LoopSpec::slide(period, [0.0, 0.0], [-1.0 / 3.0, 0.0])
+                                    .easing(Easing::LINEAR),
+                            );
+                        vp = vp.child(track);
+                    } else {
+                        vp = vp.child(
+                            text(&p.text)
+                                .font(style)
+                                .color(color)
+                                .max_w(w)
+                                .nowrap()
+                                .truncate_fade(),
                         );
-                    return row().key(viewport_key).w(w).clip_x().child(track);
+                    }
+                    return vp;
                 }
                 return text(&p.text)
                     .font(style)

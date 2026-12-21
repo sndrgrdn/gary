@@ -7,6 +7,7 @@
 mod interact;
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use gary_types::{InvariantViolation, ensure};
@@ -223,6 +224,7 @@ struct CachedRuntime {
 #[derive(Default)]
 pub(crate) struct HeadlessEngine {
     cached: Option<CachedRuntime>,
+    interactive: BTreeMap<String, CachedRuntime>,
     pub(super) symbols: Option<SymbolResolver>,
     pub(super) artwork_cache: Option<Rc<RefCell<ArtworkCache>>>,
     pub(super) icon_cache: Option<Rc<RefCell<IconCache>>>,
@@ -236,16 +238,32 @@ impl HeadlessEngine {
     ) -> Self {
         Self {
             cached: None,
+            interactive: BTreeMap::new(),
             symbols,
             artwork_cache,
             icon_cache,
         }
     }
 
+    pub(crate) fn clear_interactive(&mut self) {
+        self.interactive.clear();
+    }
+
+    pub(crate) fn evict_plugin(&mut self, plugin: &gary_types::PluginId) {
+        let prefix = format!("{}:", plugin.as_str());
+        self.interactive.retain(|k, _| !k.starts_with(&prefix));
+        self.interactive.remove("builtin.bar");
+    }
+
     pub(crate) fn check_invariants(&self) -> Result<(), InvariantViolation> {
         if let Some(cached) = &self.cached {
             ensure(cached.rt.state.builder.is_none(), "HeadlessEngine", || {
                 "cached headless runtime retained a stale view builder".to_owned()
+            })?;
+        }
+        for (key, entry) in &self.interactive {
+            ensure(entry.rt.state.builder.is_none(), "HeadlessEngine", || {
+                format!("interactive runtime {key:?} retained a stale view builder")
             })?;
         }
         if let Some(cache) = &self.artwork_cache {
@@ -282,51 +300,66 @@ impl HeadlessEngine {
         builder: HeadlessViewBuilder,
         f: impl FnOnce(&mut Runtime<CachedHeadlessState>) -> R,
     ) -> R {
-        let entry = self.cached.get_or_insert_with(|| {
-            let mut rt = Runtime::new(
-                CachedHeadlessState { builder: None },
-                cached_headless_view,
-                logical_size,
-                Env::new(dark, scale),
-            );
-            rt.transparent = true;
-            CachedRuntime {
-                rt,
-                text_attached: false,
-            }
-        });
-        if need_text_atlas && !entry.text_attached {
-            attach_text(&mut entry.rt.text.atlas);
-            entry.text_attached = true;
-        }
-        entry.rt.set_viewport(logical_size, scale);
-        entry.rt.set_system_dark(dark);
-        entry.rt.state.builder = Some(builder);
-        entry.rt.settle_all();
-        if need_text_atlas {
-            let _ = entry.rt.frame(0.0);
-        } else {
-            let _ = entry.rt.step_headless(0.0);
-        }
-        let out = f(&mut entry.rt);
-        // Drop captured state immediately so no `SlotRuntime` or `BarSnapshot` is retained.
-        entry.rt.state.builder = None;
-        out
+        let entry = self
+            .cached
+            .get_or_insert_with(|| new_cached_runtime(logical_size, scale, dark));
+        drive_runtime(
+            entry,
+            logical_size,
+            scale,
+            dark,
+            need_text_atlas,
+            builder,
+            f,
+        )
     }
 
-    fn render_el(
+    pub(super) fn with_interactive_runtime<R>(
         &mut self,
+        target_key: String,
         logical_size: (f32, f32),
+        scale: f32,
+        dark: bool,
+        builder: HeadlessViewBuilder,
+        f: impl FnOnce(&mut Runtime<CachedHeadlessState>) -> R,
+    ) -> R {
+        let entry = self
+            .interactive
+            .entry(target_key)
+            .or_insert_with(|| new_cached_runtime(logical_size, scale, dark));
+        drive_runtime(entry, logical_size, scale, dark, false, builder, f)
+    }
+
+    pub(crate) fn render_bar(
+        &mut self,
+        bar: crate::bar_layout::BarSnapshot,
         opts: FrameOptions,
-        build: impl Fn(&mut Cx<CachedHeadlessState>) -> El + 'static,
     ) -> Result<HeadlessFrame, String> {
-        let ((w, h), scale, pixel_size) = normalize_frame_size(logical_size, opts.scale);
-        self.with_runtime(
+        let size = (bar.display.frame.size.width as f32, bar.height);
+        let ((w, h), scale, pixel_size) = normalize_frame_size(size, opts.scale);
+        let live_hover = !opts.render_png && self.interactive.contains_key("builtin.bar");
+        let entry = if live_hover {
+            self.interactive.get_mut("builtin.bar")
+        } else {
+            None
+        };
+        let entry = entry.unwrap_or_else(|| {
+            self.cached
+                .get_or_insert_with(|| new_cached_runtime((w, h), scale, opts.dark))
+        });
+        drive_runtime(
+            entry,
             (w, h),
             scale,
             opts.dark,
             opts.render_png,
-            Box::new(build),
+            Box::new(move |cx| {
+                if live_hover {
+                    bar.render_with_sinks(cx, |_| None)
+                } else {
+                    bar.render(cx)
+                }
+            }),
             |rt| {
                 collect_frame(
                     rt,
@@ -340,41 +373,58 @@ impl HeadlessEngine {
         )
     }
 
-    pub(crate) fn render_bar(
-        &mut self,
-        bar: crate::bar_layout::BarSnapshot,
-        opts: FrameOptions,
-    ) -> Result<HeadlessFrame, String> {
-        let size = (bar.display.frame.size.width as f32, bar.height);
-        self.render_el(size, opts, move |cx| bar.render(cx))
-    }
-
     pub(crate) fn render_surface(
         &mut self,
+        target_key: &str,
         snapshot: SurfaceSnapshot,
         logical_size: (f32, f32),
         opts: FrameOptions,
     ) -> Result<HeadlessFrame, String> {
+        let ((w, h), scale, pixel_size) = normalize_frame_size(logical_size, opts.scale);
         let symbols = self.symbols.clone();
         let artwork_cache = self.artwork_cache.clone();
         let icon_cache = self.icon_cache.clone();
-        self.render_el(logical_size, opts, move |_cx| {
-            col()
-                .w_full()
-                .h_full()
-                .child(snapshot.runtime.render_surface_el(
-                    &snapshot.surface,
-                    &snapshot.tokens,
-                    RenderCtx {
-                        sink: None,
-                        symbols: symbols.as_ref(),
-                        artwork_cache: artwork_cache.as_ref(),
-                        artwork_url: snapshot.artwork_url.as_deref(),
-                        icon_cache: icon_cache.as_ref(),
-                        panel_open: false,
-                    },
-                ))
-        })
+        let live_hover = !opts.render_png && self.interactive.contains_key(target_key);
+        let hovered_override = (!live_hover).then(|| snapshot.runtime.hovered_marquees_snapshot());
+        let entry = if live_hover {
+            self.interactive.get_mut(target_key)
+        } else {
+            None
+        };
+        let entry = entry.unwrap_or_else(|| {
+            self.cached
+                .get_or_insert_with(|| new_cached_runtime((w, h), scale, opts.dark))
+        });
+        drive_runtime(
+            entry,
+            (w, h),
+            scale,
+            opts.dark,
+            opts.render_png,
+            Box::new(move |_cx| {
+                let hovered = hovered_override
+                    .as_ref()
+                    .unwrap_or_else(|| snapshot.runtime.hovered_marquees());
+                surface_root(
+                    &snapshot,
+                    None,
+                    symbols.as_ref(),
+                    artwork_cache.as_ref(),
+                    icon_cache.as_ref(),
+                    Some(hovered),
+                )
+            }),
+            |rt| {
+                collect_frame(
+                    rt,
+                    (w, h),
+                    pixel_size,
+                    scale,
+                    opts.render_png,
+                    opts.collect_elements,
+                )
+            },
+        )
     }
 
     pub(crate) fn measure_bar_widget_rects(
@@ -417,6 +467,7 @@ impl HeadlessEngine {
         let artwork_cache = self.artwork_cache.clone();
         let icon_cache = self.icon_cache.clone();
         let artwork_url = artwork_url.map(str::to_owned);
+        let hovered_snapshot = runtime.hovered_marquees_snapshot();
         self.with_runtime(
             (bound_w, bound_h),
             1.0,
@@ -432,6 +483,7 @@ impl HeadlessEngine {
                         artwork_cache: artwork_cache.as_ref(),
                         artwork_url: artwork_url.as_deref(),
                         icon_cache: icon_cache.as_ref(),
+                        hovered_marquees: Some(&hovered_snapshot),
                         panel_open: false,
                     },
                 );
@@ -458,6 +510,75 @@ impl HeadlessEngine {
             },
         )
     }
+}
+
+pub(super) fn surface_root(
+    snapshot: &SurfaceSnapshot,
+    sink: Option<crate::ui_lower::UiEventSink>,
+    symbols: Option<&SymbolResolver>,
+    artwork_cache: Option<&Rc<RefCell<ArtworkCache>>>,
+    icon_cache: Option<&Rc<RefCell<IconCache>>>,
+    hovered_marquees: Option<&Rc<RefCell<std::collections::BTreeSet<String>>>>,
+) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .child(snapshot.runtime.render_surface_el(
+            &snapshot.surface,
+            &snapshot.tokens,
+            RenderCtx {
+                sink,
+                symbols,
+                artwork_cache,
+                artwork_url: snapshot.artwork_url.as_deref(),
+                icon_cache,
+                hovered_marquees,
+                panel_open: false,
+            },
+        ))
+}
+
+fn new_cached_runtime(logical_size: (f32, f32), scale: f32, dark: bool) -> CachedRuntime {
+    let mut rt = Runtime::new(
+        CachedHeadlessState { builder: None },
+        cached_headless_view,
+        logical_size,
+        Env::new(dark, scale),
+    );
+    rt.transparent = true;
+    CachedRuntime {
+        rt,
+        text_attached: false,
+    }
+}
+
+fn drive_runtime<R>(
+    entry: &mut CachedRuntime,
+    logical_size: (f32, f32),
+    scale: f32,
+    dark: bool,
+    need_text_atlas: bool,
+    builder: HeadlessViewBuilder,
+    f: impl FnOnce(&mut Runtime<CachedHeadlessState>) -> R,
+) -> R {
+    if need_text_atlas && !entry.text_attached {
+        attach_text(&mut entry.rt.text.atlas);
+        entry.text_attached = true;
+    }
+    entry.rt.set_viewport(logical_size, scale);
+    entry.rt.set_system_dark(dark);
+    entry.rt.state.builder = Some(builder);
+    entry.rt.settle_all();
+    if need_text_atlas {
+        let _ = entry.rt.frame(0.0);
+    } else {
+        let _ = entry.rt.step_headless(0.0);
+        let _ = entry.rt.step_headless(0.0);
+    }
+    let out = f(&mut entry.rt);
+    // Drop captured state immediately so no `SlotRuntime` or `BarSnapshot` is retained.
+    entry.rt.state.builder = None;
+    out
 }
 
 fn collect_frame<S: 'static>(

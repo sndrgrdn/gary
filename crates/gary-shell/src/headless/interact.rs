@@ -6,12 +6,13 @@ use std::rc::Rc;
 
 use gary_plugin_sdk::UiEvent;
 use gary_types::PluginId;
-use rune::{ElementInfo, Runtime, col};
+use rune::{ElementInfo, Runtime};
 
-use crate::driver::RenderCtx;
 use crate::ui_lower::UiEventSink;
 
-use super::{CachedHeadlessState, HeadlessEngine, SurfaceSnapshot, normalize_frame_size};
+use super::{
+    CachedHeadlessState, HeadlessEngine, SurfaceSnapshot, normalize_frame_size, surface_root,
+};
 
 /// Interactive headless action dispatched against a rendered Rune tree.
 pub(crate) enum HeadlessInteraction<'a> {
@@ -29,6 +30,7 @@ pub(crate) struct InteractionOutcome<T> {
 impl HeadlessEngine {
     pub(crate) fn interact_surface(
         &mut self,
+        target_key: String,
         snapshot: SurfaceSnapshot,
         logical_size: (f32, f32),
         interaction: HeadlessInteraction<'_>,
@@ -40,27 +42,20 @@ impl HeadlessEngine {
         let symbols = self.symbols.clone();
         let artwork_cache = self.artwork_cache.clone();
         let icon_cache = self.icon_cache.clone();
-        let matched = self.with_runtime(
+        let matched = self.with_interactive_runtime(
+            target_key,
             (w, h),
             scale,
             true,
-            false,
             Box::new(move |_cx| {
-                col()
-                    .w_full()
-                    .h_full()
-                    .child(snapshot.runtime.render_surface_el(
-                        &snapshot.surface,
-                        &snapshot.tokens,
-                        RenderCtx {
-                            sink: Some(Rc::clone(&sink)),
-                            symbols: symbols.as_ref(),
-                            artwork_cache: artwork_cache.as_ref(),
-                            artwork_url: snapshot.artwork_url.as_deref(),
-                            icon_cache: icon_cache.as_ref(),
-                            panel_open: false,
-                        },
-                    ))
+                surface_root(
+                    &snapshot,
+                    Some(Rc::clone(&sink)),
+                    symbols.as_ref(),
+                    artwork_cache.as_ref(),
+                    icon_cache.as_ref(),
+                    Some(snapshot.runtime.hovered_marquees()),
+                )
             }),
             |rt| apply_headless_interaction(rt, interaction),
         );
@@ -77,11 +72,11 @@ impl HeadlessEngine {
         let ((w, h), scale, _) = normalize_frame_size(size, 1.0);
         let collected: Rc<RefCell<Vec<(PluginId, UiEvent)>>> = Rc::new(RefCell::new(Vec::new()));
         let sink_events = Rc::clone(&collected);
-        let matched = self.with_runtime(
+        let matched = self.with_interactive_runtime(
+            "builtin.bar".to_owned(),
             (w, h),
             scale,
             true,
-            false,
             Box::new(move |cx| {
                 bar.render_with_sinks(cx, |plugin: &PluginId| {
                     let id = plugin.clone();

@@ -133,7 +133,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
             };
             driver
                 .headless
-                .render_surface(snap, size, TREE_FRAME_OPTS)
+                .render_surface(&target.to_string(), snap, size, TREE_FRAME_OPTS)
                 .ok()
                 .map(|frame| {
                     (
@@ -175,7 +175,9 @@ fn try_interact(
             tokens: driver.theme_tokens,
             artwork_url: driver.last_artwork_url.clone(),
         };
-        let outcome = driver.headless.interact_surface(snap, size, interaction);
+        let outcome = driver
+            .headless
+            .interact_surface(target.to_string(), snap, size, interaction);
         return Some(InteractionOutcome {
             matched: outcome.matched,
             events: outcome
@@ -315,7 +317,7 @@ fn handle_capture(
         };
         driver
             .headless
-            .render_surface(snap, size, CAPTURE_FRAME_OPTS)
+            .render_surface(&target.to_string(), snap, size, CAPTURE_FRAME_OPTS)
     };
 
     let frame = match rendered {

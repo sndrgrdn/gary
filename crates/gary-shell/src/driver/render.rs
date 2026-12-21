@@ -211,6 +211,7 @@ impl ShellDriver {
                 .then_some(self.last_artwork_url.as_deref())
                 .flatten(),
             icon_cache: Some(&self.icon_cache),
+            hovered_marquees: self.plugins.get(plugin).map(SlotRuntime::hovered_marquees),
             panel_open: self.is_panel_open(plugin),
         }
     }
