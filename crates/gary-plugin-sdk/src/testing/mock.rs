@@ -3,8 +3,10 @@
 use std::collections::BTreeSet;
 
 use crate::domain::{
-    AirplayTarget, AudioSnapshot, BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState,
-    DeviceSummary, DisplayLevel, Level, Percent, Scope, Transport,
+    AirplayTarget, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot,
+    BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState, DeviceSummary, DisplayLevel,
+    FocusSnapshot, Level, NowPlayingCommand, NowPlayingSnapshot, Percent, Scope, Transport,
+    WifiNetwork, WifiRadioState, WifiSnapshot,
 };
 use crate::effects::Effect;
 use crate::plugin::{EffectRunner, Input};
@@ -14,6 +16,13 @@ pub struct MockHost {
     pub audio: AudioSnapshot,
     pub brightness: BrightnessSnapshot,
     pub clock: ClockSnapshot,
+    pub bluetooth: BluetoothSnapshot,
+    pub battery: BatterySnapshot,
+    pub focus: FocusSnapshot,
+    pub now_playing: NowPlayingSnapshot,
+    pub wifi: WifiSnapshot,
+    pub wifi_networks: Vec<WifiNetwork>,
+    pub power_awake: AwakeMode,
     pub airplay_targets: Vec<AirplayTarget>,
     pub fail_next_effect: Option<String>,
     pub recorded_effects: Vec<Effect>,
@@ -90,6 +99,13 @@ impl MockHost {
                 text: "12:34".to_owned(),
                 formatted: "12:34".to_owned(),
             },
+            bluetooth: BluetoothSnapshot::default(),
+            battery: BatterySnapshot::default(),
+            focus: FocusSnapshot::default(),
+            now_playing: None,
+            wifi: WifiSnapshot::default(),
+            wifi_networks: Vec::new(),
+            power_awake: AwakeMode::Off,
             airplay_targets: vec![AirplayTarget {
                 name: "Living Room".to_owned(),
                 selected: false,
@@ -199,6 +215,93 @@ impl EffectRunner for MockHost {
                 {
                     d.brightness = Some(level);
                 }
+                None
+            }
+            Effect::BluetoothSetPower(enabled) => {
+                if let Some(msg) = self.fail_next_effect.take() {
+                    return Some(Input::EffectFailed(msg));
+                }
+                self.bluetooth.power = Some(enabled);
+                None
+            }
+            Effect::BluetoothDiscover(_) => self.fail_next_effect.take().map(Input::EffectFailed),
+            Effect::BluetoothConnect(address) => {
+                if let Some(msg) = self.fail_next_effect.take() {
+                    return Some(Input::EffectFailed(msg));
+                }
+                if let Some(dev) = self
+                    .bluetooth
+                    .devices
+                    .iter_mut()
+                    .find(|d| d.address == address)
+                {
+                    dev.connected = true;
+                }
+                None
+            }
+            Effect::BluetoothDisconnect(address) => {
+                if let Some(msg) = self.fail_next_effect.take() {
+                    return Some(Input::EffectFailed(msg));
+                }
+                if let Some(dev) = self
+                    .bluetooth
+                    .devices
+                    .iter_mut()
+                    .find(|d| d.address == address)
+                {
+                    dev.connected = false;
+                }
+                None
+            }
+            Effect::BluetoothPair(_) => self.fail_next_effect.take().map(Input::EffectFailed),
+            Effect::NowPlayingControl(cmd) => {
+                if let Some(msg) = self.fail_next_effect.take() {
+                    return Some(Input::EffectFailed(msg));
+                }
+                if let Some(track) = self.now_playing.as_mut() {
+                    match cmd {
+                        NowPlayingCommand::Play => track.playing = true,
+                        NowPlayingCommand::Pause => track.playing = false,
+                        NowPlayingCommand::Toggle => track.playing = !track.playing,
+                        NowPlayingCommand::Next | NowPlayingCommand::Previous => {}
+                    }
+                }
+                None
+            }
+            Effect::NowPlayingSeek(seconds) => {
+                if let Some(msg) = self.fail_next_effect.take() {
+                    return Some(Input::EffectFailed(msg));
+                }
+                if let Some(track) = self.now_playing.as_mut() {
+                    track.elapsed_secs = Some(seconds.max(0.0));
+                }
+                None
+            }
+            Effect::WifiSetPower(enabled) => {
+                if let Some(msg) = self.fail_next_effect.take() {
+                    return Some(Input::EffectFailed(msg));
+                }
+                self.wifi.radio = if enabled {
+                    WifiRadioState::Disconnected
+                } else {
+                    WifiRadioState::Off
+                };
+                None
+            }
+            Effect::WifiScan => {
+                if let Some(msg) = self.fail_next_effect.take() {
+                    return Some(Input::EffectFailed(msg));
+                }
+                Some(Input::WifiScanned(self.wifi_networks.clone()))
+            }
+            Effect::WifiJoin { .. } | Effect::WifiForget(_) | Effect::PowerExecute(_) => {
+                self.fail_next_effect.take().map(Input::EffectFailed)
+            }
+            Effect::PowerSetAwake(mode) => {
+                if let Some(msg) = self.fail_next_effect.take() {
+                    return Some(Input::EffectFailed(msg));
+                }
+                self.power_awake = mode;
                 None
             }
             Effect::LogInfo(msg) => {

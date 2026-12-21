@@ -126,6 +126,14 @@ pub struct StackProps {
     pub children: Vec<NodeId>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SegmentedProps {
+    pub options: Vec<String>,
+    pub selected: u32,
+    pub disabled: bool,
+    pub on_select: Option<ActionId>,
+}
+
 /// One node in a flat-arena [`UiTree`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiNode {
@@ -141,6 +149,7 @@ pub enum UiNode {
     IconButton(IconButtonProps),
     ProgressTrack(ProgressTrackProps),
     EmptyState(EmptyStateProps),
+    Segmented(SegmentedProps),
     Symbol(SymbolProps),
     Label(LabelProps),
     Row(StackProps),
@@ -233,6 +242,7 @@ impl UiTree {
             | UiNode::Hairline
             | UiNode::ProgressTrack(_)
             | UiNode::EmptyState(_)
+            | UiNode::Segmented(_)
             | UiNode::Symbol(_)
             | UiNode::Label(_)
             | UiNode::Spacer => &[],
@@ -256,6 +266,7 @@ pub enum UiEvent {
     Scroll { action: ActionId, dy: f32 },
     Toggle { action: ActionId, checked: bool },
     Change { action: ActionId, value: Percent },
+    Select { action: ActionId, index: u32 },
 }
 
 /// Event mapping stored per [`ActionId`].
@@ -266,6 +277,7 @@ pub(crate) enum ActionBinding<E> {
     Scroll(Rc<dyn Fn(f32) -> E>),
     Toggle(Rc<dyn Fn(bool) -> E>),
     Change(Rc<dyn Fn(Percent) -> E>),
+    Select(Rc<dyn Fn(u32) -> E>),
 }
 
 /// Per-surface table resolving host [`UiEvent`]s into plugin events.
@@ -294,7 +306,8 @@ impl<E: Clone> ActionMap<E> {
             | UiEvent::MiddlePress(id)
             | UiEvent::Scroll { action: id, .. }
             | UiEvent::Toggle { action: id, .. }
-            | UiEvent::Change { action: id, .. } => id,
+            | UiEvent::Change { action: id, .. }
+            | UiEvent::Select { action: id, .. } => id,
         };
         match (ev, self.bindings.get(&id)?) {
             (UiEvent::Press(_), ActionBinding::Press(e))
@@ -302,6 +315,7 @@ impl<E: Clone> ActionMap<E> {
             (UiEvent::Scroll { dy, .. }, ActionBinding::Scroll(f)) => Some(f(dy)),
             (UiEvent::Toggle { checked, .. }, ActionBinding::Toggle(f)) => Some(f(checked)),
             (UiEvent::Change { value, .. }, ActionBinding::Change(f)) => Some(f(value)),
+            (UiEvent::Select { index, .. }, ActionBinding::Select(f)) => Some(f(index)),
             _ => None,
         }
     }
@@ -324,6 +338,10 @@ impl<E: Clone> ActionMap<E> {
                 ActionBinding::Change(_) => UiEvent::Change {
                     action: *id,
                     value: Percent::clamped(0.5),
+                },
+                ActionBinding::Select(_) => UiEvent::Select {
+                    action: *id,
+                    index: 0,
                 },
             })
             .collect()

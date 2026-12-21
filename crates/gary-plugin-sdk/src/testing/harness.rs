@@ -1,6 +1,10 @@
 //! High-level plugin test harness driving UI events and asserting observed effects.
 
-use crate::domain::{AirplayTarget, AudioSnapshot, BrightnessSnapshot, ClockSnapshot, Percent};
+use crate::domain::{
+    AirplayTarget, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot,
+    BrightnessSnapshot, ClockSnapshot, FocusSnapshot, NowPlayingSnapshot, Percent, WifiNetwork,
+    WifiSnapshot,
+};
 use crate::effects::Effect;
 use crate::plugin::{GaryPlugin, Input, Runtime, RuntimeError};
 use crate::testing::MockHost;
@@ -51,6 +55,54 @@ impl<P: GaryPlugin> Harness<P> {
     #[must_use]
     pub fn with_airplay(mut self, targets: Vec<AirplayTarget>) -> Self {
         self.host.airplay_targets = targets;
+        self
+    }
+
+    #[must_use]
+    pub fn with_bluetooth(mut self, bluetooth: BluetoothSnapshot) -> Self {
+        self.host.bluetooth = bluetooth.clone();
+        self.runtime.topics_mut().bluetooth = Some(bluetooth);
+        self
+    }
+
+    #[must_use]
+    pub fn with_battery(mut self, battery: BatterySnapshot) -> Self {
+        self.host.battery = battery;
+        self.runtime.topics_mut().battery = Some(battery);
+        self
+    }
+
+    #[must_use]
+    pub fn with_focus(mut self, focus: FocusSnapshot) -> Self {
+        self.host.focus = focus.clone();
+        self.runtime.topics_mut().focus = Some(focus);
+        self
+    }
+
+    #[must_use]
+    pub fn with_now_playing(mut self, now_playing: NowPlayingSnapshot) -> Self {
+        self.host.now_playing = now_playing.clone();
+        self.runtime.topics_mut().now_playing = Some(now_playing);
+        self
+    }
+
+    #[must_use]
+    pub fn with_wifi(mut self, wifi: WifiSnapshot) -> Self {
+        self.host.wifi = wifi.clone();
+        self.runtime.topics_mut().wifi = Some(wifi);
+        self
+    }
+
+    #[must_use]
+    pub fn with_wifi_networks(mut self, networks: Vec<WifiNetwork>) -> Self {
+        self.host.wifi_networks = networks;
+        self
+    }
+
+    #[must_use]
+    pub fn with_power_awake(mut self, mode: AwakeMode) -> Self {
+        self.host.power_awake = mode;
+        self.runtime.topics_mut().power_awake = Some(mode);
         self
     }
 
@@ -191,6 +243,22 @@ impl<P: GaryPlugin> Harness<P> {
             panic!("surface {surface} has no icon button {label:?}");
         };
         self.dispatch_ui(UiEvent::Press(action));
+    }
+
+    #[track_caller]
+    #[expect(clippy::panic, reason = "test harness assertion helper")]
+    pub fn select_segmented(&mut self, surface: &str, index: u32) {
+        let tree = self.render_tree(surface);
+        let Some(action) = tree.nodes.iter().find_map(|node| {
+            if let UiNode::Segmented(p) = node {
+                p.on_select
+            } else {
+                None
+            }
+        }) else {
+            panic!("surface {surface} has no segmented control with on_select");
+        };
+        self.dispatch_ui(UiEvent::Select { action, index });
     }
 
     pub fn clear_effects(&mut self) {

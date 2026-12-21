@@ -476,6 +476,69 @@ fn render_node(
             }
             container
         }
+        ui::Node::Segmented(p) => {
+            let track_bg = tokens.fg.alpha(if tokens.is_dark { 0.08 } else { 0.06 });
+            let mut track = row()
+                .w_full()
+                .h(28.0)
+                .px(2.0)
+                .py(2.0)
+                .gap(2.0)
+                .radius(8.0)
+                .items_center()
+                .fill(track_bg)
+                .border(1.0, tokens.border_subtle);
+            for (idx, option_label) in p.options.iter().enumerate() {
+                let selected = idx as u32 == p.selected;
+                let text_color = if p.disabled {
+                    tokens.fg_faint
+                } else if selected {
+                    tokens.fg
+                } else {
+                    tokens.fg_secondary
+                };
+                let mut seg = row()
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .h_full()
+                    .px(6.0)
+                    .radius(6.0)
+                    .center()
+                    .label(option_label)
+                    .child(
+                        text(option_label)
+                            .font(TextStyle::new(11.5, if selected { 500.0 } else { 400.0 }))
+                            .color(text_color)
+                            .nowrap()
+                            .truncate(),
+                    );
+                if selected {
+                    seg = seg.fill(tokens.selected).box_shadow(thumb_shadow());
+                }
+                if !p.disabled {
+                    seg = seg
+                        .hover(if selected {
+                            tokens.selected_hover
+                        } else {
+                            tokens.hover
+                        })
+                        .press(tokens.press)
+                        .hover_motion(anim, anim)
+                        .cursor(Cursor::Pointer);
+                    if let Some(sink) = on_event
+                        && let Some(action) = p.on_select
+                    {
+                        let sink = Rc::clone(sink);
+                        let index = idx as u32;
+                        seg = seg.on_press(TxHandler::any(move |_| {
+                            sink(ui::UiEvent::Select(ui::SelectEvent { action, index }));
+                        }));
+                    }
+                }
+                track = track.child(seg);
+            }
+            track
+        }
         ui::Node::Symbol(p) => render_icon(
             p.icon,
             p.size.unwrap_or(14.0),

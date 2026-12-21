@@ -104,6 +104,7 @@ impl ShellDriver {
             }
         };
 
+        wasm_slot.set_awake_mode(self.awake_mode);
         if let Err(err) = wasm_slot.seed_platform_topics(None) {
             self.fail_wasm_start(slot, vm_id, err.to_string(), next);
             return;
@@ -188,6 +189,25 @@ impl ShellDriver {
                 }
                 HostCommand::TimerCancel(token) => {
                     self.wasm_timers.remove(&(slot.clone(), token));
+                }
+                HostCommand::PowerAwakeChanged(mode) => {
+                    self.awake_mode = mode;
+                    let update =
+                        gary_wasm::TopicUpdate::PowerAwake(gary_wasm::awake_mode_to_wit(mode));
+                    let targets: Vec<SlotKey> = self
+                        .vms
+                        .iter()
+                        .filter(|(_, loaded)| loaded.runtime.is_wasm())
+                        .map(|(key, _)| key.clone())
+                        .collect();
+                    for target in targets {
+                        if self.invoke_wasm_slot(now, &target, "power-awake", next, |w| {
+                            w.set_awake_mode(mode);
+                            w.on_topic(&update)
+                        }) {
+                            self.mark_slot_dirty(&target);
+                        }
+                    }
                 }
             }
         }

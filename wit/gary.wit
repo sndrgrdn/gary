@@ -54,6 +54,31 @@ interface ui {
         battery-full,
         warning,
         settings,
+        antenna-slash,
+        keyboard,
+        mouse,
+        watch,
+        ipad,
+        lock-shield,
+        wifi-slash,
+        wifi-warning,
+        refresh,
+        music-note,
+        play,
+        pause,
+        forward,
+        backward,
+        battery-75,
+        battery-50,
+        battery-25,
+        battery-0,
+        battery-charging,
+        bolt,
+        moon,
+        cup-saucer,
+        lock,
+        power,
+        rotate-ccw,
     }
 
     record symbol-props {
@@ -156,6 +181,13 @@ interface ui {
         children: list<node-id>,
     }
 
+    record segmented-props {
+        options: list<string>,
+        selected: u32,
+        disabled: bool,
+        on-select: option<action-id>,
+    }
+
     variant node {
         bar-pill(bar-pill-props),
         popover(popover-props),
@@ -169,6 +201,7 @@ interface ui {
         icon-button(icon-button-props),
         progress-track(progress-track-props),
         empty-state(empty-state-props),
+        segmented(segmented-props),
         symbol(symbol-props),
         label(label-props),
         row(stack-props),
@@ -196,12 +229,18 @@ interface ui {
         value: f32,
     }
 
+    record select-event {
+        action: action-id,
+        index: u32,
+    }
+
     variant ui-event {
         press(action-id),
         middle-press(action-id),
         scroll(scroll-event),
         toggle(toggle-event),
         change(change-event),
+        select(select-event),
     }
 }
 
@@ -329,6 +368,130 @@ interface bluetooth {
     discover: func(enabled: bool) -> result<_, string>;
     connect: func(address: string) -> result<_, string>;
     disconnect: func(address: string) -> result<_, string>;
+    pair: func(address: string) -> result<_, string>;
+}
+
+interface battery {
+    enum power-source {
+        ac,
+        battery,
+    }
+
+    record cell {
+        percent: f32,
+        source: power-source,
+        charging: bool,
+    }
+
+    variant snapshot {
+        absent,
+        present(cell),
+    }
+
+    latest: func() -> snapshot;
+}
+
+interface focus {
+    variant mode {
+        inactive,
+        active(string),
+    }
+
+    variant snapshot {
+        unavailable,
+        available(mode),
+    }
+
+    latest: func() -> snapshot;
+}
+
+interface now-playing {
+    record track {
+        title: string,
+        artist: option<string>,
+        album: option<string>,
+        playing: bool,
+        elapsed-secs: option<f64>,
+        duration-secs: option<f64>,
+    }
+
+    enum command {
+        play,
+        pause,
+        toggle,
+        next,
+        previous,
+    }
+
+    type snapshot = option<track>;
+
+    latest: func() -> snapshot;
+    control: func(cmd: command) -> result<_, string>;
+    seek: func(seconds: f64) -> result<_, string>;
+}
+
+interface wifi {
+    enum location-permission {
+        not-determined,
+        denied,
+        restricted,
+        allowed,
+    }
+
+    record network {
+        ssid: string,
+        bssid: option<string>,
+        rssi-dbm: s32,
+        noise-dbm: s32,
+        channel: option<s32>,
+        secure: bool,
+        known: bool,
+    }
+
+    record connection {
+        ssid: option<string>,
+        rssi-dbm: option<s32>,
+        transmit-rate-mbps: option<f64>,
+    }
+
+    variant radio-state {
+        unavailable,
+        off,
+        disconnected,
+        connected(connection),
+    }
+
+    record snapshot {
+        radio: radio-state,
+        location: location-permission,
+        interface-name: option<string>,
+    }
+
+    latest: func() -> snapshot;
+    set-power: func(enabled: bool) -> result<_, string>;
+    scan: func() -> result<list<network>, string>;
+    join: func(ssid: string, password: option<string>) -> result<_, string>;
+    forget: func(ssid: string) -> result<_, string>;
+}
+
+interface power {
+    enum awake-mode {
+        off,
+        system,
+        display,
+    }
+
+    enum action {
+        sleep,
+        lock,
+        restart,
+        shut-down,
+        log-out,
+    }
+
+    latest-awake: func() -> awake-mode;
+    set-awake: func(mode: awake-mode) -> result<_, string>;
+    execute: func(action: action) -> result<_, string>;
 }
 
 interface screen {
@@ -353,6 +516,11 @@ interface events {
     use audio.{snapshot as audio-snapshot};
     use brightness.{snapshot as brightness-snapshot};
     use bluetooth.{snapshot as bluetooth-snapshot};
+    use battery.{snapshot as battery-snapshot};
+    use focus.{snapshot as focus-snapshot};
+    use now-playing.{snapshot as now-playing-snapshot};
+    use wifi.{snapshot as wifi-snapshot};
+    use power.{awake-mode as power-awake-mode};
 
     flags modifiers {
         shift,
@@ -385,6 +553,11 @@ interface events {
         audio(audio-snapshot),
         brightness(brightness-snapshot),
         bluetooth(bluetooth-snapshot),
+        battery(battery-snapshot),
+        focus(focus-snapshot),
+        now-playing(now-playing-snapshot),
+        wifi(wifi-snapshot),
+        power-awake(power-awake-mode),
     }
 }
 
@@ -407,6 +580,11 @@ world plugin {
     import audio;
     import brightness;
     import bluetooth;
+    import battery;
+    import focus;
+    import now-playing;
+    import wifi;
+    import power;
     import screen;
     import timer;
     import log;

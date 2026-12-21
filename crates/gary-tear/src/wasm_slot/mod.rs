@@ -34,12 +34,7 @@ fn candidate_paths(plugin: PluginTarget, env_dir: Option<&Path>) -> Vec<PathBuf>
         ];
     }
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    vec![
-        manifest_dir.join(format!(
-            "../../tmp/gary-rust-sdk/target/wasm32-wasip2/release/gary_plugin_{name}.wasm"
-        )),
-        manifest_dir.join(format!("../../../gary-plugins/sndrgrdn.{name}/plugin.wasm")),
-    ]
+    vec![manifest_dir.join(format!("../../../gary-plugins/sndrgrdn.{name}/plugin.wasm"))]
 }
 
 fn load_fixtures() -> Result<&'static LoadedFixtures, Failure> {
@@ -110,6 +105,7 @@ impl HarvestedActions {
                 | ui::Node::SectionLabel(_)
                 | ui::Node::Hairline
                 | ui::Node::ProgressTrack(_)
+                | ui::Node::Segmented(_)
                 | ui::Node::Symbol(_)
                 | ui::Node::Label(_)
                 | ui::Node::Row(_)

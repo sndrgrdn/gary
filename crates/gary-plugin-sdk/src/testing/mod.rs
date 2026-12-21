@@ -12,12 +12,14 @@ pub use mock::MockHost;
 mod tests {
     use super::*;
     use crate::domain::{
-        BrightnessSnapshot, DisplayLevel, Icon, MediaKeyEvent, Millis, Percent, SurfaceEvent,
-        Topics,
+        AwakeMode, BatteryCell, BatterySnapshot, BrightnessSnapshot, DisplayLevel, FocusMode,
+        FocusSnapshot, Icon, LocationPermission, MediaKeyEvent, Millis, NowPlayingCommand,
+        NowPlayingTrack, Percent, PowerSource, SurfaceEvent, TopicUpdate, Topics, WifiNetwork,
+        WifiRadioState, WifiSnapshot,
     };
-    use crate::effects::Effects;
+    use crate::effects::{Effect, Effects};
     use crate::plugin::{GaryPlugin, InvariantViolation};
-    use crate::ui::{BarPill, StackProps, Ui, UiNode, UiTree};
+    use crate::ui::{BarPill, Segmented, StackProps, Ui, UiNode, UiTree};
     use tear_pbt::prelude::*;
 
     #[tear_pbt::test]
@@ -178,7 +180,8 @@ mod tests {
                 | crate::ui::UiEvent::MiddlePress(id)
                 | crate::ui::UiEvent::Scroll { action: id, .. }
                 | crate::ui::UiEvent::Toggle { action: id, .. }
-                | crate::ui::UiEvent::Change { action: id, .. } => id,
+                | crate::ui::UiEvent::Change { action: id, .. }
+                | crate::ui::UiEvent::Select { action: id, .. } => id,
             })
             .collect();
         assert!(ids.contains(&u32::MAX));
@@ -295,5 +298,128 @@ mod tests {
             ],
         };
         assert!(diamond.validate().is_ok());
+    }
+
+    #[test]
+    fn wave1_topics_segmented_and_mock_effects() {
+        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        struct State {
+            selected: u32,
+            scanned: usize,
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        enum Ev {
+            Select(u32),
+        }
+
+        struct Wave1Plugin;
+        impl GaryPlugin for Wave1Plugin {
+            type State = State;
+            type Event = Ev;
+
+            fn id() -> &'static str {
+                "test.wave1"
+            }
+
+            fn check_invariants(_: &State) -> Result<(), InvariantViolation> {
+                Ok(())
+            }
+
+            fn render(state: &State, _: &str, _: &Topics, ui: &mut Ui<Ev>) {
+                ui.segmented(
+                    Segmented::new(["Off", "System", "Display"], state.selected)
+                        .on_select(Ev::Select),
+                );
+            }
+
+            fn on_action(mut state: State, event: Ev, _: &Topics) -> (State, Effects) {
+                match event {
+                    Ev::Select(idx) => {
+                        state.selected = idx;
+                        let mode = match idx {
+                            1 => AwakeMode::System,
+                            2 => AwakeMode::Display,
+                            _ => AwakeMode::Off,
+                        };
+                        (
+                            state,
+                            Effects::none()
+                                .power_set_awake(mode)
+                                .wifi_scan()
+                                .bluetooth_pair("aa:bb")
+                                .now_playing_control(NowPlayingCommand::Toggle),
+                        )
+                    }
+                }
+            }
+
+            fn on_wifi_scanned(mut state: State, networks: Vec<WifiNetwork>) -> (State, Effects) {
+                state.scanned = networks.len();
+                (state, Effects::none())
+            }
+        }
+
+        let mut topics = Topics::default();
+        topics.apply(TopicUpdate::Battery(BatterySnapshot::Present(
+            BatteryCell {
+                percent: Percent::clamped(0.8),
+                source: PowerSource::Ac,
+                charging: true,
+            },
+        )));
+        topics.apply(TopicUpdate::Focus(FocusSnapshot::Available(
+            FocusMode::Active("Work".to_owned()),
+        )));
+        topics.apply(TopicUpdate::NowPlaying(Some(NowPlayingTrack {
+            title: "Song".to_owned(),
+            artist: None,
+            album: None,
+            playing: true,
+            elapsed_secs: Some(12.5),
+            duration_secs: Some(200.0),
+        })));
+        topics.apply(TopicUpdate::Wifi(WifiSnapshot {
+            radio: WifiRadioState::Disconnected,
+            location: LocationPermission::Allowed,
+            interface_name: Some("en0".to_owned()),
+        }));
+        topics.apply(TopicUpdate::PowerAwake(AwakeMode::Display));
+        assert!(topics.battery.is_some());
+        assert!(topics.focus.is_some());
+        assert!(topics.now_playing.is_some());
+        assert!(topics.wifi.is_some());
+        assert_eq!(topics.power_awake, Some(AwakeMode::Display));
+
+        let mut h = Harness::<Wave1Plugin>::new()
+            .with_now_playing(Some(NowPlayingTrack {
+                title: "Song".to_owned(),
+                artist: None,
+                album: None,
+                playing: false,
+                elapsed_secs: Some(0.0),
+                duration_secs: Some(120.0),
+            }))
+            .with_wifi_networks(vec![WifiNetwork {
+                ssid: "Studio".to_owned(),
+                bssid: None,
+                rssi_dbm: -50,
+                noise_dbm: -90,
+                channel: Some(36),
+                secure: true,
+                known: true,
+            }]);
+
+        h.select_segmented("main", 2);
+        assert_eq!(h.state().selected, 2);
+        assert_eq!(h.state().scanned, 1);
+        assert_eq!(h.host.power_awake, AwakeMode::Display);
+        assert!(h.host.now_playing.as_ref().is_some_and(|t| t.playing));
+        h.observe(&[
+            Effect::PowerSetAwake(AwakeMode::Display),
+            Effect::WifiScan,
+            Effect::BluetoothPair("aa:bb".to_owned()),
+            Effect::NowPlayingControl(NowPlayingCommand::Toggle),
+        ]);
     }
 }

@@ -97,13 +97,12 @@ fn shell_driver_rejects_corrupt_wasm_and_preserves_invariants() {
 
 #[test]
 fn shell_driver_runs_live_clock_osd_and_audio_wasm_plugins() {
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let wasm_dir = repo_root.join("tmp/gary-rust-sdk/target/wasm32-wasip2/release");
-    let clock_wasm = wasm_dir.join("gary_plugin_clock.wasm");
-    let osd_wasm = wasm_dir.join("gary_plugin_osd.wasm");
-    let audio_wasm = wasm_dir.join("gary_plugin_audio.wasm");
+    let plugins_src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../gary-plugins");
+    let clock_wasm = plugins_src.join("sndrgrdn.clock/plugin.wasm");
+    let osd_wasm = plugins_src.join("sndrgrdn.osd/plugin.wasm");
+    let audio_wasm = plugins_src.join("sndrgrdn.audio/plugin.wasm");
     if !(clock_wasm.is_file() && osd_wasm.is_file() && audio_wasm.is_file()) {
-        eprintln!("skipping live wasm test: spike wasm binaries not built");
+        eprintln!("skipping live wasm test: gary-plugins wasm binaries not found");
         return;
     }
 

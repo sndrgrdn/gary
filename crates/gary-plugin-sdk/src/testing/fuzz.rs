@@ -3,8 +3,11 @@
 use std::fmt;
 
 use crate::domain::{
-    AudioSnapshot, BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState, DisplayLevel, Level,
-    MediaKey, MediaKeyEvent, Modifiers, Percent, SurfaceEvent, TopicUpdate, Transport,
+    AudioSnapshot, AwakeMode, BatteryCell, BatterySnapshot, BluetoothDevice, BluetoothNearby,
+    BluetoothSnapshot, BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState, DisplayLevel,
+    FocusMode, FocusSnapshot, Level, LocationPermission, MediaKey, MediaKeyEvent, Modifiers,
+    NowPlayingTrack, Percent, PowerSource, SurfaceEvent, TopicUpdate, Transport, WifiConnection,
+    WifiRadioState, WifiSnapshot,
 };
 use crate::plugin::{GaryPlugin, Input};
 use crate::testing::{Harness, MockHost};
@@ -106,7 +109,7 @@ impl XorShift64 {
 }
 
 fn generate_step(rng: &mut XorShift64, surfaces: &[&'static str]) -> FuzzStep {
-    match rng.next_usize(10) {
+    match rng.next_usize(16) {
         0 => {
             let level = match rng.next_usize(3) {
                 0 => Level::Unavailable,
@@ -173,7 +176,104 @@ fn generate_step(rng: &mut XorShift64, surfaces: &[&'static str]) -> FuzzStep {
                 formatted,
             }))
         }
-        3 | 4 => {
+        3 => FuzzStep::Topic(TopicUpdate::Bluetooth(BluetoothSnapshot {
+            available: rng.next_bool(),
+            permission: if rng.next_bool() {
+                "allowed".to_owned()
+            } else {
+                "denied".to_owned()
+            },
+            power: match rng.next_usize(3) {
+                0 => None,
+                1 => Some(false),
+                _ => Some(true),
+            },
+            devices: vec![BluetoothDevice {
+                address: "aa:bb:cc:dd:ee:01".to_owned(),
+                name: Some("AirPods Pro".to_owned()),
+                connected: rng.next_bool(),
+                battery: rng.next_bool().then_some((rng.next_u64() % 101) as u8),
+            }],
+            nearby: if rng.next_bool() {
+                vec![BluetoothNearby {
+                    address: "aa:bb:cc:dd:ee:02".to_owned(),
+                    name: Some("Keyboard".to_owned()),
+                }]
+            } else {
+                Vec::new()
+            },
+        })),
+        4 => {
+            let snap = if rng.next_bool() {
+                BatterySnapshot::Present(BatteryCell {
+                    percent: Percent::clamped(rng.next_unit_f32()),
+                    source: if rng.next_bool() {
+                        PowerSource::Ac
+                    } else {
+                        PowerSource::Battery
+                    },
+                    charging: rng.next_bool(),
+                })
+            } else {
+                BatterySnapshot::Absent
+            };
+            FuzzStep::Topic(TopicUpdate::Battery(snap))
+        }
+        5 => {
+            let snap = match rng.next_usize(3) {
+                0 => FocusSnapshot::Unavailable,
+                1 => FocusSnapshot::Available(FocusMode::Inactive),
+                _ => FocusSnapshot::Available(FocusMode::Active("Do Not Disturb".to_owned())),
+            };
+            FuzzStep::Topic(TopicUpdate::Focus(snap))
+        }
+        6 => {
+            let snap = if rng.next_bool() {
+                Some(NowPlayingTrack {
+                    title: "Track".to_owned(),
+                    artist: rng.next_bool().then(|| "Artist".to_owned()),
+                    album: rng.next_bool().then(|| "Album".to_owned()),
+                    playing: rng.next_bool(),
+                    elapsed_secs: rng.next_bool().then_some((rng.next_u64() % 240) as f64),
+                    duration_secs: rng.next_bool().then_some(240.0),
+                })
+            } else {
+                None
+            };
+            FuzzStep::Topic(TopicUpdate::NowPlaying(snap))
+        }
+        7 => {
+            let radio = match rng.next_usize(4) {
+                0 => WifiRadioState::Unavailable,
+                1 => WifiRadioState::Off,
+                2 => WifiRadioState::Disconnected,
+                _ => WifiRadioState::Connected(WifiConnection {
+                    ssid: rng.next_bool().then(|| "Home".to_owned()),
+                    rssi_dbm: rng.next_bool().then_some(-55),
+                    transmit_rate_mbps: rng.next_bool().then_some(866.0),
+                }),
+            };
+            let location = match rng.next_usize(4) {
+                0 => LocationPermission::NotDetermined,
+                1 => LocationPermission::Denied,
+                2 => LocationPermission::Restricted,
+                _ => LocationPermission::Allowed,
+            };
+            FuzzStep::Topic(TopicUpdate::Wifi(WifiSnapshot {
+                radio,
+                location,
+                interface_name: Some("en0".to_owned()),
+            }))
+        }
+        8 => {
+            let mode = match rng.next_usize(3) {
+                0 => AwakeMode::Off,
+                1 => AwakeMode::System,
+                _ => AwakeMode::Display,
+            };
+            FuzzStep::Topic(TopicUpdate::PowerAwake(mode))
+        }
+        9 => {
             let key = match rng.next_usize(5) {
                 0 => MediaKey::VolumeUp,
                 1 => MediaKey::VolumeDown,
@@ -192,7 +292,7 @@ fn generate_step(rng: &mut XorShift64, surfaces: &[&'static str]) -> FuzzStep {
                 },
             })
         }
-        5 => {
+        10 => {
             let surface = surfaces
                 .get(rng.next_usize(surfaces.len()))
                 .copied()
@@ -203,8 +303,8 @@ fn generate_step(rng: &mut XorShift64, surfaces: &[&'static str]) -> FuzzStep {
                 FuzzStep::Surface(SurfaceEvent::Closed(surface.to_owned()))
             }
         }
-        6 => FuzzStep::FireTimer(1 + (rng.next_u64() % 5)),
-        7 => FuzzStep::FailNextEffect("simulated hardware error".to_owned()),
+        11 => FuzzStep::FireTimer(1 + (rng.next_u64() % 5)),
+        12 => FuzzStep::FailNextEffect("simulated hardware error".to_owned()),
         _ => {
             let surface = surfaces
                 .get(rng.next_usize(surfaces.len()))
@@ -275,6 +375,10 @@ fn replay_trace<P: GaryPlugin>(
                             UiEvent::Change { action, .. } => UiEvent::Change {
                                 action,
                                 value: Percent::clamped(*scalar),
+                            },
+                            UiEvent::Select { action, .. } => UiEvent::Select {
+                                action,
+                                index: u32::try_from(*index).unwrap_or(0),
                             },
                         };
                         h.try_dispatch_ui(parameterized)

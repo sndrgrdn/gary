@@ -18,10 +18,12 @@ mod bindings {
 pub use bindings::*;
 
 use crate::domain::{
-    AirplayTarget, Align, AudioSnapshot, BluetoothDevice, BluetoothNearby, BluetoothSnapshot,
-    BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState, DeviceSummary, DisplayLevel, Icon,
-    Justify, Level, MediaKey, MediaKeyEvent, Modifiers, Percent, Scope, SurfaceEvent, Tone,
-    TopicUpdate, Transport, Weight,
+    AirplayTarget, Align, AudioSnapshot, AwakeMode, BatteryCell, BatterySnapshot, BluetoothDevice,
+    BluetoothNearby, BluetoothSnapshot, BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState,
+    DeviceSummary, DisplayLevel, FocusMode, FocusSnapshot, Icon, Justify, Level,
+    LocationPermission, MediaKey, MediaKeyEvent, Modifiers, NowPlayingCommand, NowPlayingSnapshot,
+    NowPlayingTrack, Percent, PowerAction, PowerSource, Scope, SurfaceEvent, Tone, TopicUpdate,
+    Transport, Weight, WifiConnection, WifiNetwork, WifiRadioState, WifiSnapshot,
 };
 use crate::effects::Effect;
 use crate::plugin::{EffectRunner, GaryPlugin, Input, Runtime};
@@ -78,6 +80,42 @@ impl EffectRunner for WasmEffectRunner {
                 level.value(),
                 display.as_deref(),
             )),
+            Effect::BluetoothSetPower(enabled) => {
+                unit_effect(gary::plugin::bluetooth::set_power(enabled))
+            }
+            Effect::BluetoothDiscover(enabled) => {
+                unit_effect(gary::plugin::bluetooth::discover(enabled))
+            }
+            Effect::BluetoothConnect(address) => {
+                unit_effect(gary::plugin::bluetooth::connect(&address))
+            }
+            Effect::BluetoothDisconnect(address) => {
+                unit_effect(gary::plugin::bluetooth::disconnect(&address))
+            }
+            Effect::BluetoothPair(address) => unit_effect(gary::plugin::bluetooth::pair(&address)),
+            Effect::NowPlayingControl(cmd) => unit_effect(gary::plugin::now_playing::control(
+                now_playing_command_to_wit(cmd),
+            )),
+            Effect::NowPlayingSeek(seconds) => unit_effect(gary::plugin::now_playing::seek(
+                sanitize_non_neg_f64(seconds).unwrap_or(0.0),
+            )),
+            Effect::WifiSetPower(enabled) => unit_effect(gary::plugin::wifi::set_power(enabled)),
+            Effect::WifiScan => match gary::plugin::wifi::scan() {
+                Ok(list) => Some(Input::WifiScanned(
+                    list.into_iter().map(wifi_network_from_wit).collect(),
+                )),
+                Err(msg) => Some(Input::EffectFailed(msg)),
+            },
+            Effect::WifiJoin { ssid, password } => {
+                unit_effect(gary::plugin::wifi::join(&ssid, password.as_deref()))
+            }
+            Effect::WifiForget(ssid) => unit_effect(gary::plugin::wifi::forget(&ssid)),
+            Effect::PowerSetAwake(mode) => {
+                unit_effect(gary::plugin::power::set_awake(awake_mode_to_wit(mode)))
+            }
+            Effect::PowerExecute(action) => {
+                unit_effect(gary::plugin::power::execute(power_action_to_wit(action)))
+            }
             Effect::LogInfo(msg) => {
                 gary::plugin::log::info(&msg);
                 None
@@ -281,6 +319,130 @@ fn bluetooth_from_wit(s: gary::plugin::bluetooth::Snapshot) -> BluetoothSnapshot
     }
 }
 
+fn sanitize_non_neg_f64(raw: f64) -> Option<f64> {
+    if !raw.is_finite() || raw < 0.0 {
+        return None;
+    }
+    Some(if raw == 0.0 { 0.0 } else { raw })
+}
+
+fn power_source_from_wit(s: gary::plugin::battery::PowerSource) -> PowerSource {
+    match s {
+        gary::plugin::battery::PowerSource::Ac => PowerSource::Ac,
+        gary::plugin::battery::PowerSource::Battery => PowerSource::Battery,
+    }
+}
+
+fn battery_from_wit(s: gary::plugin::battery::Snapshot) -> BatterySnapshot {
+    match s {
+        gary::plugin::battery::Snapshot::Absent => BatterySnapshot::Absent,
+        gary::plugin::battery::Snapshot::Present(c) => BatterySnapshot::Present(BatteryCell {
+            percent: Percent::clamped(c.percent / 100.0),
+            source: power_source_from_wit(c.source),
+            charging: c.charging,
+        }),
+    }
+}
+
+fn focus_from_wit(s: gary::plugin::focus::Snapshot) -> FocusSnapshot {
+    match s {
+        gary::plugin::focus::Snapshot::Unavailable => FocusSnapshot::Unavailable,
+        gary::plugin::focus::Snapshot::Available(m) => FocusSnapshot::Available(match m {
+            gary::plugin::focus::Mode::Inactive => FocusMode::Inactive,
+            gary::plugin::focus::Mode::Active(name) => FocusMode::Active(name),
+        }),
+    }
+}
+
+const fn now_playing_command_to_wit(cmd: NowPlayingCommand) -> gary::plugin::now_playing::Command {
+    match cmd {
+        NowPlayingCommand::Play => gary::plugin::now_playing::Command::Play,
+        NowPlayingCommand::Pause => gary::plugin::now_playing::Command::Pause,
+        NowPlayingCommand::Toggle => gary::plugin::now_playing::Command::Toggle,
+        NowPlayingCommand::Next => gary::plugin::now_playing::Command::Next,
+        NowPlayingCommand::Previous => gary::plugin::now_playing::Command::Previous,
+    }
+}
+
+fn now_playing_from_wit(s: gary::plugin::now_playing::Snapshot) -> NowPlayingSnapshot {
+    s.map(|t| NowPlayingTrack {
+        title: t.title,
+        artist: t.artist,
+        album: t.album,
+        playing: t.playing,
+        elapsed_secs: t.elapsed_secs.and_then(sanitize_non_neg_f64),
+        duration_secs: t.duration_secs.and_then(sanitize_non_neg_f64),
+    })
+}
+
+const fn location_permission_from_wit(
+    p: gary::plugin::wifi::LocationPermission,
+) -> LocationPermission {
+    match p {
+        gary::plugin::wifi::LocationPermission::NotDetermined => LocationPermission::NotDetermined,
+        gary::plugin::wifi::LocationPermission::Denied => LocationPermission::Denied,
+        gary::plugin::wifi::LocationPermission::Restricted => LocationPermission::Restricted,
+        gary::plugin::wifi::LocationPermission::Allowed => LocationPermission::Allowed,
+    }
+}
+
+fn wifi_network_from_wit(n: gary::plugin::wifi::Network) -> WifiNetwork {
+    WifiNetwork {
+        ssid: n.ssid,
+        bssid: n.bssid,
+        rssi_dbm: n.rssi_dbm,
+        noise_dbm: n.noise_dbm,
+        channel: n.channel,
+        secure: n.secure,
+        known: n.known,
+    }
+}
+
+fn wifi_from_wit(s: gary::plugin::wifi::Snapshot) -> WifiSnapshot {
+    WifiSnapshot {
+        radio: match s.radio {
+            gary::plugin::wifi::RadioState::Unavailable => WifiRadioState::Unavailable,
+            gary::plugin::wifi::RadioState::Off => WifiRadioState::Off,
+            gary::plugin::wifi::RadioState::Disconnected => WifiRadioState::Disconnected,
+            gary::plugin::wifi::RadioState::Connected(c) => {
+                WifiRadioState::Connected(WifiConnection {
+                    ssid: c.ssid,
+                    rssi_dbm: c.rssi_dbm,
+                    transmit_rate_mbps: c.transmit_rate_mbps.and_then(sanitize_non_neg_f64),
+                })
+            }
+        },
+        location: location_permission_from_wit(s.location),
+        interface_name: s.interface_name,
+    }
+}
+
+const fn awake_mode_from_wit(m: gary::plugin::power::AwakeMode) -> AwakeMode {
+    match m {
+        gary::plugin::power::AwakeMode::Off => AwakeMode::Off,
+        gary::plugin::power::AwakeMode::System => AwakeMode::System,
+        gary::plugin::power::AwakeMode::Display => AwakeMode::Display,
+    }
+}
+
+const fn awake_mode_to_wit(m: AwakeMode) -> gary::plugin::power::AwakeMode {
+    match m {
+        AwakeMode::Off => gary::plugin::power::AwakeMode::Off,
+        AwakeMode::System => gary::plugin::power::AwakeMode::System,
+        AwakeMode::Display => gary::plugin::power::AwakeMode::Display,
+    }
+}
+
+const fn power_action_to_wit(a: PowerAction) -> gary::plugin::power::Action {
+    match a {
+        PowerAction::Sleep => gary::plugin::power::Action::Sleep,
+        PowerAction::Lock => gary::plugin::power::Action::Lock,
+        PowerAction::Restart => gary::plugin::power::Action::Restart,
+        PowerAction::ShutDown => gary::plugin::power::Action::ShutDown,
+        PowerAction::LogOut => gary::plugin::power::Action::LogOut,
+    }
+}
+
 fn topic_from_wit(u: gary::plugin::events::TopicUpdate) -> TopicUpdate {
     match u {
         gary::plugin::events::TopicUpdate::Clock(s) => TopicUpdate::Clock(clock_from_wit(s)),
@@ -290,6 +452,15 @@ fn topic_from_wit(u: gary::plugin::events::TopicUpdate) -> TopicUpdate {
         }
         gary::plugin::events::TopicUpdate::Bluetooth(s) => {
             TopicUpdate::Bluetooth(bluetooth_from_wit(s))
+        }
+        gary::plugin::events::TopicUpdate::Battery(s) => TopicUpdate::Battery(battery_from_wit(s)),
+        gary::plugin::events::TopicUpdate::Focus(s) => TopicUpdate::Focus(focus_from_wit(s)),
+        gary::plugin::events::TopicUpdate::NowPlaying(s) => {
+            TopicUpdate::NowPlaying(now_playing_from_wit(s))
+        }
+        gary::plugin::events::TopicUpdate::Wifi(s) => TopicUpdate::Wifi(wifi_from_wit(s)),
+        gary::plugin::events::TopicUpdate::PowerAwake(m) => {
+            TopicUpdate::PowerAwake(awake_mode_from_wit(m))
         }
     }
 }
@@ -309,6 +480,10 @@ fn ui_event_from_wit(ev: gary::plugin::ui::UiEvent) -> UiEvent {
         gary::plugin::ui::UiEvent::Change(c) => UiEvent::Change {
             action: c.action,
             value: Percent::clamped(c.value),
+        },
+        gary::plugin::ui::UiEvent::Select(s) => UiEvent::Select {
+            action: s.action,
+            index: s.index,
         },
     }
 }
@@ -400,6 +575,31 @@ const fn icon_to_wit(i: Icon) -> gary::plugin::ui::Icon {
         Icon::BatteryFull => gary::plugin::ui::Icon::BatteryFull,
         Icon::Warning => gary::plugin::ui::Icon::Warning,
         Icon::Settings => gary::plugin::ui::Icon::Settings,
+        Icon::AntennaSlash => gary::plugin::ui::Icon::AntennaSlash,
+        Icon::Keyboard => gary::plugin::ui::Icon::Keyboard,
+        Icon::Mouse => gary::plugin::ui::Icon::Mouse,
+        Icon::Watch => gary::plugin::ui::Icon::Watch,
+        Icon::Ipad => gary::plugin::ui::Icon::Ipad,
+        Icon::LockShield => gary::plugin::ui::Icon::LockShield,
+        Icon::WifiSlash => gary::plugin::ui::Icon::WifiSlash,
+        Icon::WifiWarning => gary::plugin::ui::Icon::WifiWarning,
+        Icon::Refresh => gary::plugin::ui::Icon::Refresh,
+        Icon::MusicNote => gary::plugin::ui::Icon::MusicNote,
+        Icon::Play => gary::plugin::ui::Icon::Play,
+        Icon::Pause => gary::plugin::ui::Icon::Pause,
+        Icon::Forward => gary::plugin::ui::Icon::Forward,
+        Icon::Backward => gary::plugin::ui::Icon::Backward,
+        Icon::Battery75 => gary::plugin::ui::Icon::Battery75,
+        Icon::Battery50 => gary::plugin::ui::Icon::Battery50,
+        Icon::Battery25 => gary::plugin::ui::Icon::Battery25,
+        Icon::Battery0 => gary::plugin::ui::Icon::Battery0,
+        Icon::BatteryCharging => gary::plugin::ui::Icon::BatteryCharging,
+        Icon::Bolt => gary::plugin::ui::Icon::Bolt,
+        Icon::Moon => gary::plugin::ui::Icon::Moon,
+        Icon::CupSaucer => gary::plugin::ui::Icon::CupSaucer,
+        Icon::Lock => gary::plugin::ui::Icon::Lock,
+        Icon::Power => gary::plugin::ui::Icon::Power,
+        Icon::RotateCcw => gary::plugin::ui::Icon::RotateCcw,
     }
 }
 
@@ -481,6 +681,14 @@ fn node_to_wit(node: UiNode) -> gary::plugin::ui::Node {
                 message: p.message,
                 action_label: p.action_label,
                 on_action: p.on_action,
+            })
+        }
+        UiNode::Segmented(p) => {
+            gary::plugin::ui::Node::Segmented(gary::plugin::ui::SegmentedProps {
+                options: p.options,
+                selected: p.selected,
+                disabled: p.disabled,
+                on_select: p.on_select,
             })
         }
         UiNode::Symbol(p) => gary::plugin::ui::Node::Symbol(gary::plugin::ui::SymbolProps {

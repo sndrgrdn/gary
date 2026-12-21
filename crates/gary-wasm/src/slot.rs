@@ -5,14 +5,16 @@ use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
 
-use gary_types::{CapabilityName, InvariantViolation, Platform, ensure};
+use gary_types::{AwakeMode, CapabilityName, InvariantViolation, Platform, ensure};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Cache, CacheConfig, Config, Engine, Store};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::convert::{
-    airplay_to_wit, audio_scope_from_wit, audio_snapshot_to_wit, bluetooth_snapshot_to_wit,
-    brightness_snapshot_to_wit,
+    airplay_to_wit, audio_scope_from_wit, audio_snapshot_to_wit, awake_mode_from_wit,
+    awake_mode_to_wit, battery_snapshot_to_wit, bluetooth_snapshot_to_wit,
+    brightness_snapshot_to_wit, focus_snapshot_to_wit, now_playing_command_from_wit,
+    now_playing_snapshot_to_wit, power_action_from_wit, wifi_network_to_wit, wifi_snapshot_to_wit,
 };
 use crate::error::WasmError;
 
@@ -21,7 +23,10 @@ wasmtime::component::bindgen!({
     world: "plugin",
 });
 
-use gary::plugin::{audio, bluetooth, brightness, clock, events, log, screen, timer, ui};
+use gary::plugin::{
+    audio, battery, bluetooth, brightness, clock, events, focus, log, now_playing, power, screen,
+    timer, ui, wifi,
+};
 
 /// Host command emitted by a Wasm plugin and queued for the shell driver to execute.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +36,7 @@ pub enum HostCommand {
     ScreenToggle(String),
     TimerAfter { token: u64, delay_ms: u64 },
     TimerCancel(u64),
+    PowerAwakeChanged(AwakeMode),
 }
 
 pub(crate) const MAX_TREE_DEPTH: usize = 64;
@@ -82,6 +88,7 @@ struct SlotState {
     table: ResourceTable,
     platform: Arc<dyn Platform>,
     allowed_uses: BTreeSet<CapabilityName>,
+    awake_mode: AwakeMode,
     holder: String,
     commands: Vec<HostCommand>,
     next_timer_token: u64,
@@ -99,6 +106,7 @@ impl SlotState {
             table: ResourceTable::new(),
             platform,
             allowed_uses,
+            awake_mode: AwakeMode::Off,
             holder,
             commands: Vec::new(),
             next_timer_token: 1,
@@ -277,6 +285,116 @@ impl bluetooth::Host for SlotState {
         self.require_cap(CapabilityName::Bluetooth)?;
         self.platform.bluetooth_disconnect(&address).map(|_| ())
     }
+
+    fn pair(&mut self, address: String) -> Result<(), String> {
+        self.require_cap(CapabilityName::Bluetooth)?;
+        self.platform.bluetooth_pair(&address).map(|_| ())
+    }
+}
+
+impl battery::Host for SlotState {
+    fn latest(&mut self) -> battery::Snapshot {
+        battery_snapshot_to_wit(self.platform.battery_snapshot())
+    }
+}
+
+impl focus::Host for SlotState {
+    fn latest(&mut self) -> focus::Snapshot {
+        focus_snapshot_to_wit(self.platform.focus_snapshot())
+    }
+}
+
+impl now_playing::Host for SlotState {
+    fn latest(&mut self) -> now_playing::Snapshot {
+        if self.allowed_uses.contains(&CapabilityName::NowPlaying) {
+            now_playing_snapshot_to_wit(self.platform.now_playing_snapshot())
+        } else {
+            None
+        }
+    }
+
+    fn control(&mut self, cmd: now_playing::Command) -> Result<(), String> {
+        self.require_cap(CapabilityName::NowPlaying)?;
+        if self
+            .platform
+            .send_media_command(now_playing_command_from_wit(cmd))
+        {
+            Ok(())
+        } else {
+            Err("now-playing.control failed".to_owned())
+        }
+    }
+
+    fn seek(&mut self, seconds: f64) -> Result<(), String> {
+        self.require_cap(CapabilityName::NowPlaying)?;
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err("seek position must be a finite non-negative number".to_owned());
+        }
+        if self.platform.seek_media(seconds) {
+            Ok(())
+        } else {
+            Err("now-playing.seek failed".to_owned())
+        }
+    }
+}
+
+impl wifi::Host for SlotState {
+    fn latest(&mut self) -> wifi::Snapshot {
+        if self.allowed_uses.contains(&CapabilityName::WiFi) {
+            wifi_snapshot_to_wit(self.platform.wifi_snapshot())
+        } else {
+            wifi::Snapshot {
+                radio: wifi::RadioState::Unavailable,
+                location: wifi::LocationPermission::NotDetermined,
+                interface_name: None,
+            }
+        }
+    }
+
+    fn set_power(&mut self, enabled: bool) -> Result<(), String> {
+        self.require_cap(CapabilityName::WiFi)?;
+        self.platform.wifi_set_power(enabled)
+    }
+
+    fn scan(&mut self) -> Result<Vec<wifi::Network>, String> {
+        self.require_cap(CapabilityName::WiFi)?;
+        self.platform
+            .wifi_scan()
+            .map(|list| list.into_iter().map(wifi_network_to_wit).collect())
+    }
+
+    fn join(&mut self, ssid: String, password: Option<String>) -> Result<(), String> {
+        self.require_cap(CapabilityName::WiFi)?;
+        self.platform
+            .wifi_join(&ssid, password.as_deref())
+            .map(|_| ())
+    }
+
+    fn forget(&mut self, ssid: String) -> Result<(), String> {
+        self.require_cap(CapabilityName::WiFi)?;
+        self.platform.wifi_forget(&ssid).map(|_| ())
+    }
+}
+
+impl power::Host for SlotState {
+    fn latest_awake(&mut self) -> power::AwakeMode {
+        awake_mode_to_wit(self.awake_mode)
+    }
+
+    fn set_awake(&mut self, mode: power::AwakeMode) -> Result<(), String> {
+        self.require_cap(CapabilityName::Power)?;
+        let gary_mode = awake_mode_from_wit(mode);
+        self.platform.set_stay_awake(gary_mode)?;
+        self.awake_mode = gary_mode;
+        self.commands
+            .push(HostCommand::PowerAwakeChanged(gary_mode));
+        Ok(())
+    }
+
+    fn execute(&mut self, action: power::Action) -> Result<(), String> {
+        self.require_cap(CapabilityName::Power)?;
+        self.platform.power_action(power_action_from_wit(action))
+    }
 }
 
 /// Surface summon/hide/toggle is a built-in surface-slot lifecycle action,
@@ -416,7 +534,13 @@ impl WasmPluginSlot {
         })
     }
 
-    /// Seeds platform snapshots allowed by `allowed_uses` (and an optional deterministic clock snapshot).
+    /// Updates the host-tracked stay-awake mode mirrored to `power.latest-awake` and seeding.
+    pub fn set_awake_mode(&mut self, mode: AwakeMode) {
+        self.store.data_mut().awake_mode = mode;
+    }
+
+    /// Seeds platform snapshots allowed by `allowed_uses`, read-only OS status snapshots
+    /// (`battery`, `focus`, `power-awake`), and an optional deterministic clock snapshot.
     pub fn seed_platform_topics(
         &mut self,
         clock: Option<clock::Snapshot>,
@@ -424,21 +548,17 @@ impl WasmPluginSlot {
         if let Some(c) = clock {
             self.on_topic(&events::TopicUpdate::Clock(c))?;
         }
-        let has_audio = self
-            .store
-            .data()
-            .allowed_uses
-            .contains(&CapabilityName::Audio);
-        let has_brightness = self
-            .store
-            .data()
-            .allowed_uses
-            .contains(&CapabilityName::Brightness);
-        let has_bluetooth = self
-            .store
-            .data()
-            .allowed_uses
-            .contains(&CapabilityName::Bluetooth);
+        let (has_audio, has_brightness, has_bluetooth, has_now_playing, has_wifi, awake_mode) = {
+            let data = self.store.data();
+            (
+                data.allowed_uses.contains(&CapabilityName::Audio),
+                data.allowed_uses.contains(&CapabilityName::Brightness),
+                data.allowed_uses.contains(&CapabilityName::Bluetooth),
+                data.allowed_uses.contains(&CapabilityName::NowPlaying),
+                data.allowed_uses.contains(&CapabilityName::WiFi),
+                data.awake_mode,
+            )
+        };
         if has_audio {
             let audio = audio_snapshot_to_wit(self.store.data().platform.audio_snapshot());
             self.on_topic(&events::TopicUpdate::Audio(audio))?;
@@ -453,6 +573,21 @@ impl WasmPluginSlot {
                 bluetooth_snapshot_to_wit(self.store.data().platform.bluetooth_snapshot());
             self.on_topic(&events::TopicUpdate::Bluetooth(bluetooth))?;
         }
+        if has_now_playing {
+            let np = now_playing_snapshot_to_wit(self.store.data().platform.now_playing_snapshot());
+            self.on_topic(&events::TopicUpdate::NowPlaying(np))?;
+        }
+        if has_wifi {
+            let wf = wifi_snapshot_to_wit(self.store.data().platform.wifi_snapshot());
+            self.on_topic(&events::TopicUpdate::Wifi(wf))?;
+        }
+        let batt = battery_snapshot_to_wit(self.store.data().platform.battery_snapshot());
+        self.on_topic(&events::TopicUpdate::Battery(batt))?;
+        let foc = focus_snapshot_to_wit(self.store.data().platform.focus_snapshot());
+        self.on_topic(&events::TopicUpdate::Focus(foc))?;
+        self.on_topic(&events::TopicUpdate::PowerAwake(awake_mode_to_wit(
+            awake_mode,
+        )))?;
         Ok(())
     }
 
@@ -633,6 +768,7 @@ fn validate_node(
         | ui::Node::IconButton(_)
         | ui::Node::ProgressTrack(_)
         | ui::Node::EmptyState(_)
+        | ui::Node::Segmented(_)
         | ui::Node::Symbol(_)
         | ui::Node::Label(_)
         | ui::Node::Spacer => &[],

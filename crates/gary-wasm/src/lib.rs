@@ -9,7 +9,7 @@ mod icons;
 mod lower;
 mod slot;
 
-pub use convert::{media_key_event_from_gary, topic_update_from_payload};
+pub use convert::{awake_mode_to_wit, media_key_event_from_gary, topic_update_from_payload};
 pub use error::WasmError;
 pub use lower::{
     SymbolResolver, UiEventSink, render_tree_to_el, render_tree_to_el_interactive,

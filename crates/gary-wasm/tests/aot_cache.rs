@@ -37,7 +37,7 @@ impl Drop for TempDir {
 
 fn fixture_audio_wasm() -> Option<PathBuf> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tmp/gary-rust-sdk/target/wasm32-wasip2/release/gary_plugin_audio.wasm");
+        .join("../../../gary-plugins/sndrgrdn.audio/plugin.wasm");
     path.is_file().then_some(path)
 }
 

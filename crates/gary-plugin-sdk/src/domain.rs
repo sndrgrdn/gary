@@ -158,6 +158,31 @@ pub enum Icon {
     BatteryFull,
     Warning,
     Settings,
+    AntennaSlash,
+    Keyboard,
+    Mouse,
+    Watch,
+    Ipad,
+    LockShield,
+    WifiSlash,
+    WifiWarning,
+    Refresh,
+    MusicNote,
+    Play,
+    Pause,
+    Forward,
+    Backward,
+    Battery75,
+    Battery50,
+    Battery25,
+    Battery0,
+    BatteryCharging,
+    Bolt,
+    Moon,
+    CupSaucer,
+    Lock,
+    Power,
+    RotateCcw,
 }
 
 /// Audio direction scope.
@@ -323,6 +348,171 @@ pub struct BluetoothSnapshot {
     pub nearby: Vec<BluetoothNearby>,
 }
 
+/// System power source reported by the battery topic.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerSource {
+    Ac,
+    Battery,
+}
+
+/// Battery charge state when a battery is present.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatteryCell {
+    /// Normalized charge level (`0.0..=1.0`).
+    pub percent: Percent,
+    pub source: PowerSource,
+    pub charging: bool,
+}
+
+/// Latest battery topic snapshot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BatterySnapshot {
+    #[default]
+    Absent,
+    Present(BatteryCell),
+}
+
+/// Active Focus / Do Not Disturb mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FocusMode {
+    Inactive,
+    Active(String),
+}
+
+/// Latest Focus topic snapshot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum FocusSnapshot {
+    #[default]
+    Unavailable,
+    Available(FocusMode),
+}
+
+pub(crate) fn opt_f64_eq(a: Option<f64>, b: Option<f64>) -> bool {
+    a.map(f64::to_bits) == b.map(f64::to_bits)
+}
+
+/// Currently playing media track metadata.
+#[derive(Clone, Debug)]
+pub struct NowPlayingTrack {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub playing: bool,
+    pub elapsed_secs: Option<f64>,
+    pub duration_secs: Option<f64>,
+}
+
+impl PartialEq for NowPlayingTrack {
+    fn eq(&self, other: &Self) -> bool {
+        self.title == other.title
+            && self.artist == other.artist
+            && self.album == other.album
+            && self.playing == other.playing
+            && opt_f64_eq(self.elapsed_secs, other.elapsed_secs)
+            && opt_f64_eq(self.duration_secs, other.duration_secs)
+    }
+}
+
+impl Eq for NowPlayingTrack {}
+
+/// Media transport command sent to the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NowPlayingCommand {
+    Play,
+    Pause,
+    Toggle,
+    Next,
+    Previous,
+}
+
+/// Latest Now Playing topic snapshot (`None` when nothing is playing).
+pub type NowPlayingSnapshot = Option<NowPlayingTrack>;
+
+/// macOS Location Services permission affecting Wi-Fi SSID visibility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocationPermission {
+    NotDetermined,
+    Denied,
+    Restricted,
+    Allowed,
+}
+
+/// Wi-Fi network discovered during scanning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiNetwork {
+    pub ssid: String,
+    pub bssid: Option<String>,
+    pub rssi_dbm: i32,
+    pub noise_dbm: i32,
+    pub channel: Option<i32>,
+    pub secure: bool,
+    pub known: bool,
+}
+
+/// Active Wi-Fi association details.
+#[derive(Clone, Debug)]
+pub struct WifiConnection {
+    pub ssid: Option<String>,
+    pub rssi_dbm: Option<i32>,
+    pub transmit_rate_mbps: Option<f64>,
+}
+
+impl PartialEq for WifiConnection {
+    fn eq(&self, other: &Self) -> bool {
+        self.ssid == other.ssid
+            && self.rssi_dbm == other.rssi_dbm
+            && opt_f64_eq(self.transmit_rate_mbps, other.transmit_rate_mbps)
+    }
+}
+
+impl Eq for WifiConnection {}
+
+/// Algebraic Wi-Fi radio state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WifiRadioState {
+    Unavailable,
+    Off,
+    Disconnected,
+    Connected(WifiConnection),
+}
+
+/// Latest Wi-Fi topic snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WifiSnapshot {
+    pub radio: WifiRadioState,
+    pub location: LocationPermission,
+    pub interface_name: Option<String>,
+}
+
+impl Default for WifiSnapshot {
+    fn default() -> Self {
+        Self {
+            radio: WifiRadioState::Unavailable,
+            location: LocationPermission::NotDetermined,
+            interface_name: None,
+        }
+    }
+}
+
+/// System stay-awake assertion mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AwakeMode {
+    #[default]
+    Off,
+    System,
+    Display,
+}
+
+/// Host power management action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerAction {
+    Sleep,
+    Lock,
+    Restart,
+    ShutDown,
+    LogOut,
+}
+
 /// Active keyboard modifiers on a media key event.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Modifiers {
@@ -364,6 +554,11 @@ pub enum TopicUpdate {
     Audio(AudioSnapshot),
     Brightness(BrightnessSnapshot),
     Bluetooth(BluetoothSnapshot),
+    Battery(BatterySnapshot),
+    Focus(FocusSnapshot),
+    NowPlaying(NowPlayingSnapshot),
+    Wifi(WifiSnapshot),
+    PowerAwake(AwakeMode),
 }
 
 /// Cached latest snapshots of all subscribed host topics.
@@ -373,6 +568,11 @@ pub struct Topics {
     pub audio: Option<AudioSnapshot>,
     pub brightness: Option<BrightnessSnapshot>,
     pub bluetooth: Option<BluetoothSnapshot>,
+    pub battery: Option<BatterySnapshot>,
+    pub focus: Option<FocusSnapshot>,
+    pub now_playing: Option<NowPlayingSnapshot>,
+    pub wifi: Option<WifiSnapshot>,
+    pub power_awake: Option<AwakeMode>,
 }
 
 impl Topics {
@@ -382,6 +582,11 @@ impl Topics {
             TopicUpdate::Audio(snapshot) => self.audio = Some(snapshot),
             TopicUpdate::Brightness(snapshot) => self.brightness = Some(snapshot),
             TopicUpdate::Bluetooth(snapshot) => self.bluetooth = Some(snapshot),
+            TopicUpdate::Battery(snapshot) => self.battery = Some(snapshot),
+            TopicUpdate::Focus(snapshot) => self.focus = Some(snapshot),
+            TopicUpdate::NowPlaying(snapshot) => self.now_playing = Some(snapshot),
+            TopicUpdate::Wifi(snapshot) => self.wifi = Some(snapshot),
+            TopicUpdate::PowerAwake(mode) => self.power_awake = Some(mode),
         }
     }
 

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::error::Error;
 use std::fmt::{self, Debug};
 
-use crate::domain::{AirplayTarget, MediaKeyEvent, SurfaceEvent, TopicUpdate, Topics};
+use crate::domain::{AirplayTarget, MediaKeyEvent, SurfaceEvent, TopicUpdate, Topics, WifiNetwork};
 use crate::effects::{Effect, Effects};
 use crate::ui::{ActionMap, Ui, UiEvent, UiTree};
 
@@ -37,6 +37,7 @@ pub enum Input<E> {
     TimerScheduled(u64),
     TimerFired(u64),
     AirplayLoaded(Vec<AirplayTarget>),
+    WifiScanned(Vec<WifiNetwork>),
     EffectFailed(String),
 }
 
@@ -115,6 +116,10 @@ pub trait GaryPlugin: 'static {
         state: Self::State,
         _targets: Vec<AirplayTarget>,
     ) -> (Self::State, Effects) {
+        (state, Effects::none())
+    }
+
+    fn on_wifi_scanned(state: Self::State, _networks: Vec<WifiNetwork>) -> (Self::State, Effects) {
         (state, Effects::none())
     }
 
@@ -203,6 +208,7 @@ impl<P: GaryPlugin> Runtime<P> {
                 Input::TimerScheduled(token) => P::on_timer_scheduled(prev, token),
                 Input::TimerFired(token) => P::on_timer_fired(prev, token),
                 Input::AirplayLoaded(targets) => P::on_airplay_loaded(prev, targets),
+                Input::WifiScanned(networks) => P::on_wifi_scanned(prev, networks),
                 Input::EffectFailed(message) => P::on_effect_failed(prev, message),
             };
             P::check_invariants(&next).map_err(RuntimeError::Invariant)?;

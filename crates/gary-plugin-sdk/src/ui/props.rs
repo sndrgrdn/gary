@@ -369,3 +369,35 @@ impl Stack {
         self
     }
 }
+
+/// Builder for a mutually exclusive segmented control.
+pub struct Segmented<E> {
+    pub(crate) options: Vec<String>,
+    pub(crate) selected: u32,
+    pub(crate) disabled: bool,
+    pub(crate) on_select: Option<Rc<dyn Fn(u32) -> E>>,
+}
+
+impl<E> Segmented<E> {
+    #[must_use]
+    pub fn new(options: impl IntoIterator<Item = impl Into<String>>, selected: u32) -> Self {
+        Self {
+            options: options.into_iter().map(Into::into).collect(),
+            selected,
+            disabled: false,
+            on_select: None,
+        }
+    }
+
+    #[must_use]
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub fn on_select(mut self, map: impl Fn(u32) -> E + 'static) -> Self {
+        self.on_select = Some(Rc::new(map));
+        self
+    }
+}

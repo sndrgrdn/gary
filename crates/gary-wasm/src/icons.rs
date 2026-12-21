@@ -55,6 +55,31 @@ const fn icon_cache_key(icon: ui::Icon) -> u8 {
         ui::Icon::BatteryFull => 15,
         ui::Icon::Warning => 16,
         ui::Icon::Settings => 17,
+        ui::Icon::AntennaSlash => 18,
+        ui::Icon::Keyboard => 19,
+        ui::Icon::Mouse => 20,
+        ui::Icon::Watch => 21,
+        ui::Icon::Ipad => 22,
+        ui::Icon::LockShield => 23,
+        ui::Icon::WifiSlash => 24,
+        ui::Icon::WifiWarning => 25,
+        ui::Icon::Refresh => 26,
+        ui::Icon::MusicNote => 27,
+        ui::Icon::Play => 28,
+        ui::Icon::Pause => 29,
+        ui::Icon::Forward => 30,
+        ui::Icon::Backward => 31,
+        ui::Icon::Battery75 => 32,
+        ui::Icon::Battery50 => 33,
+        ui::Icon::Battery25 => 34,
+        ui::Icon::Battery0 => 35,
+        ui::Icon::BatteryCharging => 36,
+        ui::Icon::Bolt => 37,
+        ui::Icon::Moon => 38,
+        ui::Icon::CupSaucer => 39,
+        ui::Icon::Lock => 40,
+        ui::Icon::Power => 41,
+        ui::Icon::RotateCcw => 42,
     }
 }
 
@@ -79,6 +104,31 @@ fn sf_symbol_name(icon: ui::Icon) -> &'static str {
         ui::Icon::BatteryFull => "battery.100",
         ui::Icon::Warning => "exclamationmark.triangle.fill",
         ui::Icon::Settings => "gearshape",
+        ui::Icon::AntennaSlash => "antenna.radiowaves.left.and.right.slash",
+        ui::Icon::Keyboard => "keyboard",
+        ui::Icon::Mouse => "computermouse",
+        ui::Icon::Watch => "applewatch",
+        ui::Icon::Ipad => "ipad",
+        ui::Icon::LockShield => "lock.shield",
+        ui::Icon::WifiSlash => "wifi.slash",
+        ui::Icon::WifiWarning => "wifi.exclamationmark",
+        ui::Icon::Refresh => "arrow.clockwise",
+        ui::Icon::MusicNote => "music.note",
+        ui::Icon::Play => "play.fill",
+        ui::Icon::Pause => "pause.fill",
+        ui::Icon::Forward => "forward.fill",
+        ui::Icon::Backward => "backward.fill",
+        ui::Icon::Battery75 => "battery.75",
+        ui::Icon::Battery50 => "battery.50",
+        ui::Icon::Battery25 => "battery.25",
+        ui::Icon::Battery0 => "battery.0",
+        ui::Icon::BatteryCharging => "battery.100.bolt",
+        ui::Icon::Bolt => "bolt.fill",
+        ui::Icon::Moon => "moon.fill",
+        ui::Icon::CupSaucer => "cup.and.saucer.fill",
+        ui::Icon::Lock => "lock.fill",
+        ui::Icon::Power => "power",
+        ui::Icon::RotateCcw => "arrow.counterclockwise",
     }
 }
 
@@ -129,6 +179,75 @@ fn icon_svg_body(icon: ui::Icon) -> &'static str {
         }
         ui::Icon::Settings => {
             r#"<circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M4.22 4.22l2.12 2.12"/><path d="M17.66 17.66l2.12 2.12"/><path d="M2 12h3"/><path d="M19 12h3"/><path d="M4.22 19.78l2.12-2.12"/><path d="M17.66 6.34l2.12-2.12"/>"#
+        }
+        ui::Icon::AntennaSlash => {
+            r#"<path d="M4.9 4.9 19.1 19.1"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><circle cx="12" cy="12" r="1"/>"#
+        }
+        ui::Icon::Keyboard => {
+            r#"<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="9" x2="6.01" y2="9"/><line x1="10" y1="9" x2="10.01" y2="9"/><line x1="14" y1="9" x2="14.01" y2="9"/><line x1="18" y1="9" x2="18.01" y2="9"/><line x1="7" y1="15" x2="17" y2="15"/>"#
+        }
+        ui::Icon::Mouse => {
+            r#"<rect x="6" y="3" width="12" height="18" rx="6"/><line x1="12" y1="7" x2="12" y2="11"/>"#
+        }
+        ui::Icon::Watch => {
+            r#"<rect x="6" y="6" width="12" height="12" rx="3"/><path d="M9 6V3h6v3"/><path d="M9 18v3h6v-3"/>"#
+        }
+        ui::Icon::Ipad => {
+            r#"<rect x="4" y="2" width="16" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>"#
+        }
+        ui::Icon::LockShield => {
+            r#"<path d="M12 2 4 5v6c0 5 3.4 9.7 8 11 4.6-1.3 8-6 8-11V5l-8-3Z"/><rect x="9" y="11" width="6" height="4" rx="1"/><path d="M10 11V9a2 2 0 1 1 4 0v2"/>"#
+        }
+        ui::Icon::WifiSlash => {
+            r#"<line x1="2" y1="2" x2="22" y2="22"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><path d="M5 12.55a11 11 0 0 1 5.17-2.69"/><path d="M16.72 11.06a11 11 0 0 1 2.28 1.49"/><path d="M1.42 9a16 16 0 0 1 4.7-2.88"/><path d="M10.71 5.05A16 16 0 0 1 22.58 9"/><line x1="12" y1="20" x2="12.01" y2="20"/>"#
+        }
+        ui::Icon::WifiWarning => {
+            r#"<path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><line x1="12" y1="12" x2="12" y2="16"/><line x1="12" y1="20" x2="12.01" y2="20"/>"#
+        }
+        ui::Icon::Refresh => {
+            r#"<path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>"#
+        }
+        ui::Icon::MusicNote => {
+            r#"<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>"#
+        }
+        ui::Icon::Play => r#"<polygon points="6 4 20 12 6 20 6 4"/>"#,
+        ui::Icon::Pause => {
+            r#"<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>"#
+        }
+        ui::Icon::Forward => {
+            r#"<polygon points="4 5 13 12 4 19 4 5"/><polygon points="13 5 22 12 13 19 13 5"/>"#
+        }
+        ui::Icon::Backward => {
+            r#"<polygon points="20 5 11 12 20 19 20 5"/><polygon points="11 5 2 12 11 19 11 5"/>"#
+        }
+        ui::Icon::Battery75 => {
+            r#"<rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><rect x="5" y="10" width="7.5" height="4"/>"#
+        }
+        ui::Icon::Battery50 => {
+            r#"<rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><rect x="5" y="10" width="5" height="4"/>"#
+        }
+        ui::Icon::Battery25 => {
+            r#"<rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><rect x="5" y="10" width="2.5" height="4"/>"#
+        }
+        ui::Icon::Battery0 => {
+            r#"<rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/>"#
+        }
+        ui::Icon::BatteryCharging => {
+            r#"<rect x="2" y="7" width="16" height="10" rx="2"/><line x1="22" y1="11" x2="22" y2="13"/><polyline points="11 9 8.5 12 11.5 12 9 15"/>"#
+        }
+        ui::Icon::Bolt => r#"<polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>"#,
+        ui::Icon::Moon => r#"<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>"#,
+        ui::Icon::CupSaucer => {
+            r#"<path d="M17 8h1a4 4 0 0 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V8Z"/>"#
+        }
+        ui::Icon::Lock => {
+            r#"<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>"#
+        }
+        ui::Icon::Power => {
+            r#"<path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/>"#
+        }
+        ui::Icon::RotateCcw => {
+            r#"<path d="M3 12a9 9 0 1 0 2.64-6.36"/><polyline points="3 3 3 9 9 9"/>"#
         }
     }
 }

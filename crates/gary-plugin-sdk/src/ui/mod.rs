@@ -6,10 +6,10 @@ mod props;
 pub(crate) use nodes::ActionBinding;
 pub use nodes::{
     ActionId, ActionMap, BarPillProps, EmptyStateProps, IconButtonProps, LabelProps, ListRowProps,
-    NodeId, OsdPillProps, PanelHeaderProps, PopoverProps, ProgressTrackProps, SliderProps,
-    StackProps, SwitchProps, SymbolProps, UiEvent, UiNode, UiTree,
+    NodeId, OsdPillProps, PanelHeaderProps, PopoverProps, ProgressTrackProps, SegmentedProps,
+    SliderProps, StackProps, SwitchProps, SymbolProps, UiEvent, UiNode, UiTree,
 };
-pub use props::{BarPill, IconButton, Label, ListRow, Slider, Stack, Switch, Symbol};
+pub use props::{BarPill, IconButton, Label, ListRow, Segmented, Slider, Stack, Switch, Symbol};
 
 use crate::domain::{Align, Icon, Justify, Percent, Tone};
 
@@ -222,6 +222,18 @@ impl<E: Clone> Ui<E> {
             message: message.into(),
             action_label: None,
             on_action: None,
+        }));
+    }
+
+    pub fn segmented(&mut self, props: Segmented<E>) {
+        let on_select = props
+            .on_select
+            .map(|m| self.alloc_action(ActionBinding::Select(m)));
+        self.push_node(UiNode::Segmented(SegmentedProps {
+            options: props.options,
+            selected: props.selected,
+            disabled: props.disabled,
+            on_select,
         }));
     }
 

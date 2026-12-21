@@ -18,10 +18,13 @@ extern crate self as gary_plugin_sdk;
 pub mod __wasm_bridge;
 
 pub use domain::{
-    AirplayTarget, Align, AudioSnapshot, BluetoothDevice, BluetoothNearby, BluetoothSnapshot,
-    BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState, DeviceSummary, DisplayLevel, Icon,
-    Justify, Level, MediaKey, MediaKeyEvent, Millis, Modifiers, Percent, Scope, SurfaceEvent, Tone,
-    TopicUpdate, Topics, Transport, Weight,
+    AirplayTarget, Align, AudioSnapshot, AwakeMode, BatteryCell, BatterySnapshot, BluetoothDevice,
+    BluetoothNearby, BluetoothSnapshot, BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState,
+    DeviceSummary, DisplayLevel, FocusMode, FocusSnapshot, Icon, Justify, Level,
+    LocationPermission, MediaKey, MediaKeyEvent, Millis, Modifiers, NowPlayingCommand,
+    NowPlayingSnapshot, NowPlayingTrack, Percent, PowerAction, PowerSource, Scope, SurfaceEvent,
+    Tone, TopicUpdate, Topics, Transport, Weight, WifiConnection, WifiNetwork, WifiRadioState,
+    WifiSnapshot,
 };
 pub use effects::{Effect, Effects};
 pub use plugin::{
@@ -29,8 +32,8 @@ pub use plugin::{
     RuntimeError,
 };
 pub use ui::{
-    ActionId, BarPill, IconButton, Label, ListRow, NodeId, Slider, Stack, Switch, Symbol, Ui,
-    UiEvent, UiNode, UiTree,
+    ActionId, BarPill, IconButton, Label, ListRow, NodeId, Segmented, SegmentedProps, Slider,
+    Stack, Switch, Symbol, Ui, UiEvent, UiNode, UiTree,
 };
 
 #[cfg(target_arch = "wasm32")]
