@@ -23,8 +23,8 @@ use gary_script::{
 };
 use gary_types::{CapabilityName, Platform, PluginKind, PluginOrigin, SlotKey};
 
-use crate::bar_layout::default_size_for_kind;
-use crate::headless::{HeadlessElement, render_surface_headless};
+use crate::bar_layout::{default_size_for_kind, symbol_resolver};
+use crate::headless::{HeadlessElement, HeadlessEngine, render_surface_headless};
 use typecheck::{
     DryRunPlatform, TempDir, collect_script_files, resolve_png_output_path,
     run_ephemeral_typecheck, scan_gary_specifiers,
@@ -188,8 +188,15 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
     }
     report.plugin_id = Some(manifest.id.to_string());
 
-    let mut script_files: Vec<(String, String)> = Vec::new();
-    collect_script_files(&abs_dir, &abs_dir, &mut script_files, &mut report.errors);
+    let has_wasm = manifest
+        .entry_points
+        .values()
+        .any(|e| PluginManifest::is_wasm_entry(e));
+    let all_wasm = !manifest.entry_points.is_empty()
+        && manifest
+            .entry_points
+            .values()
+            .all(|e| PluginManifest::is_wasm_entry(e));
 
     let all_declared_uses: BTreeSet<CapabilityName> = manifest
         .uses
@@ -208,37 +215,42 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
         }
     }
 
-    // Static check for @gary/* module imports/requires (per-kind when file is a unique kind entry).
-    for (rel, content) in &script_files {
-        let entry_kinds: Vec<PluginKind> = manifest
-            .entry_points
-            .iter()
-            .filter(|(_, entry)| entry.as_str() == rel.as_str())
-            .map(|(&k, _)| k)
-            .collect();
-        let allowed_for_file: BTreeSet<CapabilityName> = if entry_kinds.is_empty() {
-            all_declared_uses.clone()
-        } else {
-            entry_kinds
+    let mut script_files: Vec<(String, String)> = Vec::new();
+    if !all_wasm {
+        collect_script_files(&abs_dir, &abs_dir, &mut script_files, &mut report.errors);
+
+        // Static check for @gary/* module imports/requires (per-kind when file is a unique kind entry).
+        for (rel, content) in &script_files {
+            let entry_kinds: Vec<PluginKind> = manifest
+                .entry_points
                 .iter()
-                .filter_map(|k| manifest.uses.get(k))
-                .flatten()
-                .copied()
-                .collect()
-        };
-        for (line_no, spec) in scan_gary_specifiers(content) {
-            match find_module_spec(&spec) {
-                None => report.errors.push(format!(
-                    "{rel}:{line_no}: unknown Gary module \"{spec}\" (run `gary plugin api` to list valid modules)"
-                )),
-                Some(info) => {
-                    if let ModuleKind::Capability(cap) = info.kind
-                        && !allowed_for_file.contains(&cap)
-                    {
-                        report.errors.push(format!(
-                            "{rel}:{line_no}: imports \"{spec}\" but capability \"{}\" is not listed in manifest.uses",
-                            cap.as_str()
-                        ));
+                .filter(|(_, entry)| entry.as_str() == rel.as_str())
+                .map(|(&k, _)| k)
+                .collect();
+            let allowed_for_file: BTreeSet<CapabilityName> = if entry_kinds.is_empty() {
+                all_declared_uses.clone()
+            } else {
+                entry_kinds
+                    .iter()
+                    .filter_map(|k| manifest.uses.get(k))
+                    .flatten()
+                    .copied()
+                    .collect()
+            };
+            for (line_no, spec) in scan_gary_specifiers(content) {
+                match find_module_spec(&spec) {
+                    None => report.errors.push(format!(
+                        "{rel}:{line_no}: unknown Gary module \"{spec}\" (run `gary plugin api` to list valid modules)"
+                    )),
+                    Some(info) => {
+                        if let ModuleKind::Capability(cap) = info.kind
+                            && !allowed_for_file.contains(&cap)
+                        {
+                            report.errors.push(format!(
+                                "{rel}:{line_no}: imports \"{spec}\" but capability \"{}\" is not listed in manifest.uses",
+                                cap.as_str()
+                            ));
+                        }
                     }
                 }
             }
@@ -255,13 +267,14 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
         .map(|(p, c)| (p.as_str(), c.as_str()))
         .collect();
 
-    let sandbox = TempDir::new("gary-plugin-check");
-
     let platform: Arc<dyn Platform> = Arc::new(DryRunPlatform::new());
-    let capabilities = Arc::new(CapabilityRegistry::new(
-        Arc::clone(&platform),
-        sandbox.path(),
-    ));
+    let (sandbox, capabilities) = if all_wasm {
+        (None, None)
+    } else {
+        let dir = TempDir::new("gary-plugin-check");
+        let caps = Arc::new(CapabilityRegistry::new(Arc::clone(&platform), dir.path()));
+        (Some(dir), Some(caps))
+    };
     let theme = Theme::from_palette(&Palette::default());
 
     let total_ui_surfaces: usize = manifest
@@ -288,15 +301,6 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
         })
         .sum();
 
-    let has_wasm = manifest
-        .entry_points
-        .values()
-        .any(|e| PluginManifest::is_wasm_entry(e));
-    let all_wasm = !manifest.entry_points.is_empty()
-        && manifest
-            .entry_points
-            .values()
-            .all(|e| PluginManifest::is_wasm_entry(e));
     let wasm_engine = if has_wasm {
         match gary_wasm::WasmEngine::new() {
             Ok(engine) => Some(engine),
@@ -310,13 +314,15 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
     } else {
         None
     };
+    let mut wasm_headless = has_wasm
+        .then(|| HeadlessEngine::with_assets(opts.symbols.as_ref().map(symbol_resolver), None));
 
     for &kind in &manifest.kinds {
         let Some(entry) = manifest.entry_points.get(&kind) else {
             continue;
         };
         if PluginManifest::is_wasm_entry(entry) {
-            if let Some(ref engine) = wasm_engine {
+            if let (Some(engine), Some(headless)) = (&wasm_engine, wasm_headless.as_mut()) {
                 let mut cx = wasm::WasmCheckCx {
                     abs_dir: &abs_dir,
                     manifest: &manifest,
@@ -324,6 +330,7 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
                     theme: &theme,
                     opts,
                     total_ui_surfaces,
+                    headless,
                     report: &mut report,
                 };
                 wasm::check_wasm_slot(engine, kind, entry, &mut cx);
@@ -347,7 +354,9 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
             allowed_uses: manifest.uses.get(&kind).cloned().unwrap_or_default(),
             subscribed_topics: manifest.subscribes.get(&kind).cloned().unwrap_or_default(),
             bridge,
-            capabilities: Some(Arc::clone(&capabilities) as Arc<dyn gary_script::CapabilityBinder>),
+            capabilities: capabilities
+                .as_ref()
+                .map(|c| Arc::clone(c) as Arc<dyn gary_script::CapabilityBinder>),
         };
 
         let vm = Rc::new(PluginVm::start(

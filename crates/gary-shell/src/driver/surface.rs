@@ -34,13 +34,10 @@ impl ShellDriver {
         let max_h = disp
             .map(|d| (d.frame.size.height - d.band - 32.0).max(100.0) as f32)
             .unwrap_or(800.0);
-        self.headless
-            .set_symbols(crate::bar_layout::symbol_resolver(&self.symbols));
-        self.headless.set_artwork_cache(self.artwork_cache.clone());
         let Some((mw, mh)) = self.headless.measure_surface_size(
             loaded.runtime.clone(),
             surface,
-            self.shell.theme().clone(),
+            self.theme_tokens,
             (max_w, max_h),
         ) else {
             return fallback;

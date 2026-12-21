@@ -383,7 +383,14 @@ pub(super) fn repaint_dirty_overlays(state: &LiveAppState, dirty_flags: &DirtyOv
                     overlay.handle().set_placement(Some(placement));
                     overlay.handle().resize((width, height));
                 }
-                overlay.handle().update(|_, _| {});
+                let is_wasm = state.driver.borrow().is_wasm_slot(&key.slot);
+                if is_wasm {
+                    overlay.handle().update(|_, tx| {
+                        tx.instant();
+                    });
+                } else {
+                    overlay.handle().update(|_, _| {});
+                }
             }
         }
     }
@@ -402,7 +409,19 @@ pub(super) fn remeasure_surface(
         .find(|d| d.id == key.display)
         .map_or(gary_types::Point::ZERO, |d| d.frame.origin);
     let fallback = Rect::new(display_origin.x, display_origin.y, 320.0, 200.0);
+    let rect_key = (key.slot.clone(), key.surface.as_str().to_owned());
+    let prev = drv.measured_surface_rects.get(&rect_key).copied();
     let rect = drv.fit_surface_rect(&key.slot, key.surface.as_str(), &key.display, fallback);
+    drv.measured_surface_rects.insert(rect_key, rect);
+    let changed = prev.is_none_or(|p| {
+        (p.origin.x - rect.origin.x).abs() > 0.5
+            || (p.origin.y - rect.origin.y).abs() > 0.5
+            || (p.size.width - rect.size.width).abs() > 0.5
+            || (p.size.height - rect.size.height).abs() > 0.5
+    });
+    if !changed {
+        return None;
+    }
     let placement = rect_to_placement(rect, display_origin);
     let width = rect.size.width.max(1.0) as f32;
     let height = rect.size.height.max(1.0) as f32;

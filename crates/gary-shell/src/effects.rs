@@ -52,17 +52,26 @@ impl ShellDriver {
             } => self.start_vm(now, slot, vm, &entry_point, next),
             Effect::StopVm { slot, vm } => {
                 if self.vms.get(&slot).is_some_and(|l| l.vm_id == vm) {
-                    self.vms.remove(&slot);
+                    let removed = self.vms.remove(&slot);
                     self.clear_wasm_timers_for(&slot);
+                    self.wasm_async.purge_slot(&slot);
+                    self.open_wasm_surfaces.retain(|(owner, _)| owner != &slot);
+                    if removed.as_ref().is_some_and(|r| r.runtime.is_wasm()) {
+                        self.platform.stop_plugin_resources(&slot.to_string());
+                    }
                     self.release_slot_input_holds(&slot);
                     if !self.has_plugin_vm(&slot.plugin) {
                         self.platform
                             .stop_plugin_resources(&slot.plugin.to_string());
+                        self.release_awake_owner_if_gone(now, &slot.plugin, next);
                     }
                     self.mark_slot_dirty(&slot);
                 }
             }
             Effect::DeliverTopic { slot, topic, value } => {
+                if let TopicPayload::Clock(ref snap) = value {
+                    self.last_clock = Some(snap.clone());
+                }
                 let runtime = self.vms.get(&slot).map(|loaded| loaded.runtime.clone());
                 match runtime {
                     Some(SlotRuntime::Script(vm)) => {
@@ -88,23 +97,14 @@ impl ShellDriver {
                             self.mark_slot_dirty(&slot);
                         }
                     }
-                    Some(SlotRuntime::Wasm(_)) => {
-                        let np_artwork = match &value {
-                            TopicPayload::NowPlaying(np) => Some(np.artwork.clone()),
-                            _ => None,
-                        };
-                        if let Some(update) = gary_wasm::topic_update_from_payload(&value)
-                            && self.invoke_wasm_slot(now, &slot, "topic", next, |w| {
-                                if let Some(artwork) = np_artwork {
-                                    w.set_now_playing_artwork(artwork);
-                                }
-                                w.on_topic(&update)
-                            })
-                        {
-                            self.mark_slot_dirty(&slot);
-                        }
+                    Some(SlotRuntime::Wasm(_))
+                        if self.invoke_wasm_slot_bool(now, &slot, "topic", next, |w| {
+                            w.deliver_topic(&value)
+                        }) =>
+                    {
+                        self.mark_slot_dirty(&slot);
                     }
-                    None => {}
+                    Some(SlotRuntime::Wasm(_)) | None => {}
                 }
             }
             Effect::ApplyMenuBarHidden(hidden) => {
@@ -161,7 +161,7 @@ impl ShellDriver {
                 }
             }
             Effect::SetBarContrastForeground { .. } => {
-                self.dirty.bar_dirty = true;
+                self.mark_bar_dirty();
             }
             Effect::RestoreAppFocus(pid) => {
                 let _ok = self.platform.restore_app_focus(pid);
@@ -175,8 +175,7 @@ impl ShellDriver {
                 let signature = (enabled, displays.clone(), background, height_bits);
                 if self.bar_sync.as_ref() != Some(&signature) {
                     self.bar_sync = Some(signature);
-                    self.dirty.bar_dirty = true;
-                    self.bar_anchor_cache.clear();
+                    self.mark_bar_dirty();
                     self.overlay_commands
                         .push_back(OverlayCommand::SyncBuiltinBar {
                             enabled,
@@ -197,11 +196,24 @@ impl ShellDriver {
                 focusable,
                 rect,
             } => {
-                let ev = gary_wasm::SurfaceEvent::Opened(surface.as_str().to_owned());
-                self.invoke_wasm_slot(now, &slot, "on_surface open", next, |w| w.on_surface(&ev));
+                let surface_name = surface.as_str().to_owned();
+                self.open_wasm_surfaces
+                    .insert((slot.clone(), surface_name.clone()));
+                self.invoke_wasm_slot(now, &slot, "on_surface open", next, |w| {
+                    w.on_surface_opened(&surface_name)
+                });
+                let bar_slot = SlotKey::new(slot.plugin.clone(), PluginKind::BarWidget);
+                if bar_slot != slot
+                    && self.is_wasm_slot(&bar_slot)
+                    && self.invoke_wasm_slot(now, &bar_slot, "on_surface open (bar)", next, |w| {
+                        w.on_surface_opened(&surface_name)
+                    })
+                {
+                    self.mark_slot_dirty(&bar_slot);
+                }
                 let effective_rect = self.fit_surface_rect(&slot, surface.as_str(), &display, rect);
                 self.measured_surface_rects
-                    .insert((slot.clone(), surface.as_str().to_owned()), effective_rect);
+                    .insert((slot.clone(), surface_name), effective_rect);
                 self.dirty.dirty_surfaces.insert(slot.clone());
                 self.overlay_commands
                     .push_back(OverlayCommand::MountSurface {
@@ -218,15 +230,33 @@ impl ShellDriver {
                 surface,
                 display,
             } => {
+                let surface_name = surface.as_str().to_owned();
+                let was_open = self
+                    .open_wasm_surfaces
+                    .remove(&(slot.clone(), surface_name.clone()));
                 if let Some(loaded) = self.vms.get(&slot)
                     && let Some(vm) = loaded.runtime.as_script()
                 {
                     vm.trim_idle();
-                } else {
-                    let ev = gary_wasm::SurfaceEvent::Closed(surface.as_str().to_owned());
+                } else if was_open {
                     self.invoke_wasm_slot(now, &slot, "on_surface park", next, |w| {
-                        w.on_surface(&ev)
+                        w.on_surface_closed(&surface_name)
                     });
+                }
+                if was_open {
+                    let bar_slot = SlotKey::new(slot.plugin.clone(), PluginKind::BarWidget);
+                    if bar_slot != slot
+                        && self.is_wasm_slot(&bar_slot)
+                        && self.invoke_wasm_slot(
+                            now,
+                            &bar_slot,
+                            "on_surface park (bar)",
+                            next,
+                            |w| w.on_surface_closed(&surface_name),
+                        )
+                    {
+                        self.mark_slot_dirty(&bar_slot);
+                    }
                 }
                 self.overlay_commands
                     .push_back(OverlayCommand::ParkSurface {
@@ -240,10 +270,30 @@ impl ShellDriver {
                 surface,
                 display,
             } => {
-                let ev = gary_wasm::SurfaceEvent::Closed(surface.as_str().to_owned());
-                self.invoke_wasm_slot(now, &slot, "on_surface unmount", next, |w| {
-                    w.on_surface(&ev)
-                });
+                let surface_name = surface.as_str().to_owned();
+                self.measured_surface_rects
+                    .remove(&(slot.clone(), surface_name.clone()));
+                if self
+                    .open_wasm_surfaces
+                    .remove(&(slot.clone(), surface_name.clone()))
+                {
+                    self.invoke_wasm_slot(now, &slot, "on_surface unmount", next, |w| {
+                        w.on_surface_closed(&surface_name)
+                    });
+                    let bar_slot = SlotKey::new(slot.plugin.clone(), PluginKind::BarWidget);
+                    if bar_slot != slot
+                        && self.is_wasm_slot(&bar_slot)
+                        && self.invoke_wasm_slot(
+                            now,
+                            &bar_slot,
+                            "on_surface unmount (bar)",
+                            next,
+                            |w| w.on_surface_closed(&surface_name),
+                        )
+                    {
+                        self.mark_slot_dirty(&bar_slot);
+                    }
+                }
                 self.overlay_commands
                     .push_back(OverlayCommand::UnmountSurface {
                         slot,
@@ -294,16 +344,14 @@ impl ShellDriver {
                             Err(err) => eprintln!("gary: onMediaKey ({slot}): {}", err.message),
                         }
                     }
-                    Some(SlotRuntime::Wasm(_)) => {
-                        if let Some(ev) = gary_wasm::media_key_event_from_gary(key, down, modifiers)
-                            && self.invoke_wasm_slot(now, &slot, "on_media_key", next, |w| {
-                                w.on_media_key(ev)
-                            })
-                        {
-                            self.mark_slot_dirty(&slot);
-                        }
+                    Some(SlotRuntime::Wasm(_))
+                        if self.invoke_wasm_slot_bool(now, &slot, "on_media_key", next, |w| {
+                            w.on_media_key(key, down, modifiers)
+                        }) =>
+                    {
+                        self.mark_slot_dirty(&slot);
                     }
-                    None => {}
+                    Some(SlotRuntime::Wasm(_)) | None => {}
                 }
             }
             Effect::NotifyPluginDisabled { plugin, reason } => {

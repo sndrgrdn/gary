@@ -3,6 +3,7 @@
 
 use std::collections::BTreeSet;
 
+use gary_core::SlotPhase;
 use gary_types::{InvariantViolation, PluginKind, ensure};
 
 use crate::driver::ShellDriver;
@@ -12,6 +13,8 @@ impl ShellDriver {
     /// Verifies driver-owned state stays consistent with `gary-core::Shell`.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         self.shell.check_invariants()?;
+        self.headless.check_invariants()?;
+        self.wasm_async.check_invariants()?;
 
         let feed_topics: BTreeSet<_> = self.feeds.active_keys().cloned().collect();
         ensure(
@@ -20,16 +23,45 @@ impl ShellDriver {
             || "active feed topics differ from StateHub running_feeds".into(),
         )?;
 
+        let mut has_wasm = false;
         for (slot, loaded) in &self.vms {
             ensure(self.shell.slots().is_running(slot), "ShellDriver", || {
                 format!("loaded VM for non-running slot {slot}")
             })?;
             if let crate::driver::SlotRuntime::Wasm(w) = &loaded.runtime {
-                w.borrow().check_invariants()?;
+                has_wasm = true;
+                match w.try_borrow() {
+                    Ok(guard) => guard.check_invariants()?,
+                    Err(_) => {
+                        return Err(InvariantViolation::new(
+                            "ShellDriver",
+                            format!("wasm slot {slot} is mutably borrowed during check_invariants"),
+                        ));
+                    }
+                }
             }
         }
 
-        for (slot, _) in self.wasm_timers.keys() {
+        ensure(
+            !has_wasm || self.wasm_engine.is_some(),
+            "ShellDriver",
+            || "loaded wasm slot without initialized WasmEngine".into(),
+        )?;
+
+        for (slot, rec) in self.shell.slots().slots() {
+            if let SlotPhase::Running { vm, .. } = rec.phase {
+                ensure(
+                    self.vms.get(slot).is_some_and(|l| l.vm_id == vm),
+                    "ShellDriver",
+                    || format!("running slot {slot} (vm {vm}) missing or mismatched in vms"),
+                )?;
+            }
+        }
+
+        for (slot, token) in self.wasm_timers.keys() {
+            ensure(*token >= 1, "ShellDriver", || {
+                format!("armed wasm timer for {slot} has invalid token {token}")
+            })?;
             let is_wasm = self
                 .vms
                 .get(slot)

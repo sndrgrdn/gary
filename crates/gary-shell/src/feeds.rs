@@ -60,6 +60,35 @@ impl TopicFeedScheduler {
         self.active.values().map(|e| e.next_due).min()
     }
 
+    /// Forces immediate re-sampling of `topic`, returning a payload when its sampled value changed.
+    pub fn refresh_now(
+        &mut self,
+        platform: &dyn Platform,
+        topic: &Topic,
+        now: Instant,
+        wall: WallTime,
+    ) -> Option<TopicPayload> {
+        let entry = self.active.get_mut(topic)?;
+        if matches!(topic, Topic::Capability(tc) if tc.get() == CapabilityName::Clock) {
+            let subsec_us = wall.as_micros().rem_euclid(1_000_000) as u64;
+            let rem_us = 1_000_000u64.saturating_sub(subsec_us).max(1_000);
+            entry.next_due = now.saturating_add(Duration::from_micros(rem_us));
+        } else {
+            entry.next_due = now.saturating_add(entry.cadence);
+        }
+        sample_topic_if_changed(platform, topic, wall, &mut entry.last_value)
+    }
+
+    /// Returns the most recently sampled clock snapshot, if the clock feed has ticked.
+    #[must_use]
+    pub(crate) fn last_clock(&self) -> Option<&ClockSnapshot> {
+        let tc = gary_types::TopicCapability::new(CapabilityName::Clock).ok()?;
+        match self.active.get(&Topic::Capability(tc))?.last_value.as_ref() {
+            Some(TopicPayload::Clock(snap)) => Some(snap),
+            _ => None,
+        }
+    }
+
     /// Samples every active topic whose deadline is `<= now`, emitting only values that changed.
     pub fn sample_due(
         &mut self,
@@ -189,37 +218,7 @@ fn sample_topic_if_changed(
             TopicPayload::Clipboard,
         ),
         CapabilityName::Clock => {
-            let utc_secs = wall.as_micros().div_euclid(1_000_000);
-            let local_secs = utc_secs.saturating_add(i64::from(platform.local_utc_offset_secs()));
-            let day_secs = local_secs.rem_euclid(86_400);
-            let hour = day_secs / 3_600;
-            let minute = (day_secs % 3_600) / 60;
-            let second = day_secs % 60;
-            if let Some(TopicPayload::Clock(prev)) = slot.as_ref()
-                && prev.unix == utc_secs
-                && prev.hour == hour
-                && prev.minute == minute
-                && prev.second == second
-            {
-                return None;
-            }
-            let (text, formatted) = match slot.as_ref() {
-                Some(TopicPayload::Clock(prev)) if prev.hour == hour && prev.minute == minute => {
-                    (Arc::clone(&prev.text), Arc::clone(&prev.formatted))
-                }
-                _ => {
-                    let formatted_text: Arc<str> = Arc::from(format!("{hour:02}:{minute:02}"));
-                    (Arc::clone(&formatted_text), formatted_text)
-                }
-            };
-            let payload = TopicPayload::Clock(ClockSnapshot {
-                unix: utc_secs,
-                hour,
-                minute,
-                second,
-                text,
-                formatted,
-            });
+            let payload = clock_snapshot_from_wall(wall, platform.local_utc_offset_secs(), slot)?;
             *slot = Some(payload.clone());
             Some(payload)
         }
@@ -327,4 +326,60 @@ fn sample_topic_if_changed(
         | CapabilityName::Vision
         | CapabilityName::Wallpaper => None,
     }
+}
+
+pub(crate) fn clock_snapshot_for_wall(wall: WallTime, utc_offset_secs: i32) -> ClockSnapshot {
+    let utc_secs = wall.as_micros().div_euclid(1_000_000);
+    let local_secs = utc_secs.saturating_add(i64::from(utc_offset_secs));
+    let day_secs = local_secs.rem_euclid(86_400);
+    let hour = day_secs / 3_600;
+    let minute = (day_secs % 3_600) / 60;
+    let second = day_secs % 60;
+    let formatted_text: Arc<str> = Arc::from(format!("{hour:02}:{minute:02}"));
+    ClockSnapshot {
+        unix: utc_secs,
+        hour,
+        minute,
+        second,
+        text: Arc::clone(&formatted_text),
+        formatted: formatted_text,
+    }
+}
+
+fn clock_snapshot_from_wall(
+    wall: WallTime,
+    utc_offset_secs: i32,
+    slot: &Option<TopicPayload>,
+) -> Option<TopicPayload> {
+    let utc_secs = wall.as_micros().div_euclid(1_000_000);
+    let local_secs = utc_secs.saturating_add(i64::from(utc_offset_secs));
+    let day_secs = local_secs.rem_euclid(86_400);
+    let hour = day_secs / 3_600;
+    let minute = (day_secs % 3_600) / 60;
+    let second = day_secs % 60;
+    if let Some(TopicPayload::Clock(prev)) = slot.as_ref()
+        && prev.unix == utc_secs
+        && prev.hour == hour
+        && prev.minute == minute
+        && prev.second == second
+    {
+        return None;
+    }
+    let (text, formatted) = match slot.as_ref() {
+        Some(TopicPayload::Clock(prev)) if prev.hour == hour && prev.minute == minute => {
+            (Arc::clone(&prev.text), Arc::clone(&prev.formatted))
+        }
+        _ => {
+            let formatted_text: Arc<str> = Arc::from(format!("{hour:02}:{minute:02}"));
+            (Arc::clone(&formatted_text), formatted_text)
+        }
+    };
+    Some(TopicPayload::Clock(ClockSnapshot {
+        unix: utc_secs,
+        hour,
+        minute,
+        second,
+        text,
+        formatted,
+    }))
 }

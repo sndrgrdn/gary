@@ -5,8 +5,10 @@ use std::fs;
 use std::path::Path;
 
 use crate::driver::ShellDriver;
+use crate::headless::{HeadlessInteraction, SurfaceSnapshot};
+use gary_core::Event;
 use gary_protocol::{Request, Response};
-use gary_types::{BarSection, PluginKind, SlotKey, SurfaceAddress};
+use gary_types::{BarSection, Instant, PluginKind, SlotKey, SurfaceAddress, WallTime};
 
 const CAPTURE_SCALE: f32 = 2.0;
 
@@ -16,39 +18,23 @@ fn is_bar_target(target: &SurfaceAddress) -> bool {
 
 /// Handles UI inspection and automation requests directly on [`ShellDriver`].
 /// Returns `None` if `request` is not an inspection/automation verb.
-pub(crate) fn try_handle(driver: &mut ShellDriver, request: &Request) -> Option<Response> {
+pub(crate) fn try_handle(
+    driver: &mut ShellDriver,
+    now: Instant,
+    wall: WallTime,
+    request: &Request,
+) -> Option<Response> {
     match request {
         Request::Tree { target } => Some(handle_tree(driver, target)),
-        Request::Click { target, key } => Some(dispatch_surface_call(
-            driver,
-            target,
-            "onClick",
-            &[serde_json::json!(key)],
-        )),
-        Request::Hover { target, key } => Some(dispatch_surface_call(
-            driver,
-            target,
-            "onHover",
-            &[serde_json::json!(key)],
-        )),
-        Request::Scroll { target, dx, dy } => Some(dispatch_surface_call(
-            driver,
-            target,
-            "onScroll",
-            &[serde_json::json!({ "dx": dx, "dy": dy })],
-        )),
-        Request::Key { target, key } => Some(dispatch_surface_call(
-            driver,
-            target,
-            "onKey",
-            &[serde_json::json!(key)],
-        )),
-        Request::Action { target, name } => Some(dispatch_surface_call(
-            driver,
-            target,
-            "onAction",
-            &[serde_json::json!(name)],
-        )),
+        Request::Click { target, key } => {
+            Some(handle_click_or_action(driver, target, "onClick", key))
+        }
+        Request::Hover { target, key } => Some(handle_hover(driver, target, key)),
+        Request::Scroll { target, dx, dy } => Some(handle_scroll(driver, target, *dx, *dy)),
+        Request::Key { target, key } => Some(handle_key(driver, now, wall, target, key)),
+        Request::Action { target, name } => {
+            Some(handle_click_or_action(driver, target, "onAction", name))
+        }
         Request::Capture {
             target,
             output_path,
@@ -132,10 +118,10 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
     let (size, elements, overflow_warnings) = driver
         .resolve_surface_vm(&target.plugin, target.surface.as_str())
         .and_then(|(_, runtime, size)| {
-            let snap = crate::headless::SurfaceSnapshot {
+            let snap = SurfaceSnapshot {
                 runtime,
                 surface: target.surface.as_str().to_owned(),
-                theme: driver.shell().theme().clone(),
+                tokens: driver.theme_tokens,
             };
             driver
                 .headless
@@ -160,6 +146,174 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
         "elements": elements,
         "overflowWarnings": overflow_warnings,
     }))
+}
+
+fn handle_click_or_action(
+    driver: &mut ShellDriver,
+    target: &SurfaceAddress,
+    method: &str,
+    query: &str,
+) -> Response {
+    if is_bar_target(target)
+        && let Some(snap) = driver.bar_snapshot(0)
+    {
+        let outcome = driver
+            .headless
+            .interact_bar(snap, HeadlessInteraction::Click(query));
+        let count = outcome.events.len();
+        for (slot, ev) in outcome.events {
+            driver.enqueue_wasm_ui_event(slot, ev);
+        }
+        return Response::ok_json(serde_json::json!({
+            "target": target.to_string(),
+            "method": method,
+            "handled": count > 0,
+            "events": count,
+        }));
+    }
+    if let Some((slot, runtime, size)) =
+        driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
+        && runtime.is_wasm()
+    {
+        let snap = SurfaceSnapshot {
+            runtime,
+            surface: target.surface.as_str().to_owned(),
+            tokens: driver.theme_tokens,
+        };
+        let outcome =
+            driver
+                .headless
+                .interact_surface(snap, size, HeadlessInteraction::Click(query));
+        let count = outcome.events.len();
+        for ev in outcome.events {
+            driver.enqueue_wasm_ui_event(slot.clone(), ev);
+        }
+        return Response::ok_json(serde_json::json!({
+            "target": target.to_string(),
+            "method": method,
+            "handled": count > 0,
+            "events": count,
+        }));
+    }
+    dispatch_surface_call(driver, target, method, &[serde_json::json!(query)])
+}
+
+fn handle_hover(driver: &mut ShellDriver, target: &SurfaceAddress, key: &str) -> Response {
+    if is_bar_target(target)
+        && let Some(snap) = driver.bar_snapshot(0)
+    {
+        let outcome = driver
+            .headless
+            .interact_bar(snap, HeadlessInteraction::Hover(key));
+        return Response::ok_json(serde_json::json!({
+            "target": target.to_string(),
+            "method": "onHover",
+            "handled": outcome.matched,
+        }));
+    }
+    if let Some((_, runtime, size)) =
+        driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
+        && runtime.is_wasm()
+    {
+        let snap = SurfaceSnapshot {
+            runtime,
+            surface: target.surface.as_str().to_owned(),
+            tokens: driver.theme_tokens,
+        };
+        let outcome = driver
+            .headless
+            .interact_surface(snap, size, HeadlessInteraction::Hover(key));
+        return Response::ok_json(serde_json::json!({
+            "target": target.to_string(),
+            "method": "onHover",
+            "handled": outcome.matched,
+        }));
+    }
+    dispatch_surface_call(driver, target, "onHover", &[serde_json::json!(key)])
+}
+
+fn handle_scroll(driver: &mut ShellDriver, target: &SurfaceAddress, dx: f64, dy: f64) -> Response {
+    if is_bar_target(target)
+        && let Some(snap) = driver.bar_snapshot(0)
+    {
+        let outcome = driver.headless.interact_bar(
+            snap,
+            HeadlessInteraction::Scroll {
+                dx: dx as f32,
+                dy: dy as f32,
+            },
+        );
+        let count = outcome.events.len();
+        for (slot, ev) in outcome.events {
+            driver.enqueue_wasm_ui_event(slot, ev);
+        }
+        return Response::ok_json(serde_json::json!({
+            "target": target.to_string(),
+            "method": "onScroll",
+            "handled": count > 0,
+            "events": count,
+        }));
+    }
+    if let Some((slot, runtime, size)) =
+        driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
+        && runtime.is_wasm()
+    {
+        let snap = SurfaceSnapshot {
+            runtime,
+            surface: target.surface.as_str().to_owned(),
+            tokens: driver.theme_tokens,
+        };
+        let outcome = driver.headless.interact_surface(
+            snap,
+            size,
+            HeadlessInteraction::Scroll {
+                dx: dx as f32,
+                dy: dy as f32,
+            },
+        );
+        let count = outcome.events.len();
+        for ev in outcome.events {
+            driver.enqueue_wasm_ui_event(slot.clone(), ev);
+        }
+        return Response::ok_json(serde_json::json!({
+            "target": target.to_string(),
+            "method": "onScroll",
+            "handled": count > 0,
+            "events": count,
+        }));
+    }
+    dispatch_surface_call(
+        driver,
+        target,
+        "onScroll",
+        &[serde_json::json!({ "dx": dx, "dy": dy })],
+    )
+}
+
+fn handle_key(
+    driver: &mut ShellDriver,
+    now: Instant,
+    wall: WallTime,
+    target: &SurfaceAddress,
+    key: &str,
+) -> Response {
+    if let Some((_, runtime, _)) =
+        driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
+        && runtime.is_wasm()
+    {
+        let handled = if key.eq_ignore_ascii_case("escape") && driver.is_surface_mounted(target) {
+            driver.dispatch(now, wall, Event::ClickOutside);
+            true
+        } else {
+            false
+        };
+        return Response::ok_json(serde_json::json!({
+            "target": target.to_string(),
+            "method": "onKey",
+            "handled": handled,
+        }));
+    }
+    dispatch_surface_call(driver, target, "onKey", &[serde_json::json!(key)])
 }
 
 fn dispatch_surface_call(
@@ -225,10 +379,10 @@ fn handle_capture(
         else {
             return Response::err(format!("capture failed: no loaded VM for {target}"));
         };
-        let snap = crate::headless::SurfaceSnapshot {
+        let snap = SurfaceSnapshot {
             runtime,
             surface: target.surface.as_str().to_owned(),
-            theme: driver.shell().theme().clone(),
+            tokens: driver.theme_tokens,
         };
         driver
             .headless

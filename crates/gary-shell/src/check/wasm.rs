@@ -5,17 +5,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use gary_config::{PluginManifest, Theme};
-use gary_types::{CapabilityName, Platform, PluginKind, SlotKey};
+use gary_types::topic_payload::ClockSnapshot;
+use gary_types::{CapabilityName, MediaKey, Modifiers, Platform, PluginKind, SlotKey, Topic};
 use gary_ui::ThemeTokens;
-use gary_wasm::{
-    ClockSnapshot, MediaKey, MediaKeyEvent, Modifiers, SurfaceEvent, SymbolResolver, ValidatedTree,
-    WasmEngine, WasmPluginSlot, render_tree_to_el_with_symbols,
-};
-use rune::{Cx, El, col, text};
+use gary_wasm::{ValidatedTree, WasmEngine, WasmPluginSlot};
 
 use crate::bar_layout::default_size_for_kind;
 use crate::check::{CheckedSurface, PluginCheckOptions, PluginCheckReport, record_checked_surface};
-use crate::headless::render_headless;
+use crate::headless::HeadlessEngine;
 
 pub(super) struct WasmCheckCx<'a> {
     pub abs_dir: &'a Path,
@@ -24,23 +21,8 @@ pub(super) struct WasmCheckCx<'a> {
     pub theme: &'a Theme,
     pub opts: &'a PluginCheckOptions,
     pub total_ui_surfaces: usize,
+    pub headless: &'a mut HeadlessEngine,
     pub report: &'a mut PluginCheckReport,
-}
-
-struct WasmPreviewState {
-    tree: ValidatedTree,
-    theme: Theme,
-    symbols: Option<SymbolResolver>,
-}
-
-fn wasm_preview_view(state: &WasmPreviewState, _cx: &mut Cx<WasmPreviewState>) -> El {
-    let tokens = ThemeTokens::from_theme(&state.theme);
-    let body =
-        match render_tree_to_el_with_symbols(&tokens, &state.tree, None, state.symbols.as_ref()) {
-            Ok(elem) => elem,
-            Err(err) => text(err.to_string()).color(tokens.bad),
-        };
-    col().w_full().h_full().center().child(body)
 }
 
 fn deterministic_clock() -> ClockSnapshot {
@@ -49,8 +31,8 @@ fn deterministic_clock() -> ClockSnapshot {
         hour: 9,
         minute: 41,
         second: 0,
-        text: "09:41".to_owned(),
-        formatted: "09:41".to_owned(),
+        text: Arc::from("09:41"),
+        formatted: Arc::from("09:41"),
     }
 }
 
@@ -69,6 +51,23 @@ fn render_or_record_error(
     }
 }
 
+fn record_new_error_logs(
+    slot: &WasmPluginSlot,
+    before: usize,
+    context: &str,
+    slot_key: &SlotKey,
+    errors: &mut Vec<String>,
+) -> bool {
+    let new_errs: Vec<&str> = slot.error_logs().into_iter().skip(before).collect();
+    if new_errs.is_empty() {
+        return false;
+    }
+    for msg in new_errs {
+        errors.push(format!("{slot_key} {context} error: {msg}"));
+    }
+    true
+}
+
 pub(super) fn check_wasm_slot(
     engine: &WasmEngine,
     kind: PluginKind,
@@ -78,6 +77,12 @@ pub(super) fn check_wasm_slot(
     let slot_key = SlotKey::new(cx.manifest.id.clone(), kind);
     let allowed_uses: BTreeSet<CapabilityName> =
         cx.manifest.uses.get(&kind).cloned().unwrap_or_default();
+    let subscribed_topics: BTreeSet<Topic> = cx
+        .manifest
+        .subscribes
+        .get(&kind)
+        .cloned()
+        .unwrap_or_default();
     let wasm_path = cx.abs_dir.join(entry);
     let mut slot = match WasmPluginSlot::load_file(
         engine,
@@ -85,6 +90,7 @@ pub(super) fn check_wasm_slot(
         slot_key.to_string(),
         Arc::clone(cx.platform),
         allowed_uses,
+        subscribed_topics,
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -95,13 +101,23 @@ pub(super) fn check_wasm_slot(
         }
     };
 
-    if let Err(err) = slot.seed_platform_topics(Some(deterministic_clock())) {
+    let before_seed_errs = slot.error_logs().len();
+    let clock = deterministic_clock();
+    if let Err(err) = slot.seed_platform_topics(Some(&clock)) {
         cx.report
             .errors
             .push(format!("{slot_key} topic seed failed: {err}"));
         return;
     }
+    record_new_error_logs(
+        &slot,
+        before_seed_errs,
+        "topic seed",
+        &slot_key,
+        &mut cx.report.errors,
+    );
 
+    let tokens = ThemeTokens::from_theme(cx.theme);
     if kind != PluginKind::Service {
         let mut surfaces_to_render: Vec<String> = Vec::new();
         if kind == PluginKind::BarWidget {
@@ -122,7 +138,7 @@ pub(super) fn check_wasm_slot(
         for surface_name in surfaces_to_render {
             let before_errs = slot.error_logs().len();
             if kind.is_surface()
-                && let Err(err) = slot.on_surface(&SurfaceEvent::Opened(surface_name.clone()))
+                && let Err(err) = slot.on_surface_opened(&surface_name)
             {
                 cx.report.errors.push(format!(
                     "{slot_key} on_surface({surface_name}) failed: {err}"
@@ -135,11 +151,7 @@ pub(super) fn check_wasm_slot(
                 continue;
             };
             if rendered_tree.is_none() && surface_name == "osd" {
-                if let Err(err) = slot.on_media_key(MediaKeyEvent {
-                    key: MediaKey::VolumeUp,
-                    down: true,
-                    modifiers: Modifiers::empty(),
-                }) {
+                if let Err(err) = slot.on_media_key(MediaKey::VolumeUp, true, Modifiers::NONE) {
                     cx.report.errors.push(format!(
                         "{slot_key} on_media_key({surface_name}) failed: {err}"
                     ));
@@ -155,13 +167,13 @@ pub(super) fn check_wasm_slot(
                 };
                 rendered_tree = retried;
             }
-            let new_errs: Vec<&str> = slot.error_logs().into_iter().skip(before_errs).collect();
-            if !new_errs.is_empty() {
-                for msg in new_errs {
-                    cx.report
-                        .errors
-                        .push(format!("{slot_key} {surface_name} error: {msg}"));
-                }
+            if record_new_error_logs(
+                &slot,
+                before_errs,
+                &surface_name,
+                &slot_key,
+                &mut cx.report.errors,
+            ) {
                 continue;
             }
             let Some(tree) = rendered_tree else {
@@ -176,22 +188,14 @@ pub(super) fn check_wasm_slot(
                 });
                 continue;
             };
-            let state = WasmPreviewState {
+            match cx.headless.render_wasm_tree(
                 tree,
-                theme: cx.theme.clone(),
-                symbols: cx
-                    .opts
-                    .symbols
-                    .as_ref()
-                    .map(crate::bar_layout::symbol_resolver),
-            };
-            match render_headless(
-                state,
-                wasm_preview_view,
+                tokens,
                 viewport,
                 2.0,
                 true,
                 cx.opts.png.is_some(),
+                cx.opts.tree,
             ) {
                 Ok(frame) => {
                     record_checked_surface(
@@ -220,4 +224,61 @@ pub(super) fn check_wasm_slot(
     }
 
     cx.report.slots_checked.push(slot_key.to_string());
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::path::PathBuf;
+
+    use gary_types::PluginId;
+    use gary_types::platform::fake::FakePlatform;
+
+    use super::*;
+
+    #[test]
+    fn record_new_error_logs_captures_guest_log_error_records() {
+        let probe =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/wasm-probe/probe.wasm");
+        assert!(probe.is_file(), "probe.wasm must exist");
+        let engine = WasmEngine::new().expect("wasm engine");
+        let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
+        let slot_key = SlotKey::new(PluginId::parse("user.err").expect("pid"), PluginKind::Menu);
+        let mut slot = WasmPluginSlot::load_file(
+            &engine,
+            &probe,
+            slot_key.to_string(),
+            platform,
+            BTreeSet::new(),
+            BTreeSet::new(),
+        )
+        .expect("load probe");
+        let _ = slot.render("main").expect("render main");
+
+        let mut errors = Vec::new();
+        assert!(!record_new_error_logs(
+            &slot,
+            0,
+            "topic seed",
+            &slot_key,
+            &mut errors
+        ));
+
+        // Probe's "Surface & Timer" list row action emits `log::error("probe: surface-timer")`.
+        // ActionIds are scoped per surface (`(surface_index << 16) | local_id`), so scan the first
+        // surface slot's range to hit the action deterministically.
+        for local_id in 1..=32u32 {
+            let action_id = (1u32 << 16) | local_id;
+            slot.on_ui_event(gary_wasm::UiEvent::Press(action_id))
+                .expect("press event");
+        }
+        assert!(
+            record_new_error_logs(&slot, 0, "main", &slot_key, &mut errors),
+            "expected guest log::error to be captured"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("probe: surface-timer")),
+            "expected probe: surface-timer error, got: {errors:?}"
+        );
+    }
 }

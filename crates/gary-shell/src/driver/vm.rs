@@ -136,7 +136,7 @@ impl ShellDriver {
         if let Some(err) = vm.error() {
             // Catalog bindings changed (e.g. a revoked capability): never keep serving the
             // old VM whose HostBinder still has the stale permissions.
-            self.evict_loaded_slot(&slot, next);
+            self.evict_loaded_slot(now, &slot, next);
             next.push_back(Event::VmFailed {
                 slot,
                 vm: vm_id,
@@ -162,11 +162,26 @@ impl ShellDriver {
         next.push_back(Event::VmLoaded { slot, vm: vm_id });
     }
 
-    pub(crate) fn evict_loaded_slot(&mut self, slot: &SlotKey, next: &mut VecDeque<Event>) {
-        if self.vms.remove(slot).is_some() {
+    pub(crate) fn evict_loaded_slot(
+        &mut self,
+        now: Instant,
+        slot: &SlotKey,
+        next: &mut VecDeque<Event>,
+    ) {
+        if let Some(removed) = self.vms.remove(slot) {
             self.clear_wasm_timers_for(slot);
+            self.wasm_async.purge_slot(slot);
+            self.open_wasm_surfaces.retain(|(owner, _)| owner != slot);
+            if removed.runtime.is_wasm() {
+                self.platform.stop_plugin_resources(&slot.to_string());
+            }
             self.queue_clear_slot_hotkeys(slot, next);
             self.release_slot_input_holds(slot);
+            if !self.has_plugin_vm(&slot.plugin) {
+                self.platform
+                    .stop_plugin_resources(&slot.plugin.to_string());
+                self.release_awake_owner_if_gone(now, &slot.plugin, next);
+            }
             self.mark_slot_dirty(slot);
         }
     }

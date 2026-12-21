@@ -650,8 +650,7 @@ where
             handle.wake();
         }
     });
-    driver.borrow().set_command_wake(Arc::clone(&wake_cb));
-    driver.borrow_mut().set_ui_wake(wake_cb);
+    driver.borrow_mut().set_command_wake(wake_cb);
     let metric_handles = Rc::new(RefCell::new(OverlayMetricHandles::default()));
     let handles_for_sampler = Rc::clone(&metric_handles);
     driver

@@ -3,12 +3,14 @@
 //! channel-bridged `gary-socket` IPC.
 
 mod invariants;
+mod ipc_dispatch;
 mod reload;
 mod render;
 mod state;
 mod surface;
 mod vm;
 mod wasm;
+mod wasm_async;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -16,13 +18,14 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gary_caps::{CapCommand, CapabilityRegistry};
 use gary_config::GaryPaths;
 use gary_core::{Event, Input, Shell, TimerId, Tokens};
-use gary_protocol::{ProcessExit, Request, Response};
+use gary_protocol::{ProcessExit, Response};
 use gary_script::{SharedHostBridge, SymbolProvider};
 use gary_types::{
     BarBackground, BarSection, DisplayId, DisplayInfo, HyperKeySpec, Instant, Pid, Platform,
@@ -33,13 +36,12 @@ use rune_psychoscript::Data;
 
 use crate::disk::load_disk_state;
 use crate::feeds::TopicFeedScheduler;
-use crate::inspect;
 use crate::symbols::PlatformSymbolProvider;
 
 use reload::{build_bar_slots, merge_plugin_settings};
 pub(crate) use state::{
     BarDismiss, DockAutohide, LoadedVm, ManifestBindings, ProcessPhase, SlotRuntime, SyncState,
-    ThemeSource,
+    ThemeSource, WakeSlot, WasmRenderCtx, WasmRenderFailures,
 };
 
 const FRAME_POLL_BUDGET: Duration = Duration::from_millis(4);
@@ -90,15 +92,17 @@ pub struct ShellDriver {
     pub(crate) bridge: SharedHostBridge,
     pub(crate) capabilities: Arc<CapabilityRegistry>,
     pub(crate) symbols: Arc<dyn SymbolProvider>,
+    pub(crate) symbol_resolver: gary_wasm::SymbolResolver,
     pub(crate) vms: BTreeMap<SlotKey, LoadedVm>,
     pub(crate) wasm_engine: Option<gary_wasm::WasmEngine>,
     pub(crate) wasm_timers: BTreeMap<(SlotKey, u64), Instant>,
     pub(crate) wasm_ui_queue: Rc<RefCell<Vec<(SlotKey, gary_wasm::UiEvent)>>>,
-    pub(crate) wasm_async_topics:
-        std::sync::Arc<std::sync::Mutex<Vec<(SlotKey, gary_wasm::TopicUpdate)>>>,
-    pub(crate) wifi_scan_waiters: std::sync::Arc<std::sync::Mutex<Vec<SlotKey>>>,
-    pub(crate) artwork_cache: Option<Rc<RefCell<gary_wasm::ArtworkCache>>>,
-    pub(crate) ui_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(crate) wasm_render_failures: WasmRenderFailures,
+    pub(crate) wasm_async: wasm_async::WasmAsyncRunner,
+    pub(crate) artwork_cache: Rc<RefCell<gary_wasm::ArtworkCache>>,
+    pub(crate) artwork_ready: Arc<AtomicBool>,
+    pub(crate) ui_wake: WakeSlot,
+    pub(crate) open_wasm_surfaces: BTreeSet<(SlotKey, String)>,
     pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
     pub(crate) feeds: TopicFeedScheduler,
     pub(crate) overlay_commands: VecDeque<OverlayCommand>,
@@ -109,13 +113,17 @@ pub struct ShellDriver {
     pub(crate) bar_sync: Option<(bool, Vec<DisplayId>, BarBackground, u64)>,
     pub(crate) theme_source: ThemeSource,
     pub(crate) disk_theme: gary_config::Theme,
+    pub(crate) theme_tokens: gary_ui::ThemeTokens,
     pub(crate) dirty: DirtyOverlays,
     pub(crate) poll_cursor: usize,
     pub(crate) req_tokens: Tokens,
     pub(crate) last_ipc_reply: Option<Response>,
     pub(crate) cmd_scratch: Vec<CapCommand>,
     pub(crate) dock_autohide: DockAutohide,
-    pub(crate) awake_mode: gary_types::AwakeMode,
+    pub(crate) awake_owner: Option<PluginId>,
+    pub(crate) last_broadcast_awake: gary_types::AwakeMode,
+    pub(crate) last_wall: WallTime,
+    pub(crate) last_clock: Option<gary_types::topic_payload::ClockSnapshot>,
     pub(crate) hyperkey_seq: u64,
     pub(crate) hyperkey_holds: BTreeMap<SlotKey, (u64, HyperKeySpec)>,
     pub(crate) hyperkey_state: SyncState<Option<HyperKeySpec>>,
@@ -144,6 +152,30 @@ impl ShellDriver {
         ));
         let symbols: Arc<dyn SymbolProvider> =
             Arc::new(PlatformSymbolProvider::new(Arc::clone(&cfg.platform), 2));
+        let symbol_resolver = crate::bar_layout::symbol_resolver(&symbols);
+        let ui_wake: WakeSlot = Arc::new(Mutex::new(None));
+        let artwork_ready = Arc::new(AtomicBool::new(false));
+        let artwork_ready_cb = Arc::clone(&artwork_ready);
+        let wake_for_artwork = Arc::clone(&ui_wake);
+        let artwork_cache = Rc::new(RefCell::new(gary_wasm::ArtworkCache::new(Arc::new(
+            move || {
+                artwork_ready_cb.store(true, Ordering::Release);
+                let cb = wake_for_artwork
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .cloned();
+                if let Some(wake) = cb {
+                    wake();
+                }
+            },
+        ))));
+        let theme_tokens = gary_ui::ThemeTokens::from_theme(&disk.theme);
+        let headless = crate::headless::HeadlessEngine::with_assets(
+            Some(symbol_resolver.clone()),
+            Some(Rc::clone(&artwork_cache)),
+        );
+        let initial_awake = cfg.platform.stay_awake_mode();
         let mut shell = Shell::new(cfg.own_pid, cfg.drives_system);
         shell.set_palette(disk.palette);
 
@@ -157,14 +189,17 @@ impl ShellDriver {
             bridge,
             capabilities,
             symbols,
+            symbol_resolver,
             vms: BTreeMap::new(),
             wasm_engine: None,
             wasm_timers: BTreeMap::new(),
             wasm_ui_queue: Rc::new(RefCell::new(Vec::new())),
-            wasm_async_topics: Arc::new(std::sync::Mutex::new(Vec::new())),
-            wifi_scan_waiters: Arc::new(std::sync::Mutex::new(Vec::new())),
-            artwork_cache: None,
-            ui_wake: None,
+            wasm_render_failures: Rc::new(RefCell::new(Vec::new())),
+            wasm_async: wasm_async::WasmAsyncRunner::new(Arc::clone(&ui_wake)),
+            artwork_cache,
+            artwork_ready,
+            ui_wake,
+            open_wasm_surfaces: BTreeSet::new(),
             armed_timers: BTreeMap::new(),
             feeds: TopicFeedScheduler::new(),
             overlay_commands: VecDeque::new(),
@@ -175,6 +210,7 @@ impl ShellDriver {
             bar_sync: None,
             theme_source: ThemeSource::Disk,
             disk_theme: disk.theme.clone(),
+            theme_tokens,
             dirty: DirtyOverlays {
                 bar_dirty: true,
                 toasts_dirty: false,
@@ -185,13 +221,16 @@ impl ShellDriver {
             last_ipc_reply: None,
             cmd_scratch: Vec::new(),
             dock_autohide: DockAutohide::NotOwned,
-            awake_mode: gary_types::AwakeMode::Off,
+            awake_owner: None,
+            last_broadcast_awake: initial_awake,
+            last_wall: WallTime::EPOCH,
+            last_clock: None,
             hyperkey_seq: 0,
             hyperkey_holds: BTreeMap::new(),
             hyperkey_state: SyncState::InSync { applied: None },
             toasts: VecDeque::new(),
             overlay_metrics: Vec::new(),
-            headless: crate::headless::HeadlessEngine::new(),
+            headless,
             metrics_sampler: None,
             process_phase: ProcessPhase::Running,
             event_queue: VecDeque::new(),
@@ -215,6 +254,7 @@ impl ShellDriver {
     /// Drains any capability commands queued by plugin VM calls outside `dispatch` (such as
     /// `Request::Call`, UI inspection handlers, `onHotkey`, or `poll_vms`).
     pub fn flush_capability_commands(&mut self, now: Instant, wall: WallTime) {
+        self.last_wall = wall;
         let mut queue = std::mem::take(&mut self.event_queue);
         self.drain_capability_commands_into(now, &mut queue);
         if !queue.is_empty() {
@@ -261,6 +301,12 @@ impl ShellDriver {
                 self.handle_capability_command(now, cmd, queue);
             }
             self.cmd_scratch = cmds;
+            if self.drain_wasm_render_failures(now, queue) {
+                progressed = true;
+            }
+            if self.consume_artwork_ready() {
+                progressed = true;
+            }
             if self.drain_wasm_ui_events(now, queue) {
                 progressed = true;
             }
@@ -271,97 +317,6 @@ impl ShellDriver {
                 break;
             }
         }
-    }
-
-    fn dispatch_call_data(
-        &mut self,
-        plugin: &PluginId,
-        kind: Option<PluginKind>,
-        method: &str,
-        args: Vec<Data>,
-    ) -> Result<Data, String> {
-        if let Some(k) = kind {
-            let key = SlotKey::new(plugin.clone(), k);
-            let Some(loaded) = self.vms.get(&key) else {
-                return Err(format!("slot {key} is not loaded"));
-            };
-            let Some(vm) = loaded.runtime.as_script() else {
-                return Err(format!("slot {key} is a Wasm plugin"));
-            };
-            let res = vm.call_data(method, args).map_err(|e| e.message);
-            if res.is_ok() {
-                self.mark_slot_dirty(&key);
-            }
-            return res;
-        }
-        let mut first_err: Option<String> = None;
-        for k in PluginKind::HANDLER_ORDER {
-            let key = SlotKey::new(plugin.clone(), k);
-            let Some(loaded) = self.vms.get(&key) else {
-                continue;
-            };
-            let Some(vm) = loaded.runtime.as_script() else {
-                first_err.get_or_insert_with(|| format!("slot {key} is a Wasm plugin"));
-                continue;
-            };
-            match vm.call_data(method, args.clone()) {
-                Ok(val) => {
-                    self.mark_slot_dirty(&key);
-                    return Ok(val);
-                }
-                Err(e) if e.message.starts_with("no function ") => {
-                    first_err.get_or_insert(e.message);
-                }
-                Err(e) => return Err(e.message),
-            }
-        }
-        Err(first_err.unwrap_or_else(|| format!("no running VM for plugin {plugin}")))
-    }
-
-    /// Invokes an exported method on a running plugin VM (targeting `kind` or searching `HANDLER_ORDER`).
-    pub fn dispatch_call(
-        &mut self,
-        plugin: &PluginId,
-        kind: Option<PluginKind>,
-        method: &str,
-        args: &[serde_json::Value],
-    ) -> Result<serde_json::Value, String> {
-        if let Some(k) = kind {
-            let key = SlotKey::new(plugin.clone(), k);
-            let Some(loaded) = self.vms.get(&key) else {
-                return Err(format!("slot {key} is not loaded"));
-            };
-            let Some(vm) = loaded.runtime.as_script() else {
-                return Err(format!("slot {key} is a Wasm plugin"));
-            };
-            let res = vm.call_json(method, args).map_err(|e| e.message);
-            if res.is_ok() {
-                self.mark_slot_dirty(&key);
-            }
-            return res;
-        }
-        let mut first_err: Option<String> = None;
-        for k in PluginKind::HANDLER_ORDER {
-            let key = SlotKey::new(plugin.clone(), k);
-            let Some(loaded) = self.vms.get(&key) else {
-                continue;
-            };
-            let Some(vm) = loaded.runtime.as_script() else {
-                first_err.get_or_insert_with(|| format!("slot {key} is a Wasm plugin"));
-                continue;
-            };
-            match vm.call_json(method, args) {
-                Ok(val) => {
-                    self.mark_slot_dirty(&key);
-                    return Ok(val);
-                }
-                Err(e) if e.message.starts_with("no function ") => {
-                    first_err.get_or_insert(e.message);
-                }
-                Err(e) => return Err(e.message),
-            }
-        }
-        Err(first_err.unwrap_or_else(|| format!("no running VM for plugin {plugin}")))
     }
 
     /// Steps `Shell` with `event`, executes every emitted [`Effect`], and drains queued capability commands.
@@ -378,7 +333,21 @@ impl ShellDriver {
     }
 
     fn process_event_queue(&mut self, now: Instant, wall: WallTime, queue: &mut VecDeque<Event>) {
+        self.last_wall = wall;
+        if wall != WallTime::EPOCH && self.last_clock.is_none() {
+            self.last_clock = Some(crate::feeds::clock_snapshot_for_wall(
+                wall,
+                self.platform.local_utc_offset_secs(),
+            ));
+        }
         while let Some(ev) = queue.pop_front() {
+            if let Event::TopicPublished {
+                value: TopicPayload::Clock(ref snap),
+                ..
+            } = ev
+            {
+                self.last_clock = Some(snap.clone());
+            }
             if matches!(ev, Event::ShutdownRequested { .. }) {
                 self.flush_storage_logging();
             }
@@ -395,10 +364,20 @@ impl ShellDriver {
         }
     }
 
-    /// Installs an immediate wake callback fired whenever any plugin queues a host command.
-    pub fn set_command_wake(&self, cb: Arc<dyn Fn() + Send + Sync>) {
+    /// Installs an immediate wake callback fired whenever any plugin, Wasm UI control, artwork
+    /// decode, or async host command produces work for the UI thread, and enables non-blocking
+    /// background execution for slow Wasm host commands.
+    pub fn set_command_wake(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
         self.capabilities.set_on_command(Arc::clone(&cb));
-        self.bridge.set_on_publish(cb);
+        self.bridge.set_on_publish(Arc::clone(&cb));
+        *self.ui_wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(cb);
+        self.wasm_async.set_background(true);
+    }
+
+    /// Switches Wasm async host commands between background threads (`true`) and synchronous
+    /// in-turn execution (`false`, the default for deterministic headless/unit tests).
+    pub fn set_wasm_async_background(&mut self, enabled: bool) {
+        self.wasm_async.set_background(enabled);
     }
 
     /// Returns the earliest deadline among all armed `gary-core` and Wasm plugin timers.
@@ -518,127 +497,35 @@ impl ShellDriver {
         count
     }
 
-    /// Handles one synchronous NDJSON IPC request line and returns the NDJSON response line.
-    pub fn handle_ipc_line(&mut self, now: Instant, wall: WallTime, line: &str) -> String {
-        let request = match Request::decode_line(line) {
-            Ok(req) => req,
-            Err(e) => return encode_response(&Response::err(e.to_string())),
-        };
-
-        if let Some(resp) = inspect::try_handle(self, &request) {
-            self.flush_capability_commands(now, wall);
-            return encode_response(&resp);
-        }
-
-        let reply = match request {
-            Request::Permissions => {
-                let report = self.platform.permissions().check_all();
-                Response::ok_json(serde_json::to_value(report).unwrap_or(serde_json::Value::Null))
-            }
-            Request::RequestPermission { permission } => {
-                let state = self.platform.permissions().request(permission);
-                Response::ok_json(serde_json::json!({
-                    "permission": permission,
-                    "state": state,
-                }))
-            }
-            Request::Doctor => {
-                let diag = self.platform.diagnostics();
-                Response::ok_json(serde_json::to_value(diag).unwrap_or(serde_json::Value::Null))
-            }
-            Request::ReloadConfig => match self.reload_from_disk_explicit(now, wall) {
-                Ok(()) => Response::ok_text("reloaded"),
-                Err(e) => Response::err(e.to_string()),
-            },
-            Request::RescanPlugins => match self.reload_from_disk(now, wall) {
-                Ok(()) => Response::ok_text("reloaded"),
-                Err(e) => Response::err(e.to_string()),
-            },
-            Request::Call {
-                plugin,
-                method,
-                args,
-            } => {
-                let json_args: Vec<serde_json::Value> =
-                    args.into_iter().map(serde_json::Value::String).collect();
-                let result = self.dispatch_call(&plugin, None, &method, &json_args);
-                self.flush_capability_commands(now, wall);
-                match result {
-                    Ok(val) => Response::ok_json(val),
-                    Err(msg) => Response::err(msg),
-                }
-            }
-            other => {
-                let is_theme = matches!(other, Request::ApplyTheme { .. });
-                let Some(req_id) = self.req_tokens.issue_request() else {
-                    return encode_response(&Response::err("request token space exhausted"));
-                };
-                self.last_ipc_reply = None;
-                self.dispatch(
-                    now,
-                    wall,
-                    Event::IpcRequest {
-                        id: req_id,
-                        request: other,
-                    },
-                );
-                if is_theme && matches!(self.last_ipc_reply, Some(Response::Ok { .. })) {
-                    self.bridge.set_theme(self.shell.theme());
-                    self.invalidate_theme_views();
-                }
-                self.last_ipc_reply
-                    .take()
-                    .unwrap_or_else(|| Response::err("no response produced"))
-            }
-        };
-        encode_response(&reply)
-    }
-
-    /// Non-blocking drain of all IPC requests queued from `gary-socket`.
-    pub fn drain_ipc(&mut self, inbox: &IpcInbox, now: Instant, wall: WallTime) -> usize {
-        let mut handled = 0usize;
-        while let Ok(env) = inbox.rx.try_recv() {
-            let reply = self.handle_ipc_line(now, wall, &env.line);
-            let _sent = env.reply.send(reply);
-            handled += 1;
-        }
-        handled
-    }
-
-    /// Waits up to `timeout` for the next IPC request, then drains any queued follow-ups.
-    pub fn wait_and_drain_ipc(
-        &mut self,
-        inbox: &IpcInbox,
-        timeout: Duration,
-        now: Instant,
-        wall: WallTime,
-    ) -> usize {
-        let mut handled = 0usize;
-        if let Ok(env) = inbox.rx.recv_timeout(timeout) {
-            let reply = self.handle_ipc_line(now, wall, &env.line);
-            let _sent = env.reply.send(reply);
-            handled += 1;
-            handled += self.drain_ipc(inbox, now, wall);
-        }
-        handled
-    }
-
     /// Polls loaded plugin VMs under a cooperative 4 ms aggregate frame budget with fair
     /// round-robin rotation so many active plugins never blow a 120 Hz frame.
     pub fn poll_vms(&mut self, now_secs: f64, tx: &mut Tx) -> bool {
-        let total = self.vms.len();
-        if total == 0 {
-            return false;
-        }
         #[expect(
             clippy::disallowed_methods,
             reason = "UI driver enforces cooperative 4ms per-frame VM poll budget"
         )]
         let frame_start = std::time::Instant::now();
+        self.poll_vms_with_budget(now_secs, tx, || frame_start.elapsed())
+    }
+
+    /// Deterministic seam for [`Self::poll_vms`] accepting an explicit elapsed-time probe.
+    pub fn poll_vms_with_budget(
+        &mut self,
+        now_secs: f64,
+        tx: &mut Tx,
+        mut elapsed: impl FnMut() -> Duration,
+    ) -> bool {
+        let mut dirty = self.consume_artwork_ready()
+            || !self.wasm_ui_queue.borrow().is_empty()
+            || !self.wasm_render_failures.borrow().is_empty()
+            || self.has_pending_wasm_async_topics();
+        let total = self.vms.len();
+        if total == 0 {
+            return dirty;
+        }
         let start = self.poll_cursor % total;
-        let mut dirty =
-            !self.wasm_ui_queue.borrow().is_empty() || self.has_pending_wasm_async_topics();
         let mut polled = 0usize;
+        let mut bar_dirtied = false;
 
         for (idx, (slot, loaded)) in self
             .vms
@@ -647,7 +534,7 @@ impl ShellDriver {
             .chain(self.vms.iter().take(start))
             .enumerate()
         {
-            if idx > 0 && frame_start.elapsed() >= FRAME_POLL_BUDGET {
+            if idx > 0 && elapsed() >= FRAME_POLL_BUDGET {
                 break;
             }
             if let Some(vm) = loaded.runtime.as_script()
@@ -655,23 +542,40 @@ impl ShellDriver {
             {
                 dirty = true;
                 if slot.kind == PluginKind::BarWidget || slot.kind == PluginKind::Bar {
-                    self.dirty.bar_dirty = true;
+                    bar_dirtied = true;
                 } else {
                     self.dirty.dirty_surfaces.insert(slot.clone());
                 }
             }
             polled += 1;
         }
+        if bar_dirtied {
+            self.mark_bar_dirty();
+        }
         self.poll_cursor = (start + polled) % total;
         dirty
     }
 
+    pub(crate) fn sync_theme(&mut self, theme: &gary_config::Theme) {
+        self.bridge.set_theme(theme);
+        self.theme_tokens = gary_ui::ThemeTokens::from_theme(theme);
+    }
+
+    pub(crate) fn mark_bar_dirty(&mut self) {
+        self.dirty.bar_dirty = true;
+        self.bar_anchor_cache.clear();
+    }
+
     pub(crate) fn mark_slot_dirty(&mut self, slot: &SlotKey) {
         if slot.kind == PluginKind::BarWidget || slot.kind == PluginKind::Bar {
-            self.dirty.bar_dirty = true;
+            self.mark_bar_dirty();
         } else {
             self.dirty.dirty_surfaces.insert(slot.clone());
         }
+    }
+
+    pub(crate) fn is_wasm_slot(&self, slot: &SlotKey) -> bool {
+        self.vms.get(slot).is_some_and(|l| l.runtime.is_wasm())
     }
 
     #[must_use]
@@ -742,9 +646,4 @@ impl Drop for ShellDriver {
     fn drop(&mut self) {
         self.flush_storage_logging();
     }
-}
-
-fn encode_response(resp: &Response) -> String {
-    resp.encode_line()
-        .unwrap_or_else(|_| r#"{"status":"error","message":"encode failed"}"#.to_owned())
 }

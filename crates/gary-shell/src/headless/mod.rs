@@ -4,11 +4,23 @@
 //! setup, zero WindowServer, and zero Screen Recording permission. Shared by `gary tree`,
 //! `gary capture`, `gary plugin check`, and headless layout regression tests.
 
+mod interact;
+
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gary_script::PluginVm;
+use gary_types::{InvariantViolation, ensure};
+use gary_ui::ThemeTokens;
+use gary_wasm::{
+    ArtworkCache, RenderAssets, RenderOptions, SymbolResolver, ValidatedTree, render_tree_to_el,
+};
 use rune::render::cpu_boot::{CpuPainter, Scene, Target, attach_text};
 use rune::{Color, Cx, El, ElementInfo, Env, Runtime, col, encode_png_rgba8, row};
+
+use crate::driver::WasmRenderCtx;
+
+pub(crate) use interact::HeadlessInteraction;
 
 /// Resolved typography for a rendered text element.
 #[derive(Debug, Clone, PartialEq)]
@@ -146,7 +158,7 @@ impl HeadlessElement {
 pub(crate) struct SurfaceSnapshot {
     pub(crate) runtime: crate::driver::SlotRuntime,
     pub(crate) surface: String,
-    pub(crate) theme: gary_config::Theme,
+    pub(crate) tokens: ThemeTokens,
 }
 
 /// Output of one headless Rune layout + optional CPU PNG render pass.
@@ -193,7 +205,7 @@ fn normalize_frame_size(logical_size: (f32, f32), scale: f32) -> ((f32, f32), f3
 
 type HeadlessViewBuilder = Box<dyn Fn(&mut Cx<CachedHeadlessState>) -> El>;
 
-struct CachedHeadlessState {
+pub(super) struct CachedHeadlessState {
     builder: Option<HeadlessViewBuilder>,
 }
 
@@ -214,8 +226,8 @@ struct CachedRuntime {
 #[derive(Default)]
 pub(crate) struct HeadlessEngine {
     cached: Option<CachedRuntime>,
-    symbols: Option<gary_wasm::SymbolResolver>,
-    artwork_cache: Option<std::rc::Rc<std::cell::RefCell<gary_wasm::ArtworkCache>>>,
+    pub(super) symbols: Option<SymbolResolver>,
+    pub(super) artwork_cache: Option<Rc<RefCell<ArtworkCache>>>,
 }
 
 impl HeadlessEngine {
@@ -227,18 +239,38 @@ impl HeadlessEngine {
         }
     }
 
-    pub(crate) fn set_symbols(&mut self, symbols: gary_wasm::SymbolResolver) {
-        self.symbols = Some(symbols);
+    pub(crate) fn with_assets(
+        symbols: Option<SymbolResolver>,
+        artwork_cache: Option<Rc<RefCell<ArtworkCache>>>,
+    ) -> Self {
+        Self {
+            cached: None,
+            symbols,
+            artwork_cache,
+        }
     }
 
-    pub(crate) fn set_artwork_cache(
-        &mut self,
-        cache: Option<std::rc::Rc<std::cell::RefCell<gary_wasm::ArtworkCache>>>,
-    ) {
-        self.artwork_cache = cache;
+    pub(crate) fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        if let Some(cached) = &self.cached {
+            ensure(cached.rt.state.builder.is_none(), "HeadlessEngine", || {
+                "cached headless runtime retained a stale view builder".to_owned()
+            })?;
+        }
+        if let Some(cache) = &self.artwork_cache {
+            match cache.try_borrow() {
+                Ok(guard) => guard.check_invariants()?,
+                Err(_) => {
+                    return Err(InvariantViolation::new(
+                        "HeadlessEngine",
+                        "artwork cache is mutably borrowed during check_invariants",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
-    fn with_runtime<R>(
+    pub(super) fn with_runtime<R>(
         &mut self,
         logical_size: (f32, f32),
         scale: f32,
@@ -358,12 +390,47 @@ impl HeadlessEngine {
                     .h_full()
                     .child(snapshot.runtime.render_surface_el(
                         &snapshot.surface,
-                        &snapshot.theme,
+                        &snapshot.tokens,
                         cx,
-                        None,
-                        symbols.as_ref(),
-                        artwork_cache.as_ref(),
+                        WasmRenderCtx {
+                            sink: None,
+                            symbols: symbols.as_ref(),
+                            artwork_cache: artwork_cache.as_ref(),
+                            failure_sink: None,
+                        },
                     ))
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_wasm_tree(
+        &mut self,
+        tree: ValidatedTree,
+        tokens: ThemeTokens,
+        logical_size: (f32, f32),
+        scale: f32,
+        dark: bool,
+        render_png: bool,
+        collect_elements: bool,
+    ) -> Result<HeadlessFrame, String> {
+        let symbols = self.symbols.clone();
+        self.render_el(
+            logical_size,
+            scale,
+            dark,
+            render_png,
+            collect_elements,
+            move |_cx| {
+                let body = render_tree_to_el(
+                    &tokens,
+                    &tree,
+                    RenderOptions::new().with_assets(RenderAssets {
+                        symbols: symbols.as_ref(),
+                        now_playing_artwork: None,
+                    }),
+                );
+                col().w_full().h_full().center().child(body)
             },
         )
     }
@@ -397,7 +464,7 @@ impl HeadlessEngine {
         &mut self,
         runtime: crate::driver::SlotRuntime,
         surface: &str,
-        theme: gary_config::Theme,
+        tokens: ThemeTokens,
         max_size: (f32, f32),
     ) -> Option<(f32, f32)> {
         let bound_w = max_size.0.clamp(120.0, 1440.0);
@@ -413,11 +480,14 @@ impl HeadlessEngine {
             Box::new(move |cx| {
                 let child = runtime.render_surface_el(
                     &surface_name,
-                    &theme,
+                    &tokens,
                     cx,
-                    None,
-                    symbols.as_ref(),
-                    artwork_cache.as_ref(),
+                    WasmRenderCtx {
+                        sink: None,
+                        symbols: symbols.as_ref(),
+                        artwork_cache: artwork_cache.as_ref(),
+                        failure_sink: None,
+                    },
                 );
                 row().w_full().h_full().child(col().child(child))
             }),
@@ -495,7 +565,6 @@ fn render_headless_inner<S: 'static>(
     })
 }
 
-/// Renders a closure-built Rune element tree on the persistent thread-local headless runtime.
 /// Renders a plugin surface headlessly using a temporary [`HeadlessEngine`].
 pub(crate) fn render_surface_headless(
     vm: Rc<PluginVm>,
@@ -535,6 +604,7 @@ pub fn render_headless<S: 'static>(
 ) -> Result<HeadlessFrame, String> {
     render_headless_inner(state, view, logical_size, scale, dark, render_png, true)
 }
+
 fn rasterize_runtime_png<S: 'static>(
     rt: &mut Runtime<S>,
     (wp, hp): (u32, u32),
@@ -647,10 +717,58 @@ pub fn measure_surface_size(
     max_size: (f32, f32),
 ) -> Option<(f32, f32)> {
     let mut engine = HeadlessEngine::new();
+    let default_theme = gary_config::Theme::from_palette(&gary_config::Palette::default());
     engine.measure_surface_size(
         crate::driver::SlotRuntime::Script(vm),
         surface,
-        gary_config::Theme::from_palette(&gary_config::Palette::default()),
+        ThemeTokens::from_theme(&default_theme),
         max_size,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tear_pbt::prelude::*;
+
+    #[tear_pbt::test]
+    fn normalize_frame_size_produces_finite_positive_dimensions_for_hostile_floats() {
+        let hostile = gens::constant_from([
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            -10_000.0,
+            -1.0,
+            -0.0,
+            0.0,
+            0.25,
+            1.0,
+            2.0,
+            4.0,
+            8.0,
+            320.0,
+            1512.0,
+            1e6,
+        ]);
+        let g = gens::tuple((hostile.clone(), hostile.clone(), hostile));
+        property(g, |_cx, (w, h, scale)| {
+            let ((nw, nh), nscale, (wp, hp)) = normalize_frame_size((w, h), scale);
+            prop_assert!(nw.is_finite() && nw >= 1.0);
+            prop_assert!(nh.is_finite() && nh >= 1.0);
+            prop_assert!(nscale.is_finite() && (1.0..=4.0).contains(&nscale));
+            prop_assert!(wp >= 1 && hp >= 1);
+            if w.is_finite() && w >= 1.0 {
+                prop_assert_eq!(nw, w);
+            }
+            if h.is_finite() && h >= 1.0 {
+                prop_assert_eq!(nh, h);
+            }
+            if scale.is_finite() {
+                prop_assert_eq!(nscale, scale.clamp(1.0, 4.0));
+            } else {
+                prop_assert_eq!(nscale, 2.0);
+            }
+        })
+        .check();
+    }
 }

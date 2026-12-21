@@ -7,9 +7,10 @@ use std::sync::Arc;
 use gary_config::Theme;
 use gary_script::SymbolProvider;
 use gary_types::{BarBackground, BarSection, DisplayInfo, PluginId, PluginKind, Rgba};
-use gary_wasm::SymbolResolver;
+use gary_ui::ThemeTokens;
+use gary_wasm::{SymbolResolver, UiEventSink};
 
-use crate::driver::SlotRuntime;
+use crate::driver::{SlotRuntime, WasmRenderCtx};
 
 pub(crate) fn symbol_resolver(provider: &Arc<dyn SymbolProvider>) -> SymbolResolver {
     let provider = Arc::clone(provider);
@@ -21,6 +22,7 @@ pub(crate) struct BarSnapshot {
     pub(crate) display: DisplayInfo,
     pub(crate) height: f32,
     pub(crate) theme: Theme,
+    pub(crate) tokens: ThemeTokens,
     pub(crate) sections: BTreeMap<BarSection, Vec<(PluginId, SlotRuntime)>>,
     pub(crate) contrast_fg: Option<Rgba>,
     pub(crate) symbols: Option<SymbolResolver>,
@@ -28,12 +30,19 @@ pub(crate) struct BarSnapshot {
 
 impl BarSnapshot {
     pub(crate) fn render<S: 'static>(&self, cx: &mut rune::Cx<S>) -> rune::El {
+        self.render_with_sinks(cx, |_| None)
+    }
+
+    pub(crate) fn render_with_sinks<S: 'static>(
+        &self,
+        cx: &mut rune::Cx<S>,
+        mut sink_for: impl FnMut(&PluginId) -> Option<UiEventSink>,
+    ) -> rune::El {
         if matches!(self.theme.bar.background, BarBackground::None)
             && let Some(color) = self.contrast_fg
         {
             cx.foreground(rgba_to_rune_color(color));
         }
-        let tokens = gary_ui::ThemeTokens::from_theme(&self.theme);
         let render_sec = |section: BarSection, item_gap: f32| {
             let mut group = rune::row()
                 .key(bar_section_key(section))
@@ -42,12 +51,17 @@ impl BarSnapshot {
                 .gap(item_gap);
             if let Some(entries) = self.sections.get(&section) {
                 for (plugin, runtime) in entries {
+                    let sink = runtime.is_wasm().then(|| sink_for(plugin)).flatten();
                     group = group.child(runtime.render_bar_el(
                         plugin,
-                        &tokens,
+                        &self.tokens,
                         cx,
-                        None,
-                        self.symbols.as_ref(),
+                        WasmRenderCtx {
+                            sink,
+                            symbols: self.symbols.as_ref(),
+                            artwork_cache: None,
+                            failure_sink: None,
+                        },
                     ));
                 }
             }
@@ -204,4 +218,47 @@ pub(crate) fn build_bar_el(
         bar = bar.child(left_wing).child(center).child(right_wing);
     }
     bar
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tear_pbt::prelude::*;
+
+    #[tear_pbt::test]
+    fn parse_bar_widget_key_roundtrips_wasm_and_rejects_hostile_keys() {
+        let seg = gens::vec(gens::u8_range(b'a'..=b'z'), 1..=8);
+        let g = gens::tuple((
+            seg.clone(),
+            seg,
+            gens::constant_from([
+                "",
+                "bar.root",
+                "wasm:",
+                "js:",
+                "rust:user.clock/bar-widget:render",
+                "wasm:user.clock/menu:render",
+                "wasm:user.clock/bar-widget:render:extra",
+                "prefix:wasm:user.clock/bar-widget:render",
+            ]),
+        ));
+        property(g, |_cx, (a, b, hostile)| {
+            let raw = format!(
+                "{}.{}",
+                String::from_utf8_lossy(&a),
+                String::from_utf8_lossy(&b)
+            );
+            let Ok(id) = PluginId::parse(&raw) else {
+                return;
+            };
+            let wasm_key = wasm_bar_widget_key(&id);
+            prop_assert_eq!(parse_bar_widget_key(&wasm_key), Some(id.as_str()));
+
+            let js_key = format!("js:{id}/bar-widget:render");
+            prop_assert_eq!(parse_bar_widget_key(&js_key), Some(id.as_str()));
+
+            prop_assert_eq!(parse_bar_widget_key(hostile), None);
+        })
+        .check();
+    }
 }

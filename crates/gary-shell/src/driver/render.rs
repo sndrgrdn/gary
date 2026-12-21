@@ -10,7 +10,7 @@ use gary_types::{
 use crate::bar_layout::{
     BarSnapshot, bar_section_key, build_bar_el, default_size_for_kind, rgba_to_rune_color,
 };
-use crate::driver::{ShellDriver, SlotRuntime};
+use crate::driver::{ShellDriver, SlotRuntime, WasmRenderCtx};
 
 impl ShellDriver {
     /// Applies a live theme preview in memory with zero disk writes, repainting the bar and all
@@ -60,21 +60,21 @@ impl ShellDriver {
         if theme == *self.shell.theme() {
             return;
         }
-        self.bridge.set_theme(&theme);
+        self.sync_theme(&theme);
         self.dispatch(now, wall, gary_core::Event::ThemeApplied { theme });
         self.invalidate_theme_views();
     }
 
     /// Invalidates every running plugin VM's memoized view and surface caches, and marks the bar
     /// and all surface plugin slots dirty for immediate repaint. Callers must update
-    /// `self.bridge.set_theme(...)` beforehand.
+    /// `self.sync_theme(...)` beforehand.
     pub(crate) fn invalidate_theme_views(&mut self) {
         for loaded in self.vms.values() {
             if let Some(vm) = loaded.runtime.as_script() {
                 vm.invalidate_views();
             }
         }
-        self.dirty.bar_dirty = true;
+        self.mark_bar_dirty();
         self.dirty.dirty_surfaces.extend(
             self.vms
                 .keys()
@@ -159,9 +159,10 @@ impl ShellDriver {
             display,
             height,
             theme,
+            tokens: self.theme_tokens,
             sections,
             contrast_fg,
-            symbols: Some(crate::bar_layout::symbol_resolver(&self.symbols)),
+            symbols: Some(self.symbol_resolver.clone()),
         })
     }
 
@@ -196,15 +197,27 @@ impl ShellDriver {
                 return Some((key.slot.clone(), loaded.runtime.clone(), size));
             }
         }
-        // Fallback: any loaded UI runtime belonging to `plugin` (prefer surface kinds over bar widgets).
-        const PREFERRED_ORDER: [PluginKind; 5] = [
+        // Fallback: any loaded UI runtime belonging to `plugin` (prefer bar kinds for `"bar"`).
+        const BAR_ORDER: [PluginKind; 5] = [
+            PluginKind::BarWidget,
+            PluginKind::Bar,
+            PluginKind::Panel,
+            PluginKind::Overlay,
+            PluginKind::Menu,
+        ];
+        const SURFACE_ORDER: [PluginKind; 5] = [
             PluginKind::Panel,
             PluginKind::Overlay,
             PluginKind::Menu,
             PluginKind::Bar,
             PluginKind::BarWidget,
         ];
-        for kind in PREFERRED_ORDER {
+        let order = if surface == "bar" {
+            &BAR_ORDER
+        } else {
+            &SURFACE_ORDER
+        };
+        for &kind in order {
             let slot = SlotKey::new(plugin.clone(), kind);
             if let Some(loaded) = self.vms.get(&slot) {
                 let size = default_size_for_kind(kind, self.shell.theme().bar.height as f32);
@@ -226,12 +239,6 @@ impl ShellDriver {
         {
             cx.foreground(rgba_to_rune_color(color));
         }
-        let tokens = gary_ui::ThemeTokens::from_theme(theme);
-        let symbols = self
-            .vms
-            .values()
-            .any(|l| l.runtime.is_wasm())
-            .then(|| crate::bar_layout::symbol_resolver(&self.symbols));
         let render_sec = |section: BarSection, item_gap: f32| {
             let mut group = rune::row()
                 .key(bar_section_key(section))
@@ -241,13 +248,20 @@ impl ShellDriver {
             if let Some(slots) = self.bar_slots.get(&section) {
                 for key in slots {
                     if let Some(loaded) = self.vms.get(key) {
-                        let sink = loaded.runtime.is_wasm().then(|| self.wasm_event_sink(key));
+                        let is_wasm = loaded.runtime.is_wasm();
+                        let sink = is_wasm.then(|| self.wasm_event_sink(key));
+                        let failure_sink =
+                            is_wasm.then_some((key, loaded.vm_id, &self.wasm_render_failures));
                         group = group.child(loaded.runtime.render_bar_el(
                             &key.plugin,
-                            &tokens,
+                            &self.theme_tokens,
                             cx,
-                            sink,
-                            symbols.as_ref(),
+                            WasmRenderCtx {
+                                sink,
+                                symbols: Some(&self.symbol_resolver),
+                                artwork_cache: None,
+                                failure_sink,
+                            },
                         ));
                     }
                 }
@@ -291,14 +305,17 @@ impl ShellDriver {
         self.vms.get(slot).map_or_else(rune::el, |loaded| {
             let is_wasm = loaded.runtime.is_wasm();
             let sink = is_wasm.then(|| self.wasm_event_sink(slot));
-            let symbols = is_wasm.then(|| crate::bar_layout::symbol_resolver(&self.symbols));
+            let failure_sink = is_wasm.then_some((slot, loaded.vm_id, &self.wasm_render_failures));
             loaded.runtime.render_surface_el(
                 surface,
-                self.shell.theme(),
+                &self.theme_tokens,
                 cx,
-                sink,
-                symbols.as_ref(),
-                self.artwork_cache.as_ref(),
+                WasmRenderCtx {
+                    sink,
+                    symbols: Some(&self.symbol_resolver),
+                    artwork_cache: Some(&self.artwork_cache),
+                    failure_sink,
+                },
             )
         })
     }

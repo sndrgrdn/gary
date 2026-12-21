@@ -3,17 +3,28 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
-use gary_config::Theme;
 use gary_core::VmId;
 use gary_protocol::ProcessExit;
 use gary_script::PluginVm;
-use gary_types::{CapabilityName, Instant, PluginId, Topic};
+use gary_types::{CapabilityName, Instant, PluginId, SlotKey, Topic};
 use gary_ui::ThemeTokens;
 use gary_wasm::{
-    ArtworkCache, RenderAssets, SymbolResolver, UiEventSink, WasmPluginSlot,
-    render_tree_to_el_with_assets,
+    ArtworkCache, RenderAssets, RenderOptions, SymbolResolver, UiEventSink, WasmError,
+    WasmPluginSlot, render_tree_to_el,
 };
+
+pub(crate) type WasmRenderFailures = Rc<RefCell<Vec<(SlotKey, VmId, String)>>>;
+pub(crate) type WakeCallback = Arc<dyn Fn() + Send + Sync>;
+pub(crate) type WakeSlot = Arc<Mutex<Option<WakeCallback>>>;
+
+pub(crate) struct WasmRenderCtx<'a> {
+    pub sink: Option<UiEventSink>,
+    pub symbols: Option<&'a SymbolResolver>,
+    pub artwork_cache: Option<&'a Rc<RefCell<ArtworkCache>>>,
+    pub failure_sink: Option<(&'a SlotKey, VmId, &'a WasmRenderFailures)>,
+}
 
 /// Catalog-derived bindings installed into a slot's host environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,12 +58,11 @@ impl SlotRuntime {
         plugin: &PluginId,
         tokens: &ThemeTokens,
         cx: &mut rune::Cx<S>,
-        sink: Option<UiEventSink>,
-        symbols: Option<&SymbolResolver>,
+        render_ctx: WasmRenderCtx<'_>,
     ) -> rune::El {
         match self {
             Self::Script(vm) => vm.view(cx),
-            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", tokens, sink, symbols, None)
+            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", tokens, render_ctx)
                 .key(crate::bar_layout::wasm_bar_widget_key(plugin)),
         }
     }
@@ -60,18 +70,13 @@ impl SlotRuntime {
     pub(crate) fn render_surface_el<S: 'static>(
         &self,
         surface: &str,
-        theme: &Theme,
+        tokens: &ThemeTokens,
         cx: &rune::Cx<S>,
-        sink: Option<UiEventSink>,
-        symbols: Option<&SymbolResolver>,
-        artwork_cache: Option<&Rc<RefCell<ArtworkCache>>>,
+        render_ctx: WasmRenderCtx<'_>,
     ) -> rune::El {
         match self {
             Self::Script(vm) => crate::headless::surface_el(vm, surface, cx),
-            Self::Wasm(slot) => {
-                let tokens = ThemeTokens::from_theme(theme);
-                render_wasm_slot_el(slot, surface, &tokens, sink, symbols, artwork_cache)
-            }
+            Self::Wasm(slot) => render_wasm_slot_el(slot, surface, tokens, render_ctx),
         }
     }
 }
@@ -80,33 +85,41 @@ fn render_wasm_slot_el(
     slot: &Rc<RefCell<WasmPluginSlot>>,
     surface: &str,
     tokens: &ThemeTokens,
-    sink: Option<UiEventSink>,
-    symbols: Option<&SymbolResolver>,
-    artwork_cache: Option<&Rc<RefCell<ArtworkCache>>>,
+    ctx: WasmRenderCtx<'_>,
 ) -> rune::El {
     let Ok(mut guard) = slot.try_borrow_mut() else {
         return rune::el();
     };
     let tree = match guard.render(surface) {
         Ok(Some(t)) => t,
-        Ok(None) | Err(_) => return rune::el(),
+        Ok(None) => return rune::el(),
+        Err(err) => {
+            if (guard.is_trapped() || matches!(err, WasmError::Trapped(_) | WasmError::Call(_)))
+                && let Some((slot_key, vm_id, failures)) = ctx.failure_sink
+                && let Ok(mut pending) = failures.try_borrow_mut()
+                && !pending.iter().any(|(s, v, _)| s == slot_key && *v == vm_id)
+            {
+                pending.push((slot_key.clone(), vm_id, err.to_string()));
+            }
+            return rune::el();
+        }
     };
     let artwork_url = guard.now_playing_artwork().map(str::to_owned);
     drop(guard);
     let artwork_pixels = artwork_url
         .as_deref()
-        .zip(artwork_cache)
+        .zip(ctx.artwork_cache)
         .and_then(|(url, cache)| cache.try_borrow_mut().ok()?.resolve(url));
-    render_tree_to_el_with_assets(
+    render_tree_to_el(
         tokens,
         &tree,
-        sink,
-        RenderAssets {
-            symbols,
-            now_playing_artwork: artwork_pixels.as_ref(),
-        },
+        RenderOptions::new()
+            .with_on_event(ctx.sink)
+            .with_assets(RenderAssets {
+                symbols: ctx.symbols,
+                now_playing_artwork: artwork_pixels.as_ref(),
+            }),
     )
-    .unwrap_or_else(|_| rune::el())
 }
 
 /// Live plugin slot plus the exact host bindings it was booted with.

@@ -44,7 +44,7 @@ impl ShellDriver {
 
         if !config_changed && !catalog_changed && !roots_changed {
             if theme_changed {
-                self.bridge.set_theme(&effective_theme);
+                self.sync_theme(&effective_theme);
                 self.dispatch(
                     now,
                     wall,
@@ -88,9 +88,9 @@ impl ShellDriver {
         self.bridge
             .set_all_plugin_settings(merge_plugin_settings(&disk.catalog, &disk.config.settings));
         if theme_changed {
-            self.bridge.set_theme(&effective_theme);
+            self.sync_theme(&effective_theme);
         }
-        self.dirty.bar_dirty = true;
+        self.mark_bar_dirty();
         self.dispatch(
             now,
             wall,
