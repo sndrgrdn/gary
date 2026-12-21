@@ -1,4 +1,4 @@
-//! `manifest.json` (schema v2) parsing and validation for `rune-psychoscript` plugins.
+//! `manifest.json` (schema v2) parsing and validation for Wasm Component and legacy PsychoScript plugins.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -10,13 +10,13 @@ use gary_types::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Supported script file extensions compiled natively by `rune-psychoscript`.
+/// Supported legacy PsychoScript entry-point extensions.
 pub const SCRIPT_EXTENSIONS: &[&str] = &[".ts", ".tsx", ".js", ".jsx"];
 
 /// Supported WebAssembly Component entry-point extension.
 pub const WASM_EXTENSION: &str = ".wasm";
 
-/// Current schema version for Rune + PsychoScript plugins.
+/// Current manifest schema version for Wasm Component and legacy PsychoScript plugins.
 pub const SCHEMA_VERSION: u32 = 2;
 
 /// Validation error while loading a plugin manifest.
@@ -100,7 +100,7 @@ impl fmt::Display for ManifestError {
 
 impl Error for ManifestError {}
 
-/// Validated plugin manifest (v2).
+/// Validated plugin manifest (schema v2) for Wasm Component and legacy PsychoScript plugins.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginManifest {

@@ -55,7 +55,7 @@ fi
 
 codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" \
     --identifier com.sndrgrdn.gary \
-    --entitlements Resources/Gary.entitlements "$APP/Contents/MacOS/garyd"
+    --entitlements Resources/Garyd.entitlements "$APP/Contents/MacOS/garyd"
 codesign --force --options runtime "$TIMESTAMP" --sign "$IDENTITY" \
     --entitlements Resources/Gary.entitlements "$APP"
 echo "built $APP ($PROFILE, $VERSION build $BUILD)"

@@ -76,7 +76,7 @@ fn palette_gen() -> Gen<Palette> {
 fn manifest_gen() -> Gen<PluginManifest> {
     let kinds_gen = gens::vec(gens::constant_from(PluginKind::ALL), 1..=3);
     let cap_gen = gens::constant_from(CapabilityName::ALL);
-    let ext_gen = gens::constant_from([".ts", ".tsx", ".js", ".jsx"]);
+    let ext_gen = gens::constant_from([".ts", ".tsx", ".js", ".jsx", ".wasm"]);
     let mk_gen = gens::option(gens::constant_from(MediaKey::ALL));
     let hk_gen = gens::option(gens::constant_from(["cmd+a", "ctrl+alt+space", "hyper+m"]));
     gens::tuple((
@@ -252,6 +252,100 @@ fn generated_shell_configs_satisfy_invariants_and_roundtrip_json() {
         let reparsed = ShellConfig::parse_json(&json).expect("reparse");
         prop_assert_eq!(reparsed, cfg);
     })
+    .check();
+}
+
+#[tear_pbt::test]
+fn manifest_entry_points_validate_hostile_and_wasm_paths() {
+    let cases = gens::constant_from([
+        ("plugin.wasm", true, true),
+        ("dir/plugin.wasm", true, true),
+        ("a/b/c/plugin.wasm", true, true),
+        ("dir/plugin.ts.wasm", true, true),
+        ("widget.ts", true, false),
+        ("widget.tsx", true, false),
+        ("dir/widget.tsx", true, false),
+        ("widget.js", true, false),
+        ("widget.jsx", true, false),
+        ("plugin.wasm.ts", true, false),
+        ("dir/plugin.wasm.ts", true, false),
+        (".wasm.ts", true, false),
+        ("..", false, false),
+        ("../plugin.wasm", false, true),
+        ("dir/../plugin.wasm", false, true),
+        ("../widget.tsx", false, false),
+        (".", false, false),
+        ("./plugin.wasm", false, true),
+        ("dir/./plugin.wasm", false, true),
+        ("/", false, false),
+        ("/plugin.wasm", false, true),
+        ("dir//plugin.wasm", false, true),
+        ("plugin.wasm/", false, false),
+        ("dir\\plugin.wasm", false, true),
+        ("..\\plugin.wasm", false, true),
+        ("\\plugin.wasm", false, true),
+        ("plugin\0.wasm", false, true),
+        ("plugin.wasm\0", false, false),
+        ("dir/\0/plugin.wasm", false, true),
+        ("a\0.ts", false, false),
+        ("plugin.WASM", false, false),
+        ("dir/plugin.WASM", false, false),
+        ("plugin.Wasm", false, false),
+        (".wasm", false, true),
+        ("dir/.wasm", false, true),
+        (".tsx", false, false),
+        ("dir/.tsx", false, false),
+        (" .wasm", false, true),
+        ("   .wasm", false, true),
+        ("\t.wasm", false, true),
+        ("dir/ .wasm", false, true),
+        (" .tsx", false, false),
+        ("   /plugin.wasm", false, true),
+        ("", false, false),
+        ("plugin.rs", false, false),
+    ]);
+    let origin_gen = gens::constant_from([PluginOrigin::User, PluginOrigin::Builtin]);
+    let kind_gen = gens::constant_from(PluginKind::ALL);
+
+    property(
+        gens::tuple((cases, origin_gen, kind_gen)),
+        |_cx, ((entry, expect_accept, expect_is_wasm), origin, kind)| {
+            prop_assert_eq!(
+                PluginManifest::is_wasm_entry(entry),
+                expect_is_wasm,
+                "is_wasm_entry mismatch for {entry:?}"
+            );
+
+            let id = match origin {
+                PluginOrigin::User => "user.entry",
+                PluginOrigin::Builtin => "gary.entry",
+            };
+            let kind_str = kind.as_str();
+            let raw = serde_json::json!({
+                "schemaVersion": 2,
+                "id": id,
+                "kinds": [kind_str],
+                "entryPoints": { kind_str: entry }
+            })
+            .to_string();
+
+            let parsed = PluginManifest::parse_json(&raw, origin);
+            if expect_accept {
+                let manifest = parsed.expect("valid entry point must parse");
+                prop_assert!(manifest.check_invariants().is_ok());
+                prop_assert_eq!(
+                    manifest.entry_points.get(&kind).map(String::as_str),
+                    Some(entry)
+                );
+            } else {
+                prop_assert_eq!(
+                    parsed,
+                    Err(ManifestError::InvalidEntryPoint(entry.to_owned())),
+                    "hostile entry point must be rejected: {entry:?}"
+                );
+            }
+        },
+    )
     .check();
 }
 
@@ -467,5 +561,8 @@ fn paths_under_root_stay_confined() {
     let paths = GaryPaths::under_root(root);
     assert!(paths.shell_config().starts_with(root));
     assert!(paths.packages_dir().starts_with(root));
+    assert_eq!(paths.wasm_cache_dir(), root.join("support/cache/wasm"));
+    assert!(paths.wasm_cache_dir().starts_with(&paths.support_dir));
+    assert!(!paths.wasm_cache_dir().starts_with(&paths.config_dir));
     assert!(paths.system_restore_file().starts_with(root));
 }

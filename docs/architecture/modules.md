@@ -1,8 +1,10 @@
 # Modules and crate architecture
 
 Gary targets macOS 27.3+ on Apple Silicon (`aarch64-apple-darwin`). Layers run strictly
-downward. Every crate except `gary-macos` is `#![forbid(unsafe_code)]`, and **only `gary`** depends
-on `gary-macos` (injecting `Arc<dyn Platform>` downward).
+downward. Every crate except `gary-macos` is `#![forbid(unsafe_code)]` (`gary-plugin-sdk` is
+`#![forbid(unsafe_code)]` on native builds and isolates `wit-bindgen` FFI shims under
+`cfg(target_arch = "wasm32")`), and **only `gary`** depends on `gary-macos` (injecting
+`Arc<dyn Platform>` downward).
 
 | Layer | Crate | Role | Platform |
 |---|---|---|---|
@@ -19,12 +21,12 @@ on `gary-macos` (injecting `Arc<dyn Platform>` downward).
 | 11 | `gary-shell` | Rune host driver (5-section notched bar, live `.wasm` plugin hosting and `.wasm` plugin check, prewarmed VMs, zero-alloc symbol cache, `TopicFeedScheduler`, IPC bridge, `headless` layout/CPU PNG subsystem) against `Platform` | pure Rust |
 | 12 | `gary-macos` | The single macOS 27.3 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (AppKit/SkyLight/DisplayServices/TCC/Vision) | macOS 27.3 arm64 |
 | 13 | `gary` | Single executable composition root (`MacosPlatform` instantiation, CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app`) | macOS 27.3 arm64 |
-| test | `gary-tear` | `tear-host` Tear models for stateful/concurrent subsystems (`shell-surfaces`, `shell-deep`, `shell-boot`, `shell-driver`, `socket-race`, `pkg-store`, `script-vm`, `caps-files`), run via `just tear` | pure Rust (dev/test) |
+| test | `gary-tear` | 12 `tear-host` Tear models served from one binary for stateful/concurrent subsystems (`shell-surfaces`, `shell-deep`, `socket-race`, `pkg-store`, `shell-driver`, `script-vm`, `caps-files`, `caps-spawn`, `script-storage`, `shell-boot`, `daemon-core`, `wasm-slot`), run via `just tear` | pure Rust (dev/test) |
 
 `gary-shell::headless` runs Rune's real layout, text shaping, and `CpuPainter` CPU rasterizer
 in-process with no GPU, WindowServer, or Screen Recording permission. It is shared by `gary tree`,
 `gary capture`, `gary plugin check --tree/--png`, and headless layout regression tests.
 
-`gary-tear` is a dev/test-only workspace member hosting the eight Tear model binaries; Tear
+`gary-tear` is a dev/test-only workspace member serving all 12 Tear models from one binary; Tear
 property tests (`tear-pbt`) stay in `[dev-dependencies]` under each crate's test suite, and
 `tear-host` appears only in `gary-tear`.
