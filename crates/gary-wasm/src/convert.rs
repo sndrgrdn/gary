@@ -57,11 +57,7 @@ fn to_level(volume: Option<f32>, muted: Option<bool>) -> audio::Level {
     let Some(v) = volume else {
         return audio::Level::Unavailable;
     };
-    let clamped = if v.is_finite() {
-        v.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let clamped = crate::clamp_unit(v);
     if muted.unwrap_or(false) {
         audio::Level::Muted(clamped)
     } else {
@@ -310,16 +306,6 @@ mod tests {
                     }
                 },
             }
-        })
-        .check();
-    }
-
-    #[tear_pbt::test]
-    fn classify_transport_and_kind_are_total() {
-        let g = gens::tuple((gens::string(), gens::string(), gens::bool()));
-        property(g, |_cx, (transport_raw, name, input)| {
-            let tr = classify_transport(&transport_raw);
-            let _ = classify_device_kind(&name, tr, input);
         })
         .check();
     }

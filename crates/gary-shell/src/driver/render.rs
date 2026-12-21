@@ -234,10 +234,7 @@ impl ShellDriver {
             if let Some(slots) = self.bar_slots.get(&section) {
                 for key in slots {
                     if let Some(loaded) = self.vms.get(key) {
-                        let sink = match loaded.runtime {
-                            SlotRuntime::Script(_) => None,
-                            SlotRuntime::Wasm(_) => Some(self.wasm_event_sink(key)),
-                        };
+                        let sink = loaded.runtime.is_wasm().then(|| self.wasm_event_sink(key));
                         group =
                             group.child(loaded.runtime.render_bar_el(&key.plugin, theme, cx, sink));
                     }
@@ -280,10 +277,7 @@ impl ShellDriver {
         cx: &rune::Cx<S>,
     ) -> rune::El {
         self.vms.get(slot).map_or_else(rune::el, |loaded| {
-            let sink = match loaded.runtime {
-                SlotRuntime::Script(_) => None,
-                SlotRuntime::Wasm(_) => Some(self.wasm_event_sink(slot)),
-            };
+            let sink = loaded.runtime.is_wasm().then(|| self.wasm_event_sink(slot));
             loaded
                 .runtime
                 .render_surface_el(surface, self.shell.theme(), cx, sink)

@@ -364,13 +364,8 @@ impl HeadlessEngine {
                     .iter()
                     .filter_map(|elem| {
                         let key = elem.key.as_deref()?;
-                        if (key.starts_with("js:") || key.starts_with("wasm:"))
-                            && key.ends_with("/bar-widget:render")
-                        {
-                            Some((key.to_owned(), elem.rect))
-                        } else {
-                            None
-                        }
+                        crate::bar_layout::parse_bar_widget_key(key)?;
+                        Some((key.to_owned(), elem.rect))
                     })
                     .collect()
             },

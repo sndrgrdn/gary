@@ -8,7 +8,7 @@ use std::time::Duration;
 use gary_config::PluginManifest;
 use gary_core::{Event, VmId};
 use gary_script::{CapabilityBinder, HostBinder, PluginVm, PluginVmConfig};
-use gary_types::SlotKey;
+use gary_types::{Instant, SlotKey};
 use rune_psychoscript::Sources;
 
 use crate::disk::cached_builtin;
@@ -17,6 +17,7 @@ use crate::driver::{LoadedVm, ManifestBindings, ShellDriver, SlotRuntime};
 impl ShellDriver {
     pub(crate) fn start_vm(
         &mut self,
+        now: Instant,
         slot: SlotKey,
         vm_id: VmId,
         entry_point: &str,
@@ -42,7 +43,7 @@ impl ShellDriver {
         };
 
         if PluginManifest::is_wasm_entry(entry_point) {
-            self.start_wasm_slot(slot, vm_id, desired, next);
+            self.start_wasm_slot(now, slot, vm_id, desired, next);
             return;
         }
 
@@ -115,7 +116,6 @@ impl ShellDriver {
             return;
         }
 
-        let had_existing = self.vms.contains_key(&slot);
         let caps_dyn: Arc<dyn CapabilityBinder> =
             Arc::clone(&self.capabilities) as Arc<dyn CapabilityBinder>;
         let binder = HostBinder {
@@ -134,14 +134,9 @@ impl ShellDriver {
             PluginVmConfig::default(),
         );
         if let Some(err) = vm.error() {
-            if had_existing {
-                // Catalog bindings changed (e.g. a revoked capability): never keep serving the
-                // old VM whose HostBinder still has the stale permissions.
-                self.vms.remove(&slot);
-                self.queue_clear_slot_hotkeys(&slot, next);
-                self.release_slot_input_holds(&slot);
-                self.mark_slot_dirty(&slot);
-            }
+            // Catalog bindings changed (e.g. a revoked capability): never keep serving the
+            // old VM whose HostBinder still has the stale permissions.
+            self.evict_loaded_slot(&slot, next);
             next.push_back(Event::VmFailed {
                 slot,
                 vm: vm_id,
@@ -150,6 +145,7 @@ impl ShellDriver {
             return;
         }
         vm.prewarm();
+        self.clear_wasm_timers_for(&slot);
         let previous = self.vms.insert(
             slot.clone(),
             LoadedVm {
@@ -164,6 +160,15 @@ impl ShellDriver {
         }
         self.mark_slot_dirty(&slot);
         next.push_back(Event::VmLoaded { slot, vm: vm_id });
+    }
+
+    pub(crate) fn evict_loaded_slot(&mut self, slot: &SlotKey, next: &mut VecDeque<Event>) {
+        if self.vms.remove(slot).is_some() {
+            self.clear_wasm_timers_for(slot);
+            self.queue_clear_slot_hotkeys(slot, next);
+            self.release_slot_input_holds(slot);
+            self.mark_slot_dirty(slot);
+        }
     }
 
     pub(crate) fn queue_clear_slot_hotkeys(&self, slot: &SlotKey, next: &mut VecDeque<Event>) {

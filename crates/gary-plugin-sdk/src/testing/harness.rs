@@ -102,10 +102,17 @@ impl<P: GaryPlugin> Harness<P> {
 
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
-    pub fn press_bar_pill(&mut self, surface: &str) {
+    fn render_tree(&mut self, surface: &str) -> UiTree {
         let Some(tree) = self.render(surface) else {
             panic!("surface {surface} rendered None");
         };
+        tree
+    }
+
+    #[track_caller]
+    #[expect(clippy::panic, reason = "test harness assertion helper")]
+    pub fn press_bar_pill(&mut self, surface: &str) {
+        let tree = self.render_tree(surface);
         let Some(action) = find_bar_pill_action(&tree, BarPillAction::Press) else {
             panic!("surface {surface} has no bar pill with on_press");
         };
@@ -115,9 +122,7 @@ impl<P: GaryPlugin> Harness<P> {
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn middle_press_bar_pill(&mut self, surface: &str) {
-        let Some(tree) = self.render(surface) else {
-            panic!("surface {surface} rendered None");
-        };
+        let tree = self.render_tree(surface);
         let Some(action) = find_bar_pill_action(&tree, BarPillAction::MiddlePress) else {
             panic!("surface {surface} has no bar pill with on_middle_press");
         };
@@ -127,9 +132,7 @@ impl<P: GaryPlugin> Harness<P> {
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn scroll_bar_pill(&mut self, surface: &str, dy: f32) {
-        let Some(tree) = self.render(surface) else {
-            panic!("surface {surface} rendered None");
-        };
+        let tree = self.render_tree(surface);
         let Some(action) = find_bar_pill_action(&tree, BarPillAction::Scroll) else {
             panic!("surface {surface} has no bar pill with on_scroll");
         };
@@ -139,28 +142,15 @@ impl<P: GaryPlugin> Harness<P> {
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn click_row(&mut self, surface: &str, label: &str) {
-        let Some(tree) = self.render(surface) else {
-            panic!("surface {surface} rendered None");
-        };
-        let Some(action) = tree.nodes.iter().find_map(|node| match node {
-            UiNode::ListRow(p) if p.label == label => p.on_press,
-            UiNode::BarPill(_)
-            | UiNode::Popover(_)
-            | UiNode::OsdPill(_)
-            | UiNode::PanelHeader(_)
-            | UiNode::SectionLabel(_)
-            | UiNode::Hairline
-            | UiNode::ListRow(_)
-            | UiNode::Slider(_)
-            | UiNode::ToggleSwitch(_)
-            | UiNode::IconButton(_)
-            | UiNode::ProgressTrack(_)
-            | UiNode::EmptyState(_)
-            | UiNode::Symbol(_)
-            | UiNode::Label(_)
-            | UiNode::Row(_)
-            | UiNode::Col(_)
-            | UiNode::Spacer => None,
+        let tree = self.render_tree(surface);
+        let Some(action) = tree.nodes.iter().find_map(|node| {
+            if let UiNode::ListRow(p) = node
+                && p.label == label
+            {
+                p.on_press
+            } else {
+                None
+            }
         }) else {
             panic!("surface {surface} has no clickable row {label:?}");
         };
@@ -170,28 +160,15 @@ impl<P: GaryPlugin> Harness<P> {
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn slide(&mut self, surface: &str, label: &str, value: Percent) {
-        let Some(tree) = self.render(surface) else {
-            panic!("surface {surface} rendered None");
-        };
-        let Some(action) = tree.nodes.iter().find_map(|node| match node {
-            UiNode::Slider(p) if p.label == label => p.on_change,
-            UiNode::BarPill(_)
-            | UiNode::Popover(_)
-            | UiNode::OsdPill(_)
-            | UiNode::PanelHeader(_)
-            | UiNode::SectionLabel(_)
-            | UiNode::Hairline
-            | UiNode::ListRow(_)
-            | UiNode::Slider(_)
-            | UiNode::ToggleSwitch(_)
-            | UiNode::IconButton(_)
-            | UiNode::ProgressTrack(_)
-            | UiNode::EmptyState(_)
-            | UiNode::Symbol(_)
-            | UiNode::Label(_)
-            | UiNode::Row(_)
-            | UiNode::Col(_)
-            | UiNode::Spacer => None,
+        let tree = self.render_tree(surface);
+        let Some(action) = tree.nodes.iter().find_map(|node| {
+            if let UiNode::Slider(p) = node
+                && p.label == label
+            {
+                p.on_change
+            } else {
+                None
+            }
         }) else {
             panic!("surface {surface} has no slider {label:?}");
         };
@@ -201,28 +178,15 @@ impl<P: GaryPlugin> Harness<P> {
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn click_icon_button(&mut self, surface: &str, label: &str) {
-        let Some(tree) = self.render(surface) else {
-            panic!("surface {surface} rendered None");
-        };
-        let Some(action) = tree.nodes.iter().find_map(|node| match node {
-            UiNode::IconButton(p) if p.label == label => p.on_press,
-            UiNode::BarPill(_)
-            | UiNode::Popover(_)
-            | UiNode::OsdPill(_)
-            | UiNode::PanelHeader(_)
-            | UiNode::SectionLabel(_)
-            | UiNode::Hairline
-            | UiNode::ListRow(_)
-            | UiNode::Slider(_)
-            | UiNode::ToggleSwitch(_)
-            | UiNode::IconButton(_)
-            | UiNode::ProgressTrack(_)
-            | UiNode::EmptyState(_)
-            | UiNode::Symbol(_)
-            | UiNode::Label(_)
-            | UiNode::Row(_)
-            | UiNode::Col(_)
-            | UiNode::Spacer => None,
+        let tree = self.render_tree(surface);
+        let Some(action) = tree.nodes.iter().find_map(|node| {
+            if let UiNode::IconButton(p) = node
+                && p.label == label
+            {
+                p.on_press
+            } else {
+                None
+            }
         }) else {
             panic!("surface {surface} has no icon button {label:?}");
         };
@@ -260,27 +224,15 @@ enum BarPillAction {
 }
 
 fn find_bar_pill_action(tree: &UiTree, kind: BarPillAction) -> Option<u32> {
-    tree.nodes.iter().find_map(|node| match node {
-        UiNode::BarPill(p) => match kind {
-            BarPillAction::Press => p.on_press,
-            BarPillAction::MiddlePress => p.on_middle_press,
-            BarPillAction::Scroll => p.on_scroll,
-        },
-        UiNode::Popover(_)
-        | UiNode::OsdPill(_)
-        | UiNode::PanelHeader(_)
-        | UiNode::SectionLabel(_)
-        | UiNode::Hairline
-        | UiNode::ListRow(_)
-        | UiNode::Slider(_)
-        | UiNode::ToggleSwitch(_)
-        | UiNode::IconButton(_)
-        | UiNode::ProgressTrack(_)
-        | UiNode::EmptyState(_)
-        | UiNode::Symbol(_)
-        | UiNode::Label(_)
-        | UiNode::Row(_)
-        | UiNode::Col(_)
-        | UiNode::Spacer => None,
+    tree.nodes.iter().find_map(|node| {
+        if let UiNode::BarPill(p) = node {
+            match kind {
+                BarPillAction::Press => p.on_press,
+                BarPillAction::MiddlePress => p.on_middle_press,
+                BarPillAction::Scroll => p.on_scroll,
+            }
+        } else {
+            None
+        }
     })
 }

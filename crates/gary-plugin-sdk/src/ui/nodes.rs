@@ -187,62 +187,56 @@ impl UiTree {
             ));
         };
 
-        match node {
+        let children: &[NodeId] = match node {
             UiNode::BarPill(p) => {
                 if p.label.trim().is_empty() {
                     return Err("bar pill requires non-empty accessibility label".to_owned());
                 }
-                for child in &p.children {
-                    self.validate_node(*child, visiting, visited)?;
-                }
+                &p.children
             }
-            UiNode::Popover(p) => {
-                for child in &p.children {
-                    self.validate_node(*child, visiting, visited)?;
-                }
-            }
-            UiNode::OsdPill(p) => {
-                for child in &p.children {
-                    self.validate_node(*child, visiting, visited)?;
-                }
-            }
+            UiNode::Popover(p) => &p.children,
+            UiNode::OsdPill(p) => &p.children,
             UiNode::PanelHeader(p) => {
                 if let Some(trailing) = p.trailing {
                     self.validate_node(trailing, visiting, visited)?;
                 }
+                &[]
             }
             UiNode::ListRow(p) => {
                 if let Some(trailing) = p.trailing {
                     self.validate_node(trailing, visiting, visited)?;
                 }
+                &[]
             }
             UiNode::Slider(p) => {
                 if p.label.trim().is_empty() {
                     return Err("slider requires non-empty accessibility label".to_owned());
                 }
+                &[]
             }
             UiNode::ToggleSwitch(p) => {
                 if p.label.trim().is_empty() {
                     return Err("toggle switch requires non-empty accessibility label".to_owned());
                 }
+                &[]
             }
             UiNode::IconButton(p) => {
                 if p.label.trim().is_empty() {
                     return Err("icon button requires non-empty accessibility label".to_owned());
                 }
+                &[]
             }
-            UiNode::Row(p) | UiNode::Col(p) => {
-                for child in &p.children {
-                    self.validate_node(*child, visiting, visited)?;
-                }
-            }
+            UiNode::Row(p) | UiNode::Col(p) => &p.children,
             UiNode::SectionLabel(_)
             | UiNode::Hairline
             | UiNode::ProgressTrack(_)
             | UiNode::EmptyState(_)
             | UiNode::Symbol(_)
             | UiNode::Label(_)
-            | UiNode::Spacer => {}
+            | UiNode::Spacer => &[],
+        };
+        for child in children {
+            self.validate_node(*child, visiting, visited)?;
         }
 
         visiting.remove(&id);
@@ -292,42 +286,20 @@ impl<E: Clone> ActionMap<E> {
 
     #[must_use]
     pub fn resolve(&self, ev: UiEvent) -> Option<E> {
-        match ev {
-            UiEvent::Press(id) => match self.bindings.get(&id)? {
-                ActionBinding::Press(e) => Some(e.clone()),
-                ActionBinding::MiddlePress(_)
-                | ActionBinding::Scroll(_)
-                | ActionBinding::Toggle(_)
-                | ActionBinding::Change(_) => None,
-            },
-            UiEvent::MiddlePress(id) => match self.bindings.get(&id)? {
-                ActionBinding::MiddlePress(e) => Some(e.clone()),
-                ActionBinding::Press(_)
-                | ActionBinding::Scroll(_)
-                | ActionBinding::Toggle(_)
-                | ActionBinding::Change(_) => None,
-            },
-            UiEvent::Scroll { action, dy } => match self.bindings.get(&action)? {
-                ActionBinding::Scroll(f) => Some(f(dy)),
-                ActionBinding::Press(_)
-                | ActionBinding::MiddlePress(_)
-                | ActionBinding::Toggle(_)
-                | ActionBinding::Change(_) => None,
-            },
-            UiEvent::Toggle { action, checked } => match self.bindings.get(&action)? {
-                ActionBinding::Toggle(f) => Some(f(checked)),
-                ActionBinding::Press(_)
-                | ActionBinding::MiddlePress(_)
-                | ActionBinding::Scroll(_)
-                | ActionBinding::Change(_) => None,
-            },
-            UiEvent::Change { action, value } => match self.bindings.get(&action)? {
-                ActionBinding::Change(f) => Some(f(value)),
-                ActionBinding::Press(_)
-                | ActionBinding::MiddlePress(_)
-                | ActionBinding::Scroll(_)
-                | ActionBinding::Toggle(_) => None,
-            },
+        let id = match ev {
+            UiEvent::Press(id)
+            | UiEvent::MiddlePress(id)
+            | UiEvent::Scroll { action: id, .. }
+            | UiEvent::Toggle { action: id, .. }
+            | UiEvent::Change { action: id, .. } => id,
+        };
+        match (ev, self.bindings.get(&id)?) {
+            (UiEvent::Press(_), ActionBinding::Press(e))
+            | (UiEvent::MiddlePress(_), ActionBinding::MiddlePress(e)) => Some(e.clone()),
+            (UiEvent::Scroll { dy, .. }, ActionBinding::Scroll(f)) => Some(f(dy)),
+            (UiEvent::Toggle { checked, .. }, ActionBinding::Toggle(f)) => Some(f(checked)),
+            (UiEvent::Change { value, .. }, ActionBinding::Change(f)) => Some(f(value)),
+            _ => None,
         }
     }
 

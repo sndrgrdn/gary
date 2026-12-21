@@ -5,11 +5,7 @@ use rune::{Color, El, Pixels, SurfaceFit, SvgRasterOptions, el, svg_rgba_with_op
 use crate::slot::gary::plugin::ui;
 
 fn linear_channel_to_srgb_u8(c: f32) -> u8 {
-    let c = if c.is_finite() {
-        c.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let c = crate::clamp_unit(c);
     let s = if c <= 0.003_130_8 {
         12.92 * c
     } else {

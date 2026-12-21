@@ -95,7 +95,6 @@ pub struct ShellDriver {
     pub(crate) wasm_timers: BTreeMap<(SlotKey, u64), Instant>,
     pub(crate) wasm_ui_queue: Rc<RefCell<Vec<(SlotKey, gary_wasm::UiEvent)>>>,
     pub(crate) ui_wake: Option<Arc<dyn Fn() + Send + Sync>>,
-    pub(crate) last_now: Instant,
     pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
     pub(crate) feeds: TopicFeedScheduler,
     pub(crate) overlay_commands: VecDeque<OverlayCommand>,
@@ -158,7 +157,6 @@ impl ShellDriver {
             wasm_timers: BTreeMap::new(),
             wasm_ui_queue: Rc::new(RefCell::new(Vec::new())),
             ui_wake: None,
-            last_now: Instant::from_millis(1),
             armed_timers: BTreeMap::new(),
             feeds: TopicFeedScheduler::new(),
             overlay_commands: VecDeque::new(),
@@ -368,7 +366,6 @@ impl ShellDriver {
     }
 
     fn process_event_queue(&mut self, now: Instant, wall: WallTime, queue: &mut VecDeque<Event>) {
-        self.last_now = now;
         while let Some(ev) = queue.pop_front() {
             if matches!(ev, Event::ShutdownRequested { .. }) {
                 self.flush_storage_logging();
@@ -488,7 +485,6 @@ impl ShellDriver {
 
     /// Fires every armed timer whose deadline is `<= now`.
     pub fn fire_due_timers(&mut self, now: Instant, wall: WallTime) -> usize {
-        self.last_now = now;
         let due: Vec<TimerId> = self
             .armed_timers
             .iter()

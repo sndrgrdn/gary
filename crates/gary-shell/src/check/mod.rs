@@ -267,13 +267,24 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
     let total_ui_surfaces: usize = manifest
         .kinds
         .iter()
-        .filter(|&&k| k != PluginKind::Service && manifest.entry_points.contains_key(&k))
-        .map(|&k| {
-            let extra = manifest
-                .surfaces
-                .get(&k)
-                .map_or(0, |s| s.iter().filter(|n| !n.is_main()).count());
-            1 + extra
+        .filter_map(|&k| {
+            let entry = manifest.entry_points.get(&k)?;
+            if k == PluginKind::Service {
+                return None;
+            }
+            if PluginManifest::is_wasm_entry(entry) {
+                Some(if k == PluginKind::BarWidget {
+                    1
+                } else {
+                    manifest.surfaces.get(&k).map_or(1, BTreeSet::len)
+                })
+            } else {
+                let extra = manifest
+                    .surfaces
+                    .get(&k)
+                    .map_or(0, |s| s.iter().filter(|n| !n.is_main()).count());
+                Some(1 + extra)
+            }
         })
         .sum();
 

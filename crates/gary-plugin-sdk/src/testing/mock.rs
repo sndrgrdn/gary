@@ -157,36 +157,18 @@ impl EffectRunner for MockHost {
                     return Some(Input::EffectFailed(msg));
                 }
                 if let Some(summary) = self.audio.devices.iter().find(|d| d.id == id).cloned() {
-                    match scope {
-                        Scope::Output => {
-                            let level = self
-                                .audio
-                                .output
-                                .as_ref()
-                                .map_or(Level::Unavailable, |d| d.level);
-                            self.audio.output = Some(DeviceState {
-                                id,
-                                name: summary.name,
-                                transport: summary.transport,
-                                kind: summary.kind,
-                                level,
-                            });
-                        }
-                        Scope::Input => {
-                            let level = self
-                                .audio
-                                .input
-                                .as_ref()
-                                .map_or(Level::Unavailable, |d| d.level);
-                            self.audio.input = Some(DeviceState {
-                                id,
-                                name: summary.name,
-                                transport: summary.transport,
-                                kind: summary.kind,
-                                level,
-                            });
-                        }
-                    }
+                    let slot = match scope {
+                        Scope::Output => &mut self.audio.output,
+                        Scope::Input => &mut self.audio.input,
+                    };
+                    let level = slot.as_ref().map_or(Level::Unavailable, |d| d.level);
+                    *slot = Some(DeviceState {
+                        id,
+                        name: summary.name,
+                        transport: summary.transport,
+                        kind: summary.kind,
+                        level,
+                    });
                 }
                 None
             }

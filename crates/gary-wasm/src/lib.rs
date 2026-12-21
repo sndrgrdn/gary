@@ -18,3 +18,11 @@ pub use slot::gary::plugin::events::{
 };
 pub use slot::gary::plugin::ui::{Tree as UiTree, UiEvent};
 pub use slot::{HostCommand, WasmEngine, WasmPluginSlot};
+
+pub(crate) fn clamp_unit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}

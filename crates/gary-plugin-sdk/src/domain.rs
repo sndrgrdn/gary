@@ -41,8 +41,7 @@ impl Percent {
 
     #[must_use]
     pub fn pct(self) -> String {
-        let rounded = (self.0 * 100.0).round();
-        format!("{rounded:.0}%")
+        self.to_string()
     }
 }
 

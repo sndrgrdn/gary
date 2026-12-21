@@ -136,14 +136,15 @@ fn generate_step(rng: &mut XorShift64, surfaces: &[&'static str]) -> FuzzStep {
             } else {
                 None
             };
+            let sample = MockHost::new().audio;
             FuzzStep::Topic(TopicUpdate::Audio(AudioSnapshot {
                 devices: if output.is_some() {
-                    MockHost::new().audio.devices
+                    sample.devices
                 } else {
                     Vec::new()
                 },
                 output,
-                input: MockHost::new().audio.input,
+                input: sample.input,
             }))
         }
         1 => FuzzStep::Topic(TopicUpdate::Brightness(BrightnessSnapshot {
@@ -350,15 +351,15 @@ fn shrink_trace<P: GaryPlugin>(
 
 /// Runs randomized input traces against `P`, checking invariants, UI validity, and determinism.
 pub fn fuzz_plugin<P: GaryPlugin>(cfg: FuzzConfig) -> Result<FuzzReport, FuzzFailure> {
-    let mut rng = XorShift64::new(cfg.seed);
     let mut total_steps = 0usize;
 
     for run in 0..cfg.runs {
         let run_seed = cfg.seed.wrapping_add(run as u64);
-        let len = 1 + rng.next_usize(cfg.max_steps.max(1));
+        let mut run_rng = XorShift64::new(run_seed);
+        let len = 1 + run_rng.next_usize(cfg.max_steps.max(1));
         let mut trace = Vec::with_capacity(len);
         for _ in 0..len {
-            trace.push(generate_step(&mut rng, cfg.surfaces));
+            trace.push(generate_step(&mut run_rng, cfg.surfaces));
         }
         total_steps = total_steps.saturating_add(len);
 

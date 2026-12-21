@@ -28,6 +28,10 @@ pub(crate) enum SlotRuntime {
 }
 
 impl SlotRuntime {
+    pub(crate) const fn is_wasm(&self) -> bool {
+        matches!(self, Self::Wasm(_))
+    }
+
     pub(crate) fn as_script(&self) -> Option<&Rc<PluginVm>> {
         match self {
             Self::Script(vm) => Some(vm),
@@ -45,7 +49,7 @@ impl SlotRuntime {
         match self {
             Self::Script(vm) => vm.view(cx),
             Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", theme, sink)
-                .key(format!("wasm:{plugin}/bar-widget:render")),
+                .key(crate::bar_layout::wasm_bar_widget_key(plugin)),
         }
     }
 

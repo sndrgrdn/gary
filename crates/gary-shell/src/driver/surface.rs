@@ -238,10 +238,7 @@ impl ShellDriver {
         }
         let snap = self.bar_snapshot(disp_idx)?;
         for (key, elem_rect) in self.headless.measure_bar_widget_rects(snap) {
-            if let Some(pid_raw) = key
-                .strip_prefix("js:")
-                .or_else(|| key.strip_prefix("wasm:"))
-                .and_then(|rest| rest.strip_suffix("/bar-widget:render"))
+            if let Some(pid_raw) = crate::bar_layout::parse_bar_widget_key(&key)
                 && let Ok(pid) = PluginId::parse(pid_raw)
             {
                 let rect = Rect::new(

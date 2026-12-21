@@ -200,5 +200,11 @@ pub(super) fn check_wasm_slot(
         }
     }
 
+    if let Err(inv) = slot.check_invariants() {
+        cx.report
+            .errors
+            .push(format!("{slot_key} invariant failed: {inv}"));
+    }
+
     cx.report.slots_checked.push(slot_key.to_string());
 }

@@ -66,6 +66,16 @@ pub(crate) fn rgba_to_rune_color(color: Rgba) -> rune::Color {
     )
 }
 
+pub(crate) fn wasm_bar_widget_key(plugin: &PluginId) -> String {
+    format!("wasm:{plugin}/bar-widget:render")
+}
+
+pub(crate) fn parse_bar_widget_key(key: &str) -> Option<&str> {
+    key.strip_prefix("js:")
+        .or_else(|| key.strip_prefix("wasm:"))
+        .and_then(|rest| rest.strip_suffix("/bar-widget:render"))
+}
+
 pub(crate) const fn bar_section_key(section: BarSection) -> &'static str {
     match section {
         BarSection::Left => "bar.left",

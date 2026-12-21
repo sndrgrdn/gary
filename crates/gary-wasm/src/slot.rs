@@ -111,11 +111,7 @@ impl audio::Host for SlotState {
 
     fn set_volume(&mut self, volume: f32, scope: audio::Scope) -> Result<(), String> {
         self.require_cap(CapabilityName::Audio)?;
-        let clamped = if volume.is_finite() {
-            volume.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let clamped = crate::clamp_unit(volume);
         if self
             .platform
             .set_audio_volume(audio_scope_from_wit(scope), clamped)
@@ -170,11 +166,7 @@ impl brightness::Host for SlotState {
 
     fn set(&mut self, level: f32, display: Option<String>) -> Result<(), String> {
         self.require_cap(CapabilityName::Brightness)?;
-        let clamped = if level.is_finite() {
-            level.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
+        let clamped = crate::clamp_unit(level);
         let display_id = match display {
             Some(raw) => Some(
                 gary_types::DisplayId::parse(raw)
@@ -423,11 +415,6 @@ impl WasmPluginSlot {
     }
 
     #[must_use]
-    pub fn logs(&self) -> &[String] {
-        &self.store.data().logs
-    }
-
-    #[must_use]
     pub fn error_logs(&self) -> &[String] {
         &self.store.data().error_logs
     }
@@ -469,36 +456,22 @@ fn validate_node(
             tree.nodes.len()
         )));
     };
-    match node {
-        ui::Node::BarPill(p) => {
-            for child in &p.children {
-                validate_node(tree, *child, visiting, visited)?;
-            }
-        }
-        ui::Node::Popover(p) => {
-            for child in &p.children {
-                validate_node(tree, *child, visiting, visited)?;
-            }
-        }
-        ui::Node::OsdPill(p) => {
-            for child in &p.children {
-                validate_node(tree, *child, visiting, visited)?;
-            }
-        }
-        ui::Node::Row(p) | ui::Node::Col(p) => {
-            for child in &p.children {
-                validate_node(tree, *child, visiting, visited)?;
-            }
-        }
+    let children: &[ui::NodeId] = match node {
+        ui::Node::BarPill(p) => &p.children,
+        ui::Node::Popover(p) => &p.children,
+        ui::Node::OsdPill(p) => &p.children,
+        ui::Node::Row(p) | ui::Node::Col(p) => &p.children,
         ui::Node::PanelHeader(p) => {
             if let Some(trailing) = p.trailing {
                 validate_node(tree, trailing, visiting, visited)?;
             }
+            &[]
         }
         ui::Node::ListRow(p) => {
             if let Some(trailing) = p.trailing {
                 validate_node(tree, trailing, visiting, visited)?;
             }
+            &[]
         }
         ui::Node::SectionLabel(_)
         | ui::Node::Hairline
@@ -509,7 +482,10 @@ fn validate_node(
         | ui::Node::EmptyState(_)
         | ui::Node::Symbol(_)
         | ui::Node::Label(_)
-        | ui::Node::Spacer => {}
+        | ui::Node::Spacer => &[],
+    };
+    for child in children {
+        validate_node(tree, *child, visiting, visited)?;
     }
     visiting.remove(&id);
     visited.insert(id);

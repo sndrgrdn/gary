@@ -45,12 +45,14 @@ impl ShellDriver {
 
     pub(crate) fn start_wasm_slot(
         &mut self,
+        now: Instant,
         slot: SlotKey,
         vm_id: VmId,
         desired: ManifestBindings,
         next: &mut VecDeque<Event>,
     ) {
         let Some(root) = self.plugin_roots.get(&slot.plugin).cloned() else {
+            self.evict_loaded_slot(&slot, next);
             next.push_back(Event::VmFailed {
                 slot,
                 vm: vm_id,
@@ -63,6 +65,7 @@ impl ShellDriver {
             match WasmEngine::new() {
                 Ok(engine) => self.wasm_engine = Some(engine),
                 Err(err) => {
+                    self.evict_loaded_slot(&slot, next);
                     next.push_back(Event::VmFailed {
                         slot,
                         vm: vm_id,
@@ -85,12 +88,7 @@ impl ShellDriver {
         ) {
             Ok(s) => s,
             Err(err) => {
-                if self.vms.remove(&slot).is_some() {
-                    self.clear_wasm_timers_for(&slot);
-                    self.queue_clear_slot_hotkeys(&slot, next);
-                    self.release_slot_input_holds(&slot);
-                    self.mark_slot_dirty(&slot);
-                }
+                self.evict_loaded_slot(&slot, next);
                 next.push_back(Event::VmFailed {
                     slot,
                     vm: vm_id,
@@ -101,6 +99,7 @@ impl ShellDriver {
         };
 
         if let Err(err) = wasm_slot.seed_platform_topics(None) {
+            self.evict_loaded_slot(&slot, next);
             next.push_back(Event::VmFailed {
                 slot,
                 vm: vm_id,
@@ -123,10 +122,41 @@ impl ShellDriver {
             self.release_slot_input_holds(&slot);
         }
         if !boot_cmds.is_empty() {
-            self.apply_wasm_commands(self.last_now, &slot, boot_cmds, next);
+            self.apply_wasm_commands(now, &slot, boot_cmds, next);
         }
         self.mark_slot_dirty(&slot);
         next.push_back(Event::VmLoaded { slot, vm: vm_id });
+    }
+
+    pub(crate) fn invoke_wasm_slot(
+        &mut self,
+        now: Instant,
+        slot: &SlotKey,
+        label: &str,
+        next: &mut VecDeque<Event>,
+        f: impl FnOnce(&mut WasmPluginSlot) -> Result<(), gary_wasm::WasmError>,
+    ) -> bool {
+        let Some(loaded) = self.vms.get(slot) else {
+            return false;
+        };
+        let SlotRuntime::Wasm(w) = &loaded.runtime else {
+            return false;
+        };
+        let w = Rc::clone(w);
+        let cmds = {
+            let mut guard = w.borrow_mut();
+            match f(&mut guard) {
+                Ok(()) => guard.drain_commands(),
+                Err(err) => {
+                    eprintln!("gary: wasm {label} ({slot}): {err}");
+                    Vec::new()
+                }
+            }
+        };
+        if !cmds.is_empty() {
+            self.apply_wasm_commands(now, slot, cmds, next);
+        }
+        true
     }
 
     pub(crate) fn apply_wasm_commands(
@@ -177,27 +207,9 @@ impl ShellDriver {
             return false;
         }
         for (slot, ev) in events {
-            let Some(loaded) = self.vms.get(&slot) else {
-                continue;
-            };
-            let SlotRuntime::Wasm(w) = &loaded.runtime else {
-                continue;
-            };
-            let w = Rc::clone(w);
-            let cmds = {
-                let mut guard = w.borrow_mut();
-                match guard.on_ui_event(ev) {
-                    Ok(()) => guard.drain_commands(),
-                    Err(err) => {
-                        eprintln!("gary: wasm ui event ({slot}): {err}");
-                        Vec::new()
-                    }
-                }
-            };
-            if !cmds.is_empty() {
-                self.apply_wasm_commands(now, &slot, cmds, queue);
+            if self.invoke_wasm_slot(now, &slot, "ui event", queue, |w| w.on_ui_event(ev)) {
+                self.mark_slot_dirty(&slot);
             }
-            self.mark_slot_dirty(&slot);
         }
         true
     }
@@ -216,27 +228,10 @@ impl ShellDriver {
         let count = due.len();
         for (slot, token) in due {
             self.wasm_timers.remove(&(slot.clone(), token));
-            let Some(loaded) = self.vms.get(&slot) else {
-                continue;
-            };
-            let SlotRuntime::Wasm(w) = &loaded.runtime else {
-                continue;
-            };
-            let w = Rc::clone(w);
-            let cmds = {
-                let mut guard = w.borrow_mut();
-                match guard.on_timer(token) {
-                    Ok(()) => guard.drain_commands(),
-                    Err(err) => {
-                        eprintln!("gary: wasm timer ({slot} #{token}): {err}");
-                        Vec::new()
-                    }
-                }
-            };
-            if !cmds.is_empty() {
-                self.apply_wasm_commands(now, &slot, cmds, queue);
+            let label = format!("timer #{token}");
+            if self.invoke_wasm_slot(now, &slot, &label, queue, |w| w.on_timer(token)) {
+                self.mark_slot_dirty(&slot);
             }
-            self.mark_slot_dirty(&slot);
         }
         count
     }

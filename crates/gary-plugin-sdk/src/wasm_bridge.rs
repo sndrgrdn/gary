@@ -40,6 +40,10 @@ trait ErasedGuest {
 
 struct WasmEffectRunner;
 
+fn unit_effect<E>(res: Result<(), String>) -> Option<Input<E>> {
+    res.err().map(Input::EffectFailed)
+}
+
 impl EffectRunner for WasmEffectRunner {
     fn run<E>(&mut self, effect: Effect) -> Option<Input<E>> {
         match effect {
@@ -63,40 +67,28 @@ impl EffectRunner for WasmEffectRunner {
                 gary::plugin::timer::cancel(token);
                 None
             }
-            Effect::AudioSetVolume { volume, scope } => {
-                match gary::plugin::audio::set_volume(volume.value(), scope_to_wit(scope)) {
-                    Ok(()) => None,
-                    Err(msg) => Some(Input::EffectFailed(msg)),
-                }
-            }
+            Effect::AudioSetVolume { volume, scope } => unit_effect(
+                gary::plugin::audio::set_volume(volume.value(), scope_to_wit(scope)),
+            ),
             Effect::AudioSetMuted { muted, scope } => {
-                match gary::plugin::audio::set_muted(muted, scope_to_wit(scope)) {
-                    Ok(()) => None,
-                    Err(msg) => Some(Input::EffectFailed(msg)),
-                }
+                unit_effect(gary::plugin::audio::set_muted(muted, scope_to_wit(scope)))
             }
-            Effect::AudioSetDefaultDevice { id, scope } => {
-                match gary::plugin::audio::set_default_device(&id, scope_to_wit(scope)) {
-                    Ok(()) => None,
-                    Err(msg) => Some(Input::EffectFailed(msg)),
-                }
-            }
+            Effect::AudioSetDefaultDevice { id, scope } => unit_effect(
+                gary::plugin::audio::set_default_device(&id, scope_to_wit(scope)),
+            ),
             Effect::AudioLoadAirplay => match gary::plugin::audio::airplay() {
                 Ok(list) => Some(Input::AirplayLoaded(
                     list.into_iter().map(airplay_from_wit).collect(),
                 )),
                 Err(msg) => Some(Input::EffectFailed(msg)),
             },
-            Effect::AudioSelectAirplay(name) => match gary::plugin::audio::select_airplay(&name) {
-                Ok(()) => None,
-                Err(msg) => Some(Input::EffectFailed(msg)),
-            },
-            Effect::BrightnessSet { level, display } => {
-                match gary::plugin::brightness::set(level.value(), display.as_deref()) {
-                    Ok(()) => None,
-                    Err(msg) => Some(Input::EffectFailed(msg)),
-                }
+            Effect::AudioSelectAirplay(name) => {
+                unit_effect(gary::plugin::audio::select_airplay(&name))
             }
+            Effect::BrightnessSet { level, display } => unit_effect(gary::plugin::brightness::set(
+                level.value(),
+                display.as_deref(),
+            )),
             Effect::LogInfo(msg) => {
                 gary::plugin::log::info(&msg);
                 None
@@ -113,6 +105,13 @@ impl EffectRunner for WasmEffectRunner {
     }
 }
 
+fn dispatch_logged<P: GaryPlugin>(rt: &mut Runtime<P>, input: Input<P::Event>) {
+    let mut runner = WasmEffectRunner;
+    if let Err(err) = rt.dispatch(input, &mut runner) {
+        gary::plugin::log::error(&err.to_string());
+    }
+}
+
 impl<P: GaryPlugin> ErasedGuest for Runtime<P> {
     fn render(&mut self, surface: String) -> Option<gary::plugin::ui::Tree> {
         match Runtime::render(self, &surface) {
@@ -126,10 +125,7 @@ impl<P: GaryPlugin> ErasedGuest for Runtime<P> {
     }
 
     fn on_topic(&mut self, update: gary::plugin::events::TopicUpdate) {
-        let mut runner = WasmEffectRunner;
-        if let Err(err) = self.dispatch(Input::Topic(topic_from_wit(update)), &mut runner) {
-            gary::plugin::log::error(&err.to_string());
-        }
+        dispatch_logged(self, Input::Topic(topic_from_wit(update)));
     }
 
     fn on_ui_event(&mut self, ev: gary::plugin::ui::UiEvent) {
@@ -147,24 +143,15 @@ impl<P: GaryPlugin> ErasedGuest for Runtime<P> {
             self.topics_mut().brightness =
                 Some(brightness_from_wit(gary::plugin::brightness::latest()));
         }
-        let mut runner = WasmEffectRunner;
-        if let Err(err) = self.dispatch(Input::MediaKey(media_key_from_wit(ev)), &mut runner) {
-            gary::plugin::log::error(&err.to_string());
-        }
+        dispatch_logged(self, Input::MediaKey(media_key_from_wit(ev)));
     }
 
     fn on_surface(&mut self, ev: gary::plugin::events::SurfaceEvent) {
-        let mut runner = WasmEffectRunner;
-        if let Err(err) = self.dispatch(Input::Surface(surface_from_wit(ev)), &mut runner) {
-            gary::plugin::log::error(&err.to_string());
-        }
+        dispatch_logged(self, Input::Surface(surface_from_wit(ev)));
     }
 
     fn on_timer(&mut self, token: u64) {
-        let mut runner = WasmEffectRunner;
-        if let Err(err) = self.dispatch(Input::TimerFired(token), &mut runner) {
-            gary::plugin::log::error(&err.to_string());
-        }
+        dispatch_logged(self, Input::TimerFired(token));
     }
 }
 
@@ -251,6 +238,16 @@ fn airplay_from_wit(a: gary::plugin::audio::AirplayTarget) -> AirplayTarget {
     }
 }
 
+fn device_state_from_wit(d: gary::plugin::audio::DeviceState) -> DeviceState {
+    DeviceState {
+        id: d.id,
+        name: d.name,
+        transport: transport_from_wit(d.transport),
+        kind: device_kind_from_wit(d.kind),
+        level: level_from_wit(d.level),
+    }
+}
+
 fn audio_from_wit(s: gary::plugin::audio::Snapshot) -> AudioSnapshot {
     AudioSnapshot {
         devices: s
@@ -265,20 +262,8 @@ fn audio_from_wit(s: gary::plugin::audio::Snapshot) -> AudioSnapshot {
                 input: d.input,
             })
             .collect(),
-        output: s.output.map(|d| DeviceState {
-            id: d.id,
-            name: d.name,
-            transport: transport_from_wit(d.transport),
-            kind: device_kind_from_wit(d.kind),
-            level: level_from_wit(d.level),
-        }),
-        input: s.input.map(|d| DeviceState {
-            id: d.id,
-            name: d.name,
-            transport: transport_from_wit(d.transport),
-            kind: device_kind_from_wit(d.kind),
-            level: level_from_wit(d.level),
-        }),
+        output: s.output.map(device_state_from_wit),
+        input: s.input.map(device_state_from_wit),
     }
 }
 
