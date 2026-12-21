@@ -1,21 +1,15 @@
 //! Short-lived monotonic TTL cache shared by macOS platform snapshot readers.
 
 use std::convert::Infallible;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use gary_types::InvariantViolation;
 
 enum CacheSlot<T> {
     Empty,
-    Cached {
-        at: Duration,
-        generation: u64,
-        value: Arc<T>,
-    },
-    Refreshing {
-        started_generation: u64,
-    },
+    Cached { at: Duration, value: Arc<T> },
+    Refreshing { started_generation: u64 },
 }
 
 struct CacheInner<T> {
@@ -25,8 +19,7 @@ struct CacheInner<T> {
     waiters: usize,
 }
 
-/// Clock-injected single-flight TTL cache core supporting infallible and fallible refreshes.
-pub struct TtlCacheCore<T> {
+struct TtlCacheCore<T> {
     ttl: Duration,
     inner: Mutex<CacheInner<T>>,
     changed: Condvar,
@@ -34,7 +27,6 @@ pub struct TtlCacheCore<T> {
     waiter_joined: Condvar,
 }
 
-/// Monotonic-clock TTL cache wrapping [`TtlCacheCore`].
 pub(crate) struct TtlCache<T> {
     origin: OnceLock<Instant>,
     core: TtlCacheCore<T>,
@@ -64,17 +56,46 @@ impl<T> Drop for RefreshGuard<'_, T> {
     }
 }
 
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
+pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub(crate) fn wait_unpoisoned<'a, T>(cv: &Condvar, guard: MutexGuard<'a, T>) -> MutexGuard<'a, T> {
+    cv.wait(guard).unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+pub(crate) struct TestGate {
+    open: Mutex<bool>,
+    cv: Condvar,
+}
+
+#[cfg(test)]
+impl TestGate {
+    pub(crate) const fn new() -> Self {
+        Self {
+            open: Mutex::new(false),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn wait(&self) {
+        let mut open = lock_unpoisoned(&self.open);
+        while !*open {
+            open = wait_unpoisoned(&self.cv, open);
+        }
+    }
+
+    pub(crate) fn open(&self) {
+        let mut open = lock_unpoisoned(&self.open);
+        *open = true;
+        self.cv.notify_all();
     }
 }
 
 impl<T> TtlCacheCore<T> {
-    /// Creates an empty cache core with the given monotonic `ttl`.
     #[must_use]
-    pub const fn new(ttl: Duration) -> Self {
+    const fn new(ttl: Duration) -> Self {
         Self {
             ttl,
             inner: Mutex::new(CacheInner {
@@ -93,36 +114,23 @@ impl<T> TtlCacheCore<T> {
     fn wait_for_waiters(&self, expected: usize) {
         let mut inner = lock_unpoisoned(&self.inner);
         while inner.waiters < expected {
-            inner = match self.waiter_joined.wait(inner) {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            inner = wait_unpoisoned(&self.waiter_joined, inner);
         }
     }
 
-    /// Checks internal state invariants (unpoisoned lock, zero-TTL emptiness, generation alignment).
     #[cfg_attr(not(test), allow(dead_code))]
-    pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
+    fn check_invariants(&self) -> Result<(), InvariantViolation> {
         let inner = self
             .inner
             .lock()
             .map_err(|_| InvariantViolation::new("TtlCacheCore", "state lock poisoned"))?;
         match &inner.slot {
             CacheSlot::Empty => Ok(()),
-            CacheSlot::Cached { generation, .. } => {
+            CacheSlot::Cached { .. } => {
                 if self.ttl.is_zero() {
                     return Err(InvariantViolation::new(
                         "TtlCacheCore",
                         "zero-TTL cache must not retain a cached entry",
-                    ));
-                }
-                if *generation != inner.generation {
-                    return Err(InvariantViolation::new(
-                        "TtlCacheCore",
-                        format!(
-                            "cached entry generation {generation} disagrees with current generation {}",
-                            inner.generation
-                        ),
                     ));
                 }
                 Ok(())
@@ -142,10 +150,7 @@ impl<T> TtlCacheCore<T> {
         }
     }
 
-    /// Returns a cached value if still fresh at `now()`, or coalesces a single fallible refresh.
-    ///
-    /// `Err` results are never cached; invalidation during refresh prevents stale write-back.
-    pub fn try_get_or_refresh_with_clock<E>(
+    fn try_get_or_refresh_with_clock<E>(
         &self,
         mut now: impl FnMut() -> Duration,
         f: impl FnOnce() -> Result<T, E>,
@@ -153,12 +158,8 @@ impl<T> TtlCacheCore<T> {
         let mut inner = lock_unpoisoned(&self.inner);
         let started_generation = loop {
             match &inner.slot {
-                CacheSlot::Cached {
-                    at,
-                    generation,
-                    value,
-                } if *generation == inner.generation
-                    && now().checked_sub(*at).is_some_and(|age| age < self.ttl) =>
+                CacheSlot::Cached { at, value }
+                    if now().checked_sub(*at).is_some_and(|age| age < self.ttl) =>
                 {
                     return Ok(Arc::clone(value));
                 }
@@ -168,10 +169,7 @@ impl<T> TtlCacheCore<T> {
                         inner.waiters += 1;
                         self.waiter_joined.notify_all();
                     }
-                    inner = match self.changed.wait(inner) {
-                        Ok(guard) => guard,
-                        Err(poisoned) => poisoned.into_inner(),
-                    };
+                    inner = wait_unpoisoned(&self.changed, inner);
                     #[cfg(test)]
                     {
                         inner.waiters -= 1;
@@ -201,7 +199,6 @@ impl<T> TtlCacheCore<T> {
             {
                 inner.slot = CacheSlot::Cached {
                     at,
-                    generation: started_generation,
                     value: Arc::clone(fresh),
                 };
             }
@@ -214,9 +211,8 @@ impl<T> TtlCacheCore<T> {
         result
     }
 
-    /// Convenience wrapper over [`Self::try_get_or_refresh_with_clock`] at a fixed timestamp `now`.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn try_get_or_refresh_at<E>(
+    #[cfg(test)]
+    fn try_get_or_refresh_at<E>(
         &self,
         now: Duration,
         f: impl FnOnce() -> Result<T, E>,
@@ -224,8 +220,7 @@ impl<T> TtlCacheCore<T> {
         self.try_get_or_refresh_with_clock(|| now, f)
     }
 
-    /// Infallible variant of [`Self::try_get_or_refresh_with_clock`].
-    pub fn get_or_refresh_with_clock(
+    fn get_or_refresh_with_clock(
         &self,
         now: impl FnMut() -> Duration,
         f: impl FnOnce() -> T,
@@ -236,14 +231,12 @@ impl<T> TtlCacheCore<T> {
         }
     }
 
-    /// Convenience wrapper over [`Self::get_or_refresh_with_clock`] at a fixed timestamp `now`.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn get_or_refresh_at(&self, now: Duration, f: impl FnOnce() -> T) -> Arc<T> {
+    #[cfg(test)]
+    fn get_or_refresh_at(&self, now: Duration, f: impl FnOnce() -> T) -> Arc<T> {
         self.get_or_refresh_with_clock(|| now, f)
     }
 
-    /// Clears any cached value and bumps the generation so any in-flight refresh will not write back.
-    pub fn invalidate(&self) {
+    fn invalidate(&self) {
         let mut inner = lock_unpoisoned(&self.inner);
         inner.generation = inner.generation.wrapping_add(1);
         if matches!(inner.slot, CacheSlot::Cached { .. }) {
@@ -306,43 +299,13 @@ mod tests {
         }
     }
 
-    struct Gate {
-        open: Mutex<bool>,
-        cv: Condvar,
-    }
-
-    impl Gate {
-        const fn new() -> Self {
-            Self {
-                open: Mutex::new(false),
-                cv: Condvar::new(),
-            }
-        }
-
-        fn wait(&self) {
-            let mut open = lock_unpoisoned(&self.open);
-            while !*open {
-                open = match self.cv.wait(open) {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-            }
-        }
-
-        fn open(&self) {
-            let mut open = lock_unpoisoned(&self.open);
-            *open = true;
-            self.cv.notify_all();
-        }
-    }
-
     #[test]
     fn single_flight_coalesces_concurrent_misses_and_stamps_after_refresh() {
         let cache = Arc::new(TtlCacheCore::new(Duration::from_millis(20)));
         let clock = Arc::new(TestClock::new(0));
         let calls = Arc::new(AtomicUsize::new(0));
-        let entered = Arc::new(Gate::new());
-        let release = Arc::new(Gate::new());
+        let entered = Arc::new(TestGate::new());
+        let release = Arc::new(TestGate::new());
 
         let leader = {
             let cache = Arc::clone(&cache);
@@ -442,8 +405,8 @@ mod tests {
     #[test]
     fn try_refresh_error_is_never_cached_and_unblocks_waiter() {
         let cache = Arc::new(TtlCacheCore::new(Duration::from_secs(60)));
-        let entered = Arc::new(Gate::new());
-        let release = Arc::new(Gate::new());
+        let entered = Arc::new(TestGate::new());
+        let release = Arc::new(TestGate::new());
         let t0 = Duration::from_secs(5);
 
         let leader = {
@@ -482,8 +445,8 @@ mod tests {
     #[test]
     fn invalidation_during_refresh_prevents_stale_writeback_and_unblocks_waiter() {
         let cache = Arc::new(TtlCacheCore::new(Duration::from_secs(60)));
-        let entered = Arc::new(Gate::new());
-        let release = Arc::new(Gate::new());
+        let entered = Arc::new(TestGate::new());
+        let release = Arc::new(TestGate::new());
         let t0 = Duration::from_secs(1);
 
         let leader = {
@@ -522,8 +485,8 @@ mod tests {
     #[test]
     fn panic_during_refresh_releases_slot_and_unblocks_waiter() {
         let cache = Arc::new(TtlCacheCore::new(Duration::from_secs(60)));
-        let entered = Arc::new(Gate::new());
-        let release = Arc::new(Gate::new());
+        let entered = Arc::new(TestGate::new());
+        let release = Arc::new(TestGate::new());
         let t0 = Duration::from_secs(2);
 
         let leader = {
@@ -688,6 +651,13 @@ mod tests {
             let cache = TtlCacheCore::new(ttl);
             let clock = TestClock::new(100);
             let mut model: Option<(Duration, u32)> = None;
+            let hit_at = |model: Option<(Duration, u32)>, now: Duration| {
+                model.and_then(|(at, v)| {
+                    now.checked_sub(at)
+                        .is_some_and(|age| age < ttl)
+                        .then_some(v)
+                })
+            };
             prop_assert!(cache.check_invariants().is_ok());
 
             for op in ops {
@@ -698,13 +668,7 @@ mod tests {
                         val,
                     } => {
                         clock.advance_ms(delta_ms);
-                        let check_now = clock.now();
-                        let expected_hit = model.and_then(|(at, v)| {
-                            check_now
-                                .checked_sub(at)
-                                .is_some_and(|age| age < ttl)
-                                .then_some(v)
-                        });
+                        let expected_hit = hit_at(model, clock.now());
                         let mut ran = false;
                         let got = cache.try_get_or_refresh_with_clock(
                             || clock.now(),
@@ -732,13 +696,7 @@ mod tests {
                         val,
                     } => {
                         clock.advance_ms(delta_ms);
-                        let check_now = clock.now();
-                        let expected_hit = model.and_then(|(at, v)| {
-                            check_now
-                                .checked_sub(at)
-                                .is_some_and(|age| age < ttl)
-                                .then_some(v)
-                        });
+                        let expected_hit = hit_at(model, clock.now());
                         let mut ran = false;
                         let got = cache.get_or_refresh_with_clock(
                             || clock.now(),
@@ -765,13 +723,7 @@ mod tests {
                         stamp_delta_ms,
                     } => {
                         clock.advance_ms(delta_ms);
-                        let check_now = clock.now();
-                        let expected_hit = model.and_then(|(at, v)| {
-                            check_now
-                                .checked_sub(at)
-                                .is_some_and(|age| age < ttl)
-                                .then_some(v)
-                        });
+                        let expected_hit = hit_at(model, clock.now());
                         let mut ran = false;
                         let got = cache.try_get_or_refresh_with_clock(
                             || clock.now(),
@@ -799,13 +751,7 @@ mod tests {
                         val,
                     } => {
                         clock.advance_ms(delta_ms);
-                        let check_now = clock.now();
-                        let expected_hit = model.and_then(|(at, v)| {
-                            check_now
-                                .checked_sub(at)
-                                .is_some_and(|age| age < ttl)
-                                .then_some(v)
-                        });
+                        let expected_hit = hit_at(model, clock.now());
                         let mut ran = false;
                         let got = cache.try_get_or_refresh_with_clock(
                             || clock.now(),
@@ -835,12 +781,7 @@ mod tests {
                     }
                     CacheOp::NonMonotonicGet { back_ms, val } => {
                         let probe_now = clock.now().saturating_sub(Duration::from_millis(back_ms));
-                        let expected_hit = model.and_then(|(at, v)| {
-                            probe_now
-                                .checked_sub(at)
-                                .is_some_and(|age| age < ttl)
-                                .then_some(v)
-                        });
+                        let expected_hit = hit_at(model, probe_now);
                         let mut ran = false;
                         let got = cache.try_get_or_refresh_at(probe_now, || {
                             ran = true;

@@ -137,13 +137,9 @@ fn title_case_word(word: &str) -> String {
         return String::new();
     };
     let mut out = String::with_capacity(word.len());
-    for c in first.to_uppercase() {
-        out.push(c);
-    }
+    out.extend(first.to_uppercase());
     for c in chars {
-        for lc in c.to_lowercase() {
-            out.push(lc);
-        }
+        out.extend(c.to_lowercase());
     }
     out
 }
@@ -235,22 +231,21 @@ pub fn focus_snapshot() -> FocusSnapshot {
         }
     }
 
-    let snap = match fs::read_to_string(&paths.assertions) {
-        Ok(raw) => focus_snapshot_from_assertions(&raw, |active_mode| {
-            if let Some((_, ref cached)) = loaded_configs {
-                resolve_focus_name(active_mode, cached)
-            } else if let Some(stamp) = configs_stamp {
-                let parsed = fs::read_to_string(&paths.mode_configurations)
-                    .map(|cfg_raw| parse_mode_configurations(&cfg_raw))
-                    .unwrap_or_default();
-                let (_, cached) = loaded_configs.insert((stamp, parsed));
-                resolve_focus_name(active_mode, cached)
-            } else {
-                fallback_focus_name(active_mode)
-            }
-        }),
-        Err(_) => FocusSnapshot::default(),
+    let Ok(raw) = fs::read_to_string(&paths.assertions) else {
+        return FocusSnapshot::default();
     };
+    let snap = focus_snapshot_from_assertions(&raw, |active_mode| {
+        if let Some((_, ref cached)) = loaded_configs {
+            resolve_focus_name(active_mode, cached)
+        } else if let Some(stamp) = configs_stamp
+            && let Ok(cfg_raw) = fs::read_to_string(&paths.mode_configurations)
+        {
+            let (_, cached) = loaded_configs.insert((stamp, parse_mode_configurations(&cfg_raw)));
+            resolve_focus_name(active_mode, cached)
+        } else {
+            fallback_focus_name(active_mode)
+        }
+    });
 
     if let Ok(mut guard) = FOCUS_CACHE.lock() {
         *guard = Some(FocusCache {

@@ -11,7 +11,7 @@ use crate::platform::{
     WallpaperInfo,
 };
 
-use super::{FakeMutation, clamp_unit};
+use super::{FakeMutation, clamp_unit, is_canonical_unit};
 
 pub(super) struct DesktopState {
     pub(super) displays: Vec<DisplayInfo>,
@@ -66,13 +66,9 @@ impl DesktopState {
     }
 
     pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        ensure(
-            self.brightness.is_finite()
-                && (0.0..=1.0).contains(&self.brightness)
-                && self.brightness.to_bits() != (-0.0_f32).to_bits(),
-            "FakePlatform",
-            || format!("brightness {} out of range 0..=1", self.brightness),
-        )?;
+        ensure(is_canonical_unit(self.brightness), "FakePlatform", || {
+            format!("brightness {} out of range 0..=1", self.brightness)
+        })?;
         let mut seen_ids = BTreeSet::new();
         for display in &self.displays {
             ensure(seen_ids.insert(&display.id), "FakePlatform", || {

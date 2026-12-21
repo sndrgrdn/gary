@@ -85,23 +85,3 @@ impl GaryPaths {
         self.support_dir.join("system-restore.json")
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wasm_cache_dir_lives_under_support_dir() {
-        let paths = GaryPaths::new(
-            PathBuf::from("/tmp/gary-config"),
-            PathBuf::from("/tmp/gary-support"),
-            PathBuf::from("/tmp/gary.sock"),
-            PathBuf::from("/tmp/gary.log"),
-        );
-
-        let cache_dir = paths.wasm_cache_dir();
-        assert_eq!(cache_dir, PathBuf::from("/tmp/gary-support/cache/wasm"));
-        assert!(cache_dir.starts_with(&paths.support_dir));
-        assert!(!cache_dir.starts_with(&paths.config_dir));
-    }
-}

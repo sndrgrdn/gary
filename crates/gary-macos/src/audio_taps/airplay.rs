@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ptr::{NonNull, from_ref, null};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use gary_types::{AirPlayTarget, InvariantViolation};
@@ -15,6 +15,7 @@ use objc2_core_graphics::CGEvent;
 use objc2_foundation::NSString;
 
 use crate::audio::local_non_airplay_output_names;
+use crate::cache::{lock_unpoisoned, wait_unpoisoned};
 use crate::spi::{self, dlopen_framework, dlsym_fn};
 
 const SOUND_DEVICE_PREFIX: &str = "sound-device-";
@@ -50,10 +51,7 @@ impl<T> FlightSlot<T> {
     fn wait_for_waiters(&self, expected: usize) {
         let mut count = lock_unpoisoned(&self.waiters);
         while *count < expected {
-            count = match self.waiter_joined.wait(count) {
-                Ok(guard) => guard,
-                Err(poisoned) => poisoned.into_inner(),
-            };
+            count = wait_unpoisoned(&self.waiter_joined, count);
         }
     }
 
@@ -88,13 +86,6 @@ impl<T> Drop for FlightGuard<'_, T> {
         }
         self.flight.detach_if_same(self.slot);
         self.slot.finish(SlotOutcome::Aborted);
-    }
-}
-
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
     }
 }
 
@@ -182,10 +173,7 @@ impl<T: Clone> SingleFlight<T> {
                             *lock_unpoisoned(&slot.waiters) += 1;
                             slot.waiter_joined.notify_all();
                         }
-                        outcome = match slot.done.wait(outcome) {
-                            Ok(guard) => guard,
-                            Err(poisoned) => poisoned.into_inner(),
-                        };
+                        outcome = wait_unpoisoned(&slot.done, outcome);
                         #[cfg(test)]
                         {
                             *lock_unpoisoned(&slot.waiters) -= 1;
@@ -492,38 +480,9 @@ pub fn select_airplay(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::TestGate;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tear_pbt::prelude::*;
-
-    struct Gate {
-        open: Mutex<bool>,
-        cv: Condvar,
-    }
-
-    impl Gate {
-        const fn new() -> Self {
-            Self {
-                open: Mutex::new(false),
-                cv: Condvar::new(),
-            }
-        }
-
-        fn wait(&self) {
-            let mut open = lock_unpoisoned(&self.open);
-            while !*open {
-                open = match self.cv.wait(open) {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-            }
-        }
-
-        fn open(&self) {
-            let mut open = lock_unpoisoned(&self.open);
-            *open = true;
-            self.cv.notify_all();
-        }
-    }
 
     #[test]
     fn airplay_helpers_parse_and_filter_local_devices() {
@@ -585,8 +544,8 @@ mod tests {
     fn airplay_single_flight_coalesces_concurrent_calls() {
         let flight = Arc::new(SingleFlight::<Result<Vec<AirPlayTarget>, String>>::new());
         let calls = Arc::new(AtomicUsize::new(0));
-        let entered = Arc::new(Gate::new());
-        let release = Arc::new(Gate::new());
+        let entered = Arc::new(TestGate::new());
+        let release = Arc::new(TestGate::new());
         let sample = vec![AirPlayTarget {
             name: "Living Room".to_owned(),
             selected: true,
@@ -641,8 +600,8 @@ mod tests {
     #[test]
     fn airplay_single_flight_recovers_after_leader_panic() {
         let flight = Arc::new(SingleFlight::<Result<Vec<AirPlayTarget>, String>>::new());
-        let entered = Arc::new(Gate::new());
-        let release = Arc::new(Gate::new());
+        let entered = Arc::new(TestGate::new());
+        let release = Arc::new(TestGate::new());
         let sample = vec![AirPlayTarget {
             name: "Studio".to_owned(),
             selected: false,
@@ -678,8 +637,8 @@ mod tests {
     #[test]
     fn airplay_single_flight_invalidate_detaches_inflight_probe() {
         let flight = Arc::new(SingleFlight::<Result<Vec<AirPlayTarget>, String>>::new());
-        let entered = Arc::new(Gate::new());
-        let release = Arc::new(Gate::new());
+        let entered = Arc::new(TestGate::new());
+        let release = Arc::new(TestGate::new());
         let stale = vec![AirPlayTarget {
             name: "HomePod".to_owned(),
             selected: true,

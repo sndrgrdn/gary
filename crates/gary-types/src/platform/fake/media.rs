@@ -6,7 +6,7 @@ use crate::platform::{
     BluetoothDevice, BluetoothSnapshot, WifiNetwork, WifiSnapshot,
 };
 
-use super::{FakeMutation, clamp_unit};
+use super::{FakeMutation, clamp_unit, is_canonical_unit};
 
 #[derive(Clone, Copy)]
 pub(super) struct AudioChannel {
@@ -54,9 +54,7 @@ impl AudioState {
 
     pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {
         ensure(
-            self.output.volume.is_finite()
-                && (0.0..=1.0).contains(&self.output.volume)
-                && self.output.volume.to_bits() != (-0.0_f32).to_bits(),
+            is_canonical_unit(self.output.volume),
             "FakePlatform",
             || {
                 format!(
@@ -65,18 +63,12 @@ impl AudioState {
                 )
             },
         )?;
-        ensure(
-            self.input.volume.is_finite()
-                && (0.0..=1.0).contains(&self.input.volume)
-                && self.input.volume.to_bits() != (-0.0_f32).to_bits(),
-            "FakePlatform",
-            || {
-                format!(
-                    "input audio volume {} out of range 0..=1",
-                    self.input.volume
-                )
-            },
-        )
+        ensure(is_canonical_unit(self.input.volume), "FakePlatform", || {
+            format!(
+                "input audio volume {} out of range 0..=1",
+                self.input.volume
+            )
+        })
     }
 }
 

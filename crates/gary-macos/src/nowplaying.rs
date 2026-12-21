@@ -7,9 +7,9 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gary_types::{MediaCommand, NowPlayingSnapshot};
@@ -18,7 +18,10 @@ use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject};
 use objc2_foundation::{NSData, NSDictionary, NSString};
 
+use crate::cache::{lock_unpoisoned, wait_unpoisoned};
+
 const CMD_QUEUE_CAPACITY: usize = 16;
+const CMD_TIMEOUT: Duration = Duration::from_millis(1500);
 const NS_BITMAP_IMAGE_FILE_TYPE_PNG: usize = 4;
 const PNG_MAGIC: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
 const JPEG_MAGIC: [u8; 3] = [0xFF, 0xD8, 0xFF];
@@ -108,13 +111,6 @@ impl CommandQueue {
     }
 }
 
-fn lock_or_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    match mutex.lock() {
-        Ok(guard) => guard,
-        Err(poisoned) => poisoned.into_inner(),
-    }
-}
-
 struct CommandWorker {
     queue: Mutex<CommandQueue>,
     ready: Condvar,
@@ -133,37 +129,28 @@ impl CommandWorker {
                 struct CloseOnDrop(Arc<CommandWorker>);
                 impl Drop for CloseOnDrop {
                     fn drop(&mut self) {
-                        lock_or_recover(&self.0.queue).close();
+                        lock_unpoisoned(&self.0.queue).close();
                     }
                 }
                 let _guard = CloseOnDrop(Arc::clone(&bg));
                 loop {
                     let req = {
-                        let mut q = lock_or_recover(&bg.queue);
+                        let mut q = lock_unpoisoned(&bg.queue);
                         while q.items.is_empty() && !q.closed {
-                            q = match bg.ready.wait(q) {
-                                Ok(g) => g,
-                                Err(p) => p.into_inner(),
-                            };
+                            q = wait_unpoisoned(&bg.ready, q);
                         }
-                        match q.pop() {
-                            Some(req) => req,
-                            None => return,
-                        }
+                        let Some(req) = q.pop() else { return };
+                        req
                     };
                     match req {
                         CommandRequest::Send(code) => {
-                            if let Err(err) =
-                                run_adapter(&["send", code], Duration::from_millis(1500))
-                            {
+                            if let Err(err) = run_adapter(&["send", code], CMD_TIMEOUT) {
                                 eprintln!("gary-macos nowplaying: send {code} failed: {err}");
                             }
                         }
                         CommandRequest::Seek(micros) => {
                             let micros_str = micros.to_string();
-                            if let Err(err) =
-                                run_adapter(&["seek", &micros_str], Duration::from_millis(1500))
-                            {
+                            if let Err(err) = run_adapter(&["seek", &micros_str], CMD_TIMEOUT) {
                                 eprintln!(
                                     "gary-macos nowplaying: seek {micros_str}us failed: {err}"
                                 );
@@ -177,7 +164,7 @@ impl CommandWorker {
     }
 
     fn enqueue(&self, request: CommandRequest) -> bool {
-        let mut q = lock_or_recover(&self.queue);
+        let mut q = lock_unpoisoned(&self.queue);
         let accepted = q.enqueue(request);
         if accepted {
             self.ready.notify_one();
@@ -192,10 +179,6 @@ static LATEST: Mutex<CachedSnapshot> = Mutex::new(CachedSnapshot::EMPTY);
 static STREAM_STARTED: OnceLock<()> = OnceLock::new();
 static CMD_WORKER: OnceLock<Option<Arc<CommandWorker>>> = OnceLock::new();
 
-fn lock_latest() -> MutexGuard<'static, CachedSnapshot> {
-    lock_or_recover(&LATEST)
-}
-
 fn now_unix_epoch_secs() -> f64 {
     #[expect(
         clippy::disallowed_methods,
@@ -206,30 +189,23 @@ fn now_unix_epoch_secs() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
+fn bundle_contents_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()?
+        .parent()?
+        .parent()
+        .map(Path::to_path_buf)
+}
+
 fn adapter_script() -> Option<&'static PathBuf> {
     ADAPTER_PATH
         .get_or_init(|| {
-            let mut candidates = Vec::new();
-            if let Ok(exe) = std::env::current_exe()
-                && let Some(macos_dir) = exe.parent()
-                && let Some(contents_dir) = macos_dir.parent()
-            {
-                candidates.push(
-                    contents_dir
-                        .join("Resources")
-                        .join("mediaremote-adapter")
-                        .join("mediaremote-adapter.pl"),
-                );
-            }
-            if let Ok(cwd) = std::env::current_dir() {
-                candidates.push(
-                    cwd.join("Vendor")
-                        .join("mediaremote-adapter")
-                        .join("bin")
-                        .join("mediaremote-adapter.pl"),
-                );
-            }
-            candidates.into_iter().find(|p| p.is_file())
+            let bundled = bundle_contents_dir()
+                .map(|c| c.join("Resources/mediaremote-adapter/mediaremote-adapter.pl"));
+            let dev = std::env::current_dir()
+                .ok()
+                .map(|cwd| cwd.join("Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl"));
+            [bundled, dev].into_iter().flatten().find(|p| p.is_file())
         })
         .as_ref()
 }
@@ -237,18 +213,8 @@ fn adapter_script() -> Option<&'static PathBuf> {
 fn adapter_framework() -> Option<&'static PathBuf> {
     FRAMEWORK_PATH
         .get_or_init(|| {
-            let mut candidates = Vec::new();
-            if let Ok(exe) = std::env::current_exe()
-                && let Some(macos_dir) = exe.parent()
-                && let Some(contents_dir) = macos_dir.parent()
-            {
-                candidates.push(
-                    contents_dir
-                        .join("Frameworks")
-                        .join("MediaRemoteAdapter.framework"),
-                );
-            }
-            candidates.into_iter().find(|p| p.is_dir())
+            let path = bundle_contents_dir()?.join("Frameworks/MediaRemoteAdapter.framework");
+            path.is_dir().then_some(path)
         })
         .as_ref()
 }
@@ -282,17 +248,10 @@ const fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
 }
 
 fn parse_ascii_u32(bytes: &[u8]) -> Option<u32> {
-    if bytes.is_empty() {
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
         return None;
     }
-    let mut acc: u32 = 0;
-    for &b in bytes {
-        if !b.is_ascii_digit() {
-            return None;
-        }
-        acc = acc.checked_mul(10)?.checked_add(u32::from(b - b'0'))?;
-    }
-    Some(acc)
+    std::str::from_utf8(bytes).ok()?.parse().ok()
 }
 
 fn parse_rfc3339_epoch(raw: &str) -> Option<f64> {
@@ -460,13 +419,12 @@ fn encode_base64(bytes: &[u8]) -> String {
     out
 }
 
-fn decode_base64(input: &str) -> Option<Vec<u8>> {
-    let filtered: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if filtered.is_empty() || filtered.len() % 4 == 1 {
+fn decode_base64_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.is_empty() || bytes.len() % 4 == 1 {
         return None;
     }
-    let mut out = Vec::with_capacity((filtered.len() / 4) * 3 + 2);
-    let mut iter = filtered.chunks(4).peekable();
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3 + 2);
+    let mut iter = bytes.chunks(4).peekable();
     while let Some(chunk) = iter.next() {
         let is_last = iter.peek().is_none();
         match *chunk {
@@ -500,18 +458,19 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    let filtered: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    decode_base64_bytes(&filtered)
+}
+
 fn decode_base64_prefix(input: &str) -> Option<Vec<u8>> {
-    let prefix: String = input
+    let prefix: Vec<u8> = input
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .take(16)
-        .map(char::from)
         .collect();
     let aligned_len = (prefix.len() / 4) * 4;
-    if aligned_len < 4 {
-        return None;
-    }
-    decode_base64(prefix.get(..aligned_len)?)
+    (aligned_len >= 4).then(|| decode_base64_bytes(prefix.get(..aligned_len)?))?
 }
 
 fn canonical_supported_mime(mime: &str) -> Option<&'static str> {
@@ -652,40 +611,49 @@ fn ensure_stream_started() {
     });
 }
 
+fn adapter_command(args: &[&str], stdout: Stdio) -> Result<Command, String> {
+    let script = adapter_script().ok_or_else(|| "adapter script unavailable".to_owned())?;
+    let framework =
+        adapter_framework().ok_or_else(|| "adapter framework unavailable".to_owned())?;
+    let mut cmd = Command::new("/usr/bin/perl");
+    cmd.arg(script)
+        .arg(framework)
+        .args(args)
+        .process_group(0)
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(Stdio::null());
+    Ok(cmd)
+}
+
+fn kill_child_group(child: &mut Child) {
+    let pgid = child.id() as libc::pid_t;
+    // SAFETY: `child` was spawned in its own process group (`process_group(0)`).
+    unsafe {
+        libc::kill(-pgid, libc::SIGKILL);
+    }
+    drop(child.kill());
+    drop(child.wait());
+}
+
 fn stream_loop() {
     loop {
-        let (Some(script), Some(framework)) = (adapter_script(), adapter_framework()) else {
+        let Ok(mut cmd) = adapter_command(&["stream", "--no-diff"], Stdio::piped()) else {
             return;
         };
-        let mut cmd = Command::new("/usr/bin/perl");
-        cmd.arg(script)
-            .arg(framework)
-            .args(["stream", "--no-diff"])
-            .process_group(0)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
         if let Ok(mut child) = cmd.spawn() {
             if let Some(stdout) = child.stdout.take() {
-                let reader = BufReader::new(stdout);
-                for line in reader.lines() {
+                for line in BufReader::new(stdout).lines() {
                     let Ok(text) = line else { break };
                     let trimmed = text.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    if let Some(cached) = parse_cached_snapshot(trimmed) {
-                        *lock_latest() = cached;
+                    if !trimmed.is_empty()
+                        && let Some(cached) = parse_cached_snapshot(trimmed)
+                    {
+                        *lock_unpoisoned(&LATEST) = cached;
                     }
                 }
             }
-            let pgid = child.id() as libc::pid_t;
-            // SAFETY: `child` was spawned in its own process group (`process_group(0)`).
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-            drop(child.kill());
-            drop(child.wait());
+            kill_child_group(&mut child);
         }
         #[expect(
             clippy::disallowed_methods,
@@ -696,18 +664,9 @@ fn stream_loop() {
 }
 
 fn run_adapter(args: &[&str], timeout: Duration) -> Result<(), String> {
-    let script = adapter_script().ok_or_else(|| "adapter script unavailable".to_owned())?;
-    let framework =
-        adapter_framework().ok_or_else(|| "adapter framework unavailable".to_owned())?;
-    let mut cmd = Command::new("/usr/bin/perl");
-    cmd.arg(script)
-        .arg(framework)
-        .args(args)
-        .process_group(0)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let mut child = cmd.spawn().map_err(|e| format!("spawn failed: {e}"))?;
+    let mut child = adapter_command(args, Stdio::null())?
+        .spawn()
+        .map_err(|e| format!("spawn failed: {e}"))?;
 
     #[expect(
         clippy::disallowed_methods,
@@ -716,12 +675,8 @@ fn run_adapter(args: &[&str], timeout: Duration) -> Result<(), String> {
     let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
-            Ok(Some(st)) => {
-                if st.success() {
-                    return Ok(());
-                }
-                return Err(format!("exited with {st}"));
-            }
+            Ok(Some(st)) if st.success() => return Ok(()),
+            Ok(Some(st)) => return Err(format!("exited with {st}")),
             Ok(None) => {
                 #[expect(
                     clippy::disallowed_methods,
@@ -729,13 +684,7 @@ fn run_adapter(args: &[&str], timeout: Duration) -> Result<(), String> {
                 )]
                 let now = Instant::now();
                 if now >= deadline {
-                    let pgid = child.id() as libc::pid_t;
-                    // SAFETY: `child` was spawned in its own process group (`process_group(0)`).
-                    unsafe {
-                        libc::kill(-pgid, libc::SIGKILL);
-                    }
-                    drop(child.kill());
-                    drop(child.wait());
+                    kill_child_group(&mut child);
                     return Err("timed out".to_owned());
                 }
                 #[expect(
@@ -749,8 +698,12 @@ fn run_adapter(args: &[&str], timeout: Duration) -> Result<(), String> {
     }
 }
 
-fn cmd_worker() -> Option<&'static Arc<CommandWorker>> {
-    CMD_WORKER.get_or_init(CommandWorker::spawn).as_ref()
+fn dispatch_command(request: CommandRequest) -> bool {
+    adapter_available()
+        && CMD_WORKER
+            .get_or_init(CommandWorker::spawn)
+            .as_ref()
+            .is_some_and(|worker| worker.enqueue(request))
 }
 
 /// Returns the latest live Now Playing snapshot from the streaming MediaRemote adapter,
@@ -758,7 +711,7 @@ fn cmd_worker() -> Option<&'static Arc<CommandWorker>> {
 #[must_use]
 pub fn now_playing_snapshot() -> NowPlayingSnapshot {
     ensure_stream_started();
-    lock_latest().materialize(now_unix_epoch_secs())
+    lock_unpoisoned(&LATEST).materialize(now_unix_epoch_secs())
 }
 
 /// Enqueues a media playback command via `mediaremote-adapter.pl send <code>` without blocking
@@ -766,9 +719,6 @@ pub fn now_playing_snapshot() -> NowPlayingSnapshot {
 /// is disconnected, or the bounded queue is full.
 #[must_use]
 pub fn send_media_command(cmd: MediaCommand) -> bool {
-    if !adapter_available() {
-        return false;
-    }
     let code = match cmd {
         MediaCommand::Play => "0",
         MediaCommand::Pause => "1",
@@ -776,26 +726,15 @@ pub fn send_media_command(cmd: MediaCommand) -> bool {
         MediaCommand::Next => "4",
         MediaCommand::Previous => "5",
     };
-    let Some(worker) = cmd_worker() else {
-        return false;
-    };
-    worker.enqueue(CommandRequest::Send(code))
+    dispatch_command(CommandRequest::Send(code))
 }
 
 /// Validates `seconds` synchronously and enqueues a seek via `mediaremote-adapter.pl seek
 /// <microseconds>` without blocking the caller thread.
 #[must_use]
 pub fn seek_media(seconds: f64) -> bool {
-    let Some(micros) = validate_seek_micros(seconds) else {
-        return false;
-    };
-    if !adapter_available() {
-        return false;
-    }
-    let Some(worker) = cmd_worker() else {
-        return false;
-    };
-    worker.enqueue(CommandRequest::Seek(micros))
+    validate_seek_micros(seconds)
+        .is_some_and(|micros| dispatch_command(CommandRequest::Seek(micros)))
 }
 
 #[cfg(test)]

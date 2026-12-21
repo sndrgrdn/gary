@@ -56,6 +56,10 @@ impl Default for Inner {
     }
 }
 
+pub(super) fn is_canonical_unit(value: f32) -> bool {
+    value.is_finite() && (0.0..=1.0).contains(&value) && value.to_bits() != (-0.0_f32).to_bits()
+}
+
 pub(super) fn clamp_unit(value: f32) -> f32 {
     if value.is_finite() {
         let clamped = value.clamp(0.0, 1.0);

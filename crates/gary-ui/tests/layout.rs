@@ -547,9 +547,12 @@ fn list_row_with_interactive_false_omits_hover_press_and_pointer_cursor() {
         Env::new(true, 2.0),
     );
     rt.transparent = true;
-    rt.frame(0.0);
-    rt.settle_all();
-    rt.frame(0.0);
+    let settle = |rt: &mut Runtime<ViewState>, t: f64| {
+        rt.frame(t);
+        rt.settle_all();
+        rt.frame(t);
+    };
+    settle(&mut rt, 0.0);
 
     let center_of = |rt: &Runtime<ViewState>, key: &str| -> (f32, f32) {
         let elements = rt.elements();
@@ -561,9 +564,7 @@ fn list_row_with_interactive_false_omits_hover_press_and_pointer_cursor() {
 
     let (ix, iy) = center_of(&rt, "row.interactive");
     rt.pointer_move(ix, iy);
-    rt.frame(0.2);
-    rt.settle_all();
-    rt.frame(0.2);
+    settle(&mut rt, 0.2);
     assert_eq!(rt.cursor(), Cursor::Pointer);
     let elements = rt.elements();
     let interactive_el = find_by_key(&elements, "row.interactive");
@@ -572,9 +573,7 @@ fn list_row_with_interactive_false_omits_hover_press_and_pointer_cursor() {
         "interactive row should activate hover overlay: {interactive_el:?}"
     );
     rt.pointer_down(ix, iy);
-    rt.frame(0.4);
-    rt.settle_all();
-    rt.frame(0.4);
+    settle(&mut rt, 0.4);
     let elements = rt.elements();
     let interactive_pressed = find_by_key(&elements, "row.interactive");
     assert!(
@@ -582,15 +581,11 @@ fn list_row_with_interactive_false_omits_hover_press_and_pointer_cursor() {
         "interactive row should activate press overlay: {interactive_pressed:?}"
     );
     rt.pointer_up(ix, iy);
-    rt.frame(0.6);
-    rt.settle_all();
-    rt.frame(0.6);
+    settle(&mut rt, 0.6);
 
     let (sx, sy) = center_of(&rt, "row.static");
     rt.pointer_move(sx, sy);
-    rt.frame(0.8);
-    rt.settle_all();
-    rt.frame(0.8);
+    settle(&mut rt, 0.8);
     assert_eq!(rt.cursor(), Cursor::Default);
     let elements = rt.elements();
     let static_el = find_by_key(&elements, "row.static");
@@ -602,9 +597,7 @@ fn list_row_with_interactive_false_omits_hover_press_and_pointer_cursor() {
     assert_eq!(static_label.and_then(|e| e.text_color), Some(tokens.fg));
 
     rt.pointer_down(sx, sy);
-    rt.frame(1.0);
-    rt.settle_all();
-    rt.frame(1.0);
+    settle(&mut rt, 1.0);
     let elements = rt.elements();
     let static_pressed = find_by_key(&elements, "row.static");
     assert!(
@@ -612,15 +605,11 @@ fn list_row_with_interactive_false_omits_hover_press_and_pointer_cursor() {
         "static row must not activate press overlay: {static_pressed:?}"
     );
     rt.pointer_up(sx, sy);
-    rt.frame(1.2);
-    rt.settle_all();
-    rt.frame(1.2);
+    settle(&mut rt, 1.2);
 
     let (dx, dy) = center_of(&rt, "row.disabled");
     rt.pointer_move(dx, dy);
-    rt.frame(1.4);
-    rt.settle_all();
-    rt.frame(1.4);
+    settle(&mut rt, 1.4);
     assert_eq!(rt.cursor(), Cursor::Default);
     let elements = rt.elements();
     let disabled_el = find_by_key(&elements, "row.disabled");
