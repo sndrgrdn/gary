@@ -3,6 +3,9 @@
 #![forbid(unsafe_code)]
 
 mod daemon_core;
+mod gary_now_playing;
+mod gary_wm;
+mod plugin_harness;
 mod shell_boot;
 mod shell_deep;
 mod shell_driver;
@@ -19,6 +22,8 @@ fn main() {
         Box::new(socket_race::SocketRaceTest),
         Box::new(daemon_core::DaemonCoreTest),
         Box::new(shell_driver::ShellDriverTest),
+        Box::new(gary_now_playing::GaryNowPlayingTest),
+        Box::new(gary_wm::GaryWmTest),
     ]) {
         eprintln!("gary-tear: {err}");
         std::process::exit(1);

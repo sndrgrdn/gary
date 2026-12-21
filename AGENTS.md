@@ -24,7 +24,7 @@ Layers run downward. A crate depends only on crates below it.
 | `crates/gary` | Single binary composition root (`MacosPlatform` to `Arc<dyn Platform>`): CLI (`plugin list`, `enable`, `disable` over `builtin_plugins()` and `shell.json`), `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
 | `crates/garyd` | Headless Hyper key, global hotkey, and live theme bus daemon (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
 | `crates/gary-shell` | Rune host driver: multi-display bar, compiled-in `GaryPlugin` hosting, `run_live_shell_with_overlays` hook, `src/ui_lower/` `UiTree` lowering, zero-alloc symbol cache, timer scheduler, IPC bridge, `headless` layout and CPU PNG rasterization against `Platform` (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-plugins` | Strict built-in plugin registry (`gary.menu`, `gary.wm`; `BuiltinPlugin::of::<P>()` for 1-line registration), enforced by strict crate-local `clippy.toml` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-plugins` | Strict built-in plugin registry (`gary.menu`, `gary.now-playing`, `gary.wm`; `BuiltinPlugin::of::<P>()` for 1-line registration), enforced by strict crate-local `clippy.toml` (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins (`GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, recursive `UiTree`, `DynPluginSlot`; `testing::Harness` behind `test-support`; strict crate-local `clippy.toml`) (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-ui` | Shared Tinted Glass Rune UI kit for native Rust clients (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-macos` | Sole macOS 27.3 Apple Silicon translation mapper implementing `Platform` and `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 27 arm64 |
@@ -96,9 +96,10 @@ Every source of nondeterminism is an explicit input.
 Application code is truth; hand-written unit and integration tests are a poor replica (matching `anomalyco/opencode/packages/desktop/AGENTS.md`):
 
 - No `#[test]`, no `#[cfg(test)]` unit-test blocks, no example `tests/*.rs` files, no golden snapshots, and no test benchmarks (`scripts/check` rejects `#[test]`).
+- No `sleep`, `recv_timeout`, or wall-clock waits in tests or Tear models; drive sockets and state synchronously.
 - Automated testing is strictly Tear:
   1. **Tear property tests** (`tear-pbt`, `#[tear_pbt::test]` under `cargo nextest`): one property per pure contract with collision-rich and hostile inputs. `tear-pbt` stays strictly in `[dev-dependencies]`.
-  2. **Tear model tests** (`tear-host` in `crates/gary-tear`): verify stateful and concurrent subsystems and plugins (`shell-surfaces`, `shell-deep`, `shell-boot`, `socket-race`, `daemon-core`, `shell-driver`, `gary-wm`) against their contracts and `check_invariants()`.
+  2. **Tear model tests** (`tear-host` in `crates/gary-tear`): verify stateful and concurrent subsystems and plugins (`shell-surfaces`, `shell-deep`, `shell-boot`, `socket-race`, `daemon-core`, `shell-driver`, `gary-wm`, `gary-now-playing`) against their contracts and `check_invariants()`.
   3. **`check_invariants`**: every stateful type exposes `fn check_invariants(&self) -> Result<(), InvariantViolation>`.
 - Verify UI and runtime changes by building and running Gary live, and run Tear targeted to the specific model you changed (`just tear-model <id>`).
 

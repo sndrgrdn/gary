@@ -6,6 +6,7 @@
 //! in [`builtin_plugins`].
 
 pub mod menu;
+pub mod now_playing;
 pub mod wm;
 
 use gary_config::{ManifestError, PluginManifest};
@@ -38,5 +39,9 @@ fn register<P: GaryPlugin>() -> BuiltinPlugin {
 /// Returns all compiled-in Gary plugins in deterministic registration order.
 #[must_use]
 pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
-    vec![register::<menu::MenuPlugin>(), register::<wm::WmPlugin>()]
+    vec![
+        register::<menu::MenuPlugin>(),
+        register::<now_playing::NowPlayingPlugin>(),
+        register::<wm::WmPlugin>(),
+    ]
 }

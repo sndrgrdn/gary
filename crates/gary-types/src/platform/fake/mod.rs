@@ -17,7 +17,8 @@ use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
     AirPlayTarget, AppInfo, AppsSnapshot, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
     BluetoothSnapshot, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, FocusSnapshot,
-    MediaCommand, Platform, PowerAction, RasterImage, SystemSnapshot, WifiNetwork, WifiSnapshot,
+    MediaCommand, NowPlayingSnapshot, Platform, PowerAction, RasterImage, SystemSnapshot,
+    WifiNetwork, WifiSnapshot,
 };
 
 pub use mutations::FakeMutation;
@@ -34,6 +35,7 @@ struct Inner {
     input: InputState,
     permissions: PermissionsState,
     awake_mode: AwakeMode,
+    now_playing: NowPlayingSnapshot,
     mutations: Vec<FakeMutation>,
 }
 
@@ -47,6 +49,7 @@ impl Default for Inner {
             input: InputState::default(),
             permissions: PermissionsState::default(),
             awake_mode: AwakeMode::Off,
+            now_playing: NowPlayingSnapshot::default(),
             mutations: Vec::new(),
         }
     }
@@ -108,6 +111,11 @@ impl FakePlatform {
     /// Replaces the active display topology reported by [`Platform::snapshot_displays`].
     pub fn set_displays(&self, displays: Vec<DisplayInfo>) {
         self.mutate(|g| g.desktop.displays = displays);
+    }
+
+    /// Replaces the snapshot reported by [`Platform::now_playing_snapshot`].
+    pub fn set_now_playing(&self, snapshot: NowPlayingSnapshot) {
+        self.mutate(|g| g.now_playing = snapshot);
     }
 
     /// Returns the currently registered global hotkey set.
@@ -261,6 +269,10 @@ impl Platform for FakePlatform {
     }
     fn wifi_snapshot(&self) -> WifiSnapshot {
         media::wifi_snapshot()
+    }
+    fn now_playing_snapshot(&self) -> NowPlayingSnapshot {
+        self.with_state(|g| g.now_playing.clone())
+            .unwrap_or_default()
     }
     fn send_media_command(&self, cmd: MediaCommand) -> bool {
         self.mutate_record(|_| FakeMutation::MediaCommand(cmd))

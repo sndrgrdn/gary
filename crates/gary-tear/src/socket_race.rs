@@ -3,6 +3,7 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use gary_socket::{Server, ServerConfig, SocketError, request_line};
@@ -25,6 +26,7 @@ pub enum SocketAction {
 
 pub struct SocketApp {
     _server: Server,
+    stalled: Mutex<Vec<UnixStream>>,
     sock_path: PathBuf,
     dir: PathBuf,
 }
@@ -43,6 +45,7 @@ impl SocketApp {
             .map_err(|e| Failure::assert("server-start", e.to_string()))?;
         Ok(Self {
             _server: server,
+            stalled: Mutex::new(Vec::new()),
             sock_path,
             dir,
         })
@@ -88,12 +91,11 @@ impl SocketApp {
             SocketAction::StalledHalfLine => {
                 if let Ok(mut stream) = UnixStream::connect(&self.sock_path) {
                     drop(stream.write_all(b"partial-no-newline"));
-                    // Hold briefly so concurrent clients in the same round must not HOL-block.
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "simulates stalled peer during concurrent round"
-                    )]
-                    std::thread::sleep(Duration::from_millis(15));
+                    let mut guard = self.stalled.lock().unwrap_or_else(PoisonError::into_inner);
+                    if guard.len() >= 16 {
+                        guard.remove(0);
+                    }
+                    guard.push(stream);
                 }
                 Ok(json!({ "stalled": true }))
             }
