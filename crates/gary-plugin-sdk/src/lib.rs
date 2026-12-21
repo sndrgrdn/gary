@@ -8,7 +8,7 @@ pub mod plugin;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod ui;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), test))]
 mod wasm_bridge;
 
 #[cfg(target_arch = "wasm32")]

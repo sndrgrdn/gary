@@ -7,7 +7,7 @@ use crate::domain::{
     AirplayTarget, AudioSnapshot, AwakeMode, BluetoothPowered, BluetoothRadioState,
     BluetoothSnapshot, BrightnessSnapshot, DeviceKind, DeviceState, DeviceSummary, DisplayLevel,
     Level, NowPlayingCommand, NowPlayingSnapshot, Percent, Scope, TimerToken, Transport,
-    WifiNetwork, WifiRadioState, WifiSnapshot,
+    WifiNetwork, WifiRadioState, WifiSnapshot, check_non_neg_f64,
 };
 use crate::effects::Effect;
 use crate::plugin::{EffectRunner, Input, InvariantViolation};
@@ -35,38 +35,52 @@ impl Default for MockHost {
     }
 }
 
+pub(crate) fn default_audio_devices() -> Vec<DeviceSummary> {
+    vec![
+        DeviceSummary {
+            id: "builtin-out".to_owned(),
+            name: "MacBook Pro Speakers".to_owned(),
+            transport: Transport::BuiltIn,
+            kind: DeviceKind::Speaker,
+            output: true,
+            input: false,
+        },
+        DeviceSummary {
+            id: "airpods".to_owned(),
+            name: "AirPods Pro".to_owned(),
+            transport: Transport::Bluetooth,
+            kind: DeviceKind::Headphones,
+            output: true,
+            input: false,
+        },
+        DeviceSummary {
+            id: "builtin-mic".to_owned(),
+            name: "MacBook Pro Microphone".to_owned(),
+            transport: Transport::BuiltIn,
+            kind: DeviceKind::Microphone,
+            output: false,
+            input: true,
+        },
+    ]
+}
+
+pub(crate) fn default_audio_input() -> DeviceState {
+    DeviceState {
+        id: "builtin-mic".to_owned(),
+        name: "MacBook Pro Microphone".to_owned(),
+        transport: Transport::BuiltIn,
+        kind: DeviceKind::Microphone,
+        level: Level::Active(Percent::clamped(0.6)),
+    }
+}
+
 impl MockHost {
     /// Creates a mock host pre-populated with representative macOS hardware fixtures.
     #[must_use]
     pub fn new() -> Self {
         Self {
             audio: AudioSnapshot {
-                devices: vec![
-                    DeviceSummary {
-                        id: "builtin-out".to_owned(),
-                        name: "MacBook Pro Speakers".to_owned(),
-                        transport: Transport::BuiltIn,
-                        kind: DeviceKind::Speaker,
-                        output: true,
-                        input: false,
-                    },
-                    DeviceSummary {
-                        id: "airpods".to_owned(),
-                        name: "AirPods Pro".to_owned(),
-                        transport: Transport::Bluetooth,
-                        kind: DeviceKind::Headphones,
-                        output: true,
-                        input: false,
-                    },
-                    DeviceSummary {
-                        id: "builtin-mic".to_owned(),
-                        name: "MacBook Pro Microphone".to_owned(),
-                        transport: Transport::BuiltIn,
-                        kind: DeviceKind::Microphone,
-                        output: false,
-                        input: true,
-                    },
-                ],
+                devices: default_audio_devices(),
                 output: Some(DeviceState {
                     id: "builtin-out".to_owned(),
                     name: "MacBook Pro Speakers".to_owned(),
@@ -74,13 +88,7 @@ impl MockHost {
                     kind: DeviceKind::Speaker,
                     level: Level::Active(Percent::clamped(0.5)),
                 }),
-                input: Some(DeviceState {
-                    id: "builtin-mic".to_owned(),
-                    name: "MacBook Pro Microphone".to_owned(),
-                    transport: Transport::BuiltIn,
-                    kind: DeviceKind::Microphone,
-                    level: Level::Active(Percent::clamped(0.6)),
-                }),
+                input: Some(default_audio_input()),
             },
             brightness: BrightnessSnapshot {
                 displays: vec![DisplayLevel {
@@ -137,28 +145,17 @@ impl MockHost {
             }
         }
         if let Some(track) = &self.now_playing {
-            if let Some(elapsed) = track.elapsed_secs
-                && (!elapsed.value().is_finite() || elapsed.value() < 0.0)
-            {
-                return Err(InvariantViolation(
-                    "mock host now_playing.elapsed_secs must be finite and >= 0.0".to_owned(),
-                ));
+            if let Some(elapsed) = track.elapsed_secs {
+                check_non_neg_f64("mock host now_playing.elapsed_secs", elapsed)?;
             }
-            if let Some(duration) = track.duration_secs
-                && (!duration.value().is_finite() || duration.value() < 0.0)
-            {
-                return Err(InvariantViolation(
-                    "mock host now_playing.duration_secs must be finite and >= 0.0".to_owned(),
-                ));
+            if let Some(duration) = track.duration_secs {
+                check_non_neg_f64("mock host now_playing.duration_secs", duration)?;
             }
         }
         if let WifiRadioState::Connected(conn) = &self.wifi.radio
             && let Some(rate) = conn.transmit_rate_mbps
-            && (!rate.value().is_finite() || rate.value() < 0.0)
         {
-            return Err(InvariantViolation(
-                "mock host wifi.transmit_rate_mbps must be finite and >= 0.0".to_owned(),
-            ));
+            check_non_neg_f64("mock host wifi.transmit_rate_mbps", rate)?;
         }
         Ok(())
     }

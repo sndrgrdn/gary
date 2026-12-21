@@ -570,6 +570,19 @@ pub enum UiEvent {
     },
 }
 
+impl UiEvent {
+    pub(crate) const fn action_id(self) -> ActionId {
+        match self {
+            Self::Press(id)
+            | Self::MiddlePress(id)
+            | Self::Scroll { action: id, .. }
+            | Self::Toggle { action: id, .. }
+            | Self::Change { action: id, .. }
+            | Self::Select { action: id, .. } => id,
+        }
+    }
+}
+
 /// Event mapping stored per [`ActionId`].
 #[derive(Clone)]
 pub(crate) enum ActionBinding<E> {
@@ -608,15 +621,8 @@ impl<E: Clone> ActionMap<E> {
     /// Resolves `ev` into a plugin event when its action id and event kind match a binding.
     #[must_use]
     pub fn resolve(&self, ev: UiEvent) -> Option<E> {
-        let id = match ev {
-            UiEvent::Press(id)
-            | UiEvent::MiddlePress(id)
-            | UiEvent::Scroll { action: id, .. }
-            | UiEvent::Toggle { action: id, .. }
-            | UiEvent::Change { action: id, .. }
-            | UiEvent::Select { action: id, .. } => id,
-        };
-        match (ev, self.bindings.get(&id)?) {
+        let binding = self.bindings.get(&ev.action_id())?;
+        match (ev, binding) {
             (UiEvent::Press(_), ActionBinding::Press(e))
             | (UiEvent::MiddlePress(_), ActionBinding::MiddlePress(e)) => Some(e.clone()),
             (UiEvent::Scroll { dy, .. }, ActionBinding::Scroll(f)) => Some(f(dy)),

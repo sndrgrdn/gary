@@ -11,9 +11,9 @@ use crate::slot::gary::plugin::ui;
 
 const ICON_CACHE_LIMIT: usize = 256;
 const ICON_COUNT: usize = 44;
-const MIN_ICON_SIZE: f32 = 4.0;
-const MAX_ICON_SIZE: f32 = 128.0;
-const DEFAULT_ICON_SIZE: f32 = 14.0;
+pub(crate) const MIN_ICON_SIZE: f32 = 4.0;
+pub(crate) const MAX_ICON_SIZE: f32 = 128.0;
+pub(crate) const DEFAULT_ICON_SIZE: f32 = 14.0;
 const MIN_RASTER_PX: u32 = 16;
 const MAX_RASTER_PX: u32 = 256;
 
@@ -338,6 +338,13 @@ impl IconCache {
     }
 }
 
+fn tinted_pixels(w: f32, h: f32, pixels: &Pixels, color: Color) -> El {
+    el().size(w, h)
+        .shrink_by(0.0)
+        .pixels_fit(pixels, SurfaceFit::Fit)
+        .pixels_tint(color)
+}
+
 /// Renders a typed WIT [`ui::Icon`] into a Rune [`El`] using an explicit [`IconCache`].
 #[must_use]
 pub fn render_icon_with_cache(
@@ -356,21 +363,13 @@ pub fn render_icon_with_cache(
     {
         let pixels = img.pixels();
         let (w, h) = symbol_dimensions(size, pixels.size());
-        return el()
-            .size(w, h)
-            .shrink_by(0.0)
-            .pixels_fit(pixels, SurfaceFit::Fit)
-            .pixels_tint(color);
+        return tinted_pixels(w, h, pixels, color);
     }
 
     let px = raster_px(size);
     let key = (spec.id, px);
     if let Some(pixels) = cache.entries.get(&key) {
-        return el()
-            .size(size, size)
-            .shrink_by(0.0)
-            .pixels_fit(pixels, SurfaceFit::Fit)
-            .pixels_tint(color);
+        return tinted_pixels(size, size, pixels, color);
     }
 
     let svg = build_svg(spec.svg_body);
@@ -382,10 +381,7 @@ pub fn render_icon_with_cache(
                 cache.entries.clear();
             }
             cache.entries.insert(key, pixels.clone());
-            el().size(size, size)
-                .shrink_by(0.0)
-                .pixels_fit(&pixels, SurfaceFit::Fit)
-                .pixels_tint(color)
+            tinted_pixels(size, size, &pixels, color)
         }
         Err(_) => el()
             .size((size * 0.6).max(4.0), (size * 0.6).max(4.0))

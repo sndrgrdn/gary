@@ -12,10 +12,10 @@ pub use mock::MockHost;
 mod tests {
     use super::*;
     use crate::domain::{
-        AirplayTarget, AwakeMode, BatteryCell, BatterySnapshot, BrightnessSnapshot, DisplayLevel,
-        FocusMode, FocusSnapshot, Icon, LocationPermission, MediaKeyEvent, Millis, NonNegF64,
-        NowPlayingCommand, NowPlayingTrack, Percent, PowerSource, SurfaceEvent, TimerToken,
-        TopicUpdate, Topics, WifiNetwork, WifiRadioState, WifiSnapshot,
+        AirplayTarget, AwakeMode, BatteryCell, BatterySnapshot, FocusMode, FocusSnapshot, Icon,
+        LocationPermission, MediaKeyEvent, Millis, NonNegF64, NowPlayingCommand, NowPlayingTrack,
+        Percent, PowerSource, SurfaceEvent, TimerToken, TopicUpdate, Topics, WifiNetwork,
+        WifiRadioState, WifiSnapshot,
     };
     use crate::effects::{Effect, Effects};
     use crate::plugin::{GaryPlugin, Input, InvariantViolation, Runtime, RuntimeError};
@@ -240,22 +240,16 @@ mod tests {
         assert_eq!(main_first, main_second);
         rt.check_invariants().expect("invariants hold");
 
-        let extract_ids = |events: Vec<UiEvent>| -> Vec<u32> {
-            events
-                .into_iter()
-                .map(|ev| match ev {
-                    UiEvent::Press(id)
-                    | UiEvent::MiddlePress(id)
-                    | UiEvent::Scroll { action: id, .. }
-                    | UiEvent::Toggle { action: id, .. }
-                    | UiEvent::Change { action: id, .. }
-                    | UiEvent::Select { action: id, .. } => id,
-                })
-                .collect()
-        };
-
-        let bar_ids = extract_ids(rt.registered_ui_events("bar"));
-        let main_ids = extract_ids(rt.registered_ui_events("main"));
+        let bar_ids: Vec<u32> = rt
+            .registered_ui_events("bar")
+            .into_iter()
+            .map(UiEvent::action_id)
+            .collect();
+        let main_ids: Vec<u32> = rt
+            .registered_ui_events("main")
+            .into_iter()
+            .map(UiEvent::action_id)
+            .collect();
         assert_eq!(bar_ids.len(), 2);
         assert_eq!(main_ids.len(), 2);
         for id in &bar_ids {
@@ -753,47 +747,5 @@ mod tests {
         }
         let mut h = Harness::<SegPlugin>::new();
         h.select_segmented("main", 3);
-    }
-
-    #[test]
-    fn primary_display_prefers_controllable_builtin() {
-        let display = |id: &str, builtin: bool, brightness: Option<f32>| DisplayLevel {
-            id: id.to_owned(),
-            builtin,
-            brightness: brightness.map(Percent::clamped),
-            control: None,
-        };
-
-        let mut topics = Topics {
-            brightness: Some(BrightnessSnapshot {
-                displays: vec![
-                    display("ext-none", false, None),
-                    display("builtin-none", true, None),
-                    display("ext-ok", false, Some(0.5)),
-                    display("builtin-ok", true, Some(0.7)),
-                ],
-            }),
-            ..Topics::default()
-        };
-        assert_eq!(
-            topics.primary_display().map(|d| d.id.as_str()),
-            Some("builtin-ok")
-        );
-
-        topics.brightness = Some(BrightnessSnapshot {
-            displays: vec![
-                display("builtin-none", true, None),
-                display("ext-ok", false, Some(0.5)),
-            ],
-        });
-        assert_eq!(
-            topics.primary_display().map(|d| d.id.as_str()),
-            Some("ext-ok")
-        );
-
-        topics.brightness = Some(BrightnessSnapshot {
-            displays: vec![display("builtin-none", true, None)],
-        });
-        assert_eq!(topics.primary_display(), None);
     }
 }

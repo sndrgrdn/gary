@@ -346,6 +346,20 @@ fn ui_tree_validate_enforces_node_and_segmented_caps() {
 }
 
 #[tear_pbt::test]
+fn timer_token_rejects_zero_and_roundtrips_nonzero() {
+    property(gens::u64_range(0..=10_000), |_cx, raw| {
+        if raw == 0 {
+            prop_assert_eq!(TimerToken::new(raw), None);
+        } else {
+            let tok = TimerToken::new(raw).expect("non-zero token");
+            prop_assert_eq!(tok.get(), raw);
+            prop_assert_eq!(tok.to_string(), raw.to_string());
+        }
+    })
+    .check();
+}
+
+#[tear_pbt::test]
 fn non_neg_f64_contract_and_eq_ord_laws() {
     let hostile = gens::constant_from([
         f64::NAN,

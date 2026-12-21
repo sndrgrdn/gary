@@ -6,19 +6,17 @@ use std::sync::Arc;
 use gary_types::{InvariantViolation, ensure};
 
 use crate::error::WasmError;
+use crate::icons::{DEFAULT_ICON_SIZE, MAX_ICON_SIZE, MIN_ICON_SIZE};
 use crate::slot::gary::plugin::ui;
 
 pub(crate) const MAX_TREE_NODES: usize = 1024;
 pub(crate) const MAX_TREE_DEPTH: usize = 64;
 pub(crate) const MAX_SEGMENTED_OPTIONS: usize = 32;
 
-const MIN_ICON_SIZE: f32 = 4.0;
-const MAX_ICON_SIZE: f32 = 128.0;
-const DEFAULT_SYMBOL_SIZE: f32 = 14.0;
 const MIN_ICON_BUTTON_SIZE: f32 = 8.0;
 const MAX_ICON_BUTTON_SIZE: f32 = 128.0;
-const DEFAULT_ICON_BUTTON_SIZE: f32 = 24.0;
-const DEFAULT_ICON_BUTTON_ICON_SIZE: f32 = 13.0;
+pub(crate) const DEFAULT_ICON_BUTTON_SIZE: f32 = 24.0;
+pub(crate) const DEFAULT_ICON_BUTTON_ICON_SIZE: f32 = 13.0;
 const MIN_ARTWORK_SIZE: f32 = 8.0;
 const MAX_ARTWORK_SIZE: f32 = 256.0;
 const DEFAULT_ARTWORK_SIZE: f32 = 48.0;
@@ -30,11 +28,11 @@ const DEFAULT_OSD_WIDTH: f32 = 240.0;
 const MIN_PROGRESS_WIDTH: f32 = 8.0;
 const MAX_PROGRESS_WIDTH: f32 = 1200.0;
 const MAX_GAP_OR_PADDING: f32 = 64.0;
-const DEFAULT_BAR_PILL_PX: f32 = 7.0;
-const DEFAULT_BAR_PILL_GAP: f32 = 6.0;
+pub(crate) const DEFAULT_BAR_PILL_PX: f32 = 7.0;
+pub(crate) const DEFAULT_BAR_PILL_GAP: f32 = 6.0;
 const MIN_LABEL_SIZE: f32 = 6.0;
 const MAX_LABEL_SIZE: f32 = 72.0;
-const DEFAULT_LABEL_SIZE: f32 = 12.0;
+pub(crate) const DEFAULT_LABEL_SIZE: f32 = 12.0;
 const MAX_LABEL_WIDTH: f32 = 1200.0;
 const MIN_LABEL_MAX_WIDTH: f32 = 1.0;
 const MIN_COL_MAX_HEIGHT: f32 = 16.0;
@@ -84,10 +82,9 @@ fn clamp_finite(value: f32, min: f32, max: f32, default: f32) -> f32 {
 }
 
 fn clamp_opt_finite_or_drop(value: Option<f32>, min: f32, max: f32) -> Option<f32> {
-    value.filter(|v| v.is_finite()).map(|v| {
-        let clamped = v.clamp(min, max);
-        if clamped == 0.0 { 0.0 } else { clamped }
-    })
+    value
+        .filter(|v| v.is_finite())
+        .map(|v| clamp_finite(v, min, max, min))
 }
 
 fn is_valid_float(value: f32, min: f32, max: f32) -> bool {
@@ -158,7 +155,7 @@ fn sanitize_node_floats(node: &mut ui::Node) {
         ui::Node::Symbol(p) => {
             p.size = p
                 .size
-                .map(|v| clamp_finite(v, MIN_ICON_SIZE, MAX_ICON_SIZE, DEFAULT_SYMBOL_SIZE));
+                .map(|v| clamp_finite(v, MIN_ICON_SIZE, MAX_ICON_SIZE, DEFAULT_ICON_SIZE));
         }
         ui::Node::Label(p) => {
             p.size = p
@@ -278,67 +275,43 @@ fn validate_node(
         ));
     }
     let idx = id as usize;
-    let Some(mark) = state.get(idx).copied() else {
+    let (Some(node), Some(slot)) = (tree.nodes.get(idx), state.get_mut(idx)) else {
         return Err(WasmError::InvalidTree(format!(
             "child node {id} out of bounds (len={})",
             tree.nodes.len()
         )));
     };
-    if mark == 1 {
-        return Err(WasmError::InvalidTree(format!(
-            "cycle detected at node {id}"
-        )));
-    }
-    if mark >= 2 {
-        return Err(WasmError::InvalidTree(format!(
-            "shared node {id} violates strict tree invariant"
-        )));
-    }
-    let Some(node) = tree.nodes.get(idx) else {
-        return Err(WasmError::InvalidTree(format!(
-            "child node {id} out of bounds (len={})",
-            tree.nodes.len()
-        )));
-    };
-    if let Some(slot) = state.get_mut(idx) {
-        *slot = 1;
+    match *slot {
+        1 => {
+            return Err(WasmError::InvalidTree(format!(
+                "cycle detected at node {id}"
+            )));
+        }
+        2.. => {
+            return Err(WasmError::InvalidTree(format!(
+                "shared node {id} violates strict tree invariant"
+            )));
+        }
+        0 => *slot = 1,
     }
 
-    match node {
-        ui::Node::BarPill(p) => {
-            for &child in &p.children {
-                validate_node(tree, child, depth + 1, state)?;
-            }
-        }
-        ui::Node::Popover(p) => {
-            for &child in &p.children {
-                validate_node(tree, child, depth + 1, state)?;
-            }
-        }
-        ui::Node::OsdPill(p) => {
-            for &child in &p.children {
-                validate_node(tree, child, depth + 1, state)?;
-            }
-        }
-        ui::Node::Row(p) => {
-            for &child in &p.children {
-                validate_node(tree, child, depth + 1, state)?;
-            }
-        }
-        ui::Node::Col(p) => {
-            for &child in &p.children {
-                validate_node(tree, child, depth + 1, state)?;
-            }
-        }
+    let children: &[ui::NodeId] = match node {
+        ui::Node::BarPill(p) => &p.children,
+        ui::Node::Popover(p) => &p.children,
+        ui::Node::OsdPill(p) => &p.children,
+        ui::Node::Row(p) => &p.children,
+        ui::Node::Col(p) => &p.children,
         ui::Node::PanelHeader(p) => {
             if let Some(ui::PanelTrailing::Node(trailing)) = p.trailing {
                 validate_node(tree, trailing, depth + 1, state)?;
             }
+            &[]
         }
         ui::Node::ListRow(p) => {
             if let Some(trailing) = p.trailing {
                 validate_node(tree, trailing, depth + 1, state)?;
             }
+            &[]
         }
         ui::Node::Segmented(p) => {
             if p.options.len() > MAX_SEGMENTED_OPTIONS {
@@ -348,6 +321,7 @@ fn validate_node(
                     MAX_SEGMENTED_OPTIONS
                 )));
             }
+            &[]
         }
         ui::Node::SectionLabel(_)
         | ui::Node::Hairline
@@ -359,7 +333,10 @@ fn validate_node(
         | ui::Node::NowPlayingArtwork(_)
         | ui::Node::Symbol(_)
         | ui::Node::Label(_)
-        | ui::Node::Spacer => {}
+        | ui::Node::Spacer => &[],
+    };
+    for &child in children {
+        validate_node(tree, child, depth + 1, state)?;
     }
 
     if let Some(slot) = state.get_mut(idx) {
@@ -496,7 +473,6 @@ mod tests {
             .is_err()
         );
 
-        // Shared DAG diamond must be rejected to prevent billion-laughs expansion.
         let diamond = ui::Tree {
             nodes: vec![
                 ui::Node::Hairline,
@@ -508,7 +484,6 @@ mod tests {
         };
         assert!(ValidatedTree::parse(diamond).is_err());
 
-        // Exact MAX_TREE_DEPTH = 64 succeeds; 65 fails.
         let mut depth_64_nodes = Vec::with_capacity(MAX_TREE_DEPTH + 1);
         depth_64_nodes.push(ui::Node::Hairline);
         for i in 0..MAX_TREE_DEPTH {
@@ -527,14 +502,12 @@ mod tests {
         };
         assert!(ValidatedTree::parse(depth_65).is_err());
 
-        // MAX_TREE_NODES + 1 fails.
         let too_many = ui::Tree {
             nodes: vec![ui::Node::Hairline; MAX_TREE_NODES + 1],
             root: 0,
         };
         assert!(ValidatedTree::parse(too_many).is_err());
 
-        // MAX_SEGMENTED_OPTIONS succeeds; +1 fails.
         let seg_ok = ui::Tree {
             nodes: vec![ui::Node::Segmented(ui::SegmentedProps {
                 options: vec!["x".to_owned(); MAX_SEGMENTED_OPTIONS],

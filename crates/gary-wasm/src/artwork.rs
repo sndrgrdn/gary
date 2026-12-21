@@ -7,7 +7,7 @@ use gary_types::{InvariantViolation, ensure};
 use rune::{Image, ImageCache, ImageLimits, Pixels};
 
 const ARTWORK_MEMO_LIMIT: usize = 16;
-pub(crate) const MAX_DATA_URL_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DATA_URL_BYTES: usize = 4 * 1024 * 1024;
 const ARTWORK_TARGET_PT: f32 = 256.0;
 const ARTWORK_TARGET_SCALE: f32 = 2.0;
 const ARTWORK_MAX_SIDE_PX: u32 = 512;

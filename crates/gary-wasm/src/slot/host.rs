@@ -146,6 +146,11 @@ impl SlotState {
         }
     }
 
+    fn queue_cap_command(&mut self, cap: CapabilityName, cmd: HostCommand) -> Result<(), String> {
+        self.require_cap(cap)?;
+        self.push_checked_command(cmd)
+    }
+
     fn push_refresh(&mut self, cap: CapabilityName) {
         let cmd = HostCommand::RefreshTopic(cap);
         if !self.commands.contains(&cmd) {
@@ -153,16 +158,36 @@ impl SlotState {
         }
     }
 
+    fn finish_bool_op(
+        &mut self,
+        cap: CapabilityName,
+        ok: bool,
+        err: impl FnOnce() -> String,
+    ) -> Result<(), String> {
+        if ok {
+            self.push_refresh(cap);
+            Ok(())
+        } else {
+            Err(err())
+        }
+    }
+
+    fn finish_result_op<T>(
+        &mut self,
+        cap: CapabilityName,
+        res: Result<T, String>,
+    ) -> Result<(), String> {
+        res?;
+        self.push_refresh(cap);
+        Ok(())
+    }
+
     fn push_log(&mut self, level: LogLevel, mut message: String) {
         if self.logs.len() >= MAX_LOGS {
             return;
         }
         if message.len() > MAX_LOG_BYTES {
-            let mut end = MAX_LOG_BYTES;
-            while end > 0 && !message.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.truncate(end);
+            message.truncate(message.floor_char_boundary(MAX_LOG_BYTES));
         }
         self.logs.push(LogEntry { level, message });
     }
@@ -186,84 +211,66 @@ impl focus::Host for SlotState {}
 impl audio::Host for SlotState {
     fn set_volume(&mut self, volume: f32, scope: audio::Scope) -> Result<(), String> {
         self.require_cap(CapabilityName::Audio)?;
-        let clamped = crate::clamp_unit(volume);
-        if self
+        let ok = self
             .platform
-            .set_audio_volume(audio_scope_from_wit(scope), clamped)
-        {
-            self.push_refresh(CapabilityName::Audio);
-            Ok(())
-        } else {
-            Err("audio.set-volume failed".to_owned())
-        }
+            .set_audio_volume(audio_scope_from_wit(scope), crate::clamp_unit(volume));
+        self.finish_bool_op(CapabilityName::Audio, ok, || {
+            "audio.set-volume failed".to_owned()
+        })
     }
 
     fn set_muted(&mut self, muted: bool, scope: audio::Scope) -> Result<(), String> {
         self.require_cap(CapabilityName::Audio)?;
-        if self
+        let ok = self
             .platform
-            .set_audio_muted(audio_scope_from_wit(scope), muted)
-        {
-            self.push_refresh(CapabilityName::Audio);
-            Ok(())
-        } else {
-            Err("audio.set-muted failed".to_owned())
-        }
+            .set_audio_muted(audio_scope_from_wit(scope), muted);
+        self.finish_bool_op(CapabilityName::Audio, ok, || {
+            "audio.set-muted failed".to_owned()
+        })
     }
 
     fn set_default_device(&mut self, id: String, scope: audio::Scope) -> Result<(), String> {
         self.require_cap(CapabilityName::Audio)?;
-        if self
+        let ok = self
             .platform
-            .set_default_audio_device(audio_scope_from_wit(scope), &id)
-        {
-            self.push_refresh(CapabilityName::Audio);
-            Ok(())
-        } else {
-            Err(format!("audio.set-default-device failed for \"{id}\""))
-        }
+            .set_default_audio_device(audio_scope_from_wit(scope), &id);
+        self.finish_bool_op(CapabilityName::Audio, ok, || {
+            format!("audio.set-default-device failed for \"{id}\"")
+        })
     }
 
     fn load_airplay(&mut self) -> Result<(), String> {
-        self.require_cap(CapabilityName::Audio)?;
-        self.push_checked_command(HostCommand::LoadAirplay)
+        self.queue_cap_command(CapabilityName::Audio, HostCommand::LoadAirplay)
     }
 
     fn select_airplay(&mut self, name: String) -> Result<(), String> {
-        self.require_cap(CapabilityName::Audio)?;
-        self.push_checked_command(HostCommand::SelectAirplay(name))
+        self.queue_cap_command(CapabilityName::Audio, HostCommand::SelectAirplay(name))
     }
 }
 
 impl brightness::Host for SlotState {
     fn set(&mut self, level: f32, display: Option<String>) -> Result<(), String> {
         self.require_cap(CapabilityName::Brightness)?;
-        let clamped = crate::clamp_unit(level);
-        let display_id = match display {
-            Some(raw) => Some(
-                gary_types::DisplayId::parse(raw)
-                    .map_err(|e| format!("invalid display id: {e}"))?,
-            ),
-            None => None,
-        };
-        if self.platform.set_brightness(display_id.as_ref(), clamped) {
-            self.push_refresh(CapabilityName::Brightness);
-            Ok(())
-        } else {
-            Err("brightness.set failed".to_owned())
-        }
+        let display_id = display
+            .map(gary_types::DisplayId::parse)
+            .transpose()
+            .map_err(|e| format!("invalid display id: {e}"))?;
+        let ok = self
+            .platform
+            .set_brightness(display_id.as_ref(), crate::clamp_unit(level));
+        self.finish_bool_op(CapabilityName::Brightness, ok, || {
+            "brightness.set failed".to_owned()
+        })
     }
 }
 
 impl bluetooth::Host for SlotState {
     fn set_power(&mut self, enabled: bool) -> Result<(), String> {
         self.require_cap(CapabilityName::Bluetooth)?;
-        if self.platform.set_bluetooth_power(enabled) {
-            self.push_refresh(CapabilityName::Bluetooth);
-            Ok(())
-        } else {
-            Err("bluetooth.set-power failed".to_owned())
-        }
+        let ok = self.platform.set_bluetooth_power(enabled);
+        self.finish_bool_op(CapabilityName::Bluetooth, ok, || {
+            "bluetooth.set-power failed".to_owned()
+        })
     }
 
     fn discover(&mut self, enabled: bool) -> Result<(), String> {
@@ -272,40 +279,42 @@ impl bluetooth::Host for SlotState {
     }
 
     fn connect(&mut self, address: String) -> Result<(), String> {
-        self.require_cap(CapabilityName::Bluetooth)?;
-        self.push_checked_command(HostCommand::BluetoothConnect(address))
+        self.queue_cap_command(
+            CapabilityName::Bluetooth,
+            HostCommand::BluetoothConnect(address),
+        )
     }
 
     fn disconnect(&mut self, address: String) -> Result<(), String> {
-        self.require_cap(CapabilityName::Bluetooth)?;
-        self.push_checked_command(HostCommand::BluetoothDisconnect(address))
+        self.queue_cap_command(
+            CapabilityName::Bluetooth,
+            HostCommand::BluetoothDisconnect(address),
+        )
     }
 
     fn pair(&mut self, address: String) -> Result<(), String> {
-        self.require_cap(CapabilityName::Bluetooth)?;
-        self.push_checked_command(HostCommand::BluetoothPair(address))
+        self.queue_cap_command(
+            CapabilityName::Bluetooth,
+            HostCommand::BluetoothPair(address),
+        )
     }
 
     fn request_access(&mut self) -> Result<(), String> {
         self.require_cap(CapabilityName::Bluetooth)?;
-        self.platform.bluetooth_request_access()?;
-        self.push_refresh(CapabilityName::Bluetooth);
-        Ok(())
+        let res = self.platform.bluetooth_request_access();
+        self.finish_result_op(CapabilityName::Bluetooth, res)
     }
 }
 
 impl now_playing::Host for SlotState {
     fn control(&mut self, cmd: now_playing::Command) -> Result<(), String> {
         self.require_cap(CapabilityName::NowPlaying)?;
-        if self
+        let ok = self
             .platform
-            .send_media_command(now_playing_command_from_wit(cmd))
-        {
-            self.push_refresh(CapabilityName::NowPlaying);
-            Ok(())
-        } else {
-            Err("now-playing.control failed".to_owned())
-        }
+            .send_media_command(now_playing_command_from_wit(cmd));
+        self.finish_bool_op(CapabilityName::NowPlaying, ok, || {
+            "now-playing.control failed".to_owned()
+        })
     }
 
     fn seek(&mut self, seconds: f64) -> Result<(), String> {
@@ -313,43 +322,39 @@ impl now_playing::Host for SlotState {
         if !seconds.is_finite() || seconds < 0.0 {
             return Err("seek position must be a finite non-negative number".to_owned());
         }
-        if self.platform.seek_media(seconds) {
-            self.push_refresh(CapabilityName::NowPlaying);
-            Ok(())
-        } else {
-            Err("now-playing.seek failed".to_owned())
-        }
+        let ok = self.platform.seek_media(seconds);
+        self.finish_bool_op(CapabilityName::NowPlaying, ok, || {
+            "now-playing.seek failed".to_owned()
+        })
     }
 }
 
 impl wifi::Host for SlotState {
     fn set_power(&mut self, enabled: bool) -> Result<(), String> {
         self.require_cap(CapabilityName::WiFi)?;
-        self.platform.wifi_set_power(enabled)?;
-        self.push_refresh(CapabilityName::WiFi);
-        Ok(())
+        let res = self.platform.wifi_set_power(enabled);
+        self.finish_result_op(CapabilityName::WiFi, res)
     }
 
     fn scan(&mut self) -> Result<(), String> {
-        self.require_cap(CapabilityName::WiFi)?;
-        self.push_checked_command(HostCommand::WifiScan)
+        self.queue_cap_command(CapabilityName::WiFi, HostCommand::WifiScan)
     }
 
     fn join(&mut self, ssid: String, password: Option<String>) -> Result<(), String> {
-        self.require_cap(CapabilityName::WiFi)?;
-        self.push_checked_command(HostCommand::WifiJoin { ssid, password })
+        self.queue_cap_command(
+            CapabilityName::WiFi,
+            HostCommand::WifiJoin { ssid, password },
+        )
     }
 
     fn forget(&mut self, ssid: String) -> Result<(), String> {
-        self.require_cap(CapabilityName::WiFi)?;
-        self.push_checked_command(HostCommand::WifiForget(ssid))
+        self.queue_cap_command(CapabilityName::WiFi, HostCommand::WifiForget(ssid))
     }
 
     fn request_location(&mut self) -> Result<(), String> {
         self.require_cap(CapabilityName::WiFi)?;
-        self.platform.wifi_request_location()?;
-        self.push_refresh(CapabilityName::WiFi);
-        Ok(())
+        let res = self.platform.wifi_request_location();
+        self.finish_result_op(CapabilityName::WiFi, res)
     }
 }
 
@@ -365,8 +370,10 @@ impl power::Host for SlotState {
     }
 
     fn execute(&mut self, action: power::Action) -> Result<(), String> {
-        self.require_cap(CapabilityName::Power)?;
-        self.push_checked_command(HostCommand::PowerExecute(power_action_from_wit(action)))
+        self.queue_cap_command(
+            CapabilityName::Power,
+            HostCommand::PowerExecute(power_action_from_wit(action)),
+        )
     }
 }
 

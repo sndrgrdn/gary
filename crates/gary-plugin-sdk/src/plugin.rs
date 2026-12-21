@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt::{self, Debug};
+use std::num::NonZeroU16;
 
 use crate::domain::{
     AirplayTarget, MediaKeyEvent, SurfaceEvent, TimerToken, TopicUpdate, Topics, WifiNetwork,
@@ -155,8 +156,8 @@ pub struct Runtime<P: GaryPlugin> {
     state: P::State,
     topics: Topics,
     actions_by_surface: BTreeMap<String, ActionMap<P::Event>>,
-    surface_slots: BTreeMap<String, u16>,
-    next_surface_slot: u16,
+    surface_slots: BTreeMap<String, NonZeroU16>,
+    next_surface_slot: Option<NonZeroU16>,
 }
 
 impl<P: GaryPlugin> Default for Runtime<P> {
@@ -174,7 +175,7 @@ impl<P: GaryPlugin> Runtime<P> {
             topics: Topics::default(),
             actions_by_surface: BTreeMap::new(),
             surface_slots: BTreeMap::new(),
-            next_surface_slot: 1,
+            next_surface_slot: Some(NonZeroU16::MIN),
         }
     }
 
@@ -194,20 +195,16 @@ impl<P: GaryPlugin> Runtime<P> {
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         let mut seen_slots = BTreeSet::new();
         for (surface, &slot) in &self.surface_slots {
-            if slot < 1 {
-                return Err(InvariantViolation(format!(
-                    "surface {surface:?} has invalid slot 0"
-                )));
-            }
             if !seen_slots.insert(slot) {
                 return Err(InvariantViolation(format!(
                     "duplicate surface slot {slot} for surface {surface:?}"
                 )));
             }
-            if self.next_surface_slot != 0 && slot >= self.next_surface_slot {
+            if let Some(next) = self.next_surface_slot
+                && slot >= next
+            {
                 return Err(InvariantViolation(format!(
-                    "surface {surface:?} slot {slot} must be < next_surface_slot {}",
-                    self.next_surface_slot
+                    "surface {surface:?} slot {slot} must be < next_surface_slot {next}"
                 )));
             }
         }
@@ -221,7 +218,7 @@ impl<P: GaryPlugin> Runtime<P> {
             for id in map.action_ids() {
                 let slot_part = id >> 16;
                 let local_part = id & 0xFFFF;
-                if slot_part != u32::from(expected_slot) || local_part < 1 {
+                if slot_part != u32::from(expected_slot.get()) || local_part < 1 {
                     return Err(InvariantViolation(format!(
                         "surface {surface:?} registered out-of-slot action id {id:#x} (expected slot {expected_slot})"
                     )));
@@ -242,17 +239,16 @@ impl<P: GaryPlugin> Runtime<P> {
         &mut self.topics
     }
 
-    fn slot_for_surface(&mut self, surface: &str) -> Result<u16, RuntimeError> {
+    fn slot_for_surface(&mut self, surface: &str) -> Result<NonZeroU16, RuntimeError> {
         if let Some(&slot) = self.surface_slots.get(surface) {
             return Ok(slot);
         }
-        let slot = self.next_surface_slot;
-        if slot == 0 {
+        let Some(slot) = self.next_surface_slot else {
             return Err(RuntimeError::InvalidUiTree(
                 "surface action slot space exhausted".to_owned(),
             ));
-        }
-        self.next_surface_slot = slot.checked_add(1).unwrap_or(0);
+        };
+        self.next_surface_slot = slot.checked_add(1);
         self.surface_slots.insert(surface.to_owned(), slot);
         Ok(slot)
     }
@@ -273,15 +269,6 @@ impl<P: GaryPlugin> Runtime<P> {
             }
             steps = steps.saturating_add(1);
 
-            if let Input::Topic(ref update) = input
-                && !matches!(
-                    update,
-                    TopicUpdate::WifiScan(_) | TopicUpdate::AirplayTargets(_)
-                )
-            {
-                self.topics.apply(update.clone());
-            }
-
             let prev = self.state.clone();
             let (next, effects) = match input {
                 Input::Action(event) => P::on_action(prev, event, &self.topics),
@@ -297,7 +284,10 @@ impl<P: GaryPlugin> Runtime<P> {
                 Input::Topic(TopicUpdate::WifiScan(Err(message))) => {
                     P::on_effect_failed(prev, message)
                 }
-                Input::Topic(update) => P::on_topic(prev, update, &self.topics),
+                Input::Topic(update) => {
+                    self.topics.apply(update.clone());
+                    P::on_topic(prev, update, &self.topics)
+                }
                 Input::MediaKey(ev) => P::on_media_key(prev, ev, &self.topics),
                 Input::Surface(ev) => P::on_surface(prev, ev, &self.topics),
                 Input::TimerScheduled(token) => P::on_timer_scheduled(prev, token),

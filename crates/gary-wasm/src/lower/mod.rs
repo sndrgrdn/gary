@@ -1,21 +1,24 @@
 //! Lowers validated WIT [`ui::Tree`] arenas onto real `gary-ui` Tinted Glass Rune elements.
 
-use std::cell::RefCell;
+mod controls;
+
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gary_ui::{GlassKind, ListRowProps, ThemeTokens};
 use rune::{
-    Align, Anim, Color, Cursor, Curve, Easing, El, GesturePhase, Image, Phase, Pixels, ScrollSpec,
-    Shadow, SurfaceFit, TextStyle, TxHandler, WheelEvent, WheelHandler, col, el, row, text,
+    Align, Anim, Color, Cursor, Curve, Easing, El, Image, Pixels, ScrollSpec, SurfaceFit,
+    TextStyle, TxHandler, col, el, row, text,
 };
 
-use crate::icons::render_icon;
+use self::controls::{
+    render_bar_pill, render_empty_state, render_icon_button, render_progress_track,
+    render_segmented, render_slider, render_toggle_switch,
+};
+use crate::icons::{DEFAULT_ICON_SIZE, render_icon};
 use crate::slot::gary::plugin::ui;
-use crate::tree::{MAX_TREE_DEPTH, ValidatedTree};
-
-const PIXEL_SCROLL_THRESHOLD: f32 = 12.0;
+use crate::tree::{DEFAULT_LABEL_SIZE, MAX_TREE_DEPTH, ValidatedTree};
 
 /// Callback invoked by Rune interactive controls when a Wasm UI event fires.
 pub type UiEventSink = Rc<dyn Fn(ui::UiEvent)>;
@@ -66,48 +69,16 @@ impl<'a> RenderOptions<'a> {
     }
 }
 
-#[derive(Default)]
-struct ScrollAccumulator {
-    pending_dy: f32,
-}
-
-impl ScrollAccumulator {
-    fn push(&mut self, ev: &WheelEvent) -> Option<f32> {
-        if ev.cancelled || ev.phase == GesturePhase::Ended {
-            self.pending_dy = 0.0;
-            return None;
-        }
-        if !ev.dy.is_finite() || ev.dy == 0.0 {
-            return None;
-        }
-        if !ev.precise || ev.notch || ev.ticks.is_some() {
-            self.pending_dy = 0.0;
-            return Some(ev.dy);
-        }
-        if self.pending_dy != 0.0 && self.pending_dy.signum() != ev.dy.signum() {
-            self.pending_dy = 0.0;
-        }
-        self.pending_dy += ev.dy;
-        let steps = (self.pending_dy / PIXEL_SCROLL_THRESHOLD).trunc();
-        if steps == 0.0 {
-            None
-        } else {
-            self.pending_dy -= steps * PIXEL_SCROLL_THRESHOLD;
-            Some(steps * PIXEL_SCROLL_THRESHOLD)
-        }
-    }
-}
-
-struct LowerCtx<'a> {
-    tokens: &'a ThemeTokens,
+pub(super) struct LowerCtx<'a> {
+    pub(super) tokens: &'a ThemeTokens,
     tree: &'a ui::Tree,
-    on_event: Option<&'a UiEventSink>,
-    assets: RenderAssets<'a>,
+    pub(super) on_event: Option<&'a UiEventSink>,
+    pub(super) assets: RenderAssets<'a>,
     control_counts: BTreeMap<(&'static str, String), usize>,
 }
 
 impl LowerCtx<'_> {
-    fn next_key(&mut self, kind: &'static str, identity: &str) -> String {
+    pub(super) fn next_key(&mut self, kind: &'static str, identity: &str) -> String {
         let count = self
             .control_counts
             .entry((kind, identity.to_owned()))
@@ -118,23 +89,24 @@ impl LowerCtx<'_> {
     }
 }
 
-fn hover_anim() -> Anim {
+pub(super) fn hover_anim() -> Anim {
     Curve::tween_proportional(0.1, Easing::EASE_OUT)
 }
 
-fn thumb_shadow() -> Shadow {
-    Shadow {
-        x: 0.0,
-        y: 1.0,
-        blur: 2.0,
-        spread: 0.0,
-        color: Color::srgba_u8(0, 0, 0, 64),
-        inset: false,
-    }
+pub(super) fn apply_interactive_chrome(elem: El, tokens: &ThemeTokens, active: bool) -> El {
+    let anim = hover_anim();
+    elem.hover(if active {
+        tokens.selected_hover
+    } else {
+        tokens.hover
+    })
+    .press(tokens.press)
+    .hover_motion(anim, anim)
+    .cursor(Cursor::Pointer)
 }
 
-fn resolve_tone(tokens: &ThemeTokens, tone: Option<ui::Tone>) -> Color {
-    match tone.unwrap_or(ui::Tone::Fg) {
+pub(super) fn resolve_tone(tokens: &ThemeTokens, tone: ui::Tone) -> Color {
+    match tone {
         ui::Tone::Fg => tokens.fg,
         ui::Tone::FgSecondary => tokens.fg_secondary,
         ui::Tone::FgMuted => tokens.fg_muted,
@@ -196,7 +168,7 @@ pub fn render_tree_to_el(
     render_node(&mut cx, tree.root, 0, false)
 }
 
-fn render_children(
+pub(super) fn render_children(
     cx: &mut LowerCtx<'_>,
     ids: &[ui::NodeId],
     depth: usize,
@@ -207,7 +179,11 @@ fn render_children(
         .collect()
 }
 
-fn wire_press(elem: El, on_event: Option<&UiEventSink>, action: Option<ui::ActionId>) -> El {
+pub(super) fn wire_press(
+    elem: El,
+    on_event: Option<&UiEventSink>,
+    action: Option<ui::ActionId>,
+) -> El {
     if let Some(sink) = on_event
         && let Some(action) = action
     {
@@ -256,55 +232,8 @@ fn render_node(cx: &mut LowerCtx<'_>, id: ui::NodeId, depth: usize, in_row: bool
     };
 
     let tokens = cx.tokens;
-    let anim = hover_anim();
     match node {
-        ui::Node::BarPill(p) => {
-            let pill_key = cx.next_key("bar-pill", &p.label);
-            let children = render_children(cx, &p.children, depth, true);
-            let mut pill = row()
-                .key(pill_key)
-                .h(22.0)
-                .px(p.px.unwrap_or(7.0))
-                .gap(p.gap.unwrap_or(6.0))
-                .radius(6.0)
-                .items_center()
-                .label(&p.label)
-                .children(children);
-            if p.active {
-                pill = pill.fill(tokens.selected);
-            }
-            if p.on_press.is_some() {
-                pill = pill
-                    .hover(if p.active {
-                        tokens.selected_hover
-                    } else {
-                        tokens.hover
-                    })
-                    .press(tokens.press)
-                    .hover_motion(anim, anim)
-                    .cursor(Cursor::Pointer);
-            }
-            pill = wire_press(pill, cx.on_event, p.on_press);
-            if let Some(sink) = cx.on_event {
-                if let Some(action) = p.on_middle_press {
-                    let sink = Rc::clone(sink);
-                    pill = pill.on_middle_press(TxHandler::any(move |_| {
-                        sink(ui::UiEvent::MiddlePress(action));
-                    }));
-                }
-                if let Some(action) = p.on_scroll {
-                    let sink = Rc::clone(sink);
-                    let acc = Rc::new(RefCell::new(ScrollAccumulator::default()));
-                    pill = pill.on_wheel_handler(WheelHandler::any(move |ev, _| {
-                        if let Some(dy) = acc.borrow_mut().push(&ev) {
-                            sink(ui::UiEvent::Scroll(ui::ScrollEvent { action, dy }));
-                        }
-                        true
-                    }));
-                }
-            }
-            pill
-        }
+        ui::Node::BarPill(p) => render_bar_pill(cx, p, depth),
         ui::Node::Popover(p) => {
             let children = render_children(cx, &p.children, depth, false);
             el().px(14.0)
@@ -358,9 +287,9 @@ fn render_node(cx: &mut LowerCtx<'_>, id: ui::NodeId, depth: usize, in_row: bool
                 let color = if p.selected {
                     tokens.fg
                 } else {
-                    resolve_tone(tokens, p.icon_tone.or(Some(ui::Tone::FgSecondary)))
+                    resolve_tone(tokens, p.icon_tone.unwrap_or(ui::Tone::FgSecondary))
                 };
-                render_icon(ic, 14.0, color, cx.assets.symbols)
+                render_icon(ic, DEFAULT_ICON_SIZE, color, cx.assets.symbols)
             });
             let trailing = p.trailing.map(|nid| render_node(cx, nid, depth + 1, false));
             let interactive = !p.disabled && p.on_press.is_some();
@@ -383,258 +312,13 @@ fn render_node(cx: &mut LowerCtx<'_>, id: ui::NodeId, depth: usize, in_row: bool
                 row_el
             }
         }
-        ui::Node::Slider(p) => {
-            let thumb = 10.0;
-            let val = crate::clamp_unit(p.value);
-            let fill_color = if p.disabled {
-                tokens.fg.alpha(0.25)
-            } else {
-                resolve_tone(tokens, p.tone.or(Some(ui::Tone::Fg)))
-            };
-            let rem_color = tokens.fg.alpha(if tokens.is_dark { 0.16 } else { 0.14 });
-            let slider_key = cx.next_key("slider", &p.label);
-            let interactive = !p.disabled && p.on_change.is_some();
-            let mut slider = row()
-                .key(slider_key)
-                .role("slider")
-                .h(20.0)
-                .items_center()
-                .label(&p.label);
-            slider = if in_row {
-                slider.grow(1.0).min_w(0.0)
-            } else {
-                slider.w_full()
-            };
-            if val > 0.001 {
-                let fill_grow = if val >= 0.999 { 1.0 } else { val };
-                slider = slider.child(el().grow(fill_grow).h(4.0).radius(2.0).fill(fill_color));
-            }
-            slider = slider.child(
-                el().size(thumb, thumb)
-                    .shrink_by(0.0)
-                    .radius(thumb * 0.5)
-                    .fill(if p.disabled {
-                        tokens.thumb.alpha(0.5)
-                    } else {
-                        tokens.thumb
-                    })
-                    .box_shadow(thumb_shadow()),
-            );
-            if val < 0.999 {
-                let rem_grow = if val <= 0.001 { 1.0 } else { 1.0 - val };
-                slider = slider.child(el().grow(rem_grow).h(4.0).radius(2.0).fill(rem_color));
-            }
-            if p.disabled {
-                slider = slider.disabled(true);
-            } else if interactive {
-                slider = slider.cursor(Cursor::Pointer);
-                if let Some(sink) = cx.on_event
-                    && let Some(action) = p.on_change
-                {
-                    let sink = Rc::clone(sink);
-                    slider = slider.on_drag_any(move |drag, _| {
-                        let phase = if drag.cancelled() {
-                            ui::DragPhase::Cancel
-                        } else {
-                            match drag.phase {
-                                Phase::Down => ui::DragPhase::Start,
-                                Phase::Move => ui::DragPhase::Move,
-                                Phase::Up => ui::DragPhase::Commit,
-                            }
-                        };
-                        let usable = (drag.w - thumb).max(1.0);
-                        let value = ((drag.x - thumb * 0.5) / usable).clamp(0.0, 1.0);
-                        sink(ui::UiEvent::Change(ui::ChangeEvent {
-                            action,
-                            value,
-                            phase,
-                        }));
-                    });
-                }
-            }
-            slider
-        }
-        ui::Node::ToggleSwitch(p) => {
-            let sw_key = cx.next_key("switch", &p.label);
-            let interactive = !p.disabled && p.on_toggle.is_some();
-            let base_alpha = match (p.checked, tokens.is_dark) {
-                (true, true) => 0.38,
-                (true, false) => 0.32,
-                (false, true) => 0.14,
-                (false, false) => 0.12,
-            };
-            let track_alpha = if p.disabled {
-                base_alpha * 0.5
-            } else {
-                base_alpha
-            };
-            let hover_alpha = match (p.checked, tokens.is_dark) {
-                (true, true) => 0.46,
-                (true, false) => 0.40,
-                (false, true) => 0.20,
-                (false, false) => 0.18,
-            };
-            let track = row()
-                .key(sw_key)
-                .w(34.0)
-                .h(20.0)
-                .px(2.0)
-                .py(2.0)
-                .radius(10.0)
-                .items_center()
-                .shrink_by(0.0)
-                .label(&p.label)
-                .fill(tokens.fg.alpha(track_alpha));
-            let track = if p.checked {
-                track.justify_end()
-            } else {
-                track.justify_start()
-            };
-            let thumb_fill = if p.disabled {
-                tokens.thumb.alpha(0.45)
-            } else {
-                tokens.thumb
-            };
-            let mut sw = track.child(
-                el().size(16.0, 16.0)
-                    .shrink_by(0.0)
-                    .radius(8.0)
-                    .fill(thumb_fill)
-                    .box_shadow(thumb_shadow()),
-            );
-            if p.disabled {
-                sw = sw.disabled(true);
-            } else if interactive {
-                sw = sw
-                    .hover(tokens.fg.alpha(hover_alpha))
-                    .hover_motion(anim, anim)
-                    .cursor(Cursor::Pointer);
-                if let Some(sink) = cx.on_event
-                    && let Some(action) = p.on_toggle
-                {
-                    let next_checked = !p.checked;
-                    let sink = Rc::clone(sink);
-                    sw = sw.on_press(TxHandler::any(move |_| {
-                        sink(ui::UiEvent::Toggle(ui::ToggleEvent {
-                            action,
-                            checked: next_checked,
-                        }));
-                    }));
-                }
-            }
-            sw
-        }
-        ui::Node::IconButton(p) => {
-            let btn_key = cx.next_key("icon-btn", &p.label);
-            let size = p.size.unwrap_or(24.0);
-            let icon_size = p.icon_size.unwrap_or(13.0);
-            let radius = if p.round { size * 0.5 } else { 6.0 };
-            let color = p.tone.map_or(
-                if p.active {
-                    tokens.fg
-                } else {
-                    tokens.fg_secondary
-                },
-                |tone| resolve_tone(tokens, Some(tone)),
-            );
-            let mut btn = el()
-                .key(btn_key)
-                .size(size, size)
-                .shrink_by(0.0)
-                .radius(radius)
-                .center()
-                .label(&p.label)
-                .child(render_icon(p.icon, icon_size, color, cx.assets.symbols));
-            if p.active {
-                btn = btn.fill(tokens.selected);
-            }
-            if p.on_press.is_some() {
-                btn = btn
-                    .hover(if p.active {
-                        tokens.selected_hover
-                    } else {
-                        tokens.hover
-                    })
-                    .press(tokens.press)
-                    .hover_motion(anim, anim)
-                    .cursor(Cursor::Pointer);
-                btn = wire_press(btn, cx.on_event, p.on_press);
-            }
-            btn
-        }
-        ui::Node::ProgressTrack(p) => {
-            let val = crate::clamp_unit(p.value);
-            let fill_color = if p.muted {
-                tokens.fg_muted
-            } else {
-                resolve_tone(tokens, p.tone.or(Some(ui::Tone::Fg)))
-            };
-            let rem_color = tokens.fg.alpha(if tokens.is_dark { 0.16 } else { 0.14 });
-            let mut track = row().h(4.0).radius(2.0).fill(rem_color).clip_rounded(2.0);
-            track = match p.width {
-                Some(w) => track.w(w).shrink_by(0.0),
-                None if in_row => track.grow(1.0).min_w(0.0),
-                None => track.w_full(),
-            };
-            if val >= 0.999 {
-                track = track.child(el().w_full().h(4.0).radius(2.0).fill(fill_color));
-            } else if val > 0.001 {
-                track = track
-                    .child(el().grow(val).h(4.0).radius(2.0).fill(fill_color))
-                    .child(el().grow(1.0 - val).h(4.0));
-            }
-            track
-        }
-        ui::Node::EmptyState(p) => {
-            let mut container = col()
-                .w_full()
-                .py(16.0)
-                .gap(8.0)
-                .items_center()
-                .child(render_icon(
-                    p.icon,
-                    20.0,
-                    tokens.fg_muted,
-                    cx.assets.symbols,
-                ))
-                .child(
-                    text(&p.message)
-                        .w_full()
-                        .font(TextStyle::new(12.0, 400.0))
-                        .color(tokens.fg_secondary)
-                        .align(Align::Center)
-                        .wrap(),
-                );
-            if let Some(ref action) = p.action {
-                let btn_key = cx.next_key("empty-action", &action.label);
-                let btn = wire_press(
-                    row()
-                        .key(btn_key)
-                        .h(28.0)
-                        .px(12.0)
-                        .radius(7.0)
-                        .items_center()
-                        .label(&action.label)
-                        .fill(tokens.selected)
-                        .hover(tokens.selected_hover)
-                        .press(tokens.press)
-                        .hover_motion(anim, anim)
-                        .cursor(Cursor::Pointer)
-                        .child(
-                            text(&action.label)
-                                .font(TextStyle::new(12.0, 500.0))
-                                .color(tokens.fg)
-                                .nowrap(),
-                        ),
-                    cx.on_event,
-                    Some(action.on_action),
-                );
-                container = container.child(btn);
-            }
-            container
-        }
+        ui::Node::Slider(p) => render_slider(cx, p, in_row),
+        ui::Node::ToggleSwitch(p) => render_toggle_switch(cx, p),
+        ui::Node::IconButton(p) => render_icon_button(cx, p),
+        ui::Node::ProgressTrack(p) => render_progress_track(cx, p, in_row),
+        ui::Node::EmptyState(p) => render_empty_state(cx, p),
         ui::Node::NowPlayingArtwork(p) => {
-            let r = p.radius.unwrap_or(0.0).max(0.0);
+            let r = p.radius.unwrap_or(0.0);
             if let Some(pixels) = cx.assets.now_playing_artwork {
                 el().size(p.size, p.size)
                     .shrink_by(0.0)
@@ -658,93 +342,22 @@ fn render_node(cx: &mut LowerCtx<'_>, id: ui::NodeId, depth: usize, in_row: bool
                     ))
             }
         }
-        ui::Node::Segmented(p) => {
-            let group_id = p.options.join("|");
-            let group_key = cx.next_key("segmented", &group_id);
-            let interactive = !p.disabled && p.on_select.is_some();
-            let track_bg = tokens.fg.alpha(if tokens.is_dark { 0.08 } else { 0.06 });
-            let mut track = row()
-                .key(group_key.clone())
-                .w_full()
-                .h(28.0)
-                .px(2.0)
-                .py(2.0)
-                .gap(2.0)
-                .radius(8.0)
-                .items_center()
-                .fill(track_bg)
-                .border(1.0, tokens.border_subtle);
-            if p.disabled {
-                track = track.disabled(true);
-            }
-            for (idx, option_label) in p.options.iter().enumerate() {
-                let selected = idx as u32 == p.selected;
-                let text_color = if p.disabled {
-                    tokens.fg_faint
-                } else if selected {
-                    tokens.fg
-                } else {
-                    tokens.fg_secondary
-                };
-                let mut seg = row()
-                    .key(format!("{group_key}:{idx}"))
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .h_full()
-                    .px(6.0)
-                    .radius(6.0)
-                    .center()
-                    .label(option_label)
-                    .child(
-                        text(option_label)
-                            .font(TextStyle::new(11.5, if selected { 500.0 } else { 400.0 }))
-                            .color(text_color)
-                            .nowrap()
-                            .truncate(),
-                    );
-                if selected {
-                    seg = seg.fill(tokens.selected).box_shadow(thumb_shadow());
-                }
-                if p.disabled {
-                    seg = seg.disabled(true);
-                } else if interactive {
-                    seg = seg
-                        .hover(if selected {
-                            tokens.selected_hover
-                        } else {
-                            tokens.hover
-                        })
-                        .press(tokens.press)
-                        .hover_motion(anim, anim)
-                        .cursor(Cursor::Pointer);
-                    if let Some(sink) = cx.on_event
-                        && let Some(action) = p.on_select
-                    {
-                        let sink = Rc::clone(sink);
-                        let index = idx as u32;
-                        seg = seg.on_press(TxHandler::any(move |_| {
-                            sink(ui::UiEvent::Select(ui::SelectEvent { action, index }));
-                        }));
-                    }
-                }
-                track = track.child(seg);
-            }
-            track
-        }
+        ui::Node::Segmented(p) => render_segmented(cx, p),
         ui::Node::Symbol(p) => render_icon(
             p.icon,
-            p.size.unwrap_or(14.0),
-            resolve_tone(tokens, p.tone),
+            p.size.unwrap_or(DEFAULT_ICON_SIZE),
+            resolve_tone(tokens, p.tone.unwrap_or(ui::Tone::Fg)),
             cx.assets.symbols,
         ),
         ui::Node::Label(p) => {
-            let mut style = TextStyle::new(p.size.unwrap_or(12.0), map_weight(p.weight));
+            let mut style =
+                TextStyle::new(p.size.unwrap_or(DEFAULT_LABEL_SIZE), map_weight(p.weight));
             if p.tabular {
                 style = style.features("'tnum' 1");
             }
             let mut lbl = text(&p.text)
                 .font(style)
-                .color(resolve_tone(tokens, p.tone))
+                .color(resolve_tone(tokens, p.tone.unwrap_or(ui::Tone::Fg)))
                 .align(map_align(p.align));
             if let Some(w) = p.width {
                 lbl = lbl.w(w);
@@ -797,8 +410,9 @@ fn render_node(cx: &mut LowerCtx<'_>, id: ui::NodeId, depth: usize, in_row: bool
 #[cfg(test)]
 mod tests {
     use gary_config::{Palette, Theme};
-    use rune::{Cx, Env, Runtime};
+    use rune::{Cx, Env, GesturePhase, Runtime, WheelEvent};
 
+    use super::controls::ScrollAccumulator;
     use super::*;
 
     fn layout_elements(elem: El, size: (f32, f32)) -> Vec<rune::ElementInfo> {
@@ -921,10 +535,10 @@ mod tests {
             .iter()
             .find(|e| e.text.as_deref() == Some(long_title))
             .expect("title label laid out");
-        // Popover width 304 - 2*14 padding = 276 content width; minus 54 artwork - 12 gap = 210.
+        const MAX_TITLE_WIDTH: f32 = 304.0 - 2.0 * 14.0 - 54.0 - 12.0;
         assert!(
-            title_el.rect[2] > 50.0 && title_el.rect[2] <= 212.0,
-            "truncating title inside Row -> Col must stay within 210pt, got rect={:?}",
+            title_el.rect[2] > 50.0 && title_el.rect[2] <= MAX_TITLE_WIDTH + 2.0,
+            "truncating title inside Row -> Col must stay within {MAX_TITLE_WIDTH}pt, got rect={:?}",
             title_el.rect
         );
     }
@@ -940,20 +554,17 @@ mod tests {
         assert_eq!(acc.push(&ev), None);
         assert_eq!(acc.push(&ev), Some(12.0));
 
-        // Ended clears residual without emitting.
         ev.dy = 5.0;
         assert_eq!(acc.push(&ev), None);
         ev.phase = GesturePhase::Ended;
         assert_eq!(acc.push(&ev), None);
 
-        // Cancelled clears residual without emitting.
         ev.phase = GesturePhase::Moved;
         ev.dy = 6.0;
         assert_eq!(acc.push(&ev), None);
         ev.cancelled = true;
         assert_eq!(acc.push(&ev), None);
 
-        // Discrete mouse wheel notch emits immediately.
         let mut notch_ev = WheelEvent::default();
         notch_ev.precise = false;
         notch_ev.notch = true;

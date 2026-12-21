@@ -106,18 +106,27 @@ fn render_probe_trees(slot: &mut WasmPluginSlot) -> BTreeMap<&'static str, Strin
     rendered
 }
 
-fn uncached_reference_trees(bytes: &[u8]) -> BTreeMap<&'static str, String> {
-    let engine = WasmEngine::new().expect("create uncached engine");
-    let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
-    let mut slot = WasmPluginSlot::load_bytes(
-        &engine,
+fn load_probe_slot(
+    engine: &WasmEngine,
+    bytes: &[u8],
+    holder: impl Into<String>,
+    platform: Arc<dyn Platform>,
+) -> Result<WasmPluginSlot, WasmError> {
+    WasmPluginSlot::load_bytes(
+        engine,
         bytes,
-        "test.probe.uncached",
+        holder,
         platform,
         BTreeSet::new(),
         probe_subscribed_topics(),
     )
-    .expect("uncached compile succeeds");
+}
+
+fn uncached_reference_trees(bytes: &[u8]) -> BTreeMap<&'static str, String> {
+    let engine = WasmEngine::new().expect("create uncached engine");
+    let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
+    let mut slot = load_probe_slot(&engine, bytes, "test.probe.uncached", platform)
+        .expect("uncached compile succeeds");
     render_probe_trees(&mut slot)
 }
 
@@ -244,13 +253,11 @@ fn cold_compile_populates_cache_and_warm_engine_reuses_it() {
         "with_cache_dir must create the cache directory"
     );
 
-    let mut cold_slot = WasmPluginSlot::load_bytes(
+    let mut cold_slot = load_probe_slot(
         &cold_engine,
         &bytes,
         "test.probe.cold",
         Arc::clone(&platform),
-        BTreeSet::new(),
-        probe_subscribed_topics(),
     )
     .expect("cold compile succeeds");
     let cold_trees = render_probe_trees(&mut cold_slot);
@@ -317,13 +324,11 @@ fn corrupt_on_disk_cache_artifact_recovers_transparently() {
 
     let cold_engine =
         WasmEngine::with_cache_dir(Some(cache.path())).expect("create cold cached engine");
-    let cold_slot = WasmPluginSlot::load_bytes(
+    let cold_slot = load_probe_slot(
         &cold_engine,
         &bytes,
         "test.probe.seed",
         Arc::clone(&platform),
-        BTreeSet::new(),
-        probe_subscribed_topics(),
     )
     .expect("initial cold compile succeeds");
     drop(cold_slot);
@@ -356,13 +361,11 @@ fn corrupt_on_disk_cache_artifact_recovers_transparently() {
 
         let recovery_engine =
             WasmEngine::with_cache_dir(Some(cache.path())).expect("reopen cached engine");
-        let mut recovered_slot = WasmPluginSlot::load_bytes(
+        let mut recovered_slot = load_probe_slot(
             &recovery_engine,
             &bytes,
             format!("test.probe.recover.{label}"),
             Arc::clone(&platform),
-            BTreeSet::new(),
-            probe_subscribed_topics(),
         )
         .unwrap_or_else(|err| panic!("recovery must succeed after {label}: {err}"));
         let recovered_trees = render_probe_trees(&mut recovered_slot);
@@ -394,15 +397,9 @@ fn corrupt_on_disk_cache_artifact_recovers_transparently() {
 
     let warm_after_heal =
         WasmEngine::with_cache_dir(Some(cache.path())).expect("reopen healed cache");
-    let mut warm_slot = WasmPluginSlot::load_bytes(
-        &warm_after_heal,
-        &bytes,
-        "test.probe.healed.warm",
-        platform,
-        BTreeSet::new(),
-        probe_subscribed_topics(),
-    )
-    .expect("warm load succeeds from healed cache");
+    let mut warm_slot =
+        load_probe_slot(&warm_after_heal, &bytes, "test.probe.healed.warm", platform)
+            .expect("warm load succeeds from healed cache");
     assert_eq!(render_probe_trees(&mut warm_slot), uncached_trees);
 }
 
@@ -442,28 +439,19 @@ fn corrupt_wasm_returns_compile_error_and_does_not_poison_cache() {
         "failed compilations must not leave module artifacts in cache"
     );
 
-    let mut slot = WasmPluginSlot::load_bytes(
+    let mut slot = load_probe_slot(
         &engine,
         &valid_bytes,
         "test.probe.same",
         Arc::clone(&platform),
-        BTreeSet::new(),
-        probe_subscribed_topics(),
     )
     .expect("valid compile succeeds on same engine after corrupt inputs");
     assert_eq!(render_probe_trees(&mut slot), uncached_trees);
 
     let fresh_engine =
         WasmEngine::with_cache_dir(Some(cache.path())).expect("reopen cached engine");
-    let mut fresh_slot = WasmPluginSlot::load_bytes(
-        &fresh_engine,
-        &valid_bytes,
-        "test.probe.fresh",
-        platform,
-        BTreeSet::new(),
-        probe_subscribed_topics(),
-    )
-    .expect("valid compile succeeds on fresh engine sharing cache dir");
+    let mut fresh_slot = load_probe_slot(&fresh_engine, &valid_bytes, "test.probe.fresh", platform)
+        .expect("valid compile succeeds on fresh engine sharing cache dir");
     assert_eq!(render_probe_trees(&mut fresh_slot), uncached_trees);
 }
 
@@ -519,13 +507,11 @@ fn concurrent_compilation_valid_and_corrupt_bytes_no_contamination() {
                         );
                     }
 
-                    let mut slot = WasmPluginSlot::load_bytes(
+                    let mut slot = load_probe_slot(
                         &engine,
                         &valid_bytes,
                         format!("test.concurrent.valid.{tid}.{round}"),
                         Arc::clone(&platform),
-                        BTreeSet::new(),
-                        probe_subscribed_topics(),
                     )
                     .unwrap_or_else(|err| {
                         panic!("thread {tid} round {round}: valid compile failed: {err}")
@@ -570,14 +556,8 @@ fn concurrent_compilation_valid_and_corrupt_bytes_no_contamination() {
     let post_engine =
         WasmEngine::with_cache_dir(Some(cache.path())).expect("open cache after concurrent test");
     let platform: Arc<dyn Platform> = Arc::new(FakePlatform::new());
-    let mut post_slot = WasmPluginSlot::load_bytes(
-        &post_engine,
-        &valid_bytes,
-        "test.concurrent.post",
-        platform,
-        BTreeSet::new(),
-        probe_subscribed_topics(),
-    )
-    .expect("post-concurrency load succeeds");
+    let mut post_slot =
+        load_probe_slot(&post_engine, &valid_bytes, "test.concurrent.post", platform)
+            .expect("post-concurrency load succeeds");
     assert_eq!(render_probe_trees(&mut post_slot), *expected_trees);
 }

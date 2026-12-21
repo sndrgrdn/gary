@@ -333,7 +333,7 @@ fn check_percent(name: &str, p: Percent) -> Result<(), InvariantViolation> {
     Ok(())
 }
 
-fn check_non_neg_f64(name: &str, n: NonNegF64) -> Result<(), InvariantViolation> {
+pub(crate) fn check_non_neg_f64(name: &str, n: NonNegF64) -> Result<(), InvariantViolation> {
     let v = n.value();
     if !v.is_finite() || v < 0.0 {
         return Err(InvariantViolation(format!(

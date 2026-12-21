@@ -150,7 +150,7 @@ fn brightness_from_wit(s: wit_brightness::Snapshot) -> BrightnessSnapshot {
             .map(|d| DisplayLevel {
                 id: d.id,
                 builtin: d.builtin,
-                brightness: d.brightness.map(Percent::clamped),
+                brightness: d.brightness.filter(|v| v.is_finite()).map(Percent::clamped),
                 control: d.control,
             })
             .collect(),

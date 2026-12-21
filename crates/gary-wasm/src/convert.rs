@@ -11,7 +11,7 @@ use crate::slot::gary::plugin::{
     audio, battery, bluetooth, brightness, clock, events, focus, now_playing, power, wifi,
 };
 
-pub(crate) fn classify_transport(raw: &str) -> audio::Transport {
+fn classify_transport(raw: &str) -> audio::Transport {
     match raw.trim().to_ascii_lowercase().as_str() {
         "built-in" | "builtin" => audio::Transport::BuiltIn,
         "bluetooth" => audio::Transport::Bluetooth,
@@ -26,11 +26,7 @@ pub(crate) fn classify_transport(raw: &str) -> audio::Transport {
     }
 }
 
-pub(crate) fn classify_device_kind(
-    name: &str,
-    transport: audio::Transport,
-    input: bool,
-) -> audio::DeviceKind {
+fn classify_device_kind(name: &str, transport: audio::Transport, input: bool) -> audio::DeviceKind {
     let lower = name.to_ascii_lowercase();
     if ["airpods", "headphone", "beats", "bose", "sony wh", "earbud"]
         .iter()
@@ -412,69 +408,77 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn classify_transport_maps_known_and_unknown_variants() {
+        let cases = [
+            ("Built-In", audio::Transport::BuiltIn),
+            ("builtin", audio::Transport::BuiltIn),
+            ("  BLUETOOTH ", audio::Transport::Bluetooth),
+            ("airplay", audio::Transport::Airplay),
+            ("hdmi", audio::Transport::Hdmi),
+            ("DisplayPort", audio::Transport::DisplayPort),
+            ("display-port", audio::Transport::DisplayPort),
+            ("continuity", audio::Transport::Continuity),
+            ("USB", audio::Transport::Usb),
+            ("aggregate", audio::Transport::Aggregate),
+            ("virtual", audio::Transport::VirtualDevice),
+            ("virtual-device", audio::Transport::VirtualDevice),
+            ("firewire", audio::Transport::Other),
+            ("", audio::Transport::Other),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(classify_transport(raw), expected, "raw={raw:?}");
+        }
+    }
+
     #[tear_pbt::test]
-    fn classify_transport_and_device_kind_match_contract() {
+    fn classify_device_kind_respects_classification_precedence() {
         let g = gens::tuple((
             gens::constant_from([
-                "Built-In",
-                "builtin",
-                "  BLUETOOTH ",
-                "airplay",
-                "hdmi",
-                "DisplayPort",
-                "display-port",
-                "continuity",
-                "USB",
-                "aggregate",
-                "virtual",
-                "virtual-device",
-                "firewire",
-                "",
-            ]),
-            gens::constant_from([
-                "AirPods Pro",
-                "Sony WH-1000XM5",
-                "Studio Display",
-                "MacBook Pro Microphone",
-                "MacBook Pro Speakers",
-                "HomePod mini",
-                "Generic DAC",
+                audio::Transport::BuiltIn,
+                audio::Transport::Bluetooth,
+                audio::Transport::Hdmi,
+                audio::Transport::DisplayPort,
+                audio::Transport::Usb,
             ]),
             gens::bool(),
         ));
-        property(g, |_cx, (raw_transport, name, input)| {
-            let transport = classify_transport(raw_transport);
-            let expected_transport = match raw_transport.trim().to_ascii_lowercase().as_str() {
-                "built-in" | "builtin" => audio::Transport::BuiltIn,
-                "bluetooth" => audio::Transport::Bluetooth,
-                "airplay" => audio::Transport::Airplay,
-                "hdmi" => audio::Transport::Hdmi,
-                "displayport" | "display-port" => audio::Transport::DisplayPort,
-                "continuity" => audio::Transport::Continuity,
-                "usb" => audio::Transport::Usb,
-                "aggregate" => audio::Transport::Aggregate,
-                "virtual" | "virtual-device" => audio::Transport::VirtualDevice,
-                _ => audio::Transport::Other,
-            };
-            prop_assert_eq!(transport, expected_transport);
-
-            let kind = classify_device_kind(name, transport, input);
-            if name.contains("AirPods") || name.contains("Sony WH") {
-                prop_assert_eq!(kind, audio::DeviceKind::Headphones);
-            } else if matches!(
+        property(g, |_cx, (transport, input)| {
+            prop_assert_eq!(
+                classify_device_kind("AirPods Pro", transport, input),
+                audio::DeviceKind::Headphones
+            );
+            prop_assert_eq!(
+                classify_device_kind("Sony WH-1000XM5", transport, input),
+                audio::DeviceKind::Headphones
+            );
+            let is_display_bus = matches!(
                 transport,
                 audio::Transport::Hdmi | audio::Transport::DisplayPort
-            ) {
-                prop_assert_eq!(kind, audio::DeviceKind::Display);
+            );
+            let generic_kind = classify_device_kind("Studio Output", transport, input);
+            if is_display_bus {
+                prop_assert_eq!(generic_kind, audio::DeviceKind::Display);
+                prop_assert_eq!(
+                    classify_device_kind("MacBook Pro Speakers", transport, input),
+                    audio::DeviceKind::Display
+                );
             } else if input {
-                prop_assert_eq!(kind, audio::DeviceKind::Microphone);
-            } else if name.contains("Speakers")
-                || name.contains("HomePod")
-                || name.contains("MacBook")
-            {
-                prop_assert_eq!(kind, audio::DeviceKind::Speaker);
+                prop_assert_eq!(generic_kind, audio::DeviceKind::Microphone);
+                prop_assert_eq!(
+                    classify_device_kind("MacBook Pro Speakers", transport, input),
+                    audio::DeviceKind::Microphone
+                );
             } else {
-                prop_assert_eq!(kind, audio::DeviceKind::Other);
+                prop_assert_eq!(generic_kind, audio::DeviceKind::Other);
+                prop_assert_eq!(
+                    classify_device_kind("MacBook Pro Speakers", transport, input),
+                    audio::DeviceKind::Speaker
+                );
+                prop_assert_eq!(
+                    classify_device_kind("HomePod mini", transport, input),
+                    audio::DeviceKind::Speaker
+                );
             }
         })
         .check();
@@ -581,57 +585,53 @@ mod tests {
             gens::bool(),
             gens::option(gens::bool()),
             gens::constant_from([
-                "allowed",
-                "Authorized",
-                "denied",
-                "restricted",
-                "notDetermined",
-                "unknown",
-                "",
+                ("allowed", bluetooth::Permission::Allowed),
+                ("Authorized", bluetooth::Permission::Allowed),
+                ("denied", bluetooth::Permission::Denied),
+                ("restricted", bluetooth::Permission::Restricted),
+                ("notDetermined", bluetooth::Permission::Unknown),
+                ("unknown", bluetooth::Permission::Unknown),
+                ("", bluetooth::Permission::Unknown),
             ]),
         ));
-        property(g, |_cx, (available, power, permission)| {
-            let snap = BluetoothSnapshot {
-                available,
-                permission: permission.to_owned(),
-                power,
-                devices: vec![BluetoothDevice {
-                    address: "aa-bb".to_owned(),
-                    name: Some("AirPods".to_owned()),
-                    connected: true,
-                    battery: Some(80),
-                }],
-                nearby: vec![BluetoothNearbyDevice {
-                    address: "cc-dd".to_owned(),
-                    name: None,
-                }],
-                missing: Vec::new(),
-            };
-            let out = bluetooth_snapshot_to_wit(&snap);
-            match permission.to_ascii_lowercase().as_str() {
-                "allowed" | "authorized" => {
-                    prop_assert_eq!(out.permission, bluetooth::Permission::Allowed)
-                }
-                "denied" => prop_assert_eq!(out.permission, bluetooth::Permission::Denied),
-                "restricted" => prop_assert_eq!(out.permission, bluetooth::Permission::Restricted),
-                _ => prop_assert_eq!(out.permission, bluetooth::Permission::Unknown),
-            }
-            match (available, power) {
-                (true, Some(true)) => match out.radio {
-                    bluetooth::RadioState::On(state) => {
-                        prop_assert_eq!(state.devices.len(), 1);
-                        prop_assert_eq!(state.nearby.len(), 1);
+        property(
+            g,
+            |_cx, (available, power, (permission, expected_permission))| {
+                let snap = BluetoothSnapshot {
+                    available,
+                    permission: permission.to_owned(),
+                    power,
+                    devices: vec![BluetoothDevice {
+                        address: "aa-bb".to_owned(),
+                        name: Some("AirPods".to_owned()),
+                        connected: true,
+                        battery: Some(80),
+                    }],
+                    nearby: vec![BluetoothNearbyDevice {
+                        address: "cc-dd".to_owned(),
+                        name: None,
+                    }],
+                    missing: Vec::new(),
+                };
+                let out = bluetooth_snapshot_to_wit(&snap);
+                prop_assert_eq!(out.permission, expected_permission);
+                match (available, power) {
+                    (true, Some(true)) => match out.radio {
+                        bluetooth::RadioState::On(state) => {
+                            prop_assert_eq!(state.devices.len(), 1);
+                            prop_assert_eq!(state.nearby.len(), 1);
+                        }
+                        _ => prop_assert!(false, "expected RadioState::On"),
+                    },
+                    (true, Some(false)) => {
+                        prop_assert!(matches!(out.radio, bluetooth::RadioState::Off));
                     }
-                    _ => prop_assert!(false, "expected RadioState::On"),
-                },
-                (true, Some(false)) => {
-                    prop_assert!(matches!(out.radio, bluetooth::RadioState::Off));
+                    _ => {
+                        prop_assert!(matches!(out.radio, bluetooth::RadioState::Unavailable));
+                    }
                 }
-                _ => {
-                    prop_assert!(matches!(out.radio, bluetooth::RadioState::Unavailable));
-                }
-            }
-        })
+            },
+        )
         .check();
     }
 

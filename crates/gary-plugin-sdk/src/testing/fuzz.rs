@@ -6,14 +6,15 @@ use std::num::NonZeroU64;
 use crate::domain::{
     AirplayTarget, AudioSnapshot, AwakeMode, BatteryCell, BatterySnapshot, BluetoothDevice,
     BluetoothNearby, BluetoothPermission, BluetoothPowered, BluetoothRadioState, BluetoothSnapshot,
-    BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState, DeviceSummary, DisplayLevel,
-    FocusMode, FocusSnapshot, Level, LocationPermission, MediaKey, MediaKeyEvent, Modifiers,
-    NonNegF64, NowPlayingTrack, Percent, PowerSource, SurfaceEvent, TimerToken, TopicUpdate,
-    Transport, WifiConnection, WifiNetwork, WifiRadioState, WifiSnapshot,
+    BrightnessSnapshot, ClockSnapshot, DeviceKind, DeviceState, DisplayLevel, FocusMode,
+    FocusSnapshot, Level, LocationPermission, MediaKey, MediaKeyEvent, Modifiers, NonNegF64,
+    NowPlayingTrack, Percent, PowerSource, SurfaceEvent, TimerToken, TopicUpdate, Transport,
+    WifiConnection, WifiNetwork, WifiRadioState, WifiSnapshot,
 };
 use crate::effects::Effect;
 use crate::plugin::{GaryPlugin, Input};
 use crate::testing::Harness;
+use crate::testing::mock::{default_audio_devices, default_audio_input};
 use crate::ui::{DragPhase, UiEvent, UiTree};
 
 /// Configuration for [`fuzz_plugin`].
@@ -118,45 +119,6 @@ impl XorShift64 {
     fn next_unit_f32(&mut self) -> f32 {
         let raw = (self.next_u64() % 101) as f32;
         raw / 100.0
-    }
-}
-
-fn sample_audio_devices() -> Vec<DeviceSummary> {
-    vec![
-        DeviceSummary {
-            id: "builtin-out".to_owned(),
-            name: "MacBook Pro Speakers".to_owned(),
-            transport: Transport::BuiltIn,
-            kind: DeviceKind::Speaker,
-            output: true,
-            input: false,
-        },
-        DeviceSummary {
-            id: "airpods".to_owned(),
-            name: "AirPods Pro".to_owned(),
-            transport: Transport::Bluetooth,
-            kind: DeviceKind::Headphones,
-            output: true,
-            input: false,
-        },
-        DeviceSummary {
-            id: "builtin-mic".to_owned(),
-            name: "MacBook Pro Microphone".to_owned(),
-            transport: Transport::BuiltIn,
-            kind: DeviceKind::Microphone,
-            output: false,
-            input: true,
-        },
-    ]
-}
-
-fn sample_audio_input() -> DeviceState {
-    DeviceState {
-        id: "builtin-mic".to_owned(),
-        name: "MacBook Pro Microphone".to_owned(),
-        transport: Transport::BuiltIn,
-        kind: DeviceKind::Microphone,
-        level: Level::Active(Percent::clamped(0.6)),
     }
 }
 
@@ -357,12 +319,12 @@ fn generate_step(rng: &mut XorShift64, surfaces: &[&'static str]) -> FuzzStep {
             });
             FuzzStep::Topic(TopicUpdate::Audio(AudioSnapshot {
                 devices: if output.is_some() {
-                    sample_audio_devices()
+                    default_audio_devices()
                 } else {
                     Vec::new()
                 },
                 output,
-                input: rng.next_bool().then(sample_audio_input),
+                input: rng.next_bool().then(default_audio_input),
             }))
         }
         1 => FuzzStep::Topic(TopicUpdate::Brightness(gen_brightness(rng))),

@@ -14,11 +14,14 @@ pub use nodes::{
 use props::SliderBinding;
 pub use props::{BarPill, IconButton, ListRow, Segmented, Slider, Stack, Switch};
 
+use std::num::NonZeroU16;
+
 use crate::domain::{Align, Icon, Justify, Tone};
 
-enum LocalIdCounter {
-    Next(u16),
-    Exhausted,
+enum LocalIdState {
+    Next(NonZeroU16),
+    AtLimit,
+    Overflowed,
 }
 
 /// Arena builder accumulating [`UiNode`]s and action bindings during `GaryPlugin::render`.
@@ -27,24 +30,24 @@ pub struct Ui<E> {
     root: Option<NodeId>,
     scopes: Vec<Vec<NodeId>>,
     actions: ActionMap<E>,
-    surface_slot: u16,
-    local_ids: LocalIdCounter,
+    surface_slot: NonZeroU16,
+    local_ids: LocalIdState,
 }
 
 impl<E: Clone> Ui<E> {
-    pub(crate) fn new(surface_slot: u16) -> Self {
+    pub(crate) fn new(surface_slot: NonZeroU16) -> Self {
         Self {
             nodes: Vec::new(),
             root: None,
             scopes: Vec::new(),
             actions: ActionMap::default(),
             surface_slot,
-            local_ids: LocalIdCounter::Next(1),
+            local_ids: LocalIdState::Next(NonZeroU16::MIN),
         }
     }
 
     pub(crate) fn finish(self) -> Result<(Option<UiTree>, ActionMap<E>), String> {
-        if matches!(self.local_ids, LocalIdCounter::Exhausted) {
+        if matches!(self.local_ids, LocalIdState::Overflowed) {
             return Err("surface action id space exhausted".to_owned());
         }
         let tree = self.root.map(|root| UiTree {
@@ -56,16 +59,19 @@ impl<E: Clone> Ui<E> {
 
     fn alloc_action(&mut self, binding: ActionBinding<E>) -> ActionId {
         match self.local_ids {
-            LocalIdCounter::Next(local) => {
-                let id = (u32::from(self.surface_slot) << 16) | u32::from(local);
+            LocalIdState::Next(local) => {
+                let id = (u32::from(self.surface_slot.get()) << 16) | u32::from(local.get());
                 self.local_ids = match local.checked_add(1) {
-                    Some(next) => LocalIdCounter::Next(next),
-                    None => LocalIdCounter::Exhausted,
+                    Some(next) => LocalIdState::Next(next),
+                    None => LocalIdState::AtLimit,
                 };
                 self.actions.insert(id, binding);
                 id
             }
-            LocalIdCounter::Exhausted => 0,
+            LocalIdState::AtLimit | LocalIdState::Overflowed => {
+                self.local_ids = LocalIdState::Overflowed;
+                0
+            }
         }
     }
 
@@ -165,8 +171,7 @@ impl<E: Clone> Ui<E> {
         self.push_node(UiNode::Hairline);
     }
 
-    /// Emits a list row without a trailing child node.
-    pub fn list_row(&mut self, props: ListRow<E>) {
+    fn push_list_row(&mut self, props: ListRow<E>, trailing: Option<NodeId>) {
         let on_press = props
             .on_press
             .map(|e| self.alloc_action(ActionBinding::Press(e)));
@@ -175,29 +180,22 @@ impl<E: Clone> Ui<E> {
             icon: props.icon,
             icon_tone: props.icon_tone,
             meta: props.meta,
-            trailing: None,
+            trailing,
             selected: props.selected,
             disabled: props.disabled,
             on_press,
         }));
     }
 
+    /// Emits a list row without a trailing child node.
+    pub fn list_row(&mut self, props: ListRow<E>) {
+        self.push_list_row(props, None);
+    }
+
     /// Emits a list row with a trailing child node emitted by `trailing`.
     pub fn list_row_with(&mut self, props: ListRow<E>, trailing: impl FnOnce(&mut Self)) {
-        let on_press = props
-            .on_press
-            .map(|e| self.alloc_action(ActionBinding::Press(e)));
         let trailing_id = self.capture_optional(trailing);
-        self.push_node(UiNode::ListRow(ListRowProps {
-            label: props.label,
-            icon: props.icon,
-            icon_tone: props.icon_tone,
-            meta: props.meta,
-            trailing: trailing_id,
-            selected: props.selected,
-            disabled: props.disabled,
-            on_press,
-        }));
+        self.push_list_row(props, trailing_id);
     }
 
     /// Emits a continuous slider control.
@@ -320,28 +318,25 @@ impl<E: Clone> Ui<E> {
         }));
     }
 
-    /// Emits a vertical flex stack.
-    pub fn col(&mut self, props: Stack, f: impl FnOnce(&mut Self)) {
+    fn push_col(&mut self, props: Stack, max_height: Option<f32>, f: impl FnOnce(&mut Self)) {
         let children = self.capture_children(f);
         self.push_node(UiNode::Col(ColProps {
             gap: props.gap,
             align: props.align,
             justify: props.justify,
-            max_height: None,
+            max_height,
             children,
         }));
     }
 
+    /// Emits a vertical flex stack.
+    pub fn col(&mut self, props: Stack, f: impl FnOnce(&mut Self)) {
+        self.push_col(props, None, f);
+    }
+
     /// Emits a vertically scrollable flex stack capped at `max_height` points.
     pub fn col_scrollable(&mut self, props: Stack, max_height: f32, f: impl FnOnce(&mut Self)) {
-        let children = self.capture_children(f);
-        self.push_node(UiNode::Col(ColProps {
-            gap: props.gap,
-            align: props.align,
-            justify: props.justify,
-            max_height: Some(max_height),
-            children,
-        }));
+        self.push_col(props, Some(max_height), f);
     }
 
     /// Shorthand for emitting a vertically scrollable column with spacing `gap` and `max_height`.
