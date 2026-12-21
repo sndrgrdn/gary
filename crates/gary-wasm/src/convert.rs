@@ -4,8 +4,9 @@ use gary_types::platform::{
     AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot,
     BluetoothSnapshot, BrightnessSnapshot,
 };
+use gary_types::{MediaKey, Modifiers, TopicPayload};
 
-use crate::slot::gary::plugin::{audio, bluetooth, brightness};
+use crate::slot::gary::plugin::{audio, bluetooth, brightness, clock, events};
 
 pub(crate) fn classify_transport(raw: &str) -> audio::Transport {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -157,6 +158,83 @@ pub(crate) fn bluetooth_snapshot_to_wit(s: BluetoothSnapshot) -> bluetooth::Snap
     }
 }
 
+/// Converts a `gary_types::TopicPayload` to a WIT `TopicUpdate` for topics defined in `wit/gary.wit`.
+#[must_use]
+pub fn topic_update_from_payload(payload: &TopicPayload) -> Option<events::TopicUpdate> {
+    match payload {
+        TopicPayload::Clock(c) => Some(events::TopicUpdate::Clock(clock::Snapshot {
+            unix: c.unix,
+            hour: c.hour,
+            minute: c.minute,
+            second: c.second,
+            text: c.text.to_string(),
+            formatted: c.formatted.to_string(),
+        })),
+        TopicPayload::Audio(a) => Some(events::TopicUpdate::Audio(audio_snapshot_to_wit(
+            a.as_ref().clone(),
+        ))),
+        TopicPayload::Brightness(b) => Some(events::TopicUpdate::Brightness(
+            brightness_snapshot_to_wit(b.as_ref().clone()),
+        )),
+        TopicPayload::Bluetooth(b) => Some(events::TopicUpdate::Bluetooth(
+            bluetooth_snapshot_to_wit(b.as_ref().clone()),
+        )),
+        TopicPayload::Apps(_)
+        | TopicPayload::Battery(_)
+        | TopicPayload::Calendar(_)
+        | TopicPayload::Clipboard(_)
+        | TopicPayload::Dock(_)
+        | TopicPayload::Focus(_)
+        | TopicPayload::NotificationsEmpty
+        | TopicPayload::NowPlaying(_)
+        | TopicPayload::Screen(_)
+        | TopicPayload::Session(_)
+        | TopicPayload::System(_)
+        | TopicPayload::Tray(_)
+        | TopicPayload::Wifi(_)
+        | TopicPayload::Json(_) => None,
+    }
+}
+
+/// Converts a `gary_types` media key event to a WIT `MediaKeyEvent` when supported by `wit/gary.wit`.
+#[must_use]
+pub fn media_key_event_from_gary(
+    key: MediaKey,
+    down: bool,
+    modifiers: Modifiers,
+) -> Option<events::MediaKeyEvent> {
+    let wit_key = match key {
+        MediaKey::VolumeUp => events::MediaKey::VolumeUp,
+        MediaKey::VolumeDown => events::MediaKey::VolumeDown,
+        MediaKey::Mute => events::MediaKey::Mute,
+        MediaKey::BrightnessUp => events::MediaKey::BrightnessUp,
+        MediaKey::BrightnessDown => events::MediaKey::BrightnessDown,
+        MediaKey::Play
+        | MediaKey::Next
+        | MediaKey::Previous
+        | MediaKey::IlluminationUp
+        | MediaKey::IlluminationDown => return None,
+    };
+    let mut wit_mods = events::Modifiers::empty();
+    if modifiers.contains(Modifiers::SHIFT) {
+        wit_mods |= events::Modifiers::SHIFT;
+    }
+    if modifiers.contains(Modifiers::CTRL) {
+        wit_mods |= events::Modifiers::CONTROL;
+    }
+    if modifiers.contains(Modifiers::ALT) {
+        wit_mods |= events::Modifiers::OPTION;
+    }
+    if modifiers.contains(Modifiers::CMD) {
+        wit_mods |= events::Modifiers::COMMAND;
+    }
+    Some(events::MediaKeyEvent {
+        key: wit_key,
+        down,
+        modifiers: wit_mods,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +322,30 @@ mod tests {
             let _ = classify_device_kind(&name, tr, input);
         })
         .check();
+    }
+
+    #[test]
+    fn converts_topic_payload_and_media_key_boundaries() {
+        let clock = TopicPayload::Clock(gary_types::topic_payload::ClockSnapshot {
+            unix: 100,
+            hour: 9,
+            minute: 41,
+            second: 0,
+            text: "09:41".into(),
+            formatted: "09:41".into(),
+        });
+        assert!(matches!(
+            topic_update_from_payload(&clock),
+            Some(events::TopicUpdate::Clock(c)) if c.formatted == "09:41"
+        ));
+        assert!(topic_update_from_payload(&TopicPayload::NotificationsEmpty).is_none());
+
+        let mods = Modifiers::SHIFT.union(Modifiers::ALT);
+        let ev = media_key_event_from_gary(MediaKey::VolumeUp, true, mods).expect("mapped");
+        assert!(ev.down);
+        assert!(ev.modifiers.contains(events::Modifiers::SHIFT));
+        assert!(ev.modifiers.contains(events::Modifiers::OPTION));
+        assert!(!ev.modifiers.contains(events::Modifiers::COMMAND));
+        assert!(media_key_event_from_gary(MediaKey::Play, true, Modifiers::NONE).is_none());
     }
 }

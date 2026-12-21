@@ -645,11 +645,13 @@ where
     // 2. Boot ShellDriver on the main UI thread.
     let driver = Rc::new(RefCell::new(ShellDriver::boot(cfg)?));
     let wake_for_cmd = Arc::clone(&app_handle_once);
-    driver.borrow().set_command_wake(Arc::new(move || {
+    let wake_cb: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         if let Some(handle) = wake_for_cmd.get() {
             handle.wake();
         }
-    }));
+    });
+    driver.borrow().set_command_wake(Arc::clone(&wake_cb));
+    driver.borrow_mut().set_ui_wake(wake_cb);
     let metric_handles = Rc::new(RefCell::new(OverlayMetricHandles::default()));
     let handles_for_sampler = Rc::clone(&metric_handles);
     driver

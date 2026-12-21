@@ -20,9 +20,22 @@ impl ShellDriver {
             || "active feed topics differ from StateHub running_feeds".into(),
         )?;
 
-        for slot in self.vms.keys() {
+        for (slot, loaded) in &self.vms {
             ensure(self.shell.slots().is_running(slot), "ShellDriver", || {
                 format!("loaded VM for non-running slot {slot}")
+            })?;
+            if let crate::driver::SlotRuntime::Wasm(w) = &loaded.runtime {
+                w.borrow().check_invariants()?;
+            }
+        }
+
+        for (slot, _) in self.wasm_timers.keys() {
+            let is_wasm = self
+                .vms
+                .get(slot)
+                .is_some_and(|l| matches!(l.runtime, crate::driver::SlotRuntime::Wasm(_)));
+            ensure(is_wasm, "ShellDriver", || {
+                format!("armed wasm timer for non-wasm or unloaded slot {slot}")
             })?;
         }
 

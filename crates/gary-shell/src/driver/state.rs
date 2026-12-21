@@ -1,14 +1,18 @@
 //! Explicit runtime state types owned by [`crate::driver::ShellDriver`].
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use gary_config::Theme;
 use gary_core::VmId;
 use gary_protocol::ProcessExit;
 use gary_script::PluginVm;
 use gary_types::{CapabilityName, Instant, PluginId, Topic};
+use gary_ui::ThemeTokens;
+use gary_wasm::{UiEventSink, WasmPluginSlot, render_tree_to_el_interactive};
 
-/// Catalog-derived bindings installed into a slot's VM host environment.
+/// Catalog-derived bindings installed into a slot's host environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ManifestBindings {
     pub allowed_uses: BTreeSet<CapabilityName>,
@@ -16,10 +20,71 @@ pub(crate) struct ManifestBindings {
     pub entry_point: String,
 }
 
-/// Live plugin VM plus the exact host bindings it was booted with.
+/// Active plugin runtime backing one loaded slot.
+#[derive(Clone)]
+pub(crate) enum SlotRuntime {
+    Script(Rc<PluginVm>),
+    Wasm(Rc<RefCell<WasmPluginSlot>>),
+}
+
+impl SlotRuntime {
+    pub(crate) fn as_script(&self) -> Option<&Rc<PluginVm>> {
+        match self {
+            Self::Script(vm) => Some(vm),
+            Self::Wasm(_) => None,
+        }
+    }
+
+    pub(crate) fn render_bar_el<S: 'static>(
+        &self,
+        plugin: &PluginId,
+        theme: &Theme,
+        cx: &mut rune::Cx<S>,
+        sink: Option<UiEventSink>,
+    ) -> rune::El {
+        match self {
+            Self::Script(vm) => vm.view(cx),
+            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", theme, sink)
+                .key(format!("wasm:{plugin}/bar-widget:render")),
+        }
+    }
+
+    pub(crate) fn render_surface_el<S: 'static>(
+        &self,
+        surface: &str,
+        theme: &Theme,
+        cx: &rune::Cx<S>,
+        sink: Option<UiEventSink>,
+    ) -> rune::El {
+        match self {
+            Self::Script(vm) => crate::headless::surface_el(vm, surface, cx),
+            Self::Wasm(slot) => render_wasm_slot_el(slot, surface, theme, sink),
+        }
+    }
+}
+
+fn render_wasm_slot_el(
+    slot: &Rc<RefCell<WasmPluginSlot>>,
+    surface: &str,
+    theme: &Theme,
+    sink: Option<UiEventSink>,
+) -> rune::El {
+    let Ok(mut guard) = slot.try_borrow_mut() else {
+        return rune::el();
+    };
+    let tree = match guard.render(surface) {
+        Ok(Some(t)) => t,
+        Ok(None) | Err(_) => return rune::el(),
+    };
+    drop(guard);
+    let tokens = ThemeTokens::from_theme(theme);
+    render_tree_to_el_interactive(&tokens, &tree, sink).unwrap_or_else(|_| rune::el())
+}
+
+/// Live plugin slot plus the exact host bindings it was booted with.
 pub(crate) struct LoadedVm {
     pub vm_id: VmId,
-    pub vm: Rc<PluginVm>,
+    pub runtime: SlotRuntime,
     pub bindings: ManifestBindings,
 }
 
@@ -100,7 +165,7 @@ pub(crate) enum BarDismiss {
     #[default]
     Idle,
     Armed {
-        at: Instant,
         addresses: Vec<(PluginId, String)>,
+        at: Instant,
     },
 }

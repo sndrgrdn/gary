@@ -8,11 +8,14 @@ mod render;
 mod state;
 mod surface;
 mod vm;
+mod wasm;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,7 +38,8 @@ use crate::symbols::PlatformSymbolProvider;
 
 use reload::{build_bar_slots, merge_plugin_settings};
 pub(crate) use state::{
-    BarDismiss, DockAutohide, LoadedVm, ManifestBindings, ProcessPhase, SyncState, ThemeSource,
+    BarDismiss, DockAutohide, LoadedVm, ManifestBindings, ProcessPhase, SlotRuntime, SyncState,
+    ThemeSource,
 };
 
 const FRAME_POLL_BUDGET: Duration = Duration::from_millis(4);
@@ -87,6 +91,11 @@ pub struct ShellDriver {
     pub(crate) capabilities: Arc<CapabilityRegistry>,
     pub(crate) symbols: Arc<dyn SymbolProvider>,
     pub(crate) vms: BTreeMap<SlotKey, LoadedVm>,
+    pub(crate) wasm_engine: Option<gary_wasm::WasmEngine>,
+    pub(crate) wasm_timers: BTreeMap<(SlotKey, u64), Instant>,
+    pub(crate) wasm_ui_queue: Rc<RefCell<Vec<(SlotKey, gary_wasm::UiEvent)>>>,
+    pub(crate) ui_wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(crate) last_now: Instant,
     pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
     pub(crate) feeds: TopicFeedScheduler,
     pub(crate) overlay_commands: VecDeque<OverlayCommand>,
@@ -145,6 +154,11 @@ impl ShellDriver {
             capabilities,
             symbols,
             vms: BTreeMap::new(),
+            wasm_engine: None,
+            wasm_timers: BTreeMap::new(),
+            wasm_ui_queue: Rc::new(RefCell::new(Vec::new())),
+            ui_wake: None,
+            last_now: Instant::from_millis(1),
             armed_timers: BTreeMap::new(),
             feeds: TopicFeedScheduler::new(),
             overlay_commands: VecDeque::new(),
@@ -240,6 +254,9 @@ impl ShellDriver {
                 self.handle_capability_command(now, cmd, queue);
             }
             self.cmd_scratch = cmds;
+            if self.drain_wasm_ui_events(now, queue) {
+                progressed = true;
+            }
             if !progressed {
                 break;
             }
@@ -258,7 +275,10 @@ impl ShellDriver {
             let Some(loaded) = self.vms.get(&key) else {
                 return Err(format!("slot {key} is not loaded"));
             };
-            let res = loaded.vm.call_data(method, args).map_err(|e| e.message);
+            let Some(vm) = loaded.runtime.as_script() else {
+                return Err(format!("slot {key} is a Wasm plugin"));
+            };
+            let res = vm.call_data(method, args).map_err(|e| e.message);
             if res.is_ok() {
                 self.mark_slot_dirty(&key);
             }
@@ -270,7 +290,11 @@ impl ShellDriver {
             let Some(loaded) = self.vms.get(&key) else {
                 continue;
             };
-            match loaded.vm.call_data(method, args.clone()) {
+            let Some(vm) = loaded.runtime.as_script() else {
+                first_err.get_or_insert_with(|| format!("slot {key} is a Wasm plugin"));
+                continue;
+            };
+            match vm.call_data(method, args.clone()) {
                 Ok(val) => {
                     self.mark_slot_dirty(&key);
                     return Ok(val);
@@ -297,7 +321,10 @@ impl ShellDriver {
             let Some(loaded) = self.vms.get(&key) else {
                 return Err(format!("slot {key} is not loaded"));
             };
-            let res = loaded.vm.call_json(method, args).map_err(|e| e.message);
+            let Some(vm) = loaded.runtime.as_script() else {
+                return Err(format!("slot {key} is a Wasm plugin"));
+            };
+            let res = vm.call_json(method, args).map_err(|e| e.message);
             if res.is_ok() {
                 self.mark_slot_dirty(&key);
             }
@@ -309,7 +336,11 @@ impl ShellDriver {
             let Some(loaded) = self.vms.get(&key) else {
                 continue;
             };
-            match loaded.vm.call_json(method, args) {
+            let Some(vm) = loaded.runtime.as_script() else {
+                first_err.get_or_insert_with(|| format!("slot {key} is a Wasm plugin"));
+                continue;
+            };
+            match vm.call_json(method, args) {
                 Ok(val) => {
                     self.mark_slot_dirty(&key);
                     return Ok(val);
@@ -337,6 +368,7 @@ impl ShellDriver {
     }
 
     fn process_event_queue(&mut self, now: Instant, wall: WallTime, queue: &mut VecDeque<Event>) {
+        self.last_now = now;
         while let Some(ev) = queue.pop_front() {
             if matches!(ev, Event::ShutdownRequested { .. }) {
                 self.flush_storage_logging();
@@ -360,10 +392,14 @@ impl ShellDriver {
         self.bridge.set_on_publish(cb);
     }
 
-    /// Returns the earliest deadline among all armed `gary-core` timers.
+    /// Returns the earliest deadline among all armed `gary-core` and Wasm plugin timers.
     #[must_use]
     pub fn next_timer_deadline(&self) -> Option<Instant> {
-        self.armed_timers.values().copied().min()
+        self.armed_timers
+            .values()
+            .chain(self.wasm_timers.values())
+            .copied()
+            .min()
     }
 
     /// Returns the earliest deadline across armed timers, active topic feeds, and toast expiry.
@@ -452,17 +488,25 @@ impl ShellDriver {
 
     /// Fires every armed timer whose deadline is `<= now`.
     pub fn fire_due_timers(&mut self, now: Instant, wall: WallTime) -> usize {
+        self.last_now = now;
         let due: Vec<TimerId> = self
             .armed_timers
             .iter()
             .filter(|(_, deadline)| **deadline <= now)
             .map(|(id, _)| id.clone())
             .collect();
-        let count = due.len();
+        let mut count = due.len();
         for id in due {
             self.armed_timers.remove(&id);
             self.dispatch(now, wall, Event::Timer(id));
         }
+        let mut queue = std::mem::take(&mut self.event_queue);
+        count += self.fire_due_wasm_timers(now, &mut queue);
+        if !queue.is_empty() {
+            self.process_event_queue(now, wall, &mut queue);
+        }
+        queue.clear();
+        self.event_queue = queue;
         count
     }
 
@@ -584,7 +628,7 @@ impl ShellDriver {
         )]
         let frame_start = std::time::Instant::now();
         let start = self.poll_cursor % total;
-        let mut dirty = false;
+        let mut dirty = !self.wasm_ui_queue.borrow().is_empty();
         let mut polled = 0usize;
 
         for (idx, (slot, loaded)) in self
@@ -597,7 +641,9 @@ impl ShellDriver {
             if idx > 0 && frame_start.elapsed() >= FRAME_POLL_BUDGET {
                 break;
             }
-            if loaded.vm.poll(now_secs, tx) {
+            if let Some(vm) = loaded.runtime.as_script()
+                && vm.poll(now_secs, tx)
+            {
                 dirty = true;
                 if slot.kind == PluginKind::BarWidget || slot.kind == PluginKind::Bar {
                     self.dirty.bar_dirty = true;
@@ -638,7 +684,8 @@ impl ShellDriver {
     ) -> Option<serde_json::Value> {
         self.vms
             .get(slot)
-            .and_then(|loaded| loaded.vm.call_json(method, args).ok())
+            .and_then(|loaded| loaded.runtime.as_script())
+            .and_then(|vm| vm.call_json(method, args).ok())
     }
 
     #[must_use]

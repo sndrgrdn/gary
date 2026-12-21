@@ -142,6 +142,13 @@ impl HeadlessElement {
     }
 }
 
+/// Owned snapshot of one plugin surface ready for headless Rune rendering.
+pub(crate) struct SurfaceSnapshot {
+    pub(crate) runtime: crate::driver::SlotRuntime,
+    pub(crate) surface: String,
+    pub(crate) theme: gary_config::Theme,
+}
+
 /// Output of one headless Rune layout + optional CPU PNG render pass.
 #[derive(Debug, Clone)]
 pub struct HeadlessFrame {
@@ -314,14 +321,12 @@ impl HeadlessEngine {
 
     pub(crate) fn render_surface(
         &mut self,
-        vm: Rc<PluginVm>,
-        surface: &str,
+        snapshot: SurfaceSnapshot,
         logical_size: (f32, f32),
         scale: f32,
         render_png: bool,
         collect_elements: bool,
     ) -> Result<HeadlessFrame, String> {
-        let surface_name = surface.to_owned();
         self.render_el(
             logical_size,
             scale,
@@ -332,7 +337,12 @@ impl HeadlessEngine {
                 col()
                     .w_full()
                     .h_full()
-                    .child(surface_el(&vm, &surface_name, cx))
+                    .child(snapshot.runtime.render_surface_el(
+                        &snapshot.surface,
+                        &snapshot.theme,
+                        cx,
+                        None,
+                    ))
             },
         )
     }
@@ -354,7 +364,9 @@ impl HeadlessEngine {
                     .iter()
                     .filter_map(|elem| {
                         let key = elem.key.as_deref()?;
-                        if key.starts_with("js:") && key.ends_with("/bar-widget:render") {
+                        if (key.starts_with("js:") || key.starts_with("wasm:"))
+                            && key.ends_with("/bar-widget:render")
+                        {
                             Some((key.to_owned(), elem.rect))
                         } else {
                             None
@@ -367,8 +379,9 @@ impl HeadlessEngine {
 
     pub(crate) fn measure_surface_size(
         &mut self,
-        vm: Rc<PluginVm>,
+        runtime: crate::driver::SlotRuntime,
         surface: &str,
+        theme: gary_config::Theme,
         max_size: (f32, f32),
     ) -> Option<(f32, f32)> {
         let bound_w = max_size.0.clamp(120.0, 1440.0);
@@ -380,7 +393,7 @@ impl HeadlessEngine {
             true,
             false,
             Box::new(move |cx| {
-                let child = surface_el(&vm, &surface_name, cx);
+                let child = runtime.render_surface_el(&surface_name, &theme, cx, None);
                 row().w_full().h_full().child(col().child(child))
             }),
             |rt| {
@@ -609,5 +622,10 @@ pub fn measure_surface_size(
     max_size: (f32, f32),
 ) -> Option<(f32, f32)> {
     let mut engine = HeadlessEngine::new();
-    engine.measure_surface_size(vm, surface, max_size)
+    engine.measure_surface_size(
+        crate::driver::SlotRuntime::Script(vm),
+        surface,
+        gary_config::Theme::from_palette(&gary_config::Palette::default()),
+        max_size,
+    )
 }

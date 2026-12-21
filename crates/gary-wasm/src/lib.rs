@@ -9,8 +9,9 @@ mod icons;
 mod lower;
 mod slot;
 
+pub use convert::{media_key_event_from_gary, topic_update_from_payload};
 pub use error::WasmError;
-pub use lower::render_tree_to_el;
+pub use lower::{UiEventSink, render_tree_to_el, render_tree_to_el_interactive};
 pub use slot::gary::plugin::clock::Snapshot as ClockSnapshot;
 pub use slot::gary::plugin::events::{
     MediaKey, MediaKeyEvent, Modifiers, SurfaceEvent, TopicUpdate,

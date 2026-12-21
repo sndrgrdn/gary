@@ -5,13 +5,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gary_config::PluginManifest;
 use gary_core::{Event, VmId};
 use gary_script::{CapabilityBinder, HostBinder, PluginVm, PluginVmConfig};
 use gary_types::SlotKey;
 use rune_psychoscript::Sources;
 
 use crate::disk::cached_builtin;
-use crate::driver::{LoadedVm, ManifestBindings, ShellDriver};
+use crate::driver::{LoadedVm, ManifestBindings, ShellDriver, SlotRuntime};
 
 impl ShellDriver {
     pub(crate) fn start_vm(
@@ -39,6 +40,11 @@ impl ShellDriver {
                 .unwrap_or_default(),
             entry_point: entry_point.to_owned(),
         };
+
+        if PluginManifest::is_wasm_entry(entry_point) {
+            self.start_wasm_slot(slot, vm_id, desired, next);
+            return;
+        }
 
         let cached = cached_builtin(&slot.plugin);
         let sources = if let Some(bundle) = &cached {
@@ -69,29 +75,27 @@ impl ShellDriver {
             .get(&slot)
             .is_some_and(|existing| existing.bindings == desired);
 
-        if existing_bindings_match {
-            let outcome = {
-                let Some(existing) = self.vms.get_mut(&slot) else {
-                    return;
-                };
-                let result = if let Some(bundle) = &cached {
-                    existing.vm.reload_compiled(
-                        bundle.sources.clone(),
-                        bundle.compiled.clone(),
-                        Duration::ZERO,
-                    )
-                } else {
-                    existing.vm.reload(sources)
-                };
-                match result {
-                    Ok(_outcome) => {
-                        existing.vm_id = vm_id;
-                        existing.vm.trim_idle();
-                        existing.vm.prewarm();
-                        Ok(())
-                    }
-                    Err(err) => Err(err.message),
+        if existing_bindings_match
+            && let Some(existing) = self.vms.get_mut(&slot)
+            && let SlotRuntime::Script(vm) = &existing.runtime
+        {
+            let result = if let Some(bundle) = &cached {
+                vm.reload_compiled(
+                    bundle.sources.clone(),
+                    bundle.compiled.clone(),
+                    Duration::ZERO,
+                )
+            } else {
+                vm.reload(sources)
+            };
+            let outcome = match result {
+                Ok(_outcome) => {
+                    existing.vm_id = vm_id;
+                    vm.trim_idle();
+                    vm.prewarm();
+                    Ok(())
                 }
+                Err(err) => Err(err.message),
             };
             match outcome {
                 Ok(()) => {
@@ -150,7 +154,7 @@ impl ShellDriver {
             slot.clone(),
             LoadedVm {
                 vm_id,
-                vm: std::rc::Rc::new(vm),
+                runtime: SlotRuntime::Script(std::rc::Rc::new(vm)),
                 bindings: desired,
             },
         );

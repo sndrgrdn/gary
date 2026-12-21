@@ -1,13 +1,18 @@
 //! Lowers validated WIT [`ui::Tree`] arenas onto real `gary-ui` Tinted Glass Rune elements.
 
+use std::rc::Rc;
+
 use gary_ui::{GlassKind, ListRowProps, ThemeTokens};
-use rune::{Align, Color, El, TextStyle, col, el, row, text};
+use rune::{Align, Color, El, TextStyle, TxHandler, WheelHandler, col, el, row, text};
 
 use crate::error::WasmError;
 use crate::icons::render_icon;
 use crate::slot::gary::plugin::ui;
 
 const MAX_TREE_DEPTH: usize = 64;
+
+/// Callback invoked by Rune interactive controls when a Wasm UI event fires.
+pub type UiEventSink = Rc<dyn Fn(ui::UiEvent)>;
 
 fn resolve_tone(tokens: &ThemeTokens, tone: Option<ui::Tone>) -> Color {
     match tone.unwrap_or(ui::Tone::Fg) {
@@ -55,9 +60,18 @@ fn map_weight(weight: Option<ui::Weight>) -> f32 {
     }
 }
 
-/// Lowers `tree` into a Rune [`El`] styled with `tokens`.
+/// Lowers `tree` into a static (non-interactive) Rune [`El`] styled with `tokens`.
 pub fn render_tree_to_el(tokens: &ThemeTokens, tree: &ui::Tree) -> Result<El, WasmError> {
-    render_node(tokens, tree, tree.root, 0)
+    render_tree_to_el_interactive(tokens, tree, None)
+}
+
+/// Lowers `tree` into a Rune [`El`] styled with `tokens`, wiring UI events to `on_event` when set.
+pub fn render_tree_to_el_interactive(
+    tokens: &ThemeTokens,
+    tree: &ui::Tree,
+    on_event: Option<UiEventSink>,
+) -> Result<El, WasmError> {
+    render_node(tokens, tree, tree.root, 0, on_event.as_ref())
 }
 
 fn render_node(
@@ -65,6 +79,7 @@ fn render_node(
     tree: &ui::Tree,
     id: ui::NodeId,
     depth: usize,
+    on_event: Option<&UiEventSink>,
 ) -> Result<El, WasmError> {
     if depth > MAX_TREE_DEPTH {
         return Err(WasmError::InvalidTree(
@@ -82,14 +97,14 @@ fn render_node(
         ui::Node::BarPill(p) => {
             let mut children = Vec::with_capacity(p.children.len());
             for child in &p.children {
-                children.push(render_node(tokens, tree, *child, depth + 1)?);
+                children.push(render_node(tokens, tree, *child, depth + 1, on_event)?);
             }
             let bg = if p.active {
                 tokens.selected
             } else {
                 tokens.surface_top
             };
-            row()
+            let mut pill = row()
                 .h(26.0)
                 .px(p.px.unwrap_or(8.0))
                 .gap(p.gap.unwrap_or(5.0))
@@ -97,12 +112,32 @@ fn render_node(
                 .items_center()
                 .fill(bg)
                 .border(1.0, tokens.border)
-                .children(children)
+                .children(children);
+            if let Some(sink) = on_event {
+                if let Some(action) = p.on_press {
+                    let sink = Rc::clone(sink);
+                    pill = pill.on_press(TxHandler::any(move |_| sink(ui::UiEvent::Press(action))));
+                }
+                if let Some(action) = p.on_middle_press {
+                    let sink = Rc::clone(sink);
+                    pill = pill.on_middle_press(TxHandler::any(move |_| {
+                        sink(ui::UiEvent::MiddlePress(action));
+                    }));
+                }
+                if let Some(action) = p.on_scroll {
+                    let sink = Rc::clone(sink);
+                    pill = pill.on_wheel_handler(WheelHandler::any(move |ev, _| {
+                        sink(ui::UiEvent::Scroll(ui::ScrollEvent { action, dy: ev.dy }));
+                        true
+                    }));
+                }
+            }
+            pill
         }
         ui::Node::Popover(p) => {
             let mut children = Vec::with_capacity(p.children.len());
             for child in &p.children {
-                children.push(render_node(tokens, tree, *child, depth + 1)?);
+                children.push(render_node(tokens, tree, *child, depth + 1, on_event)?);
             }
             gary_ui::glass_surface_with_kind(
                 tokens,
@@ -118,7 +153,7 @@ fn render_node(
         ui::Node::OsdPill(p) => {
             let mut children = Vec::with_capacity(p.children.len());
             for child in &p.children {
-                children.push(render_node(tokens, tree, *child, depth + 1)?);
+                children.push(render_node(tokens, tree, *child, depth + 1, on_event)?);
             }
             let content = row().w_full().items_center().gap(10.0).children(children);
             gary_ui::glass_surface_with_kind(
@@ -134,7 +169,7 @@ fn render_node(
         }
         ui::Node::PanelHeader(p) => {
             let trailing = match p.trailing {
-                Some(tid) => Some(render_node(tokens, tree, tid, depth + 1)?),
+                Some(tid) => Some(render_node(tokens, tree, tid, depth + 1, on_event)?),
                 None => None,
             };
             gary_ui::panel_header(tokens, &p.title, trailing)
@@ -151,10 +186,10 @@ fn render_node(
                 render_icon(ic, 14.0, color)
             });
             let trailing = match p.trailing {
-                Some(tid) => Some(render_node(tokens, tree, tid, depth + 1)?),
+                Some(tid) => Some(render_node(tokens, tree, tid, depth + 1, on_event)?),
                 None => None,
             };
-            gary_ui::list_row(
+            let mut row_el = gary_ui::list_row(
                 tokens,
                 ListRowProps {
                     label: &p.label,
@@ -165,7 +200,15 @@ fn render_node(
                     disabled: p.disabled,
                     key: None,
                 },
-            )
+            );
+            if !p.disabled
+                && let Some(sink) = on_event
+                && let Some(action) = p.on_press
+            {
+                let sink = Rc::clone(sink);
+                row_el = row_el.on_press(TxHandler::any(move |_| sink(ui::UiEvent::Press(action))));
+            }
+            row_el
         }
         ui::Node::Slider(p) => {
             let val = if p.value.is_finite() {
@@ -178,7 +221,7 @@ fn render_node(
             } else {
                 resolve_tone(tokens, p.tone.or(Some(ui::Tone::Accent)))
             };
-            row()
+            let mut slider = row()
                 .w_full()
                 .h(18.0)
                 .items_center()
@@ -200,7 +243,20 @@ fn render_node(
                         .h(4.0)
                         .radius(2.0)
                         .fill(tokens.hover),
-                )
+                );
+            if !p.disabled
+                && let Some(sink) = on_event
+                && let Some(action) = p.on_change
+            {
+                let sink = Rc::clone(sink);
+                slider = slider.on_drag_any(move |drag, _| {
+                    if !drag.cancelled() && drag.w > 0.0 {
+                        let value = (drag.x / drag.w).clamp(0.0, 1.0);
+                        sink(ui::UiEvent::Change(ui::ChangeEvent { action, value }));
+                    }
+                });
+            }
+            slider
         }
         ui::Node::ToggleSwitch(p) => {
             let track = row()
@@ -219,11 +275,26 @@ fn render_node(
             } else {
                 track.justify_start()
             };
-            track.child(el().size(14.0, 14.0).radius(7.0).fill(tokens.thumb))
+            let mut sw = track.child(el().size(14.0, 14.0).radius(7.0).fill(tokens.thumb));
+            if !p.disabled
+                && let Some(sink) = on_event
+                && let Some(action) = p.on_toggle
+            {
+                let next_checked = !p.checked;
+                let sink = Rc::clone(sink);
+                sw = sw.on_press(TxHandler::any(move |_| {
+                    sink(ui::UiEvent::Toggle(ui::ToggleEvent {
+                        action,
+                        checked: next_checked,
+                    }));
+                }));
+            }
+            sw
         }
         ui::Node::IconButton(p) => {
             let color = resolve_tone(tokens, p.tone.or(Some(ui::Tone::FgSecondary)));
-            el().size(24.0, 24.0)
+            let mut btn = el()
+                .size(24.0, 24.0)
                 .radius(6.0)
                 .center()
                 .fill(if p.active {
@@ -231,7 +302,14 @@ fn render_node(
                 } else {
                     Color::TRANSPARENT
                 })
-                .child(render_icon(p.icon, 13.0, color))
+                .child(render_icon(p.icon, 13.0, color));
+            if let Some(sink) = on_event
+                && let Some(action) = p.on_press
+            {
+                let sink = Rc::clone(sink);
+                btn = btn.on_press(TxHandler::any(move |_| sink(ui::UiEvent::Press(action))));
+            }
+            btn
         }
         ui::Node::ProgressTrack(p) => {
             let val = if p.value.is_finite() {
@@ -253,13 +331,36 @@ fn render_node(
                 .clip_rounded(2.0)
                 .child(el().w(filled_w).h(4.0).radius(2.0).fill(fill_color))
         }
-        ui::Node::EmptyState(p) => col()
-            .w_full()
-            .py(14.0)
-            .gap(8.0)
-            .items_center()
-            .child(render_icon(p.icon, 20.0, tokens.fg_muted))
-            .child(gary_ui::empty_state(tokens, &p.message)),
+        ui::Node::EmptyState(p) => {
+            let mut container = col()
+                .w_full()
+                .py(14.0)
+                .gap(8.0)
+                .items_center()
+                .child(render_icon(p.icon, 20.0, tokens.fg_muted))
+                .child(gary_ui::empty_state(tokens, &p.message));
+            if let Some(ref action_label) = p.action_label {
+                let mut btn = el()
+                    .px(10.0)
+                    .py(4.0)
+                    .radius(6.0)
+                    .fill(tokens.hover)
+                    .border(1.0, tokens.border_subtle)
+                    .child(
+                        text(action_label)
+                            .font(TextStyle::new(11.5, 500.0))
+                            .color(tokens.fg),
+                    );
+                if let Some(sink) = on_event
+                    && let Some(action) = p.on_action
+                {
+                    let sink = Rc::clone(sink);
+                    btn = btn.on_press(TxHandler::any(move |_| sink(ui::UiEvent::Press(action))));
+                }
+                container = container.child(btn);
+            }
+            container
+        }
         ui::Node::Symbol(p) => {
             render_icon(p.icon, p.size.unwrap_or(14.0), resolve_tone(tokens, p.tone))
         }
@@ -283,7 +384,7 @@ fn render_node(
         ui::Node::Row(p) => {
             let mut children = Vec::with_capacity(p.children.len());
             for child in &p.children {
-                children.push(render_node(tokens, tree, *child, depth + 1)?);
+                children.push(render_node(tokens, tree, *child, depth + 1, on_event)?);
             }
             let r = apply_justify(apply_items(row().gap(p.gap), p.align), p.justify);
             let r = if matches!(p.justify, Some(ui::Justify::Between)) {
@@ -296,7 +397,7 @@ fn render_node(
         ui::Node::Col(p) => {
             let mut children = Vec::with_capacity(p.children.len());
             for child in &p.children {
-                children.push(render_node(tokens, tree, *child, depth + 1)?);
+                children.push(render_node(tokens, tree, *child, depth + 1, on_event)?);
             }
             apply_justify(apply_items(col().w_full().gap(p.gap), p.align), p.justify)
                 .children(children)

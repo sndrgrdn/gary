@@ -131,17 +131,15 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
 
     let (size, elements, overflow_warnings) = driver
         .resolve_surface_vm(&target.plugin, target.surface.as_str())
-        .and_then(|(_, vm, size)| {
+        .and_then(|(_, runtime, size)| {
+            let snap = crate::headless::SurfaceSnapshot {
+                runtime,
+                surface: target.surface.as_str().to_owned(),
+                theme: driver.shell().theme().clone(),
+            };
             driver
                 .headless
-                .render_surface(
-                    vm,
-                    target.surface.as_str(),
-                    size,
-                    CAPTURE_SCALE,
-                    false,
-                    true,
-                )
+                .render_surface(snap, size, CAPTURE_SCALE, false, true)
                 .ok()
                 .map(|frame| {
                     (
@@ -222,19 +220,19 @@ fn handle_capture(
             .headless
             .render_bar(snap, CAPTURE_SCALE, true, true, false)
     } else {
-        let Some((_, vm, size)) =
+        let Some((_, runtime, size)) =
             driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
         else {
             return Response::err(format!("capture failed: no loaded VM for {target}"));
         };
-        driver.headless.render_surface(
-            vm,
-            target.surface.as_str(),
-            size,
-            CAPTURE_SCALE,
-            true,
-            false,
-        )
+        let snap = crate::headless::SurfaceSnapshot {
+            runtime,
+            surface: target.surface.as_str().to_owned(),
+            theme: driver.shell().theme().clone(),
+        };
+        driver
+            .headless
+            .render_surface(snap, size, CAPTURE_SCALE, true, false)
     };
 
     let frame = match rendered {

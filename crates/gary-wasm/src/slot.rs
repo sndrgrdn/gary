@@ -415,6 +415,13 @@ impl WasmPluginSlot {
         std::mem::take(&mut self.store.data_mut().commands)
     }
 
+    /// Drains all buffered log lines and clears `error_logs` to preserve `error_logs.len() <= logs.len()`.
+    pub fn drain_logs(&mut self) -> Vec<String> {
+        let data = self.store.data_mut();
+        data.error_logs.clear();
+        std::mem::take(&mut data.logs)
+    }
+
     #[must_use]
     pub fn logs(&self) -> &[String] {
         &self.store.data().logs

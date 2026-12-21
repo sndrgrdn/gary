@@ -12,7 +12,7 @@ use gary_types::{
 };
 use rune_psychoscript::Data;
 
-use crate::driver::{DockAutohide, ProcessPhase, ShellDriver, SyncState};
+use crate::driver::{DockAutohide, ProcessPhase, ShellDriver, SlotRuntime, SyncState};
 use crate::ipc::{OverlayCommand, ToastItem};
 
 const MAX_TOASTS: usize = 32;
@@ -53,6 +53,7 @@ impl ShellDriver {
             Effect::StopVm { slot, vm } => {
                 if self.vms.get(&slot).is_some_and(|l| l.vm_id == vm) {
                     self.vms.remove(&slot);
+                    self.clear_wasm_timers_for(&slot);
                     self.release_slot_input_holds(&slot);
                     if !self.has_plugin_vm(&slot.plugin) {
                         self.platform
@@ -62,26 +63,50 @@ impl ShellDriver {
                 }
             }
             Effect::DeliverTopic { slot, topic, value } => {
-                let data = match delivered {
-                    Some((cached_topic, cached_value, cached_data))
-                        if cached_topic == &topic && topic_payload_same(cached_value, &value) =>
-                    {
-                        Arc::clone(cached_data)
+                let runtime = self.vms.get(&slot).map(|loaded| loaded.runtime.clone());
+                match runtime {
+                    Some(SlotRuntime::Script(vm)) => {
+                        let data = match delivered {
+                            Some((cached_topic, cached_value, cached_data))
+                                if cached_topic == &topic
+                                    && topic_payload_same(cached_value, &value) =>
+                            {
+                                Arc::clone(cached_data)
+                            }
+                            _ => {
+                                let converted = gary_script::serialize_to_data(&value)
+                                    .unwrap_or_else(|_| Data::from_json(&value.to_json()));
+                                let shared = Arc::new(converted);
+                                self.bridge
+                                    .set_latest_topic(topic.clone(), Arc::clone(&shared));
+                                *delivered =
+                                    Some((topic.clone(), value.clone(), Arc::clone(&shared)));
+                                shared
+                            }
+                        };
+                        if vm.deliver_topic_data(&topic, &data) {
+                            self.mark_slot_dirty(&slot);
+                        }
                     }
-                    _ => {
-                        let converted = gary_script::serialize_to_data(&value)
-                            .unwrap_or_else(|_| Data::from_json(&value.to_json()));
-                        let shared = Arc::new(converted);
-                        self.bridge
-                            .set_latest_topic(topic.clone(), Arc::clone(&shared));
-                        *delivered = Some((topic.clone(), value.clone(), Arc::clone(&shared)));
-                        shared
+                    Some(SlotRuntime::Wasm(w)) => {
+                        if let Some(update) = gary_wasm::topic_update_from_payload(&value) {
+                            let cmds = {
+                                let mut guard = w.borrow_mut();
+                                match guard.on_topic(&update) {
+                                    Ok(()) => guard.drain_commands(),
+                                    Err(err) => {
+                                        eprintln!("gary: wasm topic ({slot}): {err}");
+                                        Vec::new()
+                                    }
+                                }
+                            };
+                            if !cmds.is_empty() {
+                                self.apply_wasm_commands(now, &slot, cmds, next);
+                            }
+                            self.mark_slot_dirty(&slot);
+                        }
                     }
-                };
-                if let Some(loaded) = self.vms.get(&slot)
-                    && loaded.vm.deliver_topic_data(&topic, &data)
-                {
-                    self.mark_slot_dirty(&slot);
+                    None => {}
                 }
             }
             Effect::ApplyMenuBarHidden(hidden) => {
@@ -174,6 +199,25 @@ impl ShellDriver {
                 focusable,
                 rect,
             } => {
+                if let Some(loaded) = self.vms.get(&slot)
+                    && let SlotRuntime::Wasm(w) = &loaded.runtime
+                {
+                    let w = std::rc::Rc::clone(w);
+                    let ev = gary_wasm::SurfaceEvent::Opened(surface.as_str().to_owned());
+                    let cmds = {
+                        let mut guard = w.borrow_mut();
+                        match guard.on_surface(&ev) {
+                            Ok(()) => guard.drain_commands(),
+                            Err(err) => {
+                                eprintln!("gary: wasm on_surface open ({slot}): {err}");
+                                Vec::new()
+                            }
+                        }
+                    };
+                    if !cmds.is_empty() {
+                        self.apply_wasm_commands(now, &slot, cmds, next);
+                    }
+                }
                 let effective_rect = self.fit_surface_rect(&slot, surface.as_str(), &display, rect);
                 self.measured_surface_rects
                     .insert((slot.clone(), surface.as_str().to_owned()), effective_rect);
@@ -194,7 +238,26 @@ impl ShellDriver {
                 display,
             } => {
                 if let Some(loaded) = self.vms.get(&slot) {
-                    loaded.vm.trim_idle();
+                    match &loaded.runtime {
+                        SlotRuntime::Script(vm) => vm.trim_idle(),
+                        SlotRuntime::Wasm(w) => {
+                            let w = std::rc::Rc::clone(w);
+                            let ev = gary_wasm::SurfaceEvent::Closed(surface.as_str().to_owned());
+                            let cmds = {
+                                let mut guard = w.borrow_mut();
+                                match guard.on_surface(&ev) {
+                                    Ok(()) => guard.drain_commands(),
+                                    Err(err) => {
+                                        eprintln!("gary: wasm on_surface park ({slot}): {err}");
+                                        Vec::new()
+                                    }
+                                }
+                            };
+                            if !cmds.is_empty() {
+                                self.apply_wasm_commands(now, &slot, cmds, next);
+                            }
+                        }
+                    }
                 }
                 self.overlay_commands
                     .push_back(OverlayCommand::ParkSurface {
@@ -208,6 +271,25 @@ impl ShellDriver {
                 surface,
                 display,
             } => {
+                if let Some(loaded) = self.vms.get(&slot)
+                    && let SlotRuntime::Wasm(w) = &loaded.runtime
+                {
+                    let w = std::rc::Rc::clone(w);
+                    let ev = gary_wasm::SurfaceEvent::Closed(surface.as_str().to_owned());
+                    let cmds = {
+                        let mut guard = w.borrow_mut();
+                        match guard.on_surface(&ev) {
+                            Ok(()) => guard.drain_commands(),
+                            Err(err) => {
+                                eprintln!("gary: wasm on_surface unmount ({slot}): {err}");
+                                Vec::new()
+                            }
+                        }
+                    };
+                    if !cmds.is_empty() {
+                        self.apply_wasm_commands(now, &slot, cmds, next);
+                    }
+                }
                 self.overlay_commands
                     .push_back(OverlayCommand::UnmountSurface {
                         slot,
@@ -228,9 +310,11 @@ impl ShellDriver {
                     .push_back(OverlayCommand::SyncMediaKeys { keys });
             }
             Effect::DispatchHotkey { slot, id, hotkey } => {
-                if let Some(loaded) = self.vms.get(&slot) {
+                if let Some(loaded) = self.vms.get(&slot)
+                    && let Some(vm) = loaded.runtime.as_script()
+                {
                     let args = vec![Data::String(id), Data::String(hotkey.to_string())];
-                    match loaded.vm.call_data("onHotkey", args) {
+                    match vm.call_data("onHotkey", args) {
                         Ok(_) => {
                             if slot.kind != PluginKind::Service {
                                 self.mark_slot_dirty(&slot);
@@ -247,12 +331,35 @@ impl ShellDriver {
                 repeat,
                 modifiers,
             } => {
-                if let Some(loaded) = self.vms.get(&slot) {
-                    let arg = media_key_payload(key, down, repeat, modifiers);
-                    match loaded.vm.call_data("onMediaKey", vec![arg]) {
-                        Ok(_) => self.mark_slot_dirty(&slot),
-                        Err(err) => eprintln!("gary: onMediaKey ({slot}): {}", err.message),
+                let runtime = self.vms.get(&slot).map(|loaded| loaded.runtime.clone());
+                match runtime {
+                    Some(SlotRuntime::Script(vm)) => {
+                        let arg = media_key_payload(key, down, repeat, modifiers);
+                        match vm.call_data("onMediaKey", vec![arg]) {
+                            Ok(_) => self.mark_slot_dirty(&slot),
+                            Err(err) => eprintln!("gary: onMediaKey ({slot}): {}", err.message),
+                        }
                     }
+                    Some(SlotRuntime::Wasm(w)) => {
+                        if let Some(ev) = gary_wasm::media_key_event_from_gary(key, down, modifiers)
+                        {
+                            let cmds = {
+                                let mut guard = w.borrow_mut();
+                                match guard.on_media_key(ev) {
+                                    Ok(()) => guard.drain_commands(),
+                                    Err(err) => {
+                                        eprintln!("gary: wasm on_media_key ({slot}): {err}");
+                                        Vec::new()
+                                    }
+                                }
+                            };
+                            if !cmds.is_empty() {
+                                self.apply_wasm_commands(now, &slot, cmds, next);
+                            }
+                            self.mark_slot_dirty(&slot);
+                        }
+                    }
+                    None => {}
                 }
             }
             Effect::NotifyPluginDisabled { plugin, reason } => {

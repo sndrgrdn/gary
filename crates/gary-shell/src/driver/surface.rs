@@ -35,8 +35,9 @@ impl ShellDriver {
             .map(|d| (d.frame.size.height - d.band - 32.0).max(100.0) as f32)
             .unwrap_or(800.0);
         let Some((mw, mh)) = self.headless.measure_surface_size(
-            std::rc::Rc::clone(&loaded.vm),
+            loaded.runtime.clone(),
             surface,
+            self.shell.theme().clone(),
             (max_w, max_h),
         ) else {
             return fallback;
@@ -239,6 +240,7 @@ impl ShellDriver {
         for (key, elem_rect) in self.headless.measure_bar_widget_rects(snap) {
             if let Some(pid_raw) = key
                 .strip_prefix("js:")
+                .or_else(|| key.strip_prefix("wasm:"))
                 .and_then(|rest| rest.strip_suffix("/bar-widget:render"))
                 && let Ok(pid) = PluginId::parse(pid_raw)
             {

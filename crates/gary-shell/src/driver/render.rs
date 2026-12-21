@@ -1,10 +1,8 @@
 //! Bar, surface, and toast view rendering helpers for [`ShellDriver`].
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use gary_core::Shell;
-use gary_script::PluginVm;
 use gary_types::{
     BarBackground, BarSection, DisplayId, DisplayInfo, PluginId, PluginKind, SlotKey,
 };
@@ -12,7 +10,7 @@ use gary_types::{
 use crate::bar_layout::{
     BarSnapshot, bar_section_key, build_bar_el, default_size_for_kind, rgba_to_rune_color,
 };
-use crate::driver::ShellDriver;
+use crate::driver::{ShellDriver, SlotRuntime};
 
 impl ShellDriver {
     /// Applies a live theme preview in memory with zero disk writes, repainting the bar and all
@@ -72,7 +70,9 @@ impl ShellDriver {
     /// `self.bridge.set_theme(...)` beforehand.
     pub(crate) fn invalidate_theme_views(&mut self) {
         for loaded in self.vms.values() {
-            loaded.vm.invalidate_views();
+            if let Some(vm) = loaded.runtime.as_script() {
+                vm.invalidate_views();
+            }
         }
         self.dirty.bar_dirty = true;
         self.dirty.dirty_surfaces.extend(
@@ -89,10 +89,11 @@ impl ShellDriver {
         use std::io::Write;
 
         let records = self.bridge.drain_logs();
-        if records.is_empty() {
+        let wasm_logs = self.drain_wasm_logs();
+        if records.is_empty() && wasm_logs.is_empty() {
             return 0;
         }
-        let count = records.len();
+        let count = records.len() + wasm_logs.len();
         if let Some(parent) = self.paths.log_path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -106,6 +107,10 @@ impl ShellDriver {
             for record in records {
                 let message = record.message.trim_end_matches('\n');
                 let line = format!("[plugin:{}] [{}] {message}\n", record.slot, record.level);
+                drop(file.write_all(line.as_bytes()));
+            }
+            for (slot, raw) in wasm_logs {
+                let line = format!("[plugin:{slot}] {raw}\n");
                 drop(file.write_all(line.as_bytes()));
             }
         }
@@ -129,19 +134,23 @@ impl ShellDriver {
         let display = self.shell.surfaces().displays().get(display_index)?.clone();
         let height = self.bar_height_for(&display);
         let theme = self.shell.theme().clone();
-        let mut sections: BTreeMap<BarSection, Vec<Rc<PluginVm>>> = BTreeMap::new();
+        let mut sections: BTreeMap<BarSection, Vec<(PluginId, SlotRuntime)>> = BTreeMap::new();
         for section in BarSection::ALL {
-            let vms: Vec<Rc<PluginVm>> = self
+            let entries: Vec<(PluginId, SlotRuntime)> = self
                 .bar_slots
                 .get(&section)
                 .map(|slots| {
                     slots
                         .iter()
-                        .filter_map(|k| self.vms.get(k).map(|loaded| Rc::clone(&loaded.vm)))
+                        .filter_map(|k| {
+                            self.vms
+                                .get(k)
+                                .map(|loaded| (k.plugin.clone(), loaded.runtime.clone()))
+                        })
                         .collect()
                 })
                 .unwrap_or_default();
-            sections.insert(section, vms);
+            sections.insert(section, entries);
         }
         let contrast_fg = matches!(theme.bar.background, BarBackground::None)
             .then(|| self.shell.bar().contrast_fg(&display.id))
@@ -155,12 +164,12 @@ impl ShellDriver {
         })
     }
 
-    /// Resolves the live VM and logical capture dimensions for `plugin` + `surface`.
+    /// Resolves the live runtime and logical capture dimensions for `plugin` + `surface`.
     pub(crate) fn resolve_surface_vm(
         &self,
         plugin: &PluginId,
         surface: &str,
-    ) -> Option<(SlotKey, Rc<PluginVm>, (f32, f32))> {
+    ) -> Option<(SlotKey, SlotRuntime, (f32, f32))> {
         // Prefer an actively mounted surface matching `plugin:surface`.
         for (key, state) in self.shell.surfaces().mounts() {
             if &key.slot.plugin == plugin
@@ -183,10 +192,10 @@ impl ShellDriver {
                         default_size_for_kind(key.slot.kind, self.shell.theme().bar.height as f32)
                     }
                 };
-                return Some((key.slot.clone(), Rc::clone(&loaded.vm), size));
+                return Some((key.slot.clone(), loaded.runtime.clone(), size));
             }
         }
-        // Fallback: any loaded UI VM belonging to `plugin` (prefer surface kinds over bar widgets).
+        // Fallback: any loaded UI runtime belonging to `plugin` (prefer surface kinds over bar widgets).
         const PREFERRED_ORDER: [PluginKind; 5] = [
             PluginKind::Panel,
             PluginKind::Overlay,
@@ -198,13 +207,13 @@ impl ShellDriver {
             let slot = SlotKey::new(plugin.clone(), kind);
             if let Some(loaded) = self.vms.get(&slot) {
                 let size = default_size_for_kind(kind, self.shell.theme().bar.height as f32);
-                return Some((slot, Rc::clone(&loaded.vm), size));
+                return Some((slot, loaded.runtime.clone(), size));
             }
         }
         None
     }
 
-    /// Renders the built-in 5-section bar for `display_index` into a Rune `El` (0 `SlotKey` clones).
+    /// Renders the built-in 5-section bar for `display_index` into a Rune `El`.
     pub fn render_bar<S: 'static>(&self, display_index: usize, cx: &mut rune::Cx<S>) -> rune::El {
         let Some(display) = self.shell.surfaces().displays().get(display_index) else {
             return rune::el();
@@ -225,7 +234,12 @@ impl ShellDriver {
             if let Some(slots) = self.bar_slots.get(&section) {
                 for key in slots {
                     if let Some(loaded) = self.vms.get(key) {
-                        group = group.child(loaded.vm.view(cx));
+                        let sink = match loaded.runtime {
+                            SlotRuntime::Script(_) => None,
+                            SlotRuntime::Wasm(_) => Some(self.wasm_event_sink(key)),
+                        };
+                        group =
+                            group.child(loaded.runtime.render_bar_el(&key.plugin, theme, cx, sink));
                     }
                 }
             }
@@ -266,7 +280,13 @@ impl ShellDriver {
         cx: &rune::Cx<S>,
     ) -> rune::El {
         self.vms.get(slot).map_or_else(rune::el, |loaded| {
-            crate::headless::surface_el(&loaded.vm, surface, cx)
+            let sink = match loaded.runtime {
+                SlotRuntime::Script(_) => None,
+                SlotRuntime::Wasm(_) => Some(self.wasm_event_sink(slot)),
+            };
+            loaded
+                .runtime
+                .render_surface_el(surface, self.shell.theme(), cx, sink)
         })
     }
 

@@ -2,18 +2,18 @@
 //! overlay rendering and headless `gary tree` / `gary capture`.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 
 use gary_config::Theme;
-use gary_script::PluginVm;
-use gary_types::{BarBackground, BarSection, DisplayInfo, PluginKind, Rgba};
+use gary_types::{BarBackground, BarSection, DisplayInfo, PluginId, PluginKind, Rgba};
 
-/// Owned snapshot of one display's bar layout and live widget VMs for headless Rune rendering.
+use crate::driver::SlotRuntime;
+
+/// Owned snapshot of one display's bar layout and live widget runtimes for headless Rune rendering.
 pub(crate) struct BarSnapshot {
     pub(crate) display: DisplayInfo,
     pub(crate) height: f32,
     pub(crate) theme: Theme,
-    pub(crate) sections: BTreeMap<BarSection, Vec<Rc<PluginVm>>>,
+    pub(crate) sections: BTreeMap<BarSection, Vec<(PluginId, SlotRuntime)>>,
     pub(crate) contrast_fg: Option<Rgba>,
 }
 
@@ -30,9 +30,9 @@ impl BarSnapshot {
                 .h_full()
                 .center_y()
                 .gap(item_gap);
-            if let Some(vms) = self.sections.get(&section) {
-                for vm in vms {
-                    group = group.child(vm.view(cx));
+            if let Some(entries) = self.sections.get(&section) {
+                for (plugin, runtime) in entries {
+                    group = group.child(runtime.render_bar_el(plugin, &self.theme, cx, None));
                 }
             }
             group
