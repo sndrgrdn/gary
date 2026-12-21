@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod daemon_core;
+mod gary_audio;
 mod gary_clock;
 mod gary_indicators;
 mod gary_now_playing;
@@ -24,6 +25,7 @@ fn main() {
         Box::new(socket_race::SocketRaceTest),
         Box::new(daemon_core::DaemonCoreTest),
         Box::new(shell_driver::ShellDriverTest),
+        Box::new(gary_audio::GaryAudioTest),
         Box::new(gary_clock::GaryClockTest),
         Box::new(gary_indicators::GaryIndicatorsTest),
         Box::new(gary_now_playing::GaryNowPlayingTest),

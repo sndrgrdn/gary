@@ -1,0 +1,515 @@
+//! Synchronous zero-wait Tear model for the built-in `gary.audio` plugin.
+
+use std::sync::Arc;
+
+use gary_types::platform::fake::{FakeMutation, FakePlatform};
+use gary_types::{AirPlayTarget, AudioDeviceSummary, AudioScope, Platform, WallTime};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
+
+use crate::plugin_harness::PluginHarness;
+
+const AUDIO_ID: &str = "gary.audio";
+const BAR_TARGET: &str = "builtin.bar";
+const PANEL_TARGET: &str = "gary.audio:panel";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op")]
+pub enum AudioAction {
+    SetVolume {
+        scope: AudioScope,
+        volume: f32,
+    },
+    SetMuted {
+        scope: AudioScope,
+        muted: bool,
+    },
+    ConfigureDevices {
+        multi_input: bool,
+        with_input: bool,
+    },
+    SetAirplay {
+        targets: Vec<AirPlayTarget>,
+        error: Option<String>,
+    },
+    ClickBar,
+    ClickPanelControl {
+        label: String,
+    },
+    SetEnabled {
+        enabled: bool,
+    },
+}
+
+fn shell_config_json(enabled: bool) -> String {
+    if enabled {
+        format!(r#"{{ "enabled": ["{AUDIO_ID}"], "bar": {{ "right": ["{AUDIO_ID}"] }} }}"#)
+    } else {
+        r#"{ "enabled": [] }"#.to_owned()
+    }
+}
+
+fn build_devices(with_input: bool, multi_input: bool) -> Vec<AudioDeviceSummary> {
+    let mut devices = vec![
+        AudioDeviceSummary {
+            id: "builtin-out".to_owned(),
+            name: "MacBook Pro Speakers".to_owned(),
+            transport: "builtIn".to_owned(),
+            output: true,
+            input: false,
+        },
+        AudioDeviceSummary {
+            id: "airpods-out".to_owned(),
+            name: "AirPods Pro".to_owned(),
+            transport: "bluetooth".to_owned(),
+            output: true,
+            input: false,
+        },
+    ];
+    if with_input {
+        devices.push(AudioDeviceSummary {
+            id: "builtin-in".to_owned(),
+            name: "MacBook Pro Microphone".to_owned(),
+            transport: "builtIn".to_owned(),
+            output: false,
+            input: true,
+        });
+        if multi_input {
+            devices.push(AudioDeviceSummary {
+                id: "usb-in".to_owned(),
+                name: "USB Studio Mic".to_owned(),
+                transport: "usb".to_owned(),
+                output: false,
+                input: true,
+            });
+        }
+    }
+    devices
+}
+
+pub struct AudioApp {
+    harness: PluginHarness,
+    fake: Arc<FakePlatform>,
+    enabled: bool,
+    panel_open: bool,
+    with_input: bool,
+    multi_input: bool,
+    airplay_loaded: Result<Vec<AirPlayTarget>, String>,
+}
+
+impl AudioApp {
+    fn open() -> Result<Self, Failure> {
+        let fake = Arc::new(FakePlatform::new());
+        let devices = build_devices(true, false);
+        fake.set_audio_devices(
+            devices,
+            Some("builtin-out".to_owned()),
+            Some("builtin-in".to_owned()),
+        );
+        let platform: Arc<dyn Platform> = Arc::clone(&fake) as Arc<dyn Platform>;
+        let harness = PluginHarness::boot(
+            "audio",
+            &shell_config_json(true),
+            platform,
+            4545,
+            |_| Ok(()),
+        )?;
+        let initial_airplay = fake.airplay_targets();
+        Ok(Self {
+            harness,
+            fake,
+            enabled: true,
+            panel_open: false,
+            with_input: true,
+            multi_input: false,
+            airplay_loaded: initial_airplay,
+        })
+    }
+
+    fn tick(&mut self) {
+        self.harness.now_ms += 1000;
+        let now = self.harness.now();
+        let _ignored = self.harness.driver_mut().tick_feeds(now, WallTime::EPOCH);
+        self.harness
+            .driver_mut()
+            .flush_plugin_events(now, WallTime::EPOCH);
+    }
+
+    fn assert_bar_matches(&mut self) -> Result<(), Failure> {
+        let elements = self.harness.bar_elements()?;
+        let has_pill = elements
+            .iter()
+            .any(|el| el.get("label").and_then(Value::as_str) == Some("Audio"));
+        if has_pill != self.enabled {
+            return Err(Failure::mismatch("audio-bar-pill", self.enabled, has_pill));
+        }
+        Ok(())
+    }
+
+    fn assert_panel_matches(&mut self) -> Result<(), Failure> {
+        if !self.enabled || !self.panel_open {
+            return Ok(());
+        }
+        let elements = self.harness.surface_elements(PANEL_TARGET)?;
+        let has_output = elements
+            .iter()
+            .any(|el| el.get("label").and_then(Value::as_str) == Some("Output volume"));
+        if !has_output {
+            return Err(Failure::assert(
+                "missing-output-slider",
+                "expected 'Output volume' slider in panel",
+            ));
+        }
+        let has_input = elements
+            .iter()
+            .any(|el| el.get("label").and_then(Value::as_str) == Some("Input volume"));
+        if has_input != self.with_input {
+            return Err(Failure::mismatch(
+                "audio-input-slider",
+                self.with_input,
+                has_input,
+            ));
+        }
+        let has_second_mic = elements
+            .iter()
+            .any(|el| el.get("label").and_then(Value::as_str) == Some("USB Studio Mic"));
+        let expect_second_mic = self.with_input && self.multi_input;
+        if has_second_mic != expect_second_mic {
+            return Err(Failure::mismatch(
+                "audio-multi-input-list",
+                expect_second_mic,
+                has_second_mic,
+            ));
+        }
+        match &self.airplay_loaded {
+            Ok(targets) => {
+                for target in targets {
+                    let present = elements.iter().any(|el| {
+                        el.get("label").and_then(Value::as_str) == Some(target.name.as_str())
+                    });
+                    if !present {
+                        return Err(Failure::assert(
+                            "missing-airplay-row",
+                            format!("expected AirPlay target {:?}", target.name),
+                        ));
+                    }
+                }
+            }
+            Err(msg) => {
+                let present = elements
+                    .iter()
+                    .any(|el| el.get("text").and_then(Value::as_str) == Some(msg.as_str()));
+                if !present {
+                    return Err(Failure::assert(
+                        "missing-airplay-error",
+                        format!("expected AirPlay error {msg:?}"),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, action: AudioAction) -> Result<Value, Failure> {
+        match action {
+            AudioAction::SetVolume { scope, volume } => {
+                let _ok = self.fake.set_audio_volume(scope, volume);
+                self.tick();
+                self.assert_bar_matches()?;
+                self.assert_panel_matches()?;
+                Ok(json!({ "scope": scope, "volume": volume }))
+            }
+            AudioAction::SetMuted { scope, muted } => {
+                let _ok = self.fake.set_audio_muted(scope, muted);
+                self.tick();
+                self.assert_bar_matches()?;
+                self.assert_panel_matches()?;
+                Ok(json!({ "scope": scope, "muted": muted }))
+            }
+            AudioAction::ConfigureDevices {
+                multi_input,
+                with_input,
+            } => {
+                self.with_input = with_input;
+                self.multi_input = multi_input;
+                let devices = build_devices(with_input, multi_input);
+                let in_id = with_input.then(|| "builtin-in".to_owned());
+                self.fake
+                    .set_audio_devices(devices, Some("builtin-out".to_owned()), in_id);
+                self.tick();
+                self.assert_panel_matches()?;
+                Ok(json!({ "withInput": with_input, "multiInput": multi_input }))
+            }
+            AudioAction::SetAirplay { targets, error } => {
+                let next = match error {
+                    Some(msg) => Err(msg),
+                    None => Ok(targets),
+                };
+                self.fake.set_airplay_targets(next);
+                Ok(json!({ "updated": true }))
+            }
+            AudioAction::ClickBar => {
+                let res = self.harness.click(BAR_TARGET, "Audio".to_owned())?;
+                if self.enabled {
+                    self.panel_open = !self.panel_open;
+                    if self.panel_open {
+                        self.tick();
+                        self.airplay_loaded = self.fake.airplay_targets();
+                    }
+                    self.assert_panel_matches()?;
+                }
+                Ok(res)
+            }
+            AudioAction::ClickPanelControl { label } => {
+                let _ignored = self.fake.take_mutations();
+                let before = self.fake.audio_snapshot();
+                let res = self.harness.click(PANEL_TARGET, label.clone())?;
+                self.tick();
+                let mutations = self.fake.take_mutations();
+                if !self.enabled {
+                    if !mutations.is_empty() {
+                        return Err(Failure::assert(
+                            "unexpected-disabled-mutation",
+                            format!("did not expect mutations for {label:?}: {mutations:?}"),
+                        ));
+                    }
+                    return Ok(res);
+                }
+
+                let expected = match label.as_str() {
+                    "Mute output" => before
+                        .output
+                        .as_ref()
+                        .filter(|o| !o.muted.unwrap_or(false))
+                        .map(|_| FakeMutation::SetAudioMuted(AudioScope::Output, true)),
+                    "Unmute output" => before
+                        .output
+                        .as_ref()
+                        .filter(|o| o.muted.unwrap_or(false))
+                        .map(|_| FakeMutation::SetAudioMuted(AudioScope::Output, false)),
+                    "Mute input" => before
+                        .input
+                        .as_ref()
+                        .filter(|i| !i.muted.unwrap_or(false))
+                        .map(|_| FakeMutation::SetAudioMuted(AudioScope::Input, true)),
+                    "Unmute input" => before
+                        .input
+                        .as_ref()
+                        .filter(|i| i.muted.unwrap_or(false))
+                        .map(|_| FakeMutation::SetAudioMuted(AudioScope::Input, false)),
+                    "AirPods Pro" => Some(FakeMutation::SetDefaultAudioDevice(
+                        AudioScope::Output,
+                        "airpods-out".to_owned(),
+                    )),
+                    "MacBook Pro Speakers" => Some(FakeMutation::SetDefaultAudioDevice(
+                        AudioScope::Output,
+                        "builtin-out".to_owned(),
+                    )),
+                    "USB Studio Mic" if self.with_input && self.multi_input => Some(
+                        FakeMutation::SetDefaultAudioDevice(AudioScope::Input, "usb-in".to_owned()),
+                    ),
+                    "Living Room"
+                        if self.panel_open
+                            && self
+                                .airplay_loaded
+                                .as_ref()
+                                .is_ok_and(|ts| ts.iter().any(|t| t.name == "Living Room")) =>
+                    {
+                        Some(FakeMutation::SelectAirPlay("Living Room".to_owned()))
+                    }
+                    _ => None,
+                };
+                if let Some(expected_mut) = expected {
+                    if !mutations.contains(&expected_mut) {
+                        return Err(Failure::assert(
+                            "missing-audio-mutation",
+                            format!(
+                                "expected {expected_mut:?} for click {label:?}, got {mutations:?}"
+                            ),
+                        ));
+                    }
+                } else if !mutations.is_empty() {
+                    return Err(Failure::assert(
+                        "unexpected-audio-mutation",
+                        format!("unexpected mutations for {label:?}: {mutations:?}"),
+                    ));
+                }
+                Ok(res)
+            }
+            AudioAction::SetEnabled { enabled } => {
+                self.enabled = enabled;
+                if !enabled {
+                    self.panel_open = false;
+                }
+                self.harness.reload_config(&shell_config_json(enabled))?;
+                self.tick();
+                self.assert_bar_matches()?;
+                Ok(json!({ "enabled": enabled }))
+            }
+        }
+    }
+}
+
+struct AudioHost;
+
+impl Host for AudioHost {
+    type App = AudioApp;
+    type Action = AudioAction;
+    type Reply = Value;
+    type Snap = Value;
+
+    fn open(&self, _ctx: &HostCtx) -> Result<AudioApp, Failure> {
+        AudioApp::open()
+    }
+
+    fn act(
+        &self,
+        app: &mut AudioApp,
+        action: AudioAction,
+        _ctx: &HostCtx,
+    ) -> Result<Value, Failure> {
+        app.apply(action)
+    }
+
+    fn observe(&self, app: &AudioApp, _ctx: &HostCtx) -> Option<Value> {
+        Some(json!({
+            "enabled": app.enabled,
+            "panelOpen": app.panel_open,
+            "withInput": app.with_input,
+            "multiInput": app.multi_input,
+        }))
+    }
+}
+
+pub struct GaryAudioTest;
+
+impl Test for GaryAudioTest {
+    type State = ();
+    type Action = AudioAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "gary-audio".to_owned(),
+            description: Some(
+                "gary.audio menu bar item and panel: volume/mute, device switching, AirPlay load and select, enable/disable"
+                    .to_owned(),
+            ),
+            max_steps: Some(15),
+            bug: None,
+            services: None,
+            hosts: vec!["audio".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+            cover: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("audio", AudioHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<AudioAction>> {
+        vec![
+            Choice::exact(AudioAction::SetVolume {
+                scope: AudioScope::Output,
+                volume: 0.0,
+            }),
+            Choice::exact(AudioAction::SetVolume {
+                scope: AudioScope::Output,
+                volume: 0.25,
+            })
+            .weight(2),
+            Choice::exact(AudioAction::SetVolume {
+                scope: AudioScope::Output,
+                volume: 0.85,
+            })
+            .weight(2),
+            Choice::exact(AudioAction::SetMuted {
+                scope: AudioScope::Output,
+                muted: true,
+            })
+            .weight(2),
+            Choice::exact(AudioAction::SetMuted {
+                scope: AudioScope::Output,
+                muted: false,
+            })
+            .weight(2),
+            Choice::exact(AudioAction::SetMuted {
+                scope: AudioScope::Input,
+                muted: true,
+            }),
+            Choice::exact(AudioAction::SetMuted {
+                scope: AudioScope::Input,
+                muted: false,
+            }),
+            Choice::exact(AudioAction::ConfigureDevices {
+                with_input: false,
+                multi_input: false,
+            }),
+            Choice::exact(AudioAction::ConfigureDevices {
+                with_input: true,
+                multi_input: true,
+            })
+            .weight(2),
+            Choice::exact(AudioAction::ConfigureDevices {
+                with_input: true,
+                multi_input: false,
+            }),
+            Choice::exact(AudioAction::SetAirplay {
+                targets: vec![AirPlayTarget {
+                    name: "Living Room".to_owned(),
+                    selected: false,
+                }],
+                error: None,
+            }),
+            Choice::exact(AudioAction::SetAirplay {
+                targets: Vec::new(),
+                error: Some("airplay unavailable".to_owned()),
+            }),
+            Choice::exact(AudioAction::ClickBar).weight(3),
+            Choice::exact(AudioAction::ClickPanelControl {
+                label: "Mute output".to_owned(),
+            }),
+            Choice::exact(AudioAction::ClickPanelControl {
+                label: "Unmute output".to_owned(),
+            }),
+            Choice::exact(AudioAction::ClickPanelControl {
+                label: "Mute input".to_owned(),
+            }),
+            Choice::exact(AudioAction::ClickPanelControl {
+                label: "Unmute input".to_owned(),
+            }),
+            Choice::exact(AudioAction::ClickPanelControl {
+                label: "AirPods Pro".to_owned(),
+            }),
+            Choice::exact(AudioAction::ClickPanelControl {
+                label: "MacBook Pro Speakers".to_owned(),
+            }),
+            Choice::exact(AudioAction::ClickPanelControl {
+                label: "USB Studio Mic".to_owned(),
+            }),
+            Choice::exact(AudioAction::ClickPanelControl {
+                label: "Living Room".to_owned(),
+            }),
+            Choice::exact(AudioAction::SetEnabled { enabled: false }),
+            Choice::exact(AudioAction::SetEnabled { enabled: true }),
+        ]
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: AudioAction) -> Result<(), Failure> {
+        w.send("audio", action);
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ()>) -> Result<(), Failure> {
+        let app = w.app::<AudioApp>("audio");
+        app.harness.check_plugin_invariants(AUDIO_ID, app.enabled)?;
+        app.fake
+            .check_invariants()
+            .map_err(|v| Failure::assert("fake-invariants", v.to_string()))
+    }
+}

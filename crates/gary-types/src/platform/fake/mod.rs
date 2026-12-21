@@ -15,10 +15,10 @@ use crate::input::{Hotkey, HyperKeySpec};
 use crate::invariant::InvariantViolation;
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
-    AirPlayTarget, AppInfo, AppsSnapshot, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
-    BluetoothSnapshot, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, FocusSnapshot,
-    MediaCommand, NowPlayingSnapshot, Platform, PowerAction, RasterImage, SystemSnapshot,
-    WifiNetwork, WifiSnapshot,
+    AirPlayTarget, AppInfo, AppsSnapshot, AudioDeviceSummary, AudioScope, AudioSnapshot, AwakeMode,
+    BatterySnapshot, BluetoothSnapshot, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge,
+    FocusSnapshot, MediaCommand, NowPlayingSnapshot, Platform, PowerAction, RasterImage,
+    SystemSnapshot, WifiNetwork, WifiSnapshot,
 };
 
 pub use mutations::FakeMutation;
@@ -116,6 +116,21 @@ impl FakePlatform {
     /// Replaces the snapshot reported by [`Platform::now_playing_snapshot`].
     pub fn set_now_playing(&self, snapshot: NowPlayingSnapshot) {
         self.mutate(|g| g.now_playing = snapshot);
+    }
+
+    /// Replaces the audio endpoint list and active output/input device ids.
+    pub fn set_audio_devices(
+        &self,
+        devices: Vec<AudioDeviceSummary>,
+        output_id: Option<String>,
+        input_id: Option<String>,
+    ) {
+        self.mutate(|g| g.audio.set_devices(devices, output_id, input_id));
+    }
+
+    /// Replaces the result returned by [`Platform::airplay_targets`].
+    pub fn set_airplay_targets(&self, targets: Result<Vec<AirPlayTarget>, String>) {
+        self.mutate(|g| g.audio.set_airplay_targets(targets));
     }
 
     /// Returns the currently registered global hotkey set.
@@ -255,7 +270,7 @@ impl Platform for FakePlatform {
         self.mutate_record(|g| g.audio.set_muted(scope, muted))
     }
     fn set_default_audio_device(&self, scope: AudioScope, device_id: &str) -> bool {
-        self.mutate_record(|_| FakeMutation::SetDefaultAudioDevice(scope, device_id.to_owned()))
+        self.mutate_record(|g| g.audio.set_default_device(scope, device_id))
     }
     fn bluetooth_snapshot(&self) -> BluetoothSnapshot {
         self.with_state(|g| g.connectivity.bluetooth_snapshot())
@@ -317,10 +332,11 @@ impl Platform for FakePlatform {
         }
     }
     fn airplay_targets(&self) -> Result<Vec<AirPlayTarget>, String> {
-        media::airplay_targets()
+        self.with_state(|g| g.audio.airplay_targets())
+            .unwrap_or_else(media::airplay_targets)
     }
     fn select_airplay(&self, name: &str) -> Result<(), String> {
-        self.record(FakeMutation::SelectAirPlay(name.to_owned()));
+        self.mutate_record(|g| g.audio.select_airplay(name));
         Ok(())
     }
     fn wifi_set_power(&self, enabled: bool) -> Result<(), String> {
