@@ -10,6 +10,7 @@ pub mod bluetooth;
 pub mod clock;
 pub mod indicators;
 pub mod menu;
+pub mod network;
 pub mod now_playing;
 pub mod wm;
 
@@ -49,6 +50,7 @@ pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
         register::<clock::ClockPlugin>(),
         register::<indicators::IndicatorsPlugin>(),
         register::<menu::MenuPlugin>(),
+        register::<network::NetworkPlugin>(),
         register::<now_playing::NowPlayingPlugin>(),
         register::<wm::WmPlugin>(),
     ]
