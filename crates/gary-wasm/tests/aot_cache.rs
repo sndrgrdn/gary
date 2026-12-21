@@ -65,6 +65,42 @@ fn elapsed_ms<T>(f: impl FnOnce() -> T) -> (T, f64) {
 }
 
 #[test]
+fn cache_dir_rejects_symlinks_and_files_and_sets_private_permissions() {
+    let root = TempDir::new("security");
+    fs::create_dir_all(root.path()).expect("create temp root");
+
+    let file_path = root.path().join("not-a-dir");
+    fs::write(&file_path, b"hello").expect("write regular file");
+    assert!(matches!(
+        WasmEngine::with_cache_dir(Some(&file_path)),
+        Err(WasmError::Io(_))
+    ));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let target = root.path().join("real-target");
+        fs::create_dir_all(&target).expect("create target dir");
+        let link = root.path().join("cache-link");
+        symlink(&target, &link).expect("create symlink");
+        assert!(matches!(
+            WasmEngine::with_cache_dir(Some(&link)),
+            Err(WasmError::Io(_))
+        ));
+
+        let cache_dir = root.path().join("private-cache");
+        let _engine = WasmEngine::with_cache_dir(Some(&cache_dir)).expect("create private cache");
+        let mode = fs::symlink_metadata(&cache_dir)
+            .expect("stat cache dir")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "wasm cache directory must have 0700 mode");
+    }
+}
+
+#[test]
 fn cold_compile_populates_cache_and_warm_engine_reuses_it() {
     let Some(wasm_path) = fixture_audio_wasm() else {
         eprintln!("skipping aot_cache roundtrip test: gary_plugin_audio.wasm not found");
@@ -88,6 +124,7 @@ fn cold_compile_populates_cache_and_warm_engine_reuses_it() {
             "test.audio",
             Arc::clone(&platform),
             BTreeSet::new(),
+            BTreeSet::new(),
         )
         .expect("cold compile succeeds")
     });
@@ -108,6 +145,7 @@ fn cold_compile_populates_cache_and_warm_engine_reuses_it() {
             &bytes,
             "test.audio",
             platform,
+            BTreeSet::new(),
             BTreeSet::new(),
         )
         .expect("warm compile succeeds")
@@ -136,6 +174,7 @@ fn corrupt_wasm_returns_compile_error_and_does_not_poison_cache() {
             "test.corrupt",
             Arc::clone(&platform),
             BTreeSet::new(),
+            BTreeSet::new(),
         );
         assert!(
             matches!(res, Err(WasmError::Compile(_))),
@@ -152,6 +191,7 @@ fn corrupt_wasm_returns_compile_error_and_does_not_poison_cache() {
             "test.audio.same",
             Arc::clone(&platform),
             BTreeSet::new(),
+            BTreeSet::new(),
         )
         .expect("valid compile succeeds on same engine after corrupt inputs");
         slot.check_invariants()
@@ -164,6 +204,7 @@ fn corrupt_wasm_returns_compile_error_and_does_not_poison_cache() {
             &bytes,
             "test.audio.fresh",
             platform,
+            BTreeSet::new(),
             BTreeSet::new(),
         )
         .expect("valid compile succeeds on fresh engine sharing cache dir");
