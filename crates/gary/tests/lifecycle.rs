@@ -192,7 +192,20 @@ fn resolve_binary_prefers_executable_sibling_then_path_fallback() {
 
     let stack = resolve_stack_binaries(&exe, Some(path_var.as_os_str()));
     assert_eq!(stack.gary, exe);
-    assert_eq!(stack.garyd, Some(sibling_garyd));
+    assert_eq!(stack.garyd, Some(sibling_garyd.clone()));
+
+    let link_dir = dir.join("bin");
+    assert!(fs::create_dir_all(&link_dir).is_ok(), "create link dir");
+    let link_exe = link_dir.join("gary");
+    assert!(
+        std::os::unix::fs::symlink(&exe, &link_exe).is_ok(),
+        "symlink gary"
+    );
+    let canonical_garyd = fs::canonicalize(&sibling_garyd).expect("canonical garyd");
+    assert_eq!(
+        resolve_binary("garyd", &link_exe, None),
+        Some(canonical_garyd)
+    );
 
     drop(fs::remove_dir_all(dir));
 }

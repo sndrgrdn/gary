@@ -262,7 +262,7 @@ pub fn run_login(args: &[String], log_path: &Path) -> ProcessExit {
     match subcmd {
         LoginSubcommand::On => {
             let exe = match std::env::current_exe() {
-                Ok(p) => p,
+                Ok(raw_exe) => fs::canonicalize(&raw_exe).unwrap_or(raw_exe),
                 Err(e) => {
                     eprintln!("could not locate gary executable: {e}");
                     return ProcessExit::Error;

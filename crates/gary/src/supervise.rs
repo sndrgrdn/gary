@@ -41,10 +41,19 @@ fn is_executable_file(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
 }
 
-/// Resolves `name` beside `exe_path`, falling back to directories listed in `path_var`.
+/// Resolves `name` beside `exe_path` (or its canonical target), falling back to directories
+/// listed in `path_var`.
 #[must_use]
 pub fn resolve_binary(name: &str, exe_path: &Path, path_var: Option<&OsStr>) -> Option<PathBuf> {
     if let Some(dir) = exe_path.parent() {
+        let sibling = dir.join(name);
+        if is_executable_file(&sibling) {
+            return Some(sibling);
+        }
+    }
+    if let Ok(canon) = fs::canonicalize(exe_path)
+        && let Some(dir) = canon.parent()
+    {
         let sibling = dir.join(name);
         if is_executable_file(&sibling) {
             return Some(sibling);
