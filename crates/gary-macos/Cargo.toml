@@ -19,5 +19,8 @@ objc2-foundation = { workspace = true, features = ["NSArray", "NSDate", "NSDicti
 objc2-vision = { workspace = true, features = ["VNDetectBarcodesRequest", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
 serde_json = { workspace = true }
 
+[dev-dependencies]
+tear-pbt = { workspace = true }
+
 [lints]
 workspace = true

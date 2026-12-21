@@ -687,6 +687,7 @@ dependencies = [
  "objc2-foundation",
  "objc2-vision",
  "serde_json",
+ "tear-pbt",
 ]
 
 [[package]]

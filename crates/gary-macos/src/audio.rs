@@ -475,7 +475,14 @@ pub fn set_default_device(scope: AudioScope, device_id: &str) -> bool {
         AudioScope::Output => SEL_DEFAULT_OUT,
         AudioScope::Input => SEL_DEFAULT_IN,
     };
-    set_pod(K_AUDIO_OBJECT_SYSTEM, sel, SCOPE_GLOBAL, id)
+    let ok = set_pod(K_AUDIO_OBJECT_SYSTEM, sel, SCOPE_GLOBAL, id);
+    if ok {
+        AUDIO_CACHE.invalidate();
+        if matches!(scope, AudioScope::Output) {
+            crate::audio_taps::invalidate_inflight();
+        }
+    }
+    ok
 }
 
 #[cfg(test)]

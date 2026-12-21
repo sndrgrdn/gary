@@ -24,6 +24,7 @@ use crate::audio::{
 };
 use crate::spi::{self, dlopen_framework, dlsym_fn};
 
+pub(crate) use airplay::invalidate_inflight;
 pub use airplay::{airplay_targets, select_airplay};
 use dsp::{DspState, EqStage, MAX_CH};
 
