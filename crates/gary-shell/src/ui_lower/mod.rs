@@ -15,8 +15,8 @@ use gary_plugin_sdk::ui::{
 use gary_plugin_sdk::{Align, Icon, Justify, Tone, Weight};
 use gary_ui::{GlassKind, ListRowProps, ThemeTokens};
 use rune::{
-    Align as RuneAlign, Anim, Color, Cursor, Curve, Easing, El, Image, Pixels, ScrollSpec,
-    SurfaceFit, TextStyle, TxHandler, col, el, row, text,
+    Align as RuneAlign, Anim, Color, Cursor, Curve, Easing, El, Image, LoopSpec, Pixels,
+    ScrollSpec, SurfaceFit, TextStyle, TxHandler, col, el, row, text,
 };
 
 pub use artwork::ArtworkCache;
@@ -371,14 +371,57 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
             cx.render_icon(p.icon, p.size.unwrap_or(DEFAULT_ICON_SIZE), color)
         }
         UiNode::Label(p) => {
-            let mut style =
-                TextStyle::new(p.size.unwrap_or(DEFAULT_LABEL_SIZE), map_weight(p.weight));
+            let size = p.size.unwrap_or(DEFAULT_LABEL_SIZE);
+            let mut style = TextStyle::new(size, map_weight(p.weight));
             if p.tabular {
                 style = style.features("'tnum' 1");
             }
+            let color = resolve_tone(tokens, p.tone.unwrap_or(Tone::Fg));
+            if p.marquee {
+                let w = p.width.or(p.max_width).unwrap_or(200.0);
+                let est_text_px = (p.text.chars().count() as f32) * size * 0.62;
+                if est_text_px > w && !p.text.is_empty() {
+                    let gap = 36.0;
+                    let speed = 44.0;
+                    let period =
+                        ((f64::from(est_text_px) + f64::from(gap)) / speed).clamp(1.5, 30.0);
+                    let viewport_key = cx.next_key("marquee", &p.text);
+                    let copy = |idx: usize| {
+                        row()
+                            .key(format!("{viewport_key}:c{idx}"))
+                            .pr(gap)
+                            .shrink_by(0.0)
+                            .child(
+                                text(&p.text)
+                                    .font(style)
+                                    .color(color)
+                                    .nowrap()
+                                    .shrink_by(0.0),
+                            )
+                    };
+                    let track = row()
+                        .key(format!("{viewport_key}:track"))
+                        .shrink_by(0.0)
+                        .child(copy(0))
+                        .child(copy(1))
+                        .child(copy(2))
+                        .looping(
+                            LoopSpec::slide(period, [0.0, 0.0], [-1.0 / 3.0, 0.0])
+                                .easing(Easing::LINEAR),
+                        );
+                    return row().key(viewport_key).w(w).clip_x().child(track);
+                }
+                return text(&p.text)
+                    .font(style)
+                    .color(color)
+                    .align(map_align(p.align))
+                    .max_w(w)
+                    .nowrap()
+                    .truncate();
+            }
             let mut lbl = text(&p.text)
                 .font(style)
-                .color(resolve_tone(tokens, p.tone.unwrap_or(Tone::Fg)))
+                .color(color)
                 .align(map_align(p.align));
             if let Some(w) = p.width {
                 lbl = lbl.w(w);

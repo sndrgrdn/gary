@@ -57,6 +57,7 @@ pub struct Label {
     pub width: Option<f32>,
     pub max_width: Option<f32>,
     pub truncate: bool,
+    pub marquee: bool,
 }
 
 impl Label {
@@ -73,6 +74,7 @@ impl Label {
             width: None,
             max_width: None,
             truncate: false,
+            marquee: false,
         }
     }
 
@@ -129,6 +131,13 @@ impl Label {
     #[must_use]
     pub const fn truncate(mut self) -> Self {
         self.truncate = true;
+        self
+    }
+
+    /// Scrolls overflowing text continuously in a marquee ticker.
+    #[must_use]
+    pub const fn marquee(mut self) -> Self {
+        self.marquee = true;
         self
     }
 }

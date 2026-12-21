@@ -74,6 +74,20 @@ impl NowPlayingApp {
             .filter(|s| !s.is_empty())
     }
 
+    fn bar_label(&self) -> Option<String> {
+        let title = self.active_title()?;
+        let artist = self
+            .track
+            .as_ref()
+            .and_then(|s| s.artist.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        Some(match artist {
+            Some(a) => format!("{a} · {title}"),
+            None => title.to_owned(),
+        })
+    }
+
     fn tick(&mut self) {
         self.harness.now_ms += 200;
         let now = self.harness.now();
@@ -92,14 +106,14 @@ impl NowPlayingApp {
         if has_pill != expect_pill {
             return Err(Failure::mismatch("bar-pill", expect_pill, has_pill));
         }
-        if let Some(title) = expect_pill.then(|| self.active_title()).flatten() {
-            let has_title = elements
+        if let Some(expected_label) = expect_pill.then(|| self.bar_label()).flatten() {
+            let has_label = elements
                 .iter()
-                .any(|el| el.get("text").and_then(Value::as_str) == Some(title));
-            if !has_title {
+                .any(|el| el.get("text").and_then(Value::as_str) == Some(expected_label.as_str()));
+            if !has_label {
                 return Err(Failure::assert(
                     "missing-bar-title",
-                    format!("expected bar text {title:?}"),
+                    format!("expected bar text {expected_label:?}"),
                 ));
             }
         }

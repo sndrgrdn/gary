@@ -2,7 +2,7 @@
 
 use gary_plugin_sdk::{
     Align, CapabilityName, DragPhase, Effect, GaryPlugin, Icon, IconButton, Input, Justify, Label,
-    MediaCommand, MenuBarItem, Never, NonNegF64, NowPlayingSnapshot, Percent, PluginPresence,
+    MediaCommand, MenuBarItem, Millis, NonNegF64, NowPlayingSnapshot, Percent, PluginPresence,
     Slider, Stack, Surface, SurfaceEvent, Symbol, Tone, TopicCapability, Topics, Ui, Weight,
 };
 
@@ -12,12 +12,25 @@ const NOW_PLAYING_TOPIC: TopicCapability =
         None => panic!("nowplaying publishes a topic"),
     };
 
+const SEEK_SETTLE_MS: u64 = 1500;
+const SEEK_SETTLE_TOLERANCE_MS: f64 = 2000.0;
+
+/// Timer keys scheduled by [`NowPlayingPlugin`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum NowPlayingTimer {
+    SeekSettle,
+}
+
 /// Explicit interaction state for [`NowPlayingPlugin`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum NowPlayingState {
     #[default]
     Idle,
     Scrubbing(Percent),
+    Seeking {
+        target: Percent,
+        target_ms: u64,
+    },
 }
 
 /// UI actions emitted by [`NowPlayingPlugin`].
@@ -34,7 +47,7 @@ pub struct NowPlayingPlugin;
 impl GaryPlugin for NowPlayingPlugin {
     type State = NowPlayingState;
     type Event = NowPlayingEvent;
-    type Timer = Never;
+    type Timer = NowPlayingTimer;
 
     const ID: &'static str = "gary.now-playing";
     const NAME: &'static str = "Now Playing";
@@ -55,39 +68,94 @@ impl GaryPlugin for NowPlayingPlugin {
             Input::Action(NowPlayingEvent::TogglePanel) => {
                 (state, vec![Effect::SurfaceToggle(Surface::Panel)])
             }
-            Input::Action(NowPlayingEvent::Control(cmd)) => {
-                (state, vec![Effect::NowPlayingControl(cmd)])
-            }
-            Input::Action(NowPlayingEvent::Scrub(pct, phase)) => match phase {
-                DragPhase::Start | DragPhase::Move => (NowPlayingState::Scrubbing(pct), Vec::new()),
-                DragPhase::Cancel => (NowPlayingState::Idle, Vec::new()),
-                DragPhase::Commit => {
-                    let effects = match valid_duration(topics.now_playing.as_deref()) {
-                        Some(duration) => {
-                            let target = f64::from(pct.value()) * duration;
-                            vec![Effect::NowPlayingSeek(NonNegF64::clamped(target))]
-                        }
-                        None => Vec::new(),
-                    };
+            Input::Action(NowPlayingEvent::Control(cmd)) => match cmd {
+                MediaCommand::Previous | MediaCommand::Next => {
+                    let mut effects = vec![Effect::NowPlayingControl(cmd)];
+                    if let Some(cancel) = cancel_seek_effect(&state) {
+                        effects.push(cancel);
+                    }
                     (NowPlayingState::Idle, effects)
                 }
+                MediaCommand::Play | MediaCommand::Pause | MediaCommand::Toggle => {
+                    (state, vec![Effect::NowPlayingControl(cmd)])
+                }
             },
-            Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
-                (NowPlayingState::Idle, Vec::new())
-            }
+            Input::Action(NowPlayingEvent::Scrub(pct, phase)) => match phase {
+                DragPhase::Start | DragPhase::Move => (
+                    NowPlayingState::Scrubbing(pct),
+                    cancel_seek_effect(&state).into_iter().collect(),
+                ),
+                DragPhase::Cancel => (
+                    NowPlayingState::Idle,
+                    cancel_seek_effect(&state).into_iter().collect(),
+                ),
+                DragPhase::Commit => match valid_duration(topics.now_playing.as_deref()) {
+                    Some(duration) => {
+                        let target_secs = f64::from(pct.value()) * duration;
+                        let target_ms = (target_secs * 1000.0).round() as u64;
+                        (
+                            NowPlayingState::Seeking {
+                                target: pct,
+                                target_ms,
+                            },
+                            vec![
+                                Effect::NowPlayingSeek(NonNegF64::clamped(target_secs)),
+                                Effect::TimerSet {
+                                    key: NowPlayingTimer::SeekSettle,
+                                    delay: Millis::from_clamped(SEEK_SETTLE_MS),
+                                },
+                            ],
+                        )
+                    }
+                    None => (
+                        NowPlayingState::Idle,
+                        cancel_seek_effect(&state).into_iter().collect(),
+                    ),
+                },
+            },
+            Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => (
+                NowPlayingState::Idle,
+                cancel_seek_effect(&state).into_iter().collect(),
+            ),
             Input::Surface(
                 SurfaceEvent::Opened(_) | SurfaceEvent::Closed(Surface::MenuBarItem | Surface::Osd),
             ) => (state, Vec::new()),
             Input::Topic(_) => {
-                let next = if valid_duration(topics.now_playing.as_deref()).is_none() {
-                    NowPlayingState::Idle
-                } else {
-                    state
-                };
-                (next, Vec::new())
+                let has_valid_dur = valid_duration(topics.now_playing.as_deref()).is_some();
+                match state {
+                    NowPlayingState::Idle => (NowPlayingState::Idle, Vec::new()),
+                    NowPlayingState::Scrubbing(pct) => {
+                        let next = if has_valid_dur {
+                            NowPlayingState::Scrubbing(pct)
+                        } else {
+                            NowPlayingState::Idle
+                        };
+                        (next, Vec::new())
+                    }
+                    NowPlayingState::Seeking { target, target_ms } => {
+                        let settled = !has_valid_dur
+                            || topics
+                                .now_playing
+                                .as_deref()
+                                .and_then(|snap| snap.elapsed)
+                                .filter(|el| el.is_finite() && *el >= 0.0)
+                                .is_some_and(|el| {
+                                    (el * 1000.0 - target_ms as f64).abs()
+                                        <= SEEK_SETTLE_TOLERANCE_MS
+                                });
+                        if settled {
+                            (
+                                NowPlayingState::Idle,
+                                vec![Effect::TimerCancel(NowPlayingTimer::SeekSettle)],
+                            )
+                        } else {
+                            (NowPlayingState::Seeking { target, target_ms }, Vec::new())
+                        }
+                    }
+                }
             }
             Input::AsyncCompleted { .. } | Input::MediaKey(_) => (state, Vec::new()),
-            Input::TimerFired(timer) => match timer {},
+            Input::TimerFired(NowPlayingTimer::SeekSettle) => (NowPlayingState::Idle, Vec::new()),
         }
     }
 
@@ -97,7 +165,7 @@ impl GaryPlugin for NowPlayingPlugin {
                 let Some(snap) = topics.now_playing.as_deref() else {
                     return;
                 };
-                let Some(title) = active_title(snap) else {
+                let Some(label) = bar_label(snap) else {
                     return;
                 };
                 let (icon_tone, text_tone) = if snap.is_playing {
@@ -114,10 +182,10 @@ impl GaryPlugin for NowPlayingPlugin {
                     |ui| {
                         ui.symbol(Symbol::new(Icon::MusicNote).size(13.0).tone(icon_tone));
                         ui.label(
-                            Label::new(title)
+                            Label::new(label)
                                 .size(12.5)
-                                .max_width(180.0)
-                                .truncate()
+                                .max_width(200.0)
+                                .marquee()
                                 .tone(text_tone),
                         );
                     },
@@ -155,7 +223,8 @@ impl GaryPlugin for NowPlayingPlugin {
                     });
                     if let Some(duration) = valid_duration(Some(snap)) {
                         let (progress, shown_elapsed) = match *state {
-                            NowPlayingState::Scrubbing(pct) => {
+                            NowPlayingState::Scrubbing(pct)
+                            | NowPlayingState::Seeking { target: pct, .. } => {
                                 (pct, f64::from(pct.value()) * duration)
                             }
                             NowPlayingState::Idle => {
@@ -229,11 +298,27 @@ impl GaryPlugin for NowPlayingPlugin {
     }
 }
 
+fn cancel_seek_effect(state: &NowPlayingState) -> Option<Effect<NowPlayingTimer>> {
+    match state {
+        NowPlayingState::Seeking { .. } => Some(Effect::TimerCancel(NowPlayingTimer::SeekSettle)),
+        NowPlayingState::Idle | NowPlayingState::Scrubbing(_) => None,
+    }
+}
+
+fn trimmed_non_empty(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
 fn active_title(snap: &NowPlayingSnapshot) -> Option<&str> {
-    snap.title
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    trimmed_non_empty(snap.title.as_deref())
+}
+
+fn bar_label(snap: &NowPlayingSnapshot) -> Option<String> {
+    let title = active_title(snap)?;
+    Some(match trimmed_non_empty(snap.artist.as_deref()) {
+        Some(artist) => format!("{artist} · {title}"),
+        None => title.to_owned(),
+    })
 }
 
 fn valid_duration(snap: Option<&NowPlayingSnapshot>) -> Option<f64> {
@@ -242,16 +327,8 @@ fn valid_duration(snap: Option<&NowPlayingSnapshot>) -> Option<f64> {
 }
 
 fn subtitle(snap: &NowPlayingSnapshot) -> Option<String> {
-    let artist = snap
-        .artist
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let album = snap
-        .album
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
+    let artist = trimmed_non_empty(snap.artist.as_deref());
+    let album = trimmed_non_empty(snap.album.as_deref());
     match (artist, album) {
         (Some(a), Some(b)) => Some(format!("{a} · {b}")),
         (Some(a), None) => Some(a.to_owned()),
@@ -298,6 +375,62 @@ mod tests {
         })
     }
 
+    fn observe_optional_cancel(h: &mut Harness<NowPlayingPlugin>, active_token: &mut Option<u64>) {
+        if let Some(tok) = active_token.take() {
+            h.observe(&[HostEffect::TimerCancel(tok)]);
+        } else {
+            h.observe(&[]);
+        }
+    }
+
+    fn assert_seeking_panel(
+        h: &mut Harness<NowPlayingPlugin>,
+        expected_pct: Percent,
+        dur: f64,
+    ) -> Result<(), String> {
+        let rendered = h.render(Surface::Panel).expect("panel");
+        let shown_val = rendered.find_map(&mut |n| {
+            if let UiNode::Slider(s) = n {
+                Some(s.value)
+            } else {
+                None
+            }
+        });
+        if shown_val != Some(expected_pct) {
+            return Err(format!(
+                "slider mismatch: {shown_val:?} != {expected_pct:?}"
+            ));
+        }
+        let expected_elapsed = format_duration(f64::from(expected_pct.value()) * dur);
+        let has_elapsed = rendered
+            .find_map(&mut |n| {
+                if let UiNode::Label(l) = n
+                    && l.tabular
+                    && l.text == expected_elapsed
+                {
+                    Some(())
+                } else {
+                    None
+                }
+            })
+            .is_some();
+        if !has_elapsed {
+            return Err(format!(
+                "missing seeking elapsed label {expected_elapsed:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum StepEvent {
+        Scrub(DragPhase, Percent),
+        ClosePanel,
+        TimerFired,
+        Topic { elapsed: Option<f64>, has_dur: bool },
+        Control(MediaCommand),
+    }
+
     #[tear_pbt::test]
     fn bar_visibility_panel_transport_and_scrub_machine_hold() {
         let title_gen = gens::constant_from([None, Some(""), Some("   "), Some("Duality")]);
@@ -307,14 +440,39 @@ mod tests {
             gens::constant_from([None, Some(-5.0), Some(0.0), Some(f64::NAN), Some(187.0)]);
         let el_gen = gens::constant_from([None, Some(-1.0), Some(f64::INFINITY), Some(135.0)]);
         let pct_gen = gens::u32_range(0..=255).map(|n| Percent::clamped(n as f32 / 255.0));
-        let scrub_action_gen = gens::constant_from([
-            Some(DragPhase::Start),
-            Some(DragPhase::Move),
-            Some(DragPhase::Cancel),
-            Some(DragPhase::Commit),
-            None,
+        let event_gen = gens::one_of([
+            gens::tuple((
+                gens::constant_from([
+                    DragPhase::Start,
+                    DragPhase::Move,
+                    DragPhase::Cancel,
+                    DragPhase::Commit,
+                ]),
+                pct_gen,
+            ))
+            .map(|(p, pct)| StepEvent::Scrub(p, pct)),
+            gens::constant(StepEvent::ClosePanel),
+            gens::constant(StepEvent::TimerFired),
+            gens::tuple((
+                gens::constant_from([
+                    None,
+                    Some(-1.0),
+                    Some(f64::NAN),
+                    Some(0.0),
+                    Some(93.5),
+                    Some(180.0),
+                ]),
+                gens::bool(),
+            ))
+            .map(|(elapsed, has_dur)| StepEvent::Topic { elapsed, has_dur }),
+            gens::constant_from([
+                MediaCommand::Toggle,
+                MediaCommand::Previous,
+                MediaCommand::Next,
+            ])
+            .map(StepEvent::Control),
         ]);
-        let scrub_seq_gen = gens::vec(gens::tuple((scrub_action_gen, pct_gen)), 0..=16);
+        let seq_gen = gens::vec(event_gen, 0..=24);
 
         property(
             gens::tuple((
@@ -324,9 +482,9 @@ mod tests {
                 gens::bool(),
                 dur_gen,
                 el_gen,
-                scrub_seq_gen,
+                seq_gen,
             )),
-            |_cx, (title, artist, album, is_playing, duration, elapsed, scrub_seq)| {
+            |_cx, (title, artist, album, is_playing, duration, elapsed, seq)| {
                 let mut h = Harness::<NowPlayingPlugin>::new();
                 prop_assert_eq!(h.render(Surface::MenuBarItem), None);
 
@@ -362,10 +520,29 @@ mod tests {
                     return;
                 }
 
-                fn norm(s: Option<&str>) -> Option<&str> {
-                    s.map(str::trim).filter(|s| !s.is_empty())
-                }
-                let expected_subtitle = match (norm(artist), norm(album)) {
+                let expected_bar_label = match (trimmed_non_empty(artist), trimmed_non_empty(title))
+                {
+                    (Some(a), Some(t)) => format!("{a} · {t}"),
+                    (None, Some(t)) => t.to_owned(),
+                    (_, None) => {
+                        prop_assert!(false, "expected active title");
+                        return;
+                    }
+                };
+                let bar_tree = bar.expect("bar tree");
+                let actual_bar_label = bar_tree.find_map(&mut |n| {
+                    if let UiNode::Label(l) = n {
+                        prop_assert!(l.marquee);
+                        prop_assert_eq!(l.max_width, Some(200.0));
+                        Some(l.text.clone())
+                    } else {
+                        None
+                    }
+                });
+                prop_assert_eq!(actual_bar_label, Some(expected_bar_label));
+
+                let expected_subtitle = match (trimmed_non_empty(artist), trimmed_non_empty(album))
+                {
                     (Some(a), Some(b)) => Some(format!("{a} · {b}")),
                     (Some(a), None) => Some(a.to_owned()),
                     (None, Some(b)) => Some(b.to_owned()),
@@ -382,7 +559,6 @@ mod tests {
                 });
                 prop_assert_eq!(actual_subtitle, expected_subtitle);
 
-                let bar_tree = bar.expect("bar tree");
                 let (press, middle) = bar_tree
                     .find_map(&mut |n| {
                         if let UiNode::MenuBarItem(p) = n {
@@ -426,9 +602,12 @@ mod tests {
                     let expected_pct = Percent::clamped((expected_elapsed / dur) as f32);
                     prop_assert_eq!(initial_value, expected_pct);
 
-                    for (phase, pct) in scrub_seq {
-                        match phase {
-                            Some(p) => {
+                    let mut current_dur = Some(dur);
+                    let mut active_token: Option<u64> = None;
+
+                    for ev in seq {
+                        match ev {
+                            StepEvent::Scrub(p, pct) => {
                                 h.dispatch_ui(UiEvent::Change {
                                     action,
                                     value: pct,
@@ -440,27 +619,156 @@ mod tests {
                                             h.state(),
                                             &NowPlayingState::Scrubbing(pct)
                                         );
-                                        h.observe(&[]);
+                                        observe_optional_cancel(&mut h, &mut active_token);
                                     }
                                     DragPhase::Cancel => {
                                         prop_assert_eq!(h.state(), &NowPlayingState::Idle);
-                                        h.observe(&[]);
+                                        observe_optional_cancel(&mut h, &mut active_token);
                                     }
-                                    DragPhase::Commit => {
-                                        prop_assert_eq!(h.state(), &NowPlayingState::Idle);
-                                        let expected_seek =
-                                            NonNegF64::clamped(f64::from(pct.value()) * dur);
-                                        h.observe(&[HostEffect::NowPlayingSeek(expected_seek)]);
-                                    }
+                                    DragPhase::Commit => match current_dur {
+                                        Some(d) => {
+                                            let target_secs = f64::from(pct.value()) * d;
+                                            let target_ms = (target_secs * 1000.0).round() as u64;
+                                            prop_assert_eq!(
+                                                h.state(),
+                                                &NowPlayingState::Seeking {
+                                                    target: pct,
+                                                    target_ms,
+                                                }
+                                            );
+                                            let timers = h.active_timers();
+                                            let &[(key, new_tok)] = timers.as_slice() else {
+                                                prop_assert!(
+                                                    false,
+                                                    "expected 1 active timer, got {timers:?}"
+                                                );
+                                                return;
+                                            };
+                                            prop_assert_eq!(key, NowPlayingTimer::SeekSettle);
+                                            let mut expected_fx = vec![HostEffect::NowPlayingSeek(
+                                                NonNegF64::clamped(target_secs),
+                                            )];
+                                            if let Some(old_tok) = active_token.replace(new_tok) {
+                                                expected_fx.push(HostEffect::TimerCancel(old_tok));
+                                            }
+                                            expected_fx.push(HostEffect::TimerSet {
+                                                key: new_tok,
+                                                delay: Millis::from_clamped(SEEK_SETTLE_MS),
+                                            });
+                                            h.observe(&expected_fx);
+
+                                            prop_assert_eq!(
+                                                assert_seeking_panel(&mut h, pct, d),
+                                                Ok(())
+                                            );
+                                        }
+                                        None => {
+                                            prop_assert_eq!(h.state(), &NowPlayingState::Idle);
+                                            observe_optional_cancel(&mut h, &mut active_token);
+                                        }
+                                    },
                                 }
                             }
-                            None => {
+                            StepEvent::ClosePanel => {
                                 h.try_send(Input::Surface(SurfaceEvent::Closed(Surface::Panel)))
                                     .expect("close panel");
                                 prop_assert_eq!(h.state(), &NowPlayingState::Idle);
-                                h.observe(&[]);
+                                observe_optional_cancel(&mut h, &mut active_token);
+                            }
+                            StepEvent::TimerFired => {
+                                if let Some(tok) = active_token.take() {
+                                    h.try_fire_timer(tok).expect("fire timer");
+                                    prop_assert_eq!(h.state(), &NowPlayingState::Idle);
+                                    h.observe(&[]);
+                                } else {
+                                    h.try_fire_timer(999).expect("stale timer");
+                                    h.observe(&[]);
+                                }
+                            }
+                            StepEvent::Topic {
+                                elapsed: next_el,
+                                has_dur,
+                            } => {
+                                let next_dur = if has_dur { Some(dur) } else { None };
+                                current_dur = next_dur;
+                                let next_snap = NowPlayingSnapshot {
+                                    title: snap.title.clone(),
+                                    artist: snap.artist.clone(),
+                                    album: snap.album.clone(),
+                                    is_playing,
+                                    duration: next_dur,
+                                    elapsed: next_el,
+                                    artwork: None,
+                                };
+                                let before = h.state().clone();
+                                h.try_topic(TopicPayload::NowPlaying(Arc::new(next_snap)))
+                                    .expect("topic");
+                                match before {
+                                    NowPlayingState::Idle => {
+                                        prop_assert_eq!(h.state(), &NowPlayingState::Idle);
+                                        h.observe(&[]);
+                                    }
+                                    NowPlayingState::Scrubbing(pct) => {
+                                        let exp = if has_dur {
+                                            NowPlayingState::Scrubbing(pct)
+                                        } else {
+                                            NowPlayingState::Idle
+                                        };
+                                        prop_assert_eq!(h.state(), &exp);
+                                        h.observe(&[]);
+                                    }
+                                    NowPlayingState::Seeking { target, target_ms } => {
+                                        let settled = !has_dur
+                                            || next_el
+                                                .filter(|el| el.is_finite() && *el >= 0.0)
+                                                .is_some_and(|el| {
+                                                    (el * 1000.0 - target_ms as f64).abs()
+                                                        <= SEEK_SETTLE_TOLERANCE_MS
+                                                });
+                                        if settled {
+                                            prop_assert_eq!(h.state(), &NowPlayingState::Idle);
+                                            let tok = active_token.take().expect("active token");
+                                            h.observe(&[HostEffect::TimerCancel(tok)]);
+                                        } else {
+                                            prop_assert_eq!(
+                                                h.state(),
+                                                &NowPlayingState::Seeking { target, target_ms }
+                                            );
+                                            h.observe(&[]);
+                                            prop_assert_eq!(
+                                                assert_seeking_panel(&mut h, target, dur),
+                                                Ok(())
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                            StepEvent::Control(cmd) => {
+                                let id = match cmd {
+                                    MediaCommand::Previous => prev_id,
+                                    MediaCommand::Next => next_id,
+                                    MediaCommand::Toggle => toggle_id,
+                                    MediaCommand::Play | MediaCommand::Pause => unreachable!(),
+                                };
+                                h.dispatch_ui(UiEvent::Press(id));
+                                match cmd {
+                                    MediaCommand::Previous | MediaCommand::Next => {
+                                        prop_assert_eq!(h.state(), &NowPlayingState::Idle);
+                                        let mut expected_fx =
+                                            vec![HostEffect::NowPlayingControl(cmd)];
+                                        if let Some(tok) = active_token.take() {
+                                            expected_fx.push(HostEffect::TimerCancel(tok));
+                                        }
+                                        h.observe(&expected_fx);
+                                    }
+                                    MediaCommand::Toggle => {
+                                        h.observe(&[HostEffect::NowPlayingControl(cmd)]);
+                                    }
+                                    MediaCommand::Play | MediaCommand::Pause => unreachable!(),
+                                }
                             }
                         }
+                        prop_assert!(h.check_invariants().is_ok());
                     }
                 }
             },
