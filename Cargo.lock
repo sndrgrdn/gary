@@ -136,6 +136,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gary-launcher"
+version = "0.10.0-alpha.1"
+dependencies = [
+ "gary-types",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+]
+
+[[package]]
 name = "gary-macos"
 version = "0.10.0-alpha.1"
 dependencies = [
