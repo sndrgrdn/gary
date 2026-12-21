@@ -616,6 +616,8 @@ fn render_node(
                 .align(map_align(p.align));
             if let Some(w) = p.width {
                 lbl = lbl.w(w);
+            } else if !in_row && p.truncate {
+                lbl = lbl.w_full();
             }
             if p.truncate {
                 lbl = lbl.nowrap().truncate();
@@ -629,7 +631,7 @@ fn render_node(
             ) || p.children.iter().any(|cid| {
                 matches!(
                     tree.nodes.get(*cid as usize),
-                    Some(ui::Node::Slider(_) | ui::Node::Spacer)
+                    Some(ui::Node::Slider(_) | ui::Node::Spacer | ui::Node::Col(_))
                 )
             });
             let children =
@@ -694,5 +696,58 @@ mod tests {
             ValidatedTree::parse(invalid),
             Err(WasmError::InvalidTree(_))
         ));
+    }
+
+    #[test]
+    fn lowers_now_playing_artwork_row_with_truncating_labels() {
+        let tokens = ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()));
+        let tree = ValidatedTree::parse(ui::Tree {
+            nodes: vec![
+                ui::Node::NowPlayingArtwork(ui::ArtworkProps {
+                    size: 54.0,
+                    radius: Some(9.0),
+                }),
+                ui::Node::Label(ui::LabelProps {
+                    text: "A Very Long Track Title That Should Truncate".to_owned(),
+                    size: Some(13.0),
+                    weight: Some(ui::Weight::Semibold),
+                    tone: Some(ui::Tone::Fg),
+                    tabular: false,
+                    align: None,
+                    width: None,
+                    truncate: true,
+                }),
+                ui::Node::Label(ui::LabelProps {
+                    text: "Artist Name".to_owned(),
+                    size: Some(11.5),
+                    weight: Some(ui::Weight::Regular),
+                    tone: Some(ui::Tone::FgSecondary),
+                    tabular: false,
+                    align: None,
+                    width: None,
+                    truncate: true,
+                }),
+                ui::Node::Col(ui::StackProps {
+                    gap: 3.0,
+                    align: None,
+                    justify: None,
+                    children: vec![1, 2],
+                }),
+                ui::Node::Row(ui::StackProps {
+                    gap: 12.0,
+                    align: Some(ui::Align::Center),
+                    justify: None,
+                    children: vec![0, 3],
+                }),
+                ui::Node::Popover(ui::PopoverProps {
+                    width: 304.0,
+                    animate: false,
+                    children: vec![4],
+                }),
+            ],
+            root: 5,
+        })
+        .expect("valid now-playing row tree");
+        assert!(render_tree_to_el(&tokens, &tree).is_ok());
     }
 }
