@@ -7,15 +7,19 @@
 //! `dlopen`, keeping all Objective-C handles internal and exposing pure [`WifiSnapshot`] and
 //! [`WifiNetwork`] DTOs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
+use std::ffi::c_void;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use gary_types::{WifiNetwork, WifiSnapshot};
 use objc2::msg_send;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
+use objc2_core_foundation::{
+    CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, kCFRunLoopCommonModes,
+};
 use objc2_foundation::{NSArray, NSString};
 
 const CORE_WLAN_PATH: &str = "/System/Library/Frameworks/CoreWLAN.framework/CoreWLAN";
@@ -29,9 +33,30 @@ const CW_SECURITY_NONE: isize = 0;
 static CORE_WLAN_LOADED: OnceLock<bool> = OnceLock::new();
 static CORE_LOCATION_LOADED: OnceLock<bool> = OnceLock::new();
 static LATEST_SCAN: Mutex<Option<Vec<WifiNetwork>>> = Mutex::new(None);
-type LocationReply = mpsc::SyncSender<Result<(), String>>;
-type LocationSender = mpsc::Sender<LocationReply>;
-static LOCATION_WORKER: OnceLock<Option<LocationSender>> = OnceLock::new();
+enum LocationCmd {
+    AuthorizationStatus(mpsc::SyncSender<i32>),
+    RequestWhenInUse(mpsc::SyncSender<Result<(), String>>),
+}
+
+struct LocationWorker {
+    queue: Arc<Mutex<VecDeque<LocationCmd>>>,
+    runloop: CFRetained<CFRunLoop>,
+    source: CFRetained<CFRunLoopSource>,
+}
+
+// SAFETY: `CFRetain`/`CFRelease`, `CFRunLoopSourceSignal`, and `CFRunLoopWakeUp` are thread-safe
+// on retained CoreFoundation handles; `queue` is synchronized with a `Mutex`.
+unsafe impl Send for LocationWorker {}
+// SAFETY: `queue` is guarded by a `Mutex`; callers only invoke thread-safe CoreFoundation signal
+// and wake-up operations on `source` and `runloop`.
+unsafe impl Sync for LocationWorker {}
+
+struct LocationCallbackCtx {
+    queue: Arc<Mutex<VecDeque<LocationCmd>>>,
+    manager: Retained<AnyObject>,
+}
+
+static LOCATION_WORKER: OnceLock<Option<LocationWorker>> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq)]
 struct InterfaceReading {
@@ -63,46 +88,122 @@ fn cl_location_manager_class() -> Option<&'static AnyClass> {
     AnyClass::get(c"CLLocationManager")
 }
 
-fn spawn_location_worker() -> Option<LocationSender> {
-    let (tx, rx) = mpsc::channel::<LocationReply>();
+unsafe extern "C-unwind" fn location_source_perform(info: *mut c_void) {
+    if info.is_null() {
+        return;
+    }
+    // SAFETY: `info` points to `LocationCallbackCtx` kept alive on the `gary-location` thread
+    // until after the source is removed and invalidated.
+    let ctx = unsafe { &*(info.cast::<LocationCallbackCtx>()) };
+    let pending = {
+        let mut guard = ctx.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    };
+    for cmd in pending {
+        match cmd {
+            LocationCmd::AuthorizationStatus(reply) => {
+                let status: i32 = autoreleasepool(|_| {
+                    // SAFETY: `ctx.manager` is a live `CLLocationManager` owned by this thread;
+                    // `-authorizationStatus` (macOS 11+) returns `CLAuthorizationStatus` (`int`).
+                    unsafe { msg_send![&*ctx.manager, authorizationStatus] }
+                });
+                let _ignored = reply.send(status);
+            }
+            LocationCmd::RequestWhenInUse(reply) => {
+                autoreleasepool(|_| {
+                    // SAFETY: `ctx.manager` is a live `CLLocationManager` owned by this CFRunLoop
+                    // thread.
+                    let (): () = unsafe { msg_send![&*ctx.manager, requestWhenInUseAuthorization] };
+                });
+                drop(reply.send(Ok(())));
+            }
+        }
+    }
+}
+
+fn spawn_location_worker() -> Option<LocationWorker> {
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Option<LocationWorker>>(1);
     std::thread::Builder::new()
         .name("gary-location".to_owned())
         .spawn(move || {
             let Some(manager) = autoreleasepool(|_| -> Option<Retained<AnyObject>> {
                 let cls = cl_location_manager_class()?;
-                // SAFETY: Standard `[[CLLocationManager alloc] init]` via `+new` on this thread.
+                // SAFETY: Standard `[[CLLocationManager alloc] init]` via `+new` on this
+                // CFRunLoop thread.
                 let mgr: Option<Retained<AnyObject>> = unsafe { msg_send![cls, new] };
                 mgr
             }) else {
-                while let Ok(reply) = rx.recv() {
-                    drop(reply.send(Err("failed to initialize CLLocationManager".to_owned())));
-                }
+                drop(ready_tx.send(None));
                 return;
             };
-            while let Ok(reply) = rx.recv() {
-                autoreleasepool(|_| {
-                    // SAFETY: `manager` is created and retained on this worker thread.
-                    let (): () = unsafe { msg_send![&*manager, requestWhenInUseAuthorization] };
-                });
-                drop(reply.send(Ok(())));
-            }
+            let Some(runloop) = CFRunLoop::current() else {
+                autoreleasepool(|_| drop(manager));
+                drop(ready_tx.send(None));
+                return;
+            };
+            let queue = Arc::new(Mutex::new(VecDeque::new()));
+            let callback_ctx = Box::new(LocationCallbackCtx {
+                queue: Arc::clone(&queue),
+                manager,
+            });
+            let mut src_ctx = CFRunLoopSourceContext {
+                version: 0,
+                info: (&raw const *callback_ctx).cast_mut().cast::<c_void>(),
+                retain: None,
+                release: None,
+                copyDescription: None,
+                equal: None,
+                hash: None,
+                schedule: None,
+                cancel: None,
+                perform: Some(location_source_perform),
+            };
+            // SAFETY: `callback_ctx` outlives `source`, which is removed and invalidated on this
+            // thread before `callback_ctx` is dropped.
+            let Some(source) = (unsafe { CFRunLoopSource::new(None, 0, &mut src_ctx) }) else {
+                autoreleasepool(|_| drop(callback_ctx));
+                drop(ready_tx.send(None));
+                return;
+            };
+            // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
+            unsafe { runloop.add_source(Some(&source), kCFRunLoopCommonModes) };
+            drop(ready_tx.send(Some(LocationWorker {
+                queue,
+                runloop: runloop.clone(),
+                source: source.clone(),
+            })));
+            CFRunLoop::run();
+            // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
+            unsafe { runloop.remove_source(Some(&source), kCFRunLoopCommonModes) };
+            source.invalidate();
+            drop(source);
+            autoreleasepool(|_| drop(callback_ctx));
         })
-        .ok()
-        .map(|_| tx)
+        .ok()?;
+    ready_rx.recv().ok().flatten()
 }
 
-fn request_location_in_use() -> Result<(), String> {
+fn send_location_cmd<T>(
+    make_cmd: impl FnOnce(mpsc::SyncSender<T>) -> LocationCmd,
+) -> Result<T, String> {
     let worker = LOCATION_WORKER.get_or_init(spawn_location_worker);
-    let sender = worker
+    let worker = worker
         .as_ref()
         .ok_or_else(|| "failed to start Location worker".to_owned())?;
     let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    sender
-        .send(reply_tx)
-        .map_err(|_| "Location worker stopped".to_owned())?;
+    {
+        let mut guard = worker.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.push_back(make_cmd(reply_tx));
+    }
+    worker.source.signal();
+    worker.runloop.wake_up();
     reply_rx
         .recv()
-        .map_err(|_| "Location worker stopped".to_owned())?
+        .map_err(|_| "Location worker stopped".to_owned())
+}
+
+fn request_location_in_use() -> Result<(), String> {
+    send_location_cmd(LocationCmd::RequestWhenInUse)?
 }
 
 fn map_location_status(raw: i32) -> &'static str {
@@ -115,13 +216,10 @@ fn map_location_status(raw: i32) -> &'static str {
 }
 
 fn location_authorization_status() -> &'static str {
-    let Some(cls) = cl_location_manager_class() else {
+    if cl_location_manager_class().is_none() {
         return "notDetermined";
-    };
-    // SAFETY: `+[CLLocationManager authorizationStatus]` is a class method returning
-    // `CLAuthorizationStatus` (`int` / `i32`).
-    let status: i32 = unsafe { msg_send![cls, authorizationStatus] };
-    map_location_status(status)
+    }
+    send_location_cmd(LocationCmd::AuthorizationStatus).map_or("notDetermined", map_location_status)
 }
 
 fn clean_wifi_string(raw: Option<&str>) -> Option<String> {

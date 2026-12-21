@@ -175,15 +175,19 @@ impl ShellDriver {
             if &key.plugin == plugin && key.surface.as_str() == surface {
                 let size = match state {
                     gary_core::MountState::Mounted { rect, .. } => {
-                        let effective = self
-                            .measured_surface_rects
-                            .get(&(key.plugin.clone(), key.surface.as_str().to_owned()))
-                            .copied()
-                            .unwrap_or(*rect);
-                        (
-                            (effective.size.width as f32).max(1.0),
-                            (effective.size.height as f32).max(1.0),
-                        )
+                        if self.dirty.dirty_surfaces.contains(plugin) {
+                            default_surface_size(surface, self.shell.theme().bar.height as f32)
+                        } else {
+                            let effective = self
+                                .measured_surface_rects
+                                .get(&(key.plugin.clone(), key.surface.as_str().to_owned()))
+                                .copied()
+                                .unwrap_or(*rect);
+                            (
+                                (effective.size.width as f32).max(1.0),
+                                (effective.size.height as f32).max(1.0),
+                            )
+                        }
                     }
                     gary_core::MountState::Parked { .. } => {
                         default_surface_size(surface, self.shell.theme().bar.height as f32)

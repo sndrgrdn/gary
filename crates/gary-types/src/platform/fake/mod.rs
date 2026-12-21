@@ -358,6 +358,7 @@ impl Platform for FakePlatform {
         Ok("forgotten".to_owned())
     }
     fn wifi_request_location(&self) -> Result<String, String> {
+        self.record(FakeMutation::WifiRequestLocation);
         Ok("authorized".to_owned())
     }
     fn bluetooth_connect(&self, address: &str) -> Result<String, String> {

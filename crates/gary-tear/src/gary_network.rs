@@ -37,6 +37,19 @@ pub enum NetworkAction {
     },
 }
 
+fn trimmed_non_empty(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn needs_location(snap: &WifiSnapshot) -> bool {
+    let any_visible = trimmed_non_empty(snap.ssid.as_deref()).is_some()
+        || snap.networks.as_deref().is_some_and(|nets| {
+            nets.iter()
+                .any(|n| trimmed_non_empty(n.ssid.as_deref()).is_some())
+        });
+    snap.location != "authorized" && !any_visible
+}
+
 fn shell_config_json(enabled: bool) -> String {
     if enabled {
         format!(r#"{{ "enabled": ["{NETWORK_ID}"], "bar": {{ "right": ["{NETWORK_ID}"] }} }}"#)
@@ -169,7 +182,7 @@ impl NetworkApp {
                 }
             }
             Some(snap) => {
-                let expect_location = snap.location != "authorized";
+                let expect_location = needs_location(snap);
                 if has_label("Grant location access") != expect_location {
                     return Err(Failure::mismatch(
                         "location-action-visibility",
@@ -180,11 +193,7 @@ impl NetworkApp {
                 if !has_label("Scan") {
                     return Err(Failure::assert("missing-scan", "expected 'Scan' button"));
                 }
-                if let Some(ssid) = snap
-                    .ssid
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                if let Some(ssid) = trimmed_non_empty(snap.ssid.as_deref())
                     && !has_text(ssid)
                 {
                     return Err(Failure::assert(
@@ -259,9 +268,33 @@ impl NetworkApp {
                 }
                 Ok(res)
             }
-            NetworkAction::ClickGrantLocation => self
-                .harness
-                .click(PANEL_TARGET, "Grant location access".to_owned()),
+            NetworkAction::ClickGrantLocation => {
+                let _ignored = self.fake.take_mutations();
+                let res = self
+                    .harness
+                    .click(PANEL_TARGET, "Grant location access".to_owned())?;
+                let mutations = self.fake.take_mutations();
+                let expect_location = self.enabled
+                    && self.is_available()
+                    && self.is_powered()
+                    && self.wifi.as_ref().is_some_and(needs_location);
+                let saw = mutations
+                    .iter()
+                    .any(|m| matches!(m, FakeMutation::WifiRequestLocation));
+                if expect_location && !saw {
+                    return Err(Failure::assert(
+                        "missing-wifi-request-location-mutation",
+                        format!("expected WifiRequestLocation, got {mutations:?}"),
+                    ));
+                }
+                if !expect_location && saw {
+                    return Err(Failure::assert(
+                        "unexpected-wifi-request-location-mutation",
+                        format!("unexpected WifiRequestLocation mutation: {mutations:?}"),
+                    ));
+                }
+                Ok(res)
+            }
             NetworkAction::SetEnabled { enabled } => {
                 self.enabled = enabled;
                 if !enabled {
@@ -367,6 +400,26 @@ impl Test for GaryNetworkTest {
                 ssid: None,
                 rssi: None,
                 channel: None,
+                location: "notDetermined".to_owned(),
+            })
+            .weight(2),
+            Choice::exact(NetworkAction::PublishWifi {
+                available: true,
+                powered: true,
+                connected: true,
+                ssid: Some("GaryNet".to_owned()),
+                rssi: Some(-48),
+                channel: Some(36),
+                location: "notDetermined".to_owned(),
+            })
+            .weight(2),
+            Choice::exact(NetworkAction::PublishWifi {
+                available: true,
+                powered: true,
+                connected: false,
+                ssid: None,
+                rssi: None,
+                channel: None,
                 location: "denied".to_owned(),
             })
             .weight(2),
@@ -391,7 +444,7 @@ impl Test for GaryNetworkTest {
             }),
             Choice::exact(NetworkAction::ClickBar).weight(3),
             Choice::exact(NetworkAction::ClickPowerSwitch).weight(3),
-            Choice::exact(NetworkAction::ClickGrantLocation),
+            Choice::exact(NetworkAction::ClickGrantLocation).weight(2),
             Choice::exact(NetworkAction::SetEnabled { enabled: false }),
             Choice::exact(NetworkAction::SetEnabled { enabled: true }),
         ]

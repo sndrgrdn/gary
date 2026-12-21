@@ -33,6 +33,7 @@ pub enum FakeMutation {
     WifiSetPower(bool),
     WifiJoin(String, Option<String>),
     WifiForget(String),
+    WifiRequestLocation,
     BluetoothConnect(String),
     BluetoothDisconnect(String),
     BluetoothPair(String),

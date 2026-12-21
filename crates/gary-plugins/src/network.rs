@@ -264,8 +264,16 @@ fn is_powered(snap: &WifiSnapshot) -> bool {
     snap.power.unwrap_or(snap.powered)
 }
 
+fn has_visible_ssid(snap: &WifiSnapshot) -> bool {
+    trimmed_non_empty(snap.ssid.as_deref()).is_some()
+        || snap.networks.as_deref().is_some_and(|nets| {
+            nets.iter()
+                .any(|n| trimmed_non_empty(n.ssid.as_deref()).is_some())
+        })
+}
+
 fn needs_location(snap: &WifiSnapshot) -> bool {
-    snap.location != "authorized"
+    snap.location != "authorized" && !has_visible_ssid(snap)
 }
 
 fn trimmed_non_empty(raw: Option<&str>) -> Option<&str> {
@@ -469,12 +477,13 @@ mod tests {
     use gary_plugin_sdk::{HostEffect, TopicPayload, UiEvent, UiNode};
     use tear_pbt::prelude::*;
 
-    fn wifi_topic(
+    fn wifi_topic_with_networks(
         available: bool,
         powered: bool,
         connected: bool,
         ssid: Option<&str>,
         location: &str,
+        networks: Option<Vec<WifiNetwork>>,
     ) -> TopicPayload {
         TopicPayload::Wifi(Arc::new(WifiSnapshot {
             powered,
@@ -485,8 +494,19 @@ mod tests {
             ssid: ssid.map(str::to_owned),
             rssi: connected.then_some(-45),
             channel: connected.then_some(36),
+            networks,
             ..WifiSnapshot::default()
         }))
+    }
+
+    fn wifi_topic(
+        available: bool,
+        powered: bool,
+        connected: bool,
+        ssid: Option<&str>,
+        location: &str,
+    ) -> TopicPayload {
+        wifi_topic_with_networks(available, powered, connected, ssid, location, None)
     }
 
     fn find_menu_bar_symbol(tree: &UiNode) -> Option<(Icon, Option<Tone>)> {
@@ -544,10 +564,28 @@ mod tests {
                 gens::bool(),
                 gens::bool(),
                 gens::bool(),
-                gens::constant_from([None, Some("GaryLab"), Some("Cafe")]),
+                gens::constant_from([None, Some("   "), Some("GaryLab"), Some("Cafe")]),
                 gens::constant_from(["authorized", "denied", "restricted", "notDetermined"]),
+                gens::constant_from([None, Some(None), Some(Some("Guest"))]),
             )),
-            |_cx, (available, powered, connected, ssid, location)| {
+            |_cx, (available, powered, connected, ssid, location, scanned_ssid)| {
+                let networks = scanned_ssid.map(|net_ssid| {
+                    vec![WifiNetwork {
+                        ssid: net_ssid.map(str::to_owned),
+                        bssid: None,
+                        rssi: -50,
+                        noise: -90,
+                        channel: Some(36),
+                        secure: true,
+                        known: false,
+                    }]
+                });
+                let has_visible = trimmed_non_empty(ssid).is_some()
+                    || networks.as_deref().is_some_and(|nets| {
+                        nets.iter()
+                            .any(|n| trimmed_non_empty(n.ssid.as_deref()).is_some())
+                    });
+
                 let mut h = Harness::<NetworkPlugin>::new();
                 let before = h.render(Surface::MenuBarItem).expect("bar item");
                 prop_assert_eq!(
@@ -555,8 +593,10 @@ mod tests {
                     Some((Icon::WifiWarning, Some(Tone::FgMuted)))
                 );
 
-                h.try_topic(wifi_topic(available, powered, connected, ssid, location))
-                    .expect("wifi topic");
+                h.try_topic(wifi_topic_with_networks(
+                    available, powered, connected, ssid, location, networks,
+                ))
+                .expect("wifi topic");
 
                 let bar = h.render(Surface::MenuBarItem).expect("bar item");
                 let expected = if !available {
@@ -587,7 +627,7 @@ mod tests {
                 let has_location_btn = find_empty_action(&panel, "Grant location access").is_some();
                 prop_assert_eq!(
                     has_location_btn,
-                    available && powered && location != "authorized"
+                    available && powered && location != "authorized" && !has_visible
                 );
                 let switch_action = find_switch_action(&panel, "Wi-Fi power");
                 prop_assert_eq!(switch_action.is_some(), available);
