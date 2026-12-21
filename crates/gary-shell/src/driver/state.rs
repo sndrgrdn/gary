@@ -10,7 +10,10 @@ use gary_protocol::ProcessExit;
 use gary_script::PluginVm;
 use gary_types::{CapabilityName, Instant, PluginId, Topic};
 use gary_ui::ThemeTokens;
-use gary_wasm::{SymbolResolver, UiEventSink, WasmPluginSlot, render_tree_to_el_with_symbols};
+use gary_wasm::{
+    ArtworkCache, RenderAssets, SymbolResolver, UiEventSink, WasmPluginSlot,
+    render_tree_to_el_with_assets,
+};
 
 /// Catalog-derived bindings installed into a slot's host environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +52,7 @@ impl SlotRuntime {
     ) -> rune::El {
         match self {
             Self::Script(vm) => vm.view(cx),
-            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", tokens, sink, symbols)
+            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", tokens, sink, symbols, None)
                 .key(crate::bar_layout::wasm_bar_widget_key(plugin)),
         }
     }
@@ -61,12 +64,13 @@ impl SlotRuntime {
         cx: &rune::Cx<S>,
         sink: Option<UiEventSink>,
         symbols: Option<&SymbolResolver>,
+        artwork_cache: Option<&Rc<RefCell<ArtworkCache>>>,
     ) -> rune::El {
         match self {
             Self::Script(vm) => crate::headless::surface_el(vm, surface, cx),
             Self::Wasm(slot) => {
                 let tokens = ThemeTokens::from_theme(theme);
-                render_wasm_slot_el(slot, surface, &tokens, sink, symbols)
+                render_wasm_slot_el(slot, surface, &tokens, sink, symbols, artwork_cache)
             }
         }
     }
@@ -78,6 +82,7 @@ fn render_wasm_slot_el(
     tokens: &ThemeTokens,
     sink: Option<UiEventSink>,
     symbols: Option<&SymbolResolver>,
+    artwork_cache: Option<&Rc<RefCell<ArtworkCache>>>,
 ) -> rune::El {
     let Ok(mut guard) = slot.try_borrow_mut() else {
         return rune::el();
@@ -86,8 +91,22 @@ fn render_wasm_slot_el(
         Ok(Some(t)) => t,
         Ok(None) | Err(_) => return rune::el(),
     };
+    let artwork_url = guard.now_playing_artwork().map(str::to_owned);
     drop(guard);
-    render_tree_to_el_with_symbols(tokens, &tree, sink, symbols).unwrap_or_else(|_| rune::el())
+    let artwork_pixels = artwork_url
+        .as_deref()
+        .zip(artwork_cache)
+        .and_then(|(url, cache)| cache.try_borrow_mut().ok()?.resolve(url));
+    render_tree_to_el_with_assets(
+        tokens,
+        &tree,
+        sink,
+        RenderAssets {
+            symbols,
+            now_playing_artwork: artwork_pixels.as_ref(),
+        },
+    )
+    .unwrap_or_else(|_| rune::el())
 }
 
 /// Live plugin slot plus the exact host bindings it was booted with.

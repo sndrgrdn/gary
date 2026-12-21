@@ -26,8 +26,14 @@ fn push_wasm_ui_event(
 }
 
 impl ShellDriver {
-    /// Installs a wake callback fired whenever a live Wasm UI control queues an event.
+    /// Installs a wake callback fired whenever a live Wasm UI control, artwork decode, or async
+    /// host command produces work for the UI thread.
     pub fn set_ui_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
+        let cache = Rc::new(RefCell::new(gary_wasm::ArtworkCache::new(Arc::clone(
+            &wake,
+        ))));
+        self.artwork_cache = Some(Rc::clone(&cache));
+        self.headless.set_artwork_cache(Some(cache));
         self.ui_wake = Some(wake);
     }
 
@@ -209,6 +215,96 @@ impl ShellDriver {
                         }
                     }
                 }
+                HostCommand::WifiScan => {
+                    self.start_wifi_scan(slot.clone());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn has_pending_wasm_async_topics(&self) -> bool {
+        self.wasm_async_topics
+            .lock()
+            .is_ok_and(|queue| !queue.is_empty())
+    }
+
+    pub(crate) fn drain_wasm_async_topics(
+        &mut self,
+        now: Instant,
+        queue: &mut VecDeque<Event>,
+    ) -> bool {
+        let items = {
+            let Ok(mut guard) = self.wasm_async_topics.lock() else {
+                return false;
+            };
+            std::mem::take(&mut *guard)
+        };
+        if items.is_empty() {
+            return false;
+        }
+        for (slot, update) in items {
+            if self.invoke_wasm_slot(now, &slot, "async topic", queue, |w| w.on_topic(&update)) {
+                self.mark_slot_dirty(&slot);
+            }
+        }
+        true
+    }
+
+    fn start_wifi_scan(&self, slot: SlotKey) {
+        let first_waiter = {
+            let Ok(mut waiters) = self.wifi_scan_waiters.lock() else {
+                return;
+            };
+            let was_empty = waiters.is_empty();
+            if !waiters.contains(&slot) {
+                waiters.push(slot);
+            }
+            was_empty
+        };
+        if !first_waiter {
+            return;
+        }
+        let platform = Arc::clone(&self.platform);
+        let out_queue = Arc::clone(&self.wasm_async_topics);
+        let waiters = Arc::clone(&self.wifi_scan_waiters);
+        let wake = self.ui_wake.clone();
+        let out_err_queue = Arc::clone(&self.wasm_async_topics);
+        let err_waiters = Arc::clone(&self.wifi_scan_waiters);
+        let err_wake = self.ui_wake.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name("gary-wifi-scan".to_owned())
+            .spawn(move || {
+                let result = platform.wifi_scan().map(|list| {
+                    list.into_iter()
+                        .map(gary_wasm::wifi_network_to_wit)
+                        .collect::<Vec<_>>()
+                });
+                let drained = match waiters.lock() {
+                    Ok(mut guard) => std::mem::take(&mut *guard),
+                    Err(_) => return,
+                };
+                if let Ok(mut out) = out_queue.lock() {
+                    for target in drained {
+                        out.push((target, gary_wasm::TopicUpdate::WifiScan(result.clone())));
+                    }
+                }
+                if let Some(cb) = wake {
+                    cb();
+                }
+            })
+        {
+            let drained = match err_waiters.lock() {
+                Ok(mut guard) => std::mem::take(&mut *guard),
+                Err(_) => return,
+            };
+            let msg = format!("wifi scan thread failed: {err}");
+            if let Ok(mut out) = out_err_queue.lock() {
+                for target in drained {
+                    out.push((target, gary_wasm::TopicUpdate::WifiScan(Err(msg.clone()))));
+                }
+            }
+            if let Some(cb) = err_wake {
+                cb();
             }
         }
     }

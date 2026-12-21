@@ -27,7 +27,7 @@ use crate::domain::{
 };
 use crate::effects::Effect;
 use crate::plugin::{EffectRunner, GaryPlugin, Input, Runtime};
-use crate::ui::{UiEvent, UiNode, UiTree};
+use crate::ui::{DragPhase, UiEvent, UiNode, UiTree};
 
 struct WasmEffectRunner;
 
@@ -100,12 +100,7 @@ impl EffectRunner for WasmEffectRunner {
                 sanitize_non_neg_f64(seconds).unwrap_or(0.0),
             )),
             Effect::WifiSetPower(enabled) => unit_effect(gary::plugin::wifi::set_power(enabled)),
-            Effect::WifiScan => match gary::plugin::wifi::scan() {
-                Ok(list) => Some(Input::WifiScanned(
-                    list.into_iter().map(wifi_network_from_wit).collect(),
-                )),
-                Err(msg) => Some(Input::EffectFailed(msg)),
-            },
+            Effect::WifiScan => unit_effect(gary::plugin::wifi::scan()),
             Effect::WifiJoin { ssid, password } => {
                 unit_effect(gary::plugin::wifi::join(&ssid, password.as_deref()))
             }
@@ -372,6 +367,7 @@ fn now_playing_from_wit(s: gary::plugin::now_playing::Snapshot) -> NowPlayingSna
         playing: t.playing,
         elapsed_secs: t.elapsed_secs.and_then(sanitize_non_neg_f64),
         duration_secs: t.duration_secs.and_then(sanitize_non_neg_f64),
+        has_artwork: t.has_artwork,
     })
 }
 
@@ -459,9 +455,21 @@ fn topic_from_wit(u: gary::plugin::events::TopicUpdate) -> TopicUpdate {
             TopicUpdate::NowPlaying(now_playing_from_wit(s))
         }
         gary::plugin::events::TopicUpdate::Wifi(s) => TopicUpdate::Wifi(wifi_from_wit(s)),
+        gary::plugin::events::TopicUpdate::WifiScan(res) => TopicUpdate::WifiScan(
+            res.map(|list| list.into_iter().map(wifi_network_from_wit).collect()),
+        ),
         gary::plugin::events::TopicUpdate::PowerAwake(m) => {
             TopicUpdate::PowerAwake(awake_mode_from_wit(m))
         }
+    }
+}
+
+const fn drag_phase_from_wit(phase: gary::plugin::ui::DragPhase) -> DragPhase {
+    match phase {
+        gary::plugin::ui::DragPhase::Start => DragPhase::Start,
+        gary::plugin::ui::DragPhase::Move => DragPhase::Move,
+        gary::plugin::ui::DragPhase::Commit => DragPhase::Commit,
+        gary::plugin::ui::DragPhase::Cancel => DragPhase::Cancel,
     }
 }
 
@@ -480,6 +488,7 @@ fn ui_event_from_wit(ev: gary::plugin::ui::UiEvent) -> UiEvent {
         gary::plugin::ui::UiEvent::Change(c) => UiEvent::Change {
             action: c.action,
             value: Percent::clamped(c.value),
+            phase: drag_phase_from_wit(c.phase),
         },
         gary::plugin::ui::UiEvent::Select(s) => UiEvent::Select {
             action: s.action,
@@ -664,6 +673,9 @@ fn node_to_wit(node: UiNode) -> gary::plugin::ui::Node {
                 label: p.label,
                 active: p.active,
                 tone: p.tone.map(tone_to_wit),
+                size: p.size,
+                icon_size: p.icon_size,
+                round: p.round,
                 on_press: p.on_press,
             })
         }
@@ -689,6 +701,12 @@ fn node_to_wit(node: UiNode) -> gary::plugin::ui::Node {
                 selected: p.selected,
                 disabled: p.disabled,
                 on_select: p.on_select,
+            })
+        }
+        UiNode::NowPlayingArtwork(p) => {
+            gary::plugin::ui::Node::NowPlayingArtwork(gary::plugin::ui::ArtworkProps {
+                size: p.size,
+                radius: p.radius,
             })
         }
         UiNode::Symbol(p) => gary::plugin::ui::Node::Symbol(gary::plugin::ui::SymbolProps {

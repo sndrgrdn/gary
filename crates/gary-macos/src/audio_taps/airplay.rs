@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::ffi::c_void;
 use std::ptr::{NonNull, from_ref, null};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use gary_types::AirPlayTarget;
@@ -15,12 +15,97 @@ use objc2_core_graphics::CGEvent;
 use objc2_foundation::NSString;
 
 use crate::audio::local_non_airplay_output_names;
-use crate::cache::TtlCache;
 use crate::spi::{self, dlopen_framework, dlsym_fn};
 
 const SOUND_DEVICE_PREFIX: &str = "sound-device-";
-static AIRPLAY_CACHE: TtlCache<Result<Vec<AirPlayTarget>, String>> =
-    TtlCache::new(Duration::from_secs(120));
+
+struct FlightState<T> {
+    running: bool,
+    generation: u64,
+    last: Option<(u64, T)>,
+}
+
+struct SingleFlight<T> {
+    state: Mutex<FlightState<T>>,
+    done: Condvar,
+}
+
+struct FlightGuard<'a, T> {
+    flight: &'a SingleFlight<T>,
+    armed: bool,
+}
+
+impl<T> Drop for FlightGuard<'_, T> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = lock_unpoisoned(&self.flight.state);
+        state.running = false;
+        state.generation = state.generation.wrapping_add(1);
+        state.last = None;
+        self.flight.done.notify_all();
+    }
+}
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+impl<T: Clone> SingleFlight<T> {
+    const fn new() -> Self {
+        Self {
+            state: Mutex::new(FlightState {
+                running: false,
+                generation: 0,
+                last: None,
+            }),
+            done: Condvar::new(),
+        }
+    }
+
+    fn run(&self, f: impl FnOnce() -> T) -> T {
+        let mut state = lock_unpoisoned(&self.state);
+        let generation = loop {
+            if state.running {
+                let target_gen = state.generation;
+                while state.running && state.generation == target_gen {
+                    state = match self.done.wait(state) {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                }
+                if let Some((completed_gen, ref value)) = state.last
+                    && completed_gen == target_gen
+                {
+                    return value.clone();
+                }
+                continue;
+            }
+            state.running = true;
+            break state.generation;
+        };
+        drop(state);
+
+        let mut guard = FlightGuard {
+            flight: self,
+            armed: true,
+        };
+        let value = f();
+        let mut state = lock_unpoisoned(&self.state);
+        state.running = false;
+        state.generation = generation.wrapping_add(1);
+        state.last = Some((generation, value.clone()));
+        self.done.notify_all();
+        guard.armed = false;
+        value
+    }
+}
+
+static AIRPLAY_FLIGHT: SingleFlight<Result<Vec<AirPlayTarget>, String>> = SingleFlight::new();
 
 type Ptr = *const c_void;
 type MutPtr = *mut c_void;
@@ -264,27 +349,9 @@ fn with_sound_outputs<T>(
     body(&rows)
 }
 
-fn cached_airplay_targets(
-    cache: &TtlCache<Result<Vec<AirPlayTarget>, String>>,
-    fetch: impl FnOnce() -> Result<Vec<AirPlayTarget>, String>,
-) -> Result<Vec<AirPlayTarget>, String> {
-    let mut is_leader = false;
-    let result = cache
-        .get_or_refresh(|| {
-            is_leader = true;
-            fetch()
-        })
-        .as_ref()
-        .clone();
-    if is_leader && result.is_err() {
-        cache.invalidate();
-    }
-    result
-}
-
 /// Lists available AirPlay targets by automating Control Center's Sound module via Accessibility.
 pub fn airplay_targets() -> Result<Vec<AirPlayTarget>, String> {
-    cached_airplay_targets(&AIRPLAY_CACHE, || {
+    AIRPLAY_FLIGHT.run(|| {
         let local = local_non_airplay_output_names();
         with_sound_outputs(|rows| {
             let outputs: Vec<AirPlayTarget> = rows.iter().map(|(t, _)| t.clone()).collect();
@@ -295,7 +362,7 @@ pub fn airplay_targets() -> Result<Vec<AirPlayTarget>, String> {
 
 /// Selects the named AirPlay speaker via Control Center's Sound module.
 pub fn select_airplay(name: &str) -> Result<(), String> {
-    let result = with_sound_outputs(|rows| {
+    with_sound_outputs(|rows| {
         let Some((target, el)) = rows.iter().find(|(t, _)| t.name == name) else {
             return Err(format!("Control Center has no sound output {name}"));
         };
@@ -303,9 +370,7 @@ pub fn select_airplay(name: &str) -> Result<(), String> {
             ax_press(el);
         }
         Ok(())
-    });
-    AIRPLAY_CACHE.invalidate();
-    result
+    })
 }
 
 #[cfg(test)]
@@ -337,43 +402,85 @@ mod tests {
     }
 
     #[test]
-    fn airplay_cache_caches_ok_retries_err_and_invalidates() {
+    fn airplay_single_flight_fetches_fresh_on_sequential_calls() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let cache = TtlCache::new(Duration::from_secs(120));
+        let flight = SingleFlight::new();
         let calls = AtomicUsize::new(0);
-
-        let err = cached_airplay_targets(&cache, || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Err("unavailable".to_owned())
-        });
-        assert_eq!(err, Err("unavailable".to_owned()));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-
         let sample = vec![AirPlayTarget {
             name: "HomePod".to_owned(),
             selected: false,
         }];
-        let first = cached_airplay_targets(&cache, || {
+
+        let first = flight.run(|| {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(sample.clone())
         });
-        assert_eq!(first.as_ref(), Ok(&sample));
+        assert_eq!(first, Ok(sample));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let second = flight.run(|| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err("unavailable".to_owned())
+        });
+        assert_eq!(second, Err("unavailable".to_owned()));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
 
-        let second = cached_airplay_targets(&cache, || {
+        let third = flight.run(|| {
             calls.fetch_add(1, Ordering::SeqCst);
             Ok(Vec::new())
         });
-        assert_eq!(second.as_ref(), Ok(&sample));
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-
-        cache.invalidate();
-        let third = cached_airplay_targets(&cache, || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            Ok(Vec::new())
-        });
-        assert_eq!(third.as_ref(), Ok(&Vec::new()));
+        assert_eq!(third, Ok(Vec::new()));
         assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "single-flight unit test holds the first probe open briefly to coalesce a concurrent caller"
+    )]
+    fn airplay_single_flight_coalesces_concurrent_calls() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+
+        let flight = Arc::new(SingleFlight::<Result<Vec<AirPlayTarget>, String>>::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(3));
+        let sample = vec![AirPlayTarget {
+            name: "Living Room".to_owned(),
+            selected: true,
+        }];
+
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let flight = Arc::clone(&flight);
+                let calls = Arc::clone(&calls);
+                let barrier = Arc::clone(&barrier);
+                let sample = sample.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    flight.run(|| {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(30));
+                        Ok(sample)
+                    })
+                })
+            })
+            .collect();
+        barrier.wait();
+        for handle in handles {
+            assert_eq!(
+                handle.join().expect("probe thread joins"),
+                Ok(sample.clone())
+            );
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let next = flight.run(|| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        });
+        assert_eq!(next, Ok(Vec::new()));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

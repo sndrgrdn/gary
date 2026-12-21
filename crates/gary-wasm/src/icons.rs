@@ -10,125 +10,58 @@ use crate::slot::gary::plugin::ui;
 
 const ICON_CACHE_LIMIT: usize = 256;
 
-type IconCacheKey = (u8, u32, [u8; 3]);
+type IconCacheKey = (u8, u32);
 
 thread_local! {
     static ICON_CACHE: RefCell<BTreeMap<IconCacheKey, Pixels>> =
         const { RefCell::new(BTreeMap::new()) };
 }
 
-fn linear_channel_to_srgb_u8(c: f32) -> u8 {
-    let c = crate::clamp_unit(c);
-    let s = if c <= 0.003_130_8 {
-        12.92 * c
-    } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
-    };
-    (s.clamp(0.0, 1.0) * 255.0).round() as u8
-}
-
-fn color_to_srgb_rgb(color: Color) -> [u8; 3] {
-    [
-        linear_channel_to_srgb_u8(color.r),
-        linear_channel_to_srgb_u8(color.g),
-        linear_channel_to_srgb_u8(color.b),
-    ]
-}
-
-const fn icon_cache_key(icon: ui::Icon) -> u8 {
+fn sf_symbol_name(icon: ui::Icon) -> Option<&'static str> {
     match icon {
-        ui::Icon::SpeakerSlash => 0,
-        ui::Icon::SpeakerWave1 => 1,
-        ui::Icon::SpeakerWave2 | ui::Icon::SpeakerWave3 => 2,
-        ui::Icon::Headphones => 3,
-        ui::Icon::AirplayAudio => 4,
-        ui::Icon::BluetoothWave => 5,
-        ui::Icon::Display => 6,
-        ui::Icon::Iphone => 7,
-        ui::Icon::Mic => 8,
-        ui::Icon::HifiSpeaker => 9,
-        ui::Icon::Checkmark => 10,
-        ui::Icon::SunMax => 11,
-        ui::Icon::SunMin => 12,
-        ui::Icon::Clock => 13,
-        ui::Icon::Wifi => 14,
-        ui::Icon::BatteryFull => 15,
-        ui::Icon::Warning => 16,
-        ui::Icon::Settings => 17,
-        ui::Icon::AntennaSlash => 18,
-        ui::Icon::Keyboard => 19,
-        ui::Icon::Mouse => 20,
-        ui::Icon::Watch => 21,
-        ui::Icon::Ipad => 22,
-        ui::Icon::LockShield => 23,
-        ui::Icon::WifiSlash => 24,
-        ui::Icon::WifiWarning => 25,
-        ui::Icon::Refresh => 26,
-        ui::Icon::MusicNote => 27,
-        ui::Icon::Play => 28,
-        ui::Icon::Pause => 29,
-        ui::Icon::Forward => 30,
-        ui::Icon::Backward => 31,
-        ui::Icon::Battery75 => 32,
-        ui::Icon::Battery50 => 33,
-        ui::Icon::Battery25 => 34,
-        ui::Icon::Battery0 => 35,
-        ui::Icon::BatteryCharging => 36,
-        ui::Icon::Bolt => 37,
-        ui::Icon::Moon => 38,
-        ui::Icon::CupSaucer => 39,
-        ui::Icon::Lock => 40,
-        ui::Icon::Power => 41,
-        ui::Icon::RotateCcw => 42,
-    }
-}
-
-fn sf_symbol_name(icon: ui::Icon) -> &'static str {
-    match icon {
-        ui::Icon::SpeakerSlash => "speaker.slash.fill",
-        ui::Icon::SpeakerWave1 => "speaker.wave.1.fill",
-        ui::Icon::SpeakerWave2 => "speaker.wave.2.fill",
-        ui::Icon::SpeakerWave3 => "speaker.wave.3.fill",
-        ui::Icon::Headphones => "headphones",
-        ui::Icon::AirplayAudio => "airplayaudio",
-        ui::Icon::BluetoothWave => "dot.radiowaves.left.and.right",
-        ui::Icon::Display => "display",
-        ui::Icon::Iphone => "iphone",
-        ui::Icon::Mic => "mic.fill",
-        ui::Icon::HifiSpeaker => "hifispeaker.fill",
-        ui::Icon::Checkmark => "checkmark",
-        ui::Icon::SunMax => "sun.max.fill",
-        ui::Icon::SunMin => "sun.min.fill",
-        ui::Icon::Clock => "clock",
-        ui::Icon::Wifi => "wifi",
-        ui::Icon::BatteryFull => "battery.100",
-        ui::Icon::Warning => "exclamationmark.triangle.fill",
-        ui::Icon::Settings => "gearshape",
-        ui::Icon::AntennaSlash => "antenna.radiowaves.left.and.right.slash",
-        ui::Icon::Keyboard => "keyboard",
-        ui::Icon::Mouse => "computermouse",
-        ui::Icon::Watch => "applewatch",
-        ui::Icon::Ipad => "ipad",
-        ui::Icon::LockShield => "lock.shield",
-        ui::Icon::WifiSlash => "wifi.slash",
-        ui::Icon::WifiWarning => "wifi.exclamationmark",
-        ui::Icon::Refresh => "arrow.clockwise",
-        ui::Icon::MusicNote => "music.note",
-        ui::Icon::Play => "play.fill",
-        ui::Icon::Pause => "pause.fill",
-        ui::Icon::Forward => "forward.fill",
-        ui::Icon::Backward => "backward.fill",
-        ui::Icon::Battery75 => "battery.75",
-        ui::Icon::Battery50 => "battery.50",
-        ui::Icon::Battery25 => "battery.25",
-        ui::Icon::Battery0 => "battery.0",
-        ui::Icon::BatteryCharging => "battery.100.bolt",
-        ui::Icon::Bolt => "bolt.fill",
-        ui::Icon::Moon => "moon.fill",
-        ui::Icon::CupSaucer => "cup.and.saucer.fill",
-        ui::Icon::Lock => "lock.fill",
-        ui::Icon::Power => "power",
-        ui::Icon::RotateCcw => "arrow.counterclockwise",
+        ui::Icon::SpeakerSlash => Some("speaker.slash.fill"),
+        ui::Icon::SpeakerWave1 => Some("speaker.wave.1.fill"),
+        ui::Icon::SpeakerWave2 => Some("speaker.wave.2.fill"),
+        ui::Icon::SpeakerWave3 => Some("speaker.wave.3.fill"),
+        ui::Icon::Headphones => Some("headphones"),
+        ui::Icon::AirplayAudio => Some("airplayaudio"),
+        ui::Icon::BluetoothWave | ui::Icon::AntennaSlash => None,
+        ui::Icon::Display => Some("display"),
+        ui::Icon::Iphone => Some("iphone"),
+        ui::Icon::Mic => Some("mic.fill"),
+        ui::Icon::HifiSpeaker => Some("hifispeaker.fill"),
+        ui::Icon::Checkmark => Some("checkmark"),
+        ui::Icon::SunMax => Some("sun.max.fill"),
+        ui::Icon::SunMin => Some("sun.min.fill"),
+        ui::Icon::Clock => Some("clock"),
+        ui::Icon::Wifi => Some("wifi"),
+        ui::Icon::BatteryFull => Some("battery.100"),
+        ui::Icon::Warning => Some("exclamationmark.triangle.fill"),
+        ui::Icon::Settings => Some("gearshape"),
+        ui::Icon::Keyboard => Some("keyboard"),
+        ui::Icon::Mouse => Some("computermouse"),
+        ui::Icon::Watch => Some("applewatch"),
+        ui::Icon::Ipad => Some("ipad"),
+        ui::Icon::LockShield => Some("lock.shield"),
+        ui::Icon::WifiSlash => Some("wifi.slash"),
+        ui::Icon::WifiWarning => Some("wifi.exclamationmark"),
+        ui::Icon::Refresh => Some("arrow.clockwise"),
+        ui::Icon::MusicNote => Some("music.note"),
+        ui::Icon::Play => Some("play.fill"),
+        ui::Icon::Pause => Some("pause.fill"),
+        ui::Icon::Forward => Some("forward.fill"),
+        ui::Icon::Backward => Some("backward.fill"),
+        ui::Icon::Battery75 => Some("battery.75"),
+        ui::Icon::Battery50 => Some("battery.50"),
+        ui::Icon::Battery25 => Some("battery.25"),
+        ui::Icon::Battery0 => Some("battery.0"),
+        ui::Icon::BatteryCharging => Some("battery.100.bolt"),
+        ui::Icon::Bolt => Some("bolt.fill"),
+        ui::Icon::Moon => Some("moon.fill"),
+        ui::Icon::CupSaucer => Some("cup.and.saucer.fill"),
+        ui::Icon::Lock => Some("lock.fill"),
+        ui::Icon::Power => Some("power"),
+        ui::Icon::RotateCcw => Some("arrow.counterclockwise"),
     }
 }
 
@@ -181,7 +114,7 @@ fn icon_svg_body(icon: ui::Icon) -> &'static str {
             r#"<circle cx="12" cy="12" r="3"/><path d="M12 2v3"/><path d="M12 19v3"/><path d="M4.22 4.22l2.12 2.12"/><path d="M17.66 17.66l2.12 2.12"/><path d="M2 12h3"/><path d="M19 12h3"/><path d="M4.22 19.78l2.12-2.12"/><path d="M17.66 6.34l2.12-2.12"/>"#
         }
         ui::Icon::AntennaSlash => {
-            r#"<path d="M4.9 4.9 19.1 19.1"/><path d="M16.24 7.76a6 6 0 0 1 0 8.49"/><path d="M7.76 16.24a6 6 0 0 1 0-8.49"/><circle cx="12" cy="12" r="1"/>"#
+            r#"<path d="m17 17-5 5V12l-5 5"/><path d="m2 2 20 20"/><path d="M14.5 9.5 17 7l-5-5v4.5"/>"#
         }
         ui::Icon::Keyboard => {
             r#"<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="6" y1="9" x2="6.01" y2="9"/><line x1="10" y1="9" x2="10.01" y2="9"/><line x1="14" y1="9" x2="14.01" y2="9"/><line x1="18" y1="9" x2="18.01" y2="9"/><line x1="7" y1="15" x2="17" y2="15"/>"#
@@ -252,6 +185,54 @@ fn icon_svg_body(icon: ui::Icon) -> &'static str {
     }
 }
 
+const fn icon_cache_key(icon: ui::Icon) -> u8 {
+    match icon {
+        ui::Icon::SpeakerSlash => 0,
+        ui::Icon::SpeakerWave1 => 1,
+        ui::Icon::SpeakerWave2 | ui::Icon::SpeakerWave3 => 2,
+        ui::Icon::Headphones => 3,
+        ui::Icon::AirplayAudio => 4,
+        ui::Icon::BluetoothWave => 5,
+        ui::Icon::Display => 6,
+        ui::Icon::Iphone => 7,
+        ui::Icon::Mic => 8,
+        ui::Icon::HifiSpeaker => 9,
+        ui::Icon::Checkmark => 10,
+        ui::Icon::SunMax => 11,
+        ui::Icon::SunMin => 12,
+        ui::Icon::Clock => 13,
+        ui::Icon::Wifi => 14,
+        ui::Icon::BatteryFull => 15,
+        ui::Icon::Warning => 16,
+        ui::Icon::Settings => 17,
+        ui::Icon::AntennaSlash => 18,
+        ui::Icon::Keyboard => 19,
+        ui::Icon::Mouse => 20,
+        ui::Icon::Watch => 21,
+        ui::Icon::Ipad => 22,
+        ui::Icon::LockShield => 23,
+        ui::Icon::WifiSlash => 24,
+        ui::Icon::WifiWarning => 25,
+        ui::Icon::Refresh => 26,
+        ui::Icon::MusicNote => 27,
+        ui::Icon::Play => 28,
+        ui::Icon::Pause => 29,
+        ui::Icon::Forward => 30,
+        ui::Icon::Backward => 31,
+        ui::Icon::Battery75 => 32,
+        ui::Icon::Battery50 => 33,
+        ui::Icon::Battery25 => 34,
+        ui::Icon::Battery0 => 35,
+        ui::Icon::BatteryCharging => 36,
+        ui::Icon::Bolt => 37,
+        ui::Icon::Moon => 38,
+        ui::Icon::CupSaucer => 39,
+        ui::Icon::Lock => 40,
+        ui::Icon::Power => 41,
+        ui::Icon::RotateCcw => 42,
+    }
+}
+
 pub(crate) fn render_icon(
     icon: ui::Icon,
     size: f32,
@@ -259,7 +240,8 @@ pub(crate) fn render_icon(
     symbols: Option<&SymbolResolver>,
 ) -> El {
     if let Some(resolver) = symbols
-        && let Some(img) = resolver(sf_symbol_name(icon), size)
+        && let Some(name) = sf_symbol_name(icon)
+        && let Some(img) = resolver(name, size)
     {
         return el()
             .size(size, size)
@@ -268,21 +250,20 @@ pub(crate) fn render_icon(
             .pixels_tint(color);
     }
 
-    let rgb = color_to_srgb_rgb(color);
     let px = (size * 2.0).round().max(16.0) as u32;
-    let key = (icon_cache_key(icon), px, rgb);
+    let key = (icon_cache_key(icon), px);
     let cached = ICON_CACHE.with(|cache| cache.borrow().get(&key).cloned());
     if let Some(pixels) = cached {
         return el()
             .size(size, size)
             .shrink_by(0.0)
-            .pixels_fit(&pixels, SurfaceFit::Fit);
+            .pixels_fit(&pixels, SurfaceFit::Fit)
+            .pixels_tint(color);
     }
 
-    let hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
     let body = icon_svg_body(icon);
     let svg = format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{hex}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"##
     );
     let opts = SvgRasterOptions::new(px);
     match svg_rgba_with_options(svg.as_bytes(), &opts) {
@@ -298,6 +279,7 @@ pub(crate) fn render_icon(
             el().size(size, size)
                 .shrink_by(0.0)
                 .pixels_fit(&pixels, SurfaceFit::Fit)
+                .pixels_tint(color)
         }
         Err(_) => el()
             .size((size * 0.6).max(4.0), (size * 0.6).max(4.0))

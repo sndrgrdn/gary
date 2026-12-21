@@ -105,6 +105,7 @@ impl HarvestedActions {
                 | ui::Node::SectionLabel(_)
                 | ui::Node::Hairline
                 | ui::Node::ProgressTrack(_)
+                | ui::Node::NowPlayingArtwork(_)
                 | ui::Node::Segmented(_)
                 | ui::Node::Symbol(_)
                 | ui::Node::Label(_)
@@ -495,6 +496,7 @@ impl WasmSlotApp {
                     .on_ui_event(ui::UiEvent::Change(ui::ChangeEvent {
                         action: id,
                         value: value.value(),
+                        phase: ui::DragPhase::Commit,
                     }))
                     .map_err(|e| err("on-ui-change", e))?;
                 json!({ "op": "ui_change", "action": id })

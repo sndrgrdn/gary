@@ -202,6 +202,12 @@ impl<P: GaryPlugin> Runtime<P> {
             let prev = std::mem::take(&mut self.state);
             let (next, effects) = match input {
                 Input::Action(event) => P::on_action(prev, event, &self.topics),
+                Input::Topic(TopicUpdate::WifiScan(Ok(networks))) => {
+                    P::on_wifi_scanned(prev, networks)
+                }
+                Input::Topic(TopicUpdate::WifiScan(Err(message))) => {
+                    P::on_effect_failed(prev, message)
+                }
                 Input::Topic(update) => P::on_topic(prev, update, &self.topics),
                 Input::MediaKey(ev) => P::on_media_key(prev, ev, &self.topics),
                 Input::Surface(ev) => P::on_surface(prev, ev, &self.topics),

@@ -18,8 +18,10 @@ mod tests {
         WifiRadioState, WifiSnapshot,
     };
     use crate::effects::{Effect, Effects};
-    use crate::plugin::{GaryPlugin, InvariantViolation};
-    use crate::ui::{BarPill, Segmented, StackProps, Ui, UiNode, UiTree};
+    use crate::plugin::{GaryPlugin, Input, InvariantViolation};
+    use crate::ui::{
+        BarPill, DragPhase, IconButton, Segmented, Slider, StackProps, Ui, UiNode, UiTree,
+    };
     use tear_pbt::prelude::*;
 
     #[tear_pbt::test]
@@ -378,6 +380,7 @@ mod tests {
             playing: true,
             elapsed_secs: Some(12.5),
             duration_secs: Some(200.0),
+            has_artwork: true,
         })));
         topics.apply(TopicUpdate::Wifi(WifiSnapshot {
             radio: WifiRadioState::Disconnected,
@@ -399,6 +402,7 @@ mod tests {
                 playing: false,
                 elapsed_secs: Some(0.0),
                 duration_secs: Some(120.0),
+                has_artwork: false,
             }))
             .with_wifi_networks(vec![WifiNetwork {
                 ssid: "Studio".to_owned(),
@@ -421,5 +425,143 @@ mod tests {
             Effect::BluetoothPair("aa:bb".to_owned()),
             Effect::NowPlayingControl(NowPlayingCommand::Toggle),
         ]);
+    }
+
+    #[test]
+    fn wave11_drag_phase_artwork_icon_button_and_wifi_scan_topic() {
+        #[derive(Clone, Debug, Default, PartialEq, Eq)]
+        struct State {
+            changed: Vec<u32>,
+            drags: Vec<(u32, DragPhase)>,
+            scanned: usize,
+            last_error: Option<String>,
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        enum Ev {
+            Change(Percent),
+            Drag(Percent, DragPhase),
+            Press,
+        }
+
+        struct W11Plugin;
+        impl GaryPlugin for W11Plugin {
+            type State = State;
+            type Event = Ev;
+
+            fn id() -> &'static str {
+                "test.w11"
+            }
+
+            fn check_invariants(_: &State) -> Result<(), InvariantViolation> {
+                Ok(())
+            }
+
+            fn render(_: &State, _: &str, _: &Topics, ui: &mut Ui<Ev>) {
+                ui.col(crate::ui::Stack::gap(4.0), |ui| {
+                    ui.now_playing_artwork(48.0, Some(8.0));
+                    ui.icon_button(
+                        IconButton::new(Icon::Play, "Play")
+                            .size(32.0)
+                            .icon_size(16.0)
+                            .round(true)
+                            .on_press(Ev::Press),
+                    );
+                    ui.slider(Slider::new(Percent::clamped(0.5), "change").on_change(Ev::Change));
+                    ui.slider(Slider::new(Percent::clamped(0.5), "drag").on_drag(Ev::Drag));
+                });
+            }
+
+            fn on_action(mut state: State, event: Ev, _: &Topics) -> (State, Effects) {
+                match event {
+                    Ev::Change(v) => state.changed.push((v.value() * 100.0).round() as u32),
+                    Ev::Drag(v, p) => state.drags.push(((v.value() * 100.0).round() as u32, p)),
+                    Ev::Press => {}
+                }
+                (state, Effects::none())
+            }
+
+            fn on_wifi_scanned(mut state: State, networks: Vec<WifiNetwork>) -> (State, Effects) {
+                state.scanned = networks.len();
+                (state, Effects::none())
+            }
+
+            fn on_effect_failed(mut state: State, message: String) -> (State, Effects) {
+                state.last_error = Some(message);
+                (state, Effects::none())
+            }
+        }
+
+        let mut h = Harness::<W11Plugin>::new();
+        let tree = h.render("main").expect("renders tree");
+        assert!(tree.nodes.iter().any(|n| matches!(
+            n,
+            UiNode::NowPlayingArtwork(p) if p.size == 48.0 && p.radius == Some(8.0)
+        )));
+        assert!(tree.nodes.iter().any(|n| matches!(
+            n,
+            UiNode::IconButton(p) if p.size == Some(32.0) && p.icon_size == Some(16.0) && p.round
+        )));
+
+        let action_for = |label: &str| {
+            tree.nodes
+                .iter()
+                .find_map(|n| {
+                    if let UiNode::Slider(p) = n
+                        && p.label == label
+                    {
+                        p.on_change
+                    } else {
+                        None
+                    }
+                })
+                .expect("slider action")
+        };
+
+        let change_action = action_for("change");
+        let drag_action = action_for("drag");
+        for phase in [
+            DragPhase::Start,
+            DragPhase::Move,
+            DragPhase::Cancel,
+            DragPhase::Commit,
+        ] {
+            h.dispatch_ui(crate::ui::UiEvent::Change {
+                action: change_action,
+                value: Percent::clamped(0.25),
+                phase,
+            });
+            h.dispatch_ui(crate::ui::UiEvent::Change {
+                action: drag_action,
+                value: Percent::clamped(0.75),
+                phase,
+            });
+        }
+        assert_eq!(h.state().changed, vec![25, 25, 25]);
+        assert_eq!(
+            h.state().drags,
+            vec![
+                (75, DragPhase::Start),
+                (75, DragPhase::Move),
+                (75, DragPhase::Cancel),
+                (75, DragPhase::Commit),
+            ]
+        );
+
+        h.send(Input::Topic(TopicUpdate::WifiScan(Ok(vec![WifiNetwork {
+            ssid: "Cafe".to_owned(),
+            bssid: None,
+            rssi_dbm: -60,
+            noise_dbm: -90,
+            channel: Some(11),
+            secure: true,
+            known: false,
+        }]))));
+        assert_eq!(h.state().scanned, 1);
+
+        h.send(Input::Topic(TopicUpdate::WifiScan(Err(
+            "scan failed".to_owned()
+        ))));
+        assert_eq!(h.state().last_error.as_deref(), Some("scan failed"));
     }
 }

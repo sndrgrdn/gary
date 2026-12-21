@@ -5,10 +5,12 @@ mod props;
 
 pub(crate) use nodes::ActionBinding;
 pub use nodes::{
-    ActionId, ActionMap, BarPillProps, EmptyStateProps, IconButtonProps, LabelProps, ListRowProps,
-    NodeId, OsdPillProps, PanelHeaderProps, PopoverProps, ProgressTrackProps, SegmentedProps,
-    SliderProps, StackProps, SwitchProps, SymbolProps, UiEvent, UiNode, UiTree,
+    ActionId, ActionMap, ArtworkProps, BarPillProps, DragPhase, EmptyStateProps, IconButtonProps,
+    LabelProps, ListRowProps, NodeId, OsdPillProps, PanelHeaderProps, PopoverProps,
+    ProgressTrackProps, SegmentedProps, SliderProps, StackProps, SwitchProps, SymbolProps, UiEvent,
+    UiNode, UiTree,
 };
+use props::SliderBinding;
 pub use props::{BarPill, IconButton, Label, ListRow, Segmented, Slider, Stack, Switch, Symbol};
 
 use crate::domain::{Align, Icon, Justify, Percent, Tone};
@@ -170,9 +172,13 @@ impl<E: Clone> Ui<E> {
     }
 
     pub fn slider(&mut self, props: Slider<E>) {
-        let on_change = props
-            .on_change
-            .map(|m| self.alloc_action(ActionBinding::Change(m)));
+        let on_change = props.on_change.map(|binding| {
+            let action = match binding {
+                SliderBinding::Change(m) => ActionBinding::Change(m),
+                SliderBinding::Drag(m) => ActionBinding::Drag(m),
+            };
+            self.alloc_action(action)
+        });
         self.push_node(UiNode::Slider(SliderProps {
             value: props.value,
             label: props.label,
@@ -203,6 +209,9 @@ impl<E: Clone> Ui<E> {
             label: props.label,
             active: props.active,
             tone: props.tone,
+            size: props.size,
+            icon_size: props.icon_size,
+            round: props.round,
             on_press,
         }));
     }
@@ -235,6 +244,10 @@ impl<E: Clone> Ui<E> {
             disabled: props.disabled,
             on_select,
         }));
+    }
+
+    pub fn now_playing_artwork(&mut self, size: f32, radius: Option<f32>) {
+        self.push_node(UiNode::NowPlayingArtwork(ArtworkProps { size, radius }));
     }
 
     pub fn symbol(&mut self, props: Symbol) {

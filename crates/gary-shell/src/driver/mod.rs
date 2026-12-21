@@ -94,6 +94,10 @@ pub struct ShellDriver {
     pub(crate) wasm_engine: Option<gary_wasm::WasmEngine>,
     pub(crate) wasm_timers: BTreeMap<(SlotKey, u64), Instant>,
     pub(crate) wasm_ui_queue: Rc<RefCell<Vec<(SlotKey, gary_wasm::UiEvent)>>>,
+    pub(crate) wasm_async_topics:
+        std::sync::Arc<std::sync::Mutex<Vec<(SlotKey, gary_wasm::TopicUpdate)>>>,
+    pub(crate) wifi_scan_waiters: std::sync::Arc<std::sync::Mutex<Vec<SlotKey>>>,
+    pub(crate) artwork_cache: Option<Rc<RefCell<gary_wasm::ArtworkCache>>>,
     pub(crate) ui_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
     pub(crate) feeds: TopicFeedScheduler,
@@ -157,6 +161,9 @@ impl ShellDriver {
             wasm_engine: None,
             wasm_timers: BTreeMap::new(),
             wasm_ui_queue: Rc::new(RefCell::new(Vec::new())),
+            wasm_async_topics: Arc::new(std::sync::Mutex::new(Vec::new())),
+            wifi_scan_waiters: Arc::new(std::sync::Mutex::new(Vec::new())),
+            artwork_cache: None,
             ui_wake: None,
             armed_timers: BTreeMap::new(),
             feeds: TopicFeedScheduler::new(),
@@ -255,6 +262,9 @@ impl ShellDriver {
             }
             self.cmd_scratch = cmds;
             if self.drain_wasm_ui_events(now, queue) {
+                progressed = true;
+            }
+            if self.drain_wasm_async_topics(now, queue) {
                 progressed = true;
             }
             if !progressed {
@@ -626,7 +636,8 @@ impl ShellDriver {
         )]
         let frame_start = std::time::Instant::now();
         let start = self.poll_cursor % total;
-        let mut dirty = !self.wasm_ui_queue.borrow().is_empty();
+        let mut dirty =
+            !self.wasm_ui_queue.borrow().is_empty() || self.has_pending_wasm_async_topics();
         let mut polled = 0usize;
 
         for (idx, (slot, loaded)) in self

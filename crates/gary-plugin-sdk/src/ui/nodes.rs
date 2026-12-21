@@ -99,6 +99,9 @@ pub struct IconButtonProps {
     pub label: String,
     pub active: bool,
     pub tone: Option<Tone>,
+    pub size: Option<f32>,
+    pub icon_size: Option<f32>,
+    pub round: bool,
     pub on_press: Option<ActionId>,
 }
 
@@ -134,6 +137,12 @@ pub struct SegmentedProps {
     pub on_select: Option<ActionId>,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArtworkProps {
+    pub size: f32,
+    pub radius: Option<f32>,
+}
+
 /// One node in a flat-arena [`UiTree`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiNode {
@@ -150,6 +159,7 @@ pub enum UiNode {
     ProgressTrack(ProgressTrackProps),
     EmptyState(EmptyStateProps),
     Segmented(SegmentedProps),
+    NowPlayingArtwork(ArtworkProps),
     Symbol(SymbolProps),
     Label(LabelProps),
     Row(StackProps),
@@ -243,6 +253,7 @@ impl UiTree {
             | UiNode::ProgressTrack(_)
             | UiNode::EmptyState(_)
             | UiNode::Segmented(_)
+            | UiNode::NowPlayingArtwork(_)
             | UiNode::Symbol(_)
             | UiNode::Label(_)
             | UiNode::Spacer => &[],
@@ -258,15 +269,37 @@ impl UiTree {
     }
 }
 
+/// Lifecycle phase for continuous slider drag interactions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragPhase {
+    Start,
+    Move,
+    Commit,
+    Cancel,
+}
+
 /// Interactive event sent by the host back into a plugin.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum UiEvent {
     Press(ActionId),
     MiddlePress(ActionId),
-    Scroll { action: ActionId, dy: f32 },
-    Toggle { action: ActionId, checked: bool },
-    Change { action: ActionId, value: Percent },
-    Select { action: ActionId, index: u32 },
+    Scroll {
+        action: ActionId,
+        dy: f32,
+    },
+    Toggle {
+        action: ActionId,
+        checked: bool,
+    },
+    Change {
+        action: ActionId,
+        value: Percent,
+        phase: DragPhase,
+    },
+    Select {
+        action: ActionId,
+        index: u32,
+    },
 }
 
 /// Event mapping stored per [`ActionId`].
@@ -277,6 +310,7 @@ pub(crate) enum ActionBinding<E> {
     Scroll(Rc<dyn Fn(f32) -> E>),
     Toggle(Rc<dyn Fn(bool) -> E>),
     Change(Rc<dyn Fn(Percent) -> E>),
+    Drag(Rc<dyn Fn(Percent, DragPhase) -> E>),
     Select(Rc<dyn Fn(u32) -> E>),
 }
 
@@ -314,7 +348,11 @@ impl<E: Clone> ActionMap<E> {
             | (UiEvent::MiddlePress(_), ActionBinding::MiddlePress(e)) => Some(e.clone()),
             (UiEvent::Scroll { dy, .. }, ActionBinding::Scroll(f)) => Some(f(dy)),
             (UiEvent::Toggle { checked, .. }, ActionBinding::Toggle(f)) => Some(f(checked)),
-            (UiEvent::Change { value, .. }, ActionBinding::Change(f)) => Some(f(value)),
+            (UiEvent::Change { value, phase, .. }, ActionBinding::Change(f)) => match phase {
+                DragPhase::Start | DragPhase::Move | DragPhase::Commit => Some(f(value)),
+                DragPhase::Cancel => None,
+            },
+            (UiEvent::Change { value, phase, .. }, ActionBinding::Drag(f)) => Some(f(value, phase)),
             (UiEvent::Select { index, .. }, ActionBinding::Select(f)) => Some(f(index)),
             _ => None,
         }
@@ -335,9 +373,10 @@ impl<E: Clone> ActionMap<E> {
                     action: *id,
                     checked: true,
                 },
-                ActionBinding::Change(_) => UiEvent::Change {
+                ActionBinding::Change(_) | ActionBinding::Drag(_) => UiEvent::Change {
                     action: *id,
                     value: Percent::clamped(0.5),
+                    phase: DragPhase::Commit,
                 },
                 ActionBinding::Select(_) => UiEvent::Select {
                     action: *id,

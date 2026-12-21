@@ -11,7 +11,7 @@ use crate::domain::{
 };
 use crate::plugin::{GaryPlugin, Input};
 use crate::testing::{Harness, MockHost};
-use crate::ui::{UiEvent, UiTree};
+use crate::ui::{DragPhase, UiEvent, UiTree};
 
 /// Configuration for [`fuzz_plugin`].
 #[derive(Clone, Debug)]
@@ -35,6 +35,7 @@ pub enum FuzzStep {
         index: usize,
         scalar: f32,
         flag: bool,
+        phase: DragPhase,
     },
 }
 
@@ -236,6 +237,7 @@ fn generate_step(rng: &mut XorShift64, surfaces: &[&'static str]) -> FuzzStep {
                     playing: rng.next_bool(),
                     elapsed_secs: rng.next_bool().then_some((rng.next_u64() % 240) as f64),
                     duration_secs: rng.next_bool().then_some(240.0),
+                    has_artwork: rng.next_bool(),
                 })
             } else {
                 None
@@ -319,6 +321,12 @@ fn generate_step(rng: &mut XorShift64, surfaces: &[&'static str]) -> FuzzStep {
                     -1.0
                 },
                 flag: rng.next_bool(),
+                phase: match rng.next_usize(4) {
+                    0 => DragPhase::Start,
+                    1 => DragPhase::Move,
+                    2 => DragPhase::Commit,
+                    _ => DragPhase::Cancel,
+                },
             }
         }
     }
@@ -356,6 +364,7 @@ fn replay_trace<P: GaryPlugin>(
                 index,
                 scalar,
                 flag,
+                phase,
             } => {
                 let events = h.registered_ui_events(surface);
                 if !events.is_empty() {
@@ -375,6 +384,7 @@ fn replay_trace<P: GaryPlugin>(
                             UiEvent::Change { action, .. } => UiEvent::Change {
                                 action,
                                 value: Percent::clamped(*scalar),
+                                phase: *phase,
                             },
                             UiEvent::Select { action, .. } => UiEvent::Select {
                                 action,

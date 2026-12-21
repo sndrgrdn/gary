@@ -89,8 +89,15 @@ impl ShellDriver {
                         }
                     }
                     Some(SlotRuntime::Wasm(_)) => {
+                        let np_artwork = match &value {
+                            TopicPayload::NowPlaying(np) => Some(np.artwork.clone()),
+                            _ => None,
+                        };
                         if let Some(update) = gary_wasm::topic_update_from_payload(&value)
                             && self.invoke_wasm_slot(now, &slot, "topic", next, |w| {
+                                if let Some(artwork) = np_artwork {
+                                    w.set_now_playing_artwork(artwork);
+                                }
                                 w.on_topic(&update)
                             })
                         {

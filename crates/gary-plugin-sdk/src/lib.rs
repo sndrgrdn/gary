@@ -32,8 +32,8 @@ pub use plugin::{
     RuntimeError,
 };
 pub use ui::{
-    ActionId, BarPill, IconButton, Label, ListRow, NodeId, Segmented, SegmentedProps, Slider,
-    Stack, Switch, Symbol, Ui, UiEvent, UiNode, UiTree,
+    ActionId, ArtworkProps, BarPill, DragPhase, IconButton, Label, ListRow, NodeId, Segmented,
+    SegmentedProps, Slider, Stack, Switch, Symbol, Ui, UiEvent, UiNode, UiTree,
 };
 
 #[cfg(target_arch = "wasm32")]

@@ -298,6 +298,7 @@ impl ShellDriver {
                 cx,
                 sink,
                 symbols.as_ref(),
+                self.artwork_cache.as_ref(),
             )
         })
     }

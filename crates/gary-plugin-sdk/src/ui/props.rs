@@ -3,6 +3,7 @@
 use std::rc::Rc;
 
 use crate::domain::{Align, Icon, Justify, Percent, Tone, Weight};
+use crate::ui::DragPhase;
 
 /// Builder for a menu-bar pill container.
 pub struct BarPill<E> {
@@ -228,13 +229,18 @@ impl<E> ListRow<E> {
     }
 }
 
+pub(crate) enum SliderBinding<E> {
+    Change(Rc<dyn Fn(Percent) -> E>),
+    Drag(Rc<dyn Fn(Percent, DragPhase) -> E>),
+}
+
 /// Builder for a host-owned continuous slider control.
 pub struct Slider<E> {
     pub(crate) value: Percent,
     pub(crate) label: String,
     pub(crate) disabled: bool,
     pub(crate) tone: Option<Tone>,
-    pub(crate) on_change: Option<Rc<dyn Fn(Percent) -> E>>,
+    pub(crate) on_change: Option<SliderBinding<E>>,
 }
 
 impl<E> Slider<E> {
@@ -263,7 +269,13 @@ impl<E> Slider<E> {
 
     #[must_use]
     pub fn on_change(mut self, map: impl Fn(Percent) -> E + 'static) -> Self {
-        self.on_change = Some(Rc::new(map));
+        self.on_change = Some(SliderBinding::Change(Rc::new(map)));
+        self
+    }
+
+    #[must_use]
+    pub fn on_drag(mut self, map: impl Fn(Percent, DragPhase) -> E + 'static) -> Self {
+        self.on_change = Some(SliderBinding::Drag(Rc::new(map)));
         self
     }
 }
@@ -300,12 +312,15 @@ impl<E> Switch<E> {
     }
 }
 
-/// Builder for a square icon button.
+/// Builder for a square or circular icon button.
 pub struct IconButton<E> {
     pub(crate) icon: Icon,
     pub(crate) label: String,
     pub(crate) active: bool,
     pub(crate) tone: Option<Tone>,
+    pub(crate) size: Option<f32>,
+    pub(crate) icon_size: Option<f32>,
+    pub(crate) round: bool,
     pub(crate) on_press: Option<E>,
 }
 
@@ -317,6 +332,9 @@ impl<E> IconButton<E> {
             label: label.into(),
             active: false,
             tone: None,
+            size: None,
+            icon_size: None,
+            round: false,
             on_press: None,
         }
     }
@@ -330,6 +348,24 @@ impl<E> IconButton<E> {
     #[must_use]
     pub fn tone(mut self, tone: Tone) -> Self {
         self.tone = Some(tone);
+        self
+    }
+
+    #[must_use]
+    pub fn size(mut self, size: f32) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    #[must_use]
+    pub fn icon_size(mut self, icon_size: f32) -> Self {
+        self.icon_size = Some(icon_size);
+        self
+    }
+
+    #[must_use]
+    pub fn round(mut self, round: bool) -> Self {
+        self.round = round;
         self
     }
 

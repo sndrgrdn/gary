@@ -213,6 +213,7 @@ pub(crate) fn now_playing_snapshot_to_wit(s: NowPlayingSnapshot) -> now_playing:
         playing: s.is_playing,
         elapsed_secs: sanitize_non_neg_f64(s.elapsed),
         duration_secs: sanitize_non_neg_f64(s.duration),
+        has_artwork: s.artwork.as_deref().is_some_and(|x| !x.is_empty()),
     })
 }
 
@@ -226,7 +227,9 @@ pub(crate) const fn now_playing_command_from_wit(cmd: now_playing::Command) -> M
     }
 }
 
-pub(crate) fn wifi_network_to_wit(n: WifiNetwork) -> wifi::Network {
+/// Converts a `gary_types::platform::WifiNetwork` into its WIT `wifi::Network` representation.
+#[must_use]
+pub fn wifi_network_to_wit(n: WifiNetwork) -> wifi::Network {
     wifi::Network {
         ssid: n.ssid.unwrap_or_default(),
         bssid: n.bssid,

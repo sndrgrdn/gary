@@ -215,6 +215,7 @@ struct CachedRuntime {
 pub(crate) struct HeadlessEngine {
     cached: Option<CachedRuntime>,
     symbols: Option<gary_wasm::SymbolResolver>,
+    artwork_cache: Option<std::rc::Rc<std::cell::RefCell<gary_wasm::ArtworkCache>>>,
 }
 
 impl HeadlessEngine {
@@ -222,11 +223,19 @@ impl HeadlessEngine {
         Self {
             cached: None,
             symbols: None,
+            artwork_cache: None,
         }
     }
 
     pub(crate) fn set_symbols(&mut self, symbols: gary_wasm::SymbolResolver) {
         self.symbols = Some(symbols);
+    }
+
+    pub(crate) fn set_artwork_cache(
+        &mut self,
+        cache: Option<std::rc::Rc<std::cell::RefCell<gary_wasm::ArtworkCache>>>,
+    ) {
+        self.artwork_cache = cache;
     }
 
     fn with_runtime<R>(
@@ -336,6 +345,7 @@ impl HeadlessEngine {
         collect_elements: bool,
     ) -> Result<HeadlessFrame, String> {
         let symbols = self.symbols.clone();
+        let artwork_cache = self.artwork_cache.clone();
         self.render_el(
             logical_size,
             scale,
@@ -352,6 +362,7 @@ impl HeadlessEngine {
                         cx,
                         None,
                         symbols.as_ref(),
+                        artwork_cache.as_ref(),
                     ))
             },
         )
@@ -393,14 +404,21 @@ impl HeadlessEngine {
         let bound_h = max_size.1.clamp(60.0, 1080.0);
         let surface_name = surface.to_owned();
         let symbols = self.symbols.clone();
+        let artwork_cache = self.artwork_cache.clone();
         self.with_runtime(
             (bound_w, bound_h),
             1.0,
             true,
             false,
             Box::new(move |cx| {
-                let child =
-                    runtime.render_surface_el(&surface_name, &theme, cx, None, symbols.as_ref());
+                let child = runtime.render_surface_el(
+                    &surface_name,
+                    &theme,
+                    cx,
+                    None,
+                    symbols.as_ref(),
+                    artwork_cache.as_ref(),
+                );
                 row().w_full().h_full().child(col().child(child))
             }),
             |rt| {

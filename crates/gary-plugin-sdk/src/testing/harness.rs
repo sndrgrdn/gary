@@ -8,7 +8,7 @@ use crate::domain::{
 use crate::effects::Effect;
 use crate::plugin::{GaryPlugin, Input, Runtime, RuntimeError};
 use crate::testing::MockHost;
-use crate::ui::{UiEvent, UiNode, UiTree};
+use crate::ui::{DragPhase, UiEvent, UiNode, UiTree};
 
 /// Test harness owning a [`Runtime<P>`] and a recording [`MockHost`].
 pub struct Harness<P: GaryPlugin> {
@@ -224,7 +224,11 @@ impl<P: GaryPlugin> Harness<P> {
         }) else {
             panic!("surface {surface} has no slider {label:?}");
         };
-        self.dispatch_ui(UiEvent::Change { action, value });
+        self.dispatch_ui(UiEvent::Change {
+            action,
+            value,
+            phase: DragPhase::Commit,
+        });
     }
 
     #[track_caller]

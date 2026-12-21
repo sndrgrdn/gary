@@ -400,6 +400,7 @@ pub struct NowPlayingTrack {
     pub playing: bool,
     pub elapsed_secs: Option<f64>,
     pub duration_secs: Option<f64>,
+    pub has_artwork: bool,
 }
 
 impl PartialEq for NowPlayingTrack {
@@ -410,6 +411,7 @@ impl PartialEq for NowPlayingTrack {
             && self.playing == other.playing
             && opt_f64_eq(self.elapsed_secs, other.elapsed_secs)
             && opt_f64_eq(self.duration_secs, other.duration_secs)
+            && self.has_artwork == other.has_artwork
     }
 }
 
@@ -558,6 +560,7 @@ pub enum TopicUpdate {
     Focus(FocusSnapshot),
     NowPlaying(NowPlayingSnapshot),
     Wifi(WifiSnapshot),
+    WifiScan(Result<Vec<WifiNetwork>, String>),
     PowerAwake(AwakeMode),
 }
 
@@ -586,6 +589,7 @@ impl Topics {
             TopicUpdate::Focus(snapshot) => self.focus = Some(snapshot),
             TopicUpdate::NowPlaying(snapshot) => self.now_playing = Some(snapshot),
             TopicUpdate::Wifi(snapshot) => self.wifi = Some(snapshot),
+            TopicUpdate::WifiScan(_) => {}
             TopicUpdate::PowerAwake(mode) => self.power_awake = Some(mode),
         }
     }
