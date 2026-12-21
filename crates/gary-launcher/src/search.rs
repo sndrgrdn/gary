@@ -62,14 +62,14 @@ impl BuiltInCommand {
     #[must_use]
     pub const fn subtitle(self) -> &'static str {
         match self {
-            Self::LockScreen => "Lock the current macOS session",
-            Self::Sleep => "Put this Mac to sleep",
+            Self::LockScreen => "Lock macOS session",
+            Self::Sleep => "Put Mac to sleep",
             Self::Restart => "Restart this Mac",
             Self::ShutDown => "Shut down this Mac",
-            Self::StayAwakeOff => "Allow normal sleep and display dimming",
-            Self::StayAwakeSystem => "Keep the system awake",
-            Self::StayAwakeDisplay => "Keep the display and system awake",
-            Self::ReloadGary => "Reload Gary configuration and plugins",
+            Self::StayAwakeOff => "Allow normal sleep",
+            Self::StayAwakeSystem => "Keep system awake",
+            Self::StayAwakeDisplay => "Keep display awake",
+            Self::ReloadGary => "Reload config",
             Self::QuitGary => "Quit Gary",
         }
     }

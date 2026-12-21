@@ -387,7 +387,7 @@ impl LauncherMachine {
                 };
                 if let Some(path) = path {
                     self.phase = LauncherPhase::Hidden;
-                    vec![LauncherEffect::RevealInFinder(path), LauncherEffect::Hide]
+                    vec![LauncherEffect::Hide, LauncherEffect::RevealInFinder(path)]
                 } else {
                     Vec::new()
                 }
@@ -406,7 +406,7 @@ impl LauncherMachine {
                 };
                 if let Some(value) = copied {
                     self.phase = LauncherPhase::Hidden;
-                    vec![LauncherEffect::CopyClipboard(value), LauncherEffect::Hide]
+                    vec![LauncherEffect::Hide, LauncherEffect::CopyClipboard(value)]
                 } else {
                     Vec::new()
                 }
@@ -516,20 +516,20 @@ impl LauncherMachine {
             (LauncherRow::Math(math), _) => {
                 self.phase = LauncherPhase::Hidden;
                 vec![
-                    LauncherEffect::CopyClipboard(math.copy_value),
                     LauncherEffect::Hide,
+                    LauncherEffect::CopyClipboard(math.copy_value),
                 ]
             }
             (LauncherRow::App(app), _) => {
                 self.frecency.record(&app.path, now_secs);
                 self.phase = LauncherPhase::Hidden;
                 vec![
+                    LauncherEffect::Hide,
                     LauncherEffect::SaveFrecency,
                     LauncherEffect::LaunchApp {
                         path: app.path,
                         name: app.name,
                     },
-                    LauncherEffect::Hide,
                 ]
             }
             (LauncherRow::Command(cmd), confirming) => {
@@ -545,9 +545,9 @@ impl LauncherMachine {
                     self.frecency.record(cmd.frecency_key(), now_secs);
                     self.phase = LauncherPhase::Hidden;
                     vec![
+                        LauncherEffect::Hide,
                         LauncherEffect::SaveFrecency,
                         LauncherEffect::RunCommand(cmd),
-                        LauncherEffect::Hide,
                     ]
                 }
             }
@@ -991,8 +991,8 @@ mod tests {
                 prop_assert_eq!(
                     machine.step(LauncherEvent::CopySelected, 304),
                     vec![
-                        LauncherEffect::CopyClipboard(want_copy.to_owned()),
                         LauncherEffect::Hide,
+                        LauncherEffect::CopyClipboard(want_copy.to_owned()),
                     ]
                 );
                 prop_assert!(!machine.is_open());
@@ -1033,9 +1033,9 @@ mod tests {
                 prop_assert_eq!(
                     second_submit,
                     vec![
+                        LauncherEffect::Hide,
                         LauncherEffect::SaveFrecency,
                         LauncherEffect::RunCommand(cmd),
-                        LauncherEffect::Hide,
                     ]
                 );
                 prop_assert!(!machine.is_open());
@@ -1061,8 +1061,8 @@ mod tests {
                 prop_assert_eq!(
                     machine.step(LauncherEvent::RevealSelected, 106),
                     vec![
-                        LauncherEffect::RevealInFinder("/Applications/Safari.app".to_owned()),
                         LauncherEffect::Hide,
+                        LauncherEffect::RevealInFinder("/Applications/Safari.app".to_owned()),
                     ]
                 );
                 prop_assert!(!machine.is_open());

@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 
 use gary_config::{GaryPaths, Theme};
@@ -40,11 +41,13 @@ pub(super) enum BackgroundSignal {
 
 type ActionCallback = Rc<dyn Fn(&str)>;
 type ThemeCallback = Rc<dyn Fn(&Theme)>;
+type DesktopClickCallback = Rc<dyn Fn(f64, f64)>;
 
 #[derive(Clone, Default)]
 pub(super) struct BridgeCallbacks {
     action: Rc<RefCell<Option<ActionCallback>>>,
     theme: Rc<RefCell<Option<ThemeCallback>>>,
+    desktop_click: Rc<RefCell<Option<DesktopClickCallback>>>,
 }
 
 impl BridgeCallbacks {
@@ -57,6 +60,12 @@ impl BridgeCallbacks {
     pub(super) fn emit_theme(&self, theme: &Theme) {
         if let Some(cb) = self.theme.borrow().clone() {
             cb(theme);
+        }
+    }
+
+    pub(super) fn emit_desktop_click(&self, x: f64, y: f64) {
+        if let Some(cb) = self.desktop_click.borrow().clone() {
+            cb(x, y);
         }
     }
 }
@@ -72,6 +81,7 @@ pub struct LiveShellBridge {
     app_handle: Arc<OnceLock<AppHandle<LiveAppState>>>,
     displays_for_ptr: Arc<[(DisplayId, Rect)]>,
     last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
+    desktop_click_active: Arc<AtomicBool>,
     callbacks: BridgeCallbacks,
 }
 
@@ -88,6 +98,7 @@ impl LiveShellBridge {
         app_handle: Arc<OnceLock<AppHandle<LiveAppState>>>,
         displays_for_ptr: Arc<[(DisplayId, Rect)]>,
         last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
+        desktop_click_active: Arc<AtomicBool>,
         callbacks: BridgeCallbacks,
     ) -> Self {
         Self {
@@ -98,6 +109,7 @@ impl LiveShellBridge {
             app_handle,
             displays_for_ptr,
             last_pointer,
+            desktop_click_active,
             callbacks,
         }
     }
@@ -110,6 +122,18 @@ impl LiveShellBridge {
     /// Registers a UI-thread callback invoked after the live shell applies a theme change.
     pub fn on_theme(&self, cb: impl Fn(&Theme) + 'static) {
         *self.callbacks.theme.borrow_mut() = Some(Rc::new(cb));
+    }
+
+    /// Registers a UI-thread callback invoked for desktop pointer-down events while
+    /// [`Self::set_desktop_click_active`] or any shell surface is active.
+    pub fn on_desktop_click(&self, cb: impl Fn(f64, f64) + 'static) {
+        *self.callbacks.desktop_click.borrow_mut() = Some(Rc::new(cb));
+    }
+
+    /// Enables or disables forwarding desktop pointer-down events to [`Self::on_desktop_click`]
+    /// even when no shell plugin surface is mounted.
+    pub fn set_desktop_click_active(&self, active: bool) {
+        self.desktop_click_active.store(active, Ordering::Relaxed);
     }
 
     /// Returns the currently active shell [`Theme`].

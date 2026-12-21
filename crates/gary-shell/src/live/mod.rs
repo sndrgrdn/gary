@@ -146,6 +146,7 @@ pub struct LiveAppState {
     last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
     bridge_callbacks: BridgeCallbacks,
     any_surface_mounted: Arc<AtomicBool>,
+    desktop_click_active: Arc<AtomicBool>,
     pointer_monitor: PointerMonitor,
     metric_handles: Rc<RefCell<OverlayMetricHandles>>,
     insets_pub: insets::InsetsPublisher,
@@ -273,6 +274,7 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
     let displays_for_ptr = Arc::clone(&state.displays_for_ptr);
     let last_pointer = Arc::clone(&state.last_pointer);
     let any_mounted = Arc::clone(&state.any_surface_mounted);
+    let desktop_click_active = Arc::clone(&state.desktop_click_active);
     let last_near_display: Arc<Mutex<Option<DisplayId>>> = Arc::new(Mutex::new(None));
     match handle.observe_desktop_pointer(move |ev| {
         let (px, py) = (f64::from(ev.position().0), f64::from(ev.position().1));
@@ -280,7 +282,7 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
             *pos = Some((px, py));
         }
         if matches!(ev.kind, rune::DesktopPointerKind::Down(_))
-            && any_mounted.load(Ordering::Relaxed)
+            && (any_mounted.load(Ordering::Relaxed) || desktop_click_active.load(Ordering::Relaxed))
         {
             drop(bg_tx_ptr.send(BackgroundSignal::DesktopClick { x: px, y: py }));
             wake_ptr.wake();
@@ -454,6 +456,18 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
             }
             BackgroundSignal::DaemonAction(action) => {
                 state.bridge_callbacks.emit_action(&action);
+            }
+            BackgroundSignal::DesktopClick { x, y } => {
+                {
+                    let mut drv = state.driver.borrow_mut();
+                    dirty |= handle_driver_signal(
+                        &mut drv,
+                        BackgroundSignal::DesktopClick { x, y },
+                        now,
+                        wall,
+                    );
+                }
+                state.bridge_callbacks.emit_desktop_click(x, y);
             }
             other => {
                 let mut drv = state.driver.borrow_mut();
@@ -643,6 +657,7 @@ where
 
     let (bg_tx, bg_rx) = mpsc::channel::<BackgroundSignal>();
     let any_surface_mounted = Arc::new(AtomicBool::new(false));
+    let desktop_click_active = Arc::new(AtomicBool::new(false));
     let last_pointer = Arc::new(Mutex::new(None));
     let bridge_callbacks = BridgeCallbacks::default();
 
@@ -654,6 +669,7 @@ where
         Arc::clone(&app_handle_once),
         Arc::clone(&display_rects),
         Arc::clone(&last_pointer),
+        Arc::clone(&desktop_click_active),
         bridge_callbacks.clone(),
     );
 
@@ -668,6 +684,7 @@ where
     let displays_for_ptr = Arc::clone(&display_rects);
     let last_pointer_for_init = Arc::clone(&last_pointer);
     let any_mounted_for_init = Arc::clone(&any_surface_mounted);
+    let desktop_click_for_init = Arc::clone(&desktop_click_active);
     let metric_handles_for_init = Rc::clone(&metric_handles);
     let daemon_bridge = match daemon_socket {
         Some(sock) => {
@@ -712,6 +729,7 @@ where
             last_pointer: last_pointer_for_init,
             bridge_callbacks,
             any_surface_mounted: any_mounted_for_init,
+            desktop_click_active: desktop_click_for_init,
             pointer_monitor: PointerMonitor::Pending,
             metric_handles: metric_handles_for_init,
             insets_pub: insets::InsetsPublisher::new(insets_path, std::process::id()),

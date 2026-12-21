@@ -1,6 +1,6 @@
 //! Floating Rune overlay host wrapping [`LauncherMachine`] with zero-race content sizing.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
@@ -43,6 +43,8 @@ enum PanelFocus {
 pub struct LauncherOverlayState {
     machine: LauncherMachine,
     focus: PanelFocus,
+    shown_origin: Option<(f64, f64)>,
+    rendered_height: Cell<f32>,
     tokens: ThemeTokens,
     bridge: LiveShellBridge,
     platform: Arc<dyn Platform>,
@@ -132,6 +134,17 @@ impl LauncherOverlayState {
                 self.machine.is_open()
             )
         })?;
+        ensure(
+            self.machine.is_open() || self.shown_origin.is_none(),
+            "LauncherOverlayState",
+            || "shown_origin must be cleared while hidden".to_owned(),
+        )?;
+        let height = self.rendered_height.get();
+        ensure(
+            height.is_finite() && height >= SEARCH_BAR_HEIGHT,
+            "LauncherOverlayState",
+            || format!("rendered_height {height} is below {SEARCH_BAR_HEIGHT}"),
+        )?;
         self.machine.check_invariants()
     }
 
@@ -191,7 +204,10 @@ impl LauncherOverlayState {
             match effect {
                 LauncherEffect::Show => {
                     self.focus = PanelFocus::Waiting;
-                    let margin = top_margin_for_display(self.bridge.display_frame_for_pointer());
+                    let display = self.bridge.display_frame_for_pointer();
+                    let margin = top_margin_for_display(display);
+                    self.shown_origin = origin_for_display(display, margin);
+                    self.bridge.set_desktop_click_active(true);
                     if let Some(handle) = self.handle.get() {
                         handle.set_display(DisplayTarget::UnderPointer);
                         handle.place(ScreenEdge::Top, margin);
@@ -201,6 +217,8 @@ impl LauncherOverlayState {
                 }
                 LauncherEffect::Hide => {
                     self.focus = PanelFocus::Hidden;
+                    self.shown_origin = None;
+                    self.bridge.set_desktop_click_active(false);
                     if let Some(handle) = self.handle.get() {
                         handle.release_keys();
                         handle.hide();
@@ -210,22 +228,32 @@ impl LauncherOverlayState {
                     let _ok = self.platform.write_clipboard_text(&text);
                 }
                 LauncherEffect::LaunchApp { path, .. } => {
-                    if let Err(err) = self.platform.activate_app(&path) {
-                        eprintln!("gary-launcher: launch {path}: {err}");
-                    }
+                    let platform = Arc::clone(&self.platform);
+                    spawn_background("gary-launcher-exec", move || {
+                        if let Err(err) = platform.activate_app(&path) {
+                            eprintln!("gary-launcher: launch {path}: {err}");
+                        }
+                    });
                 }
                 LauncherEffect::RevealInFinder(path) => {
-                    if let Err(err) = self.platform.reveal_in_finder(&path) {
-                        eprintln!("gary-launcher: reveal {path}: {err}");
-                    }
+                    let platform = Arc::clone(&self.platform);
+                    spawn_background("gary-launcher-exec", move || {
+                        if let Err(err) = platform.reveal_in_finder(&path) {
+                            eprintln!("gary-launcher: reveal {path}: {err}");
+                        }
+                    });
                 }
                 LauncherEffect::RunCommand(cmd) => {
-                    run_command(cmd, self.platform.as_ref(), &self.bridge);
+                    run_command(cmd, &self.platform, &self.bridge);
                 }
                 LauncherEffect::SaveFrecency => {
-                    if let Err(err) = self.machine.frecency().save(&self.frecency_path) {
-                        eprintln!("gary-launcher: save frecency: {err}");
-                    }
+                    let store = self.machine.frecency().clone();
+                    let path = self.frecency_path.clone();
+                    spawn_background("gary-launcher-save", move || {
+                        if let Err(err) = store.save(&path) {
+                            eprintln!("gary-launcher: save frecency: {err}");
+                        }
+                    });
                 }
             }
         }
@@ -298,6 +326,8 @@ pub fn attach_launcher_overlay(
     let state = LauncherOverlayState {
         machine,
         focus: PanelFocus::Hidden,
+        shown_origin: None,
+        rendered_height: Cell::new(SEARCH_BAR_HEIGHT),
         tokens,
         bridge: bridge.clone(),
         platform,
@@ -330,10 +360,34 @@ pub fn attach_launcher_overlay(
         });
     });
 
+    let click_handle = handle.clone();
+    bridge.on_desktop_click(move |x, y| {
+        click_handle.update(move |state, tx| {
+            if !state.machine.is_open() {
+                return;
+            }
+            if let Some(origin) = state.shown_origin
+                && !point_in_launcher_rect(
+                    origin,
+                    LAUNCHER_WIDTH,
+                    state.rendered_height.get(),
+                    x,
+                    y,
+                )
+            {
+                state.dispatch(LauncherEvent::Dismiss, tx);
+                tx.instant();
+            }
+        });
+    });
+
     handle
 }
 
-fn launcher_view(state: &LauncherOverlayState, _cx: &mut rune::Cx<LauncherOverlayState>) -> El {
+fn launcher_view(state: &LauncherOverlayState, cx: &mut rune::Cx<LauncherOverlayState>) -> El {
+    state
+        .rendered_height
+        .set(cx.window_size().1.max(SEARCH_BAR_HEIGHT));
     let icons = state.resolve_visible_icons();
     render_launcher_interactive(
         state.machine.phase(),
@@ -446,7 +500,13 @@ fn sanitize_paste_text(raw: &str) -> String {
         .collect()
 }
 
-fn run_command(cmd: BuiltInCommand, platform: &dyn Platform, bridge: &LiveShellBridge) {
+fn spawn_background(name: &str, job: impl FnOnce() + Send + 'static) {
+    if let Err(err) = std::thread::Builder::new().name(name.to_owned()).spawn(job) {
+        eprintln!("gary-launcher: spawn {name}: {err}");
+    }
+}
+
+fn run_command(cmd: BuiltInCommand, platform: &Arc<dyn Platform>, bridge: &LiveShellBridge) {
     let power = match cmd {
         BuiltInCommand::LockScreen => Some(PowerAction::Lock),
         BuiltInCommand::Sleep => Some(PowerAction::Sleep),
@@ -473,10 +533,13 @@ fn run_command(cmd: BuiltInCommand, platform: &dyn Platform, bridge: &LiveShellB
             None
         }
     };
-    if let Some(action) = power
-        && let Err(err) = platform.power_action(action)
-    {
-        eprintln!("gary-launcher: power action {action:?}: {err}");
+    if let Some(action) = power {
+        let platform = Arc::clone(platform);
+        spawn_background("gary-launcher-exec", move || {
+            if let Err(err) = platform.power_action(action) {
+                eprintln!("gary-launcher: power action {action:?}: {err}");
+            }
+        });
     }
 }
 
@@ -495,6 +558,18 @@ fn top_margin_for_display(display: Option<Rect>) -> f32 {
     (display_h * TOP_MARGIN_RATIO).round().max(MIN_TOP_MARGIN)
 }
 
+fn origin_for_display(display: Option<Rect>, margin: f32) -> Option<(f64, f64)> {
+    let display = display?;
+    let x = display.origin.x + ((display.size.width - f64::from(LAUNCHER_WIDTH)) * 0.5).max(0.0);
+    let y = display.origin.y + f64::from(margin);
+    Some((x, y))
+}
+
+fn point_in_launcher_rect(origin: (f64, f64), width: f32, height: f32, x: f64, y: f64) -> bool {
+    let (ox, oy) = origin;
+    x >= ox && x <= ox + f64::from(width) && y >= oy && y <= oy + f64::from(height)
+}
+
 fn now_unix_secs() -> u64 {
     u64::try_from((now_wall().as_micros() / 1_000_000).max(0)).unwrap_or(0)
 }
@@ -506,8 +581,8 @@ mod tests {
     use tear_pbt::prelude::*;
 
     use super::{
-        KeyAction, MIN_TOP_MARGIN, PanelFocus, map_key_action, sanitize_paste_text,
-        step_panel_focus, top_margin_for_display,
+        KeyAction, MIN_TOP_MARGIN, PanelFocus, map_key_action, point_in_launcher_rect,
+        sanitize_paste_text, step_panel_focus, top_margin_for_display,
     };
     use crate::state::{LauncherEvent, MAX_QUERY_CHARS};
 
@@ -753,6 +828,72 @@ mod tests {
                 );
             }
         })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn point_in_launcher_rect_handles_interior_edges_outside_and_display_origin() {
+        property(
+            gens::tuple((
+                gens::i32_range(-3000..=3000).map(f64::from),
+                gens::i32_range(-2000..=2000).map(f64::from),
+                gens::i32_range(52..=520).map(|h| h as f32),
+            )),
+            |_cx, (ox, oy, height)| {
+                let width = 560.0_f32;
+                let right = ox + f64::from(width);
+                let bottom = oy + f64::from(height);
+                let mid_x = ox + f64::from(width) * 0.5;
+                let mid_y = oy + f64::from(height) * 0.5;
+
+                prop_assert!(point_in_launcher_rect(
+                    (ox, oy),
+                    width,
+                    height,
+                    mid_x,
+                    mid_y
+                ));
+                prop_assert!(point_in_launcher_rect((ox, oy), width, height, ox, oy));
+                prop_assert!(point_in_launcher_rect(
+                    (ox, oy),
+                    width,
+                    height,
+                    right,
+                    bottom
+                ));
+                prop_assert!(point_in_launcher_rect((ox, oy), width, height, right, oy));
+                prop_assert!(point_in_launcher_rect((ox, oy), width, height, ox, bottom));
+
+                prop_assert!(!point_in_launcher_rect(
+                    (ox, oy),
+                    width,
+                    height,
+                    ox - 0.5,
+                    mid_y
+                ));
+                prop_assert!(!point_in_launcher_rect(
+                    (ox, oy),
+                    width,
+                    height,
+                    right + 0.5,
+                    mid_y
+                ));
+                prop_assert!(!point_in_launcher_rect(
+                    (ox, oy),
+                    width,
+                    height,
+                    mid_x,
+                    oy - 0.5
+                ));
+                prop_assert!(!point_in_launcher_rect(
+                    (ox, oy),
+                    width,
+                    height,
+                    mid_x,
+                    bottom + 0.5
+                ));
+            },
+        )
         .check();
     }
 }

@@ -171,11 +171,32 @@ pub(super) fn try_unit_conversion(lhs: &str, rhs: &str) -> Option<MathResult> {
     } else {
         (amount * src.factor) / dst.factor
     };
-    let copy_value = format_math_value(out)?;
+    let copy_value = format_unit_value(out)?;
     Some(MathResult {
         display: format!("{copy_value} {}", dst.label),
         copy_value,
     })
+}
+
+pub(super) fn format_unit_value(value: f64) -> Option<String> {
+    if !value.is_finite() {
+        return None;
+    }
+    if value == 0.0 {
+        return Some("0".to_owned());
+    }
+    let abs = value.abs();
+    if abs < 1e-4 || abs >= 1e16 {
+        return format_math_value(value);
+    }
+    let rounded = (value * 10_000.0).round() / 10_000.0;
+    let raw = format!("{rounded:.4}");
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    if trimmed.is_empty() || trimmed == "-0" {
+        Some("0".to_owned())
+    } else {
+        Some(trimmed.to_owned())
+    }
 }
 
 fn split_amount_and_unit(lhs: &str) -> Option<(&str, &str)> {

@@ -735,6 +735,7 @@ fn format_currency_value(value: f64, code: &str) -> Option<String> {
 mod tests {
     use tear_pbt::prelude::*;
 
+    use super::units::format_unit_value;
     use super::{ConvertContext, eval_conversion};
     use crate::fx::FxRates;
 
@@ -783,7 +784,27 @@ mod tests {
             prop_assert_eq!(&r.copy_value, "1000");
 
             let r = eval_conversion("1 gal to l", &ctx).expect("gal to l");
-            prop_assert_eq!(&r.copy_value, "3.785411784");
+            prop_assert_eq!(&r.copy_value, "3.7854");
+
+            let r = eval_conversion("100 km to mi", &ctx).expect("km to mi");
+            prop_assert_eq!(&r.copy_value, "62.1371");
+            prop_assert_eq!(&r.display, "62.1371 mi");
+
+            let r = eval_conversion("1 mm to km", &ctx).expect("mm to km");
+            prop_assert_eq!(&r.copy_value, "0.000001");
+            prop_assert_eq!(&r.display, "0.000001 km");
+
+            prop_assert_eq!(format_unit_value(f64::NAN), None);
+            prop_assert_eq!(format_unit_value(f64::INFINITY), None);
+            prop_assert_eq!(format_unit_value(-0.0), Some("0".to_owned()));
+            prop_assert_eq!(format_unit_value(0.0), Some("0".to_owned()));
+            prop_assert_eq!(format_unit_value(1e-4), Some("0.0001".to_owned()));
+            prop_assert_eq!(format_unit_value(-1e-4), Some("-0.0001".to_owned()));
+            prop_assert_eq!(format_unit_value(1e-6), Some("0.000001".to_owned()));
+            prop_assert_eq!(
+                format_unit_value(62.137_119_223_733),
+                Some("62.1371".to_owned())
+            );
 
             let r = eval_conversion("1 m2 to cm2", &ctx).expect("m2 to cm2");
             prop_assert_eq!(&r.copy_value, "10000");
@@ -801,13 +822,13 @@ mod tests {
             prop_assert_eq!(&r.copy_value, "1");
 
             let r = eval_conversion("16 pt to px", &ctx).expect("css pt disambig");
-            prop_assert_eq!(&r.display, "21.333333333333 px");
+            prop_assert_eq!(&r.display, "21.3333 px");
 
             let r = eval_conversion("1 pt to cup", &ctx).expect("vol pt disambig");
             prop_assert_eq!(&r.copy_value, "2");
 
             let r = eval_conversion("180 deg to rad", &ctx).expect("angle");
-            prop_assert_eq!(&r.copy_value, "3.14159265359");
+            prop_assert_eq!(&r.copy_value, "3.1416");
 
             prop_assert_eq!(eval_conversion("100 km to kg", &ctx), None);
         })

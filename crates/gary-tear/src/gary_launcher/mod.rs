@@ -379,7 +379,7 @@ impl LauncherApp {
             "0.1 + 0.2" => assert_math("math-add", math, "0.3", false)?,
             "15% of 240" => assert_math("math-percent", math, "36", false)?,
             "2^10" => assert_math("math-pow", math, "1024", false)?,
-            "100 km to mi" => assert_math("unit-km-mi", math, " mi", true)?,
+            "100 km to mi" => assert_math("unit-km-mi", math, "62.1371 mi", false)?,
             "0 c to f" => assert_math("unit-c-f", math, "32 °F", false)?,
             "255 to hex" => assert_math("base-hex", math, "0xFF", false)?,
             "#ff5500 to rgb" => assert_math("color-rgb", math, "rgb(255, 85, 0)", false)?,
@@ -427,6 +427,13 @@ impl LauncherApp {
             &self.fake.take_mutations().as_slice(),
         )?;
         expect_eq("stay-awake-mode", &self.awake, &self.fake.stay_awake_mode())?;
+        if effects.contains(&LauncherEffect::Hide) {
+            expect_eq(
+                "hide-effect-first",
+                &Some(&LauncherEffect::Hide),
+                &effects.first(),
+            )?;
+        }
         for effect in effects {
             if let LauncherEffect::RunCommand(cmd) = effect
                 && cmd.needs_confirm()

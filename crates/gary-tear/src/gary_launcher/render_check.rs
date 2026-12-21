@@ -112,19 +112,20 @@ fn has_text(elements: &[ElementInfo], target: &str) -> bool {
     elements.iter().any(|e| e.text.as_deref() == Some(target))
 }
 
-fn subtree_has_text(elements: &[ElementInfo], root_key: &str, target: &str) -> bool {
-    let Some(root_idx) = elements
+fn find_subtree_text<'a>(
+    elements: &'a [ElementInfo],
+    root_key: &str,
+    target: &str,
+) -> Option<&'a ElementInfo> {
+    let root_idx = elements
         .iter()
-        .position(|e| e.key.as_deref() == Some(root_key))
-    else {
-        return false;
-    };
+        .position(|e| e.key.as_deref() == Some(root_key))?;
     let mut stack = vec![root_idx];
     while let Some(idx) = stack.pop() {
         if let Some(el) = elements.get(idx)
             && el.text.as_deref() == Some(target)
         {
-            return true;
+            return Some(el);
         }
         for (child_idx, el) in elements.iter().enumerate() {
             if el.parent == Some(idx) {
@@ -132,7 +133,26 @@ fn subtree_has_text(elements: &[ElementInfo], root_key: &str, target: &str) -> b
             }
         }
     }
-    false
+    None
+}
+
+fn subtree_has_text(elements: &[ElementInfo], root_key: &str, target: &str) -> bool {
+    find_subtree_text(elements, root_key, target).is_some()
+}
+
+fn assert_subtree_text_not_cut(
+    elements: &[ElementInfo],
+    root_key: &str,
+    target: &str,
+    check: &str,
+) -> Result<(), Failure> {
+    let el = find_subtree_text(elements, root_key, target)
+        .ok_or_else(|| Failure::assert(check, format!("expected {target:?} in {root_key}")))?;
+    assert_true(
+        !el.text_cut,
+        check,
+        format!("text {target:?} was truncated in {root_key}"),
+    )
 }
 
 fn check_rect_sanity(elements: &[ElementInfo]) -> Result<(), Failure> {
@@ -177,7 +197,7 @@ fn expected_calc_display(
         "2^10" => "1024".to_owned(),
         "sqrt(144)" => "12".to_owned(),
         "0xFF + 1" => "256".to_owned(),
-        "100 km to mi" => "62.137119223733 mi".to_owned(),
+        "100 km to mi" => "62.1371 mi".to_owned(),
         "0 c to f" => "32 °F".to_owned(),
         "100 c to f" => "212 °F".to_owned(),
         "1024 mib to gib" => "1 GiB".to_owned(),
@@ -318,22 +338,16 @@ fn check_open_semantics(
         };
         let row_key = result_row_key(idx);
         if confirming == Some(*cmd) {
-            assert_true(
-                subtree_has_text(elements, &row_key, cmd.confirm_prompt()),
+            assert_subtree_text_not_cut(
+                elements,
+                &row_key,
+                cmd.confirm_prompt(),
                 "render-cmd-confirm-prompt",
-                format!("expected confirm prompt for {cmd:?}"),
             )?;
-            assert_true(
-                subtree_has_text(elements, &row_key, "Confirm"),
-                "render-cmd-confirm-badge",
-                format!("expected Confirm badge for {cmd:?}"),
-            )?;
+            assert_subtree_text_not_cut(elements, &row_key, "Confirm", "render-cmd-confirm-badge")?;
         } else {
-            assert_true(
-                subtree_has_text(elements, &row_key, cmd.title()),
-                "render-cmd-title",
-                format!("expected title {:?} in {row_key}", cmd.title()),
-            )?;
+            assert_subtree_text_not_cut(elements, &row_key, cmd.title(), "render-cmd-title")?;
+            assert_subtree_text_not_cut(elements, &row_key, cmd.subtitle(), "render-cmd-subtitle")?;
         }
     }
     Ok(())
@@ -510,7 +524,7 @@ pub(super) fn check_render_matrix_once() -> Result<(), Failure> {
         ("2^10", "1024"),
         ("sqrt(144)", "12"),
         ("0xFF + 1", "256"),
-        ("100 km to mi", "62.137119223733"),
+        ("100 km to mi", "62.1371"),
         ("0 c to f", "32"),
         ("100 c to f", "212"),
         ("1024 mib to gib", "1"),
@@ -527,8 +541,8 @@ pub(super) fn check_render_matrix_once() -> Result<(), Failure> {
         check_rendered_frame(machine.phase(), ctx)?;
         let effects = machine.step(LauncherEvent::CopySelected, BASE_NOW_UNIX);
         let want = vec![
-            LauncherEffect::CopyClipboard(want_copy.to_owned()),
             LauncherEffect::Hide,
+            LauncherEffect::CopyClipboard(want_copy.to_owned()),
         ];
         if effects != want {
             return Err(Failure::mismatch(
