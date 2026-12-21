@@ -7,9 +7,10 @@ mod gary_audio;
 mod gary_bluetooth;
 mod gary_clock;
 mod gary_indicators;
-mod gary_network;
 mod gary_monitor;
+mod gary_network;
 mod gary_now_playing;
+mod gary_osd;
 mod gary_power;
 mod gary_wm;
 mod plugin_harness;
@@ -33,9 +34,10 @@ fn main() {
         Box::new(gary_bluetooth::GaryBluetoothTest),
         Box::new(gary_clock::GaryClockTest),
         Box::new(gary_indicators::GaryIndicatorsTest),
-        Box::new(gary_network::GaryNetworkTest),
         Box::new(gary_monitor::GaryMonitorTest),
+        Box::new(gary_network::GaryNetworkTest),
         Box::new(gary_now_playing::GaryNowPlayingTest),
+        Box::new(gary_osd::GaryOsdTest),
         Box::new(gary_power::GaryPowerTest),
         Box::new(gary_wm::GaryWmTest),
     ]) {
