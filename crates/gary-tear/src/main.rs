@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod daemon_core;
+mod gary_indicators;
 mod gary_now_playing;
 mod gary_wm;
 mod plugin_harness;
@@ -22,6 +23,7 @@ fn main() {
         Box::new(socket_race::SocketRaceTest),
         Box::new(daemon_core::DaemonCoreTest),
         Box::new(shell_driver::ShellDriverTest),
+        Box::new(gary_indicators::GaryIndicatorsTest),
         Box::new(gary_now_playing::GaryNowPlayingTest),
         Box::new(gary_wm::GaryWmTest),
     ]) {
