@@ -2,5 +2,5 @@
 channel = "1.100.1"
 components = ["clippy", "rustfmt"]
 profile = "minimal"
-# gary targets macOS 27.3+ on Apple Silicon only.
-targets = ["aarch64-apple-darwin"]
+# gary targets macOS 27.3+ on Apple Silicon; plugins target wasm32-wasip2.
+targets = ["aarch64-apple-darwin", "wasm32-wasip2"]

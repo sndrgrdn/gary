@@ -1,15 +1,14 @@
 # Gary Contributor Guide
 
 This file is the engineering contract for Gary (`Gary.app`, `com.sndrgrdn.gary`), a programmable macOS
-desktop shell built in Rust on [Rune](https://github.com/anomalyco/rune) and
-[PsychoScript](https://github.com/anomalyco/psychoscript). `README.md` and `docs/` describe user
-behaviour.
+desktop shell built in Rust on [Rune](https://github.com/anomalyco/rune) and the Wasmtime Component
+Model (`gary-wasm`). `README.md` and `docs/` describe user behaviour.
 
 ## Scope
 
-Gary runs on macOS 27.3 and later on Apple Silicon. Plugins are TypeScript/TSX/JS/JSX modules compiled
-and executed in-process by `rune-psychoscript` against `@rune/ui`, `@rune/signal`, `task`, and
-capability-gated `@gary/*` host modules.
+Gary runs on macOS 27.3 and later on Apple Silicon. Plugins are Rust Wasm Component modules (`.wasm`)
+built with `gary-plugin-sdk` against `wit/gary.wit` and hosted by `gary-wasm`. Do not author new
+TypeScript/TSX/JS/JSX or PsychoScript plugin code.
 
 The code, its Tear property tests (`tear-pbt`), and its Tear models (`crates/gary-tear`) are the
 specification: each behaviour is stated by the test, property, or model beside it.
@@ -22,8 +21,10 @@ Layers run downward. A crate depends only on crates below it.
 |---|---|---|
 | `crates/gary` | Single binary composition root (`MacosPlatform` -> `Arc<dyn Platform>`): CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
 | `crates/gary-shell` | Rune host driver: multi-display bar, prewarmed VMs, zero-alloc symbol cache, timer scheduler, IPC bridge against `Platform` (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-script` | Per-slot `rune-psychoscript` VM lifecycle, `.psbc` compile, `Arc<Data>` host bridge, custom `HostNode`s (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-caps` | 32 capability controllers and `@gary/*` host module bindings against `Platform` + `PermissionsPort` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-wasm` | Wasmtime Component Model host runtime, capability-gated WIT bindings, and `gary-ui` lowering (`#![forbid(unsafe_code)]`; headless PNG rasterization lives in `gary-shell::headless`) | pure Rust |
+| `crates/gary-plugin-sdk` | Straitjacket Rust SDK for Wasm Component plugins (`wit/gary.wit`, `GaryPlugin`, `Effects`; `testing` behind `test-support`) | pure Rust / `wasm32-wasip2` |
+| `crates/gary-script` | Legacy PsychoScript/TS VM runtime, pending removal; do not add new features (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-caps` | Legacy PsychoScript/TS capability bindings, pending removal; do not add new features (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-macos` | Sole macOS 27.3 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 27 arm64 |
 | `crates/gary-core` | Pure shell coordinator, `StateHub`, and explicit state machines (`M0..M7, M10..M11`), plus `sim::SimHost` | pure Rust |
 | `crates/gary-socket` | The CLI Unix socket: `rustix` `poll` server and client | unix |
@@ -32,7 +33,9 @@ Layers run downward. A crate depends only on crates below it.
 | `crates/gary-config` | `manifest.json` (v2), `shell.json`, `theme.json`, `palette.toml`, package sources, paths | any |
 | `crates/gary-types` | Newtypes, geometry, color/WCAG contrast, hotkeys, media/hyper keys, `RestartBudget`, time, `InvariantViolation` | any |
 
-- Everything except `gary-macos` is `#![forbid(unsafe_code)]`. Only `crates/gary` depends on
+- Everything except `gary-macos` is `#![forbid(unsafe_code)]` (`gary-plugin-sdk` is
+  `#![forbid(unsafe_code)]` on native builds and isolates `wit-bindgen` FFI shims strictly under
+  `cfg(target_arch = "wasm32")`). Only `crates/gary` depends on
   `gary-macos`, injecting `Arc<dyn Platform>` downward. Every crate above `gary-macos` talks
   strictly to `gary_types::Platform` and `gary_types::PermissionsPort`.
 - Native handles (`CGImage`, `AXUIElement`, `CFRunLoop`, Objective-C objects) stay in `gary-macos`.

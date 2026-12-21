@@ -1,0 +1,20 @@
+[package]
+name = "gary-plugin-sdk"
+description = "Straitjacket Rust SDK for Gary Wasm Component plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+test-support = []
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wit-bindgen = { workspace = true }
+
+[dev-dependencies]
+tear-pbt = { workspace = true }
+
+[lints]
+workspace = true

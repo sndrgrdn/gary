@@ -1,0 +1,23 @@
+[package]
+name = "gary-wasm"
+description = "Wasmtime Component Model host runtime, capability-gated WIT bindings, and gary-ui lowering for Gary Wasm plugins"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-types = { workspace = true }
+gary-ui = { workspace = true }
+rune = { workspace = true }
+wasmtime = { workspace = true }
+wasmtime-wasi = { workspace = true }
+
+[dev-dependencies]
+gary-config = { workspace = true }
+gary-types = { path = "../gary-types", features = ["test-support"] }
+tear-pbt = { workspace = true }
+
+[lints]
+workspace = true

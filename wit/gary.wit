@@ -1,0 +1,415 @@
+package gary:plugin@0.2.0;
+
+interface ui {
+    type node-id = u32;
+    type action-id = u32;
+
+    enum tone {
+        fg,
+        fg-secondary,
+        fg-muted,
+        fg-faint,
+        accent,
+        good,
+        warn,
+        bad,
+    }
+
+    enum weight {
+        regular,
+        medium,
+        semibold,
+    }
+
+    enum align {
+        start,
+        center,
+        end,
+    }
+
+    enum justify {
+        start,
+        center,
+        end,
+        between,
+    }
+
+    enum icon {
+        speaker-slash,
+        speaker-wave1,
+        speaker-wave2,
+        speaker-wave3,
+        headphones,
+        airplay-audio,
+        bluetooth-wave,
+        display,
+        iphone,
+        mic,
+        hifi-speaker,
+        checkmark,
+        sun-max,
+        sun-min,
+        clock,
+        wifi,
+        battery-full,
+        warning,
+        settings,
+    }
+
+    record symbol-props {
+        icon: icon,
+        size: option<f32>,
+        tone: option<tone>,
+    }
+
+    record label-props {
+        text: string,
+        size: option<f32>,
+        weight: option<weight>,
+        tone: option<tone>,
+        tabular: bool,
+        align: option<align>,
+        width: option<f32>,
+        truncate: bool,
+    }
+
+    record bar-pill-props {
+        label: string,
+        active: bool,
+        gap: option<f32>,
+        px: option<f32>,
+        on-press: option<action-id>,
+        on-middle-press: option<action-id>,
+        on-scroll: option<action-id>,
+        children: list<node-id>,
+    }
+
+    record popover-props {
+        width: f32,
+        animate: bool,
+        children: list<node-id>,
+    }
+
+    record osd-pill-props {
+        width: f32,
+        children: list<node-id>,
+    }
+
+    record panel-header-props {
+        title: string,
+        subtitle: option<string>,
+        trailing: option<node-id>,
+    }
+
+    record list-row-props {
+        label: string,
+        icon: option<icon>,
+        icon-tone: option<tone>,
+        meta: option<string>,
+        trailing: option<node-id>,
+        selected: bool,
+        disabled: bool,
+        on-press: option<action-id>,
+    }
+
+    record slider-props {
+        value: f32,
+        label: string,
+        disabled: bool,
+        tone: option<tone>,
+        on-change: option<action-id>,
+    }
+
+    record switch-props {
+        checked: bool,
+        label: string,
+        disabled: bool,
+        on-toggle: option<action-id>,
+    }
+
+    record icon-button-props {
+        icon: icon,
+        label: string,
+        active: bool,
+        tone: option<tone>,
+        on-press: option<action-id>,
+    }
+
+    record progress-track-props {
+        value: f32,
+        width: f32,
+        muted: bool,
+        tone: option<tone>,
+    }
+
+    record empty-state-props {
+        icon: icon,
+        message: string,
+        action-label: option<string>,
+        on-action: option<action-id>,
+    }
+
+    record stack-props {
+        gap: f32,
+        align: option<align>,
+        justify: option<justify>,
+        children: list<node-id>,
+    }
+
+    variant node {
+        bar-pill(bar-pill-props),
+        popover(popover-props),
+        osd-pill(osd-pill-props),
+        panel-header(panel-header-props),
+        section-label(string),
+        hairline,
+        list-row(list-row-props),
+        slider(slider-props),
+        toggle-switch(switch-props),
+        icon-button(icon-button-props),
+        progress-track(progress-track-props),
+        empty-state(empty-state-props),
+        symbol(symbol-props),
+        label(label-props),
+        row(stack-props),
+        col(stack-props),
+        spacer,
+    }
+
+    record tree {
+        nodes: list<node>,
+        root: node-id,
+    }
+
+    record scroll-event {
+        action: action-id,
+        dy: f32,
+    }
+
+    record toggle-event {
+        action: action-id,
+        checked: bool,
+    }
+
+    record change-event {
+        action: action-id,
+        value: f32,
+    }
+
+    variant ui-event {
+        press(action-id),
+        middle-press(action-id),
+        scroll(scroll-event),
+        toggle(toggle-event),
+        change(change-event),
+    }
+}
+
+interface clock {
+    record snapshot {
+        unix: s64,
+        hour: s64,
+        minute: s64,
+        second: s64,
+        text: string,
+        formatted: string,
+    }
+
+    format: func(unix: s64, pattern: string) -> string;
+}
+
+interface audio {
+    enum scope {
+        output,
+        input,
+    }
+
+    enum transport {
+        built-in,
+        bluetooth,
+        airplay,
+        hdmi,
+        display-port,
+        continuity,
+        usb,
+        aggregate,
+        virtual-device,
+        other,
+    }
+
+    enum device-kind {
+        speaker,
+        headphones,
+        microphone,
+        display,
+        other,
+    }
+
+    record device-summary {
+        id: string,
+        name: string,
+        transport: transport,
+        kind: device-kind,
+        output: bool,
+        input: bool,
+    }
+
+    variant level {
+        unavailable,
+        muted(f32),
+        active(f32),
+    }
+
+    record device-state {
+        id: string,
+        name: string,
+        transport: transport,
+        kind: device-kind,
+        level: level,
+    }
+
+    record airplay-target {
+        name: string,
+        selected: bool,
+    }
+
+    record snapshot {
+        devices: list<device-summary>,
+        output: option<device-state>,
+        input: option<device-state>,
+    }
+
+    latest: func() -> snapshot;
+    set-volume: func(volume: f32, scope: scope) -> result<_, string>;
+    set-muted: func(muted: bool, scope: scope) -> result<_, string>;
+    set-default-device: func(id: string, scope: scope) -> result<_, string>;
+    airplay: func() -> result<list<airplay-target>, string>;
+    select-airplay: func(name: string) -> result<_, string>;
+}
+
+interface brightness {
+    record display-level {
+        id: string,
+        builtin: bool,
+        brightness: option<f32>,
+        control: option<string>,
+    }
+
+    record snapshot {
+        displays: list<display-level>,
+    }
+
+    latest: func() -> snapshot;
+    set: func(level: f32, display: option<string>) -> result<_, string>;
+}
+
+interface bluetooth {
+    record device {
+        address: string,
+        name: option<string>,
+        connected: bool,
+        battery: option<u8>,
+    }
+
+    record nearby-device {
+        address: string,
+        name: option<string>,
+    }
+
+    record snapshot {
+        available: bool,
+        permission: string,
+        power: option<bool>,
+        devices: list<device>,
+        nearby: list<nearby-device>,
+    }
+
+    latest: func() -> snapshot;
+    set-power: func(enabled: bool) -> result<_, string>;
+    discover: func(enabled: bool) -> result<_, string>;
+    connect: func(address: string) -> result<_, string>;
+    disconnect: func(address: string) -> result<_, string>;
+}
+
+interface screen {
+    summon: func(surface: string);
+    hide: func(surface: string);
+    toggle: func(surface: string);
+}
+
+interface timer {
+    after: func(delay-ms: u64) -> u64;
+    cancel: func(token: u64);
+}
+
+interface log {
+    info: func(message: string);
+    warn: func(message: string);
+    error: func(message: string);
+}
+
+interface events {
+    use clock.{snapshot as clock-snapshot};
+    use audio.{snapshot as audio-snapshot};
+    use brightness.{snapshot as brightness-snapshot};
+    use bluetooth.{snapshot as bluetooth-snapshot};
+
+    flags modifiers {
+        shift,
+        control,
+        %option,
+        command,
+    }
+
+    enum media-key {
+        volume-up,
+        volume-down,
+        mute,
+        brightness-up,
+        brightness-down,
+    }
+
+    record media-key-event {
+        key: media-key,
+        down: bool,
+        modifiers: modifiers,
+    }
+
+    variant surface-event {
+        opened(string),
+        closed(string),
+    }
+
+    variant topic-update {
+        clock(clock-snapshot),
+        audio(audio-snapshot),
+        brightness(brightness-snapshot),
+        bluetooth(bluetooth-snapshot),
+    }
+}
+
+interface lifecycle {
+    use ui.{tree, ui-event};
+    use events.{media-key-event, surface-event, topic-update};
+
+    render: func(surface: string) -> option<tree>;
+
+    on-topic: func(update: topic-update);
+    on-ui-event: func(ev: ui-event);
+    on-media-key: func(ev: media-key-event);
+    on-surface: func(ev: surface-event);
+    on-timer: func(token: u64);
+}
+
+world plugin {
+    import ui;
+    import clock;
+    import audio;
+    import brightness;
+    import bluetooth;
+    import screen;
+    import timer;
+    import log;
+
+    export lifecycle;
+}

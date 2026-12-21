@@ -7,6 +7,7 @@
 //! plugin folder.
 
 mod typecheck;
+mod wasm;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -257,7 +258,10 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
     let sandbox = TempDir::new("gary-plugin-check");
 
     let platform: Arc<dyn Platform> = Arc::new(DryRunPlatform::new());
-    let capabilities = Arc::new(CapabilityRegistry::new(platform, sandbox.path()));
+    let capabilities = Arc::new(CapabilityRegistry::new(
+        Arc::clone(&platform),
+        sandbox.path(),
+    ));
     let theme = Theme::from_palette(&Palette::default());
 
     let total_ui_surfaces: usize = manifest
@@ -273,10 +277,48 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
         })
         .sum();
 
+    let has_wasm = manifest
+        .entry_points
+        .values()
+        .any(|e| PluginManifest::is_wasm_entry(e));
+    let all_wasm = !manifest.entry_points.is_empty()
+        && manifest
+            .entry_points
+            .values()
+            .all(|e| PluginManifest::is_wasm_entry(e));
+    let wasm_engine = if has_wasm {
+        match gary_wasm::WasmEngine::new() {
+            Ok(engine) => Some(engine),
+            Err(err) => {
+                report
+                    .errors
+                    .push(format!("failed to initialize Wasm engine: {err}"));
+                return report;
+            }
+        }
+    } else {
+        None
+    };
+
     for &kind in &manifest.kinds {
         let Some(entry) = manifest.entry_points.get(&kind) else {
             continue;
         };
+        if PluginManifest::is_wasm_entry(entry) {
+            if let Some(ref engine) = wasm_engine {
+                let mut cx = wasm::WasmCheckCx {
+                    abs_dir: &abs_dir,
+                    manifest: &manifest,
+                    platform: &platform,
+                    theme: &theme,
+                    opts,
+                    total_ui_surfaces,
+                    report: &mut report,
+                };
+                wasm::check_wasm_slot(engine, kind, entry, &mut cx);
+            }
+            continue;
+        }
         let slot = SlotKey::new(manifest.id.clone(), kind);
         let sources = match precompile_sources(entry, &file_refs) {
             Ok(s) => s,
@@ -355,43 +397,15 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
                 }
                 match rendered {
                     Ok(frame) => {
-                        for warn in &frame.overflow_warnings {
-                            report
-                                .warnings
-                                .push(format!("{slot}:{surface_name} {warn}"));
-                        }
-                        let mut png_path = None;
-                        if let (Some(base), Some(png_bytes)) = (&opts.png, &frame.png) {
-                            let dest = resolve_png_output_path(
-                                base,
-                                kind,
-                                &surface_name,
-                                total_ui_surfaces,
-                            );
-                            if let Some(parent) = dest.parent()
-                                && !parent.as_os_str().is_empty()
-                                && let Err(e) = fs::create_dir_all(parent)
-                            {
-                                report
-                                    .errors
-                                    .push(format!("failed to create {}: {e}", parent.display()));
-                            } else if let Err(e) = fs::write(&dest, png_bytes) {
-                                report
-                                    .errors
-                                    .push(format!("failed to write {}: {e}", dest.display()));
-                            } else {
-                                png_path = Some(dest.display().to_string());
-                            }
-                        }
-                        report.surfaces.push(CheckedSurface {
-                            slot: slot.to_string(),
-                            surface: surface_name,
-                            size: [frame.logical_size.0, frame.logical_size.1],
-                            element_count: frame.element_count,
-                            elements: opts.tree.then_some(frame.elements),
-                            png_path,
-                            overflow_warnings: frame.overflow_warnings,
-                        });
+                        record_checked_surface(
+                            &slot.to_string(),
+                            kind,
+                            surface_name,
+                            frame,
+                            total_ui_surfaces,
+                            opts,
+                            &mut report,
+                        );
                     }
                     Err(e) => {
                         report
@@ -407,11 +421,86 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
 
     drop(sandbox);
 
-    // Optional ephemeral TypeScript check (writes only to a temp dir, never into the plugin dir).
-    if opts.typecheck {
+    if all_wasm {
+        report.typecheck = "wasm".to_owned();
+    } else if opts.typecheck {
         run_ephemeral_typecheck(&abs_dir, &all_declared_uses, &mut report);
     }
 
     report.ok = report.errors.is_empty();
     report
+}
+
+pub(super) fn record_checked_surface(
+    slot: &str,
+    kind: PluginKind,
+    surface_name: String,
+    frame: crate::headless::HeadlessFrame,
+    total_ui_surfaces: usize,
+    opts: &PluginCheckOptions,
+    report: &mut PluginCheckReport,
+) {
+    for warn in &frame.overflow_warnings {
+        report
+            .warnings
+            .push(format!("{slot}:{surface_name} {warn}"));
+    }
+    let mut png_path = None;
+    if let (Some(base), Some(png_bytes)) = (&opts.png, &frame.png) {
+        let dest = resolve_png_output_path(base, kind, &surface_name, total_ui_surfaces);
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+            && let Err(e) = fs::create_dir_all(parent)
+        {
+            report
+                .errors
+                .push(format!("failed to create {}: {e}", parent.display()));
+        } else if let Err(e) = fs::write(&dest, png_bytes) {
+            report
+                .errors
+                .push(format!("failed to write {}: {e}", dest.display()));
+        } else {
+            png_path = Some(dest.display().to_string());
+        }
+    }
+    report.surfaces.push(CheckedSurface {
+        slot: slot.to_owned(),
+        surface: surface_name,
+        size: [frame.logical_size.0, frame.logical_size.1],
+        element_count: frame.element_count,
+        elements: opts.tree.then_some(frame.elements),
+        png_path,
+        overflow_warnings: frame.overflow_warnings,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wasm_manifest_rejects_missing_binary() {
+        let dir = TempDir::new("gary-wasm-missing");
+        fs::write(
+            dir.path().join("manifest.json"),
+            r#"{
+                "schemaVersion": 2,
+                "id": "user.missing-wasm",
+                "kinds": ["bar-widget"],
+                "entryPoints": { "bar-widget": "plugin.wasm" }
+            }"#,
+        )
+        .expect("write manifest");
+
+        let report = check_plugin_dir(dir.path(), &PluginCheckOptions::default());
+        assert!(!report.ok);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|e| e.contains("missing entry point") && e.contains("plugin.wasm")),
+            "unexpected errors: {:?}",
+            report.errors
+        );
+    }
 }

@@ -339,7 +339,30 @@ fn manifest_validates_user_reserved_namespace_dotfiles_and_entry_traversal() {
     let builtin = PluginManifest::parse_json(reserved, PluginOrigin::Builtin).expect("builtin ok");
     builtin.check_invariants().expect("invariants");
 
-    for bad_entry in ["../escape.tsx", ".ts", "sub/.tsx", " .js", "a\0.ts"] {
+    for good_wasm in ["plugin.wasm", "dist/audio.wasm"] {
+        let raw = serde_json::json!({
+            "schemaVersion": 2,
+            "id": "user.wasm",
+            "kinds": ["bar-widget"],
+            "entryPoints": { "bar-widget": good_wasm }
+        })
+        .to_string();
+        let manifest =
+            PluginManifest::parse_json(&raw, PluginOrigin::User).expect("valid wasm entry");
+        manifest.check_invariants().expect("invariants");
+        assert!(PluginManifest::is_wasm_entry(good_wasm));
+    }
+
+    for bad_entry in [
+        "../escape.tsx",
+        ".ts",
+        "sub/.tsx",
+        " .js",
+        "a\0.ts",
+        ".wasm",
+        "../escape.wasm",
+        "sub/.wasm",
+    ] {
         let raw = serde_json::json!({
             "schemaVersion": 2,
             "id": "user.evil",

@@ -13,6 +13,8 @@ members = [
   "crates/gary-ui",
   "crates/gary-launcher",
   "crates/gary-theme",
+  "crates/gary-plugin-sdk",
+  "crates/gary-wasm",
   "crates/gary-script",
   "crates/gary-macos",
   "crates/gary-caps",
@@ -39,6 +41,7 @@ garyd-core = { path = "crates/garyd-core" }
 gary-client = { path = "crates/gary-client" }
 gary-launcher = { path = "crates/gary-launcher" }
 gary-theme = { path = "crates/gary-theme" }
+gary-wasm = { path = "crates/gary-wasm" }
 gary-ui = { path = "crates/gary-ui" }
 gary-script = { path = "crates/gary-script" }
 gary-macos = { path = "crates/gary-macos" }
@@ -83,6 +86,9 @@ rustix = { version = "1.1.6", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+wasmtime = { version = "52", features = ["component-model", "cranelift"] }
+wasmtime-wasi = "52"
+wit-bindgen = "0.64"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -12,11 +12,13 @@ on `gary-macos` (injecting `Arc<dyn Platform>` downward).
 | 4 | `gary-pkg` | Managed plugin package store (git, npm, local folder, atomic staging) | pure Rust |
 | 5 | `gary-socket` | Single-thread `rustix` `poll` Unix domain socket server and client | unix |
 | 6 | `gary-core` | Pure shell coordinator (`Shell`), `StateHub`, explicit state machines, `sim::SimHost` | pure Rust |
-| 7 | `gary-script` | Per-slot `rune-psychoscript` VM lifecycle, `.psbc` precompile, `PollBudget` + `time_limit`, `Arc<Data>` host bridge, `@gary/storage`, custom `HostNode`s | pure Rust |
-| 8 | `gary-caps` | 32 capability controllers and `@gary/*` PsychoScript host module bindings against `Platform` + `PermissionsPort` | pure Rust |
-| 9 | `gary-shell` | Rune host driver (5-section notched bar, prewarmed VMs, zero-alloc symbol cache, `TopicFeedScheduler`, IPC bridge, `headless` layout/CPU PNG subsystem) against `Platform` | pure Rust |
-| 10 | `gary-macos` | The single macOS 27.3 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (AppKit/SkyLight/DisplayServices/TCC/Vision) | macOS 27.3 arm64 |
-| 11 | `gary` | Single executable composition root (`MacosPlatform` instantiation, CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app`) | macOS 27.3 arm64 |
+| 7 | `gary-plugin-sdk` | Straitjacket Rust SDK for Wasm Component plugins (`wit/gary.wit`, `GaryPlugin`, `Effects`; `testing` behind `test-support`; `#![forbid(unsafe_code)]` on native builds) | pure Rust / `wasm32-wasip2` |
+| 8 | `gary-wasm` | Wasmtime Component Model host runtime, capability-gated WIT bindings, and `gary-ui` lowering (`#![forbid(unsafe_code)]`; headless PNG rasterization lives in `gary-shell::headless`) | pure Rust |
+| 9 | `gary-script` | Per-slot `rune-psychoscript` VM lifecycle, `.psbc` precompile, `PollBudget` + `time_limit`, `Arc<Data>` host bridge, `@gary/storage`, custom `HostNode`s | pure Rust |
+| 10 | `gary-caps` | 32 capability controllers and `@gary/*` PsychoScript host module bindings against `Platform` + `PermissionsPort` | pure Rust |
+| 11 | `gary-shell` | Rune host driver (5-section notched bar, prewarmed VMs, zero-alloc symbol cache, `TopicFeedScheduler`, IPC bridge, `headless` layout/CPU PNG subsystem, `.wasm` plugin check) against `Platform` | pure Rust |
+| 12 | `gary-macos` | The single macOS 27.3 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (AppKit/SkyLight/DisplayServices/TCC/Vision) | macOS 27.3 arm64 |
+| 13 | `gary` | Single executable composition root (`MacosPlatform` instantiation, CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app`) | macOS 27.3 arm64 |
 | test | `gary-tear` | `tear-host` Tear models for stateful/concurrent subsystems (`shell-surfaces`, `shell-deep`, `shell-boot`, `shell-driver`, `socket-race`, `pkg-store`, `script-vm`, `caps-files`), run via `just tear` | pure Rust (dev/test) |
 
 `gary-shell::headless` runs Rune's real layout, text shaping, and `CpuPainter` CPU rasterizer

@@ -17,6 +17,8 @@ gary-protocol = { workspace = true }
 gary-script = { workspace = true }
 gary-socket = { workspace = true }
 gary-types = { workspace = true }
+gary-ui = { workspace = true }
+gary-wasm = { workspace = true }
 garyd-core = { workspace = true }
 rune = { workspace = true }
 rune-psychoscript = { workspace = true }

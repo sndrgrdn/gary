@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 /// Supported script file extensions compiled natively by `rune-psychoscript`.
 pub const SCRIPT_EXTENSIONS: &[&str] = &[".ts", ".tsx", ".js", ".jsx"];
 
+/// Supported WebAssembly Component entry-point extension.
+pub const WASM_EXTENSION: &str = ".wasm";
+
 /// Current schema version for Rune + PsychoScript plugins.
 pub const SCHEMA_VERSION: u32 = 2;
 
@@ -63,7 +66,7 @@ impl fmt::Display for ManifestError {
             Self::EntryPointWithoutKind(k) => write!(f, "entry point {k} is not listed in kinds"),
             Self::InvalidEntryPoint(p) => write!(
                 f,
-                "entry point \"{p}\" must be a relative .ts/.tsx/.js/.jsx path without '..'"
+                "entry point \"{p}\" must be a relative .ts/.tsx/.js/.jsx/.wasm path without '..'"
             ),
             Self::UnknownCapability(c) => write!(f, "unknown capability \"{c}\""),
             Self::CapabilityWithoutHostService(c) => {
@@ -294,6 +297,12 @@ impl PluginManifest {
         })
     }
 
+    /// Returns true if `path` names a Wasm Component entry point (`.wasm`).
+    #[must_use]
+    pub fn is_wasm_entry(path: &str) -> bool {
+        path.ends_with(WASM_EXTENSION)
+    }
+
     /// Verifies every manifest structural invariant.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         ensure(
@@ -394,10 +403,14 @@ fn is_valid_entry_point(path: &str) -> bool {
     let Some(&file) = segments.last() else {
         return false;
     };
-    SCRIPT_EXTENSIONS.iter().any(|ext| {
-        file.strip_suffix(ext)
-            .is_some_and(|stem| !stem.trim().is_empty())
-    })
+    SCRIPT_EXTENSIONS
+        .iter()
+        .copied()
+        .chain(std::iter::once(WASM_EXTENSION))
+        .any(|ext| {
+            file.strip_suffix(ext)
+                .is_some_and(|stem| !stem.trim().is_empty())
+        })
 }
 
 fn resolve_uses(
