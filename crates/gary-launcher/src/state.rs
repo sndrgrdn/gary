@@ -2,8 +2,12 @@
 
 use gary_types::{InvariantViolation, ensure};
 
+use crate::convert::ConvertContext;
 use crate::frecency::FrecencyStore;
-use crate::search::{AppEntry, BuiltInCommand, LauncherRow, MAX_VISIBLE_ROWS, search_rows};
+use crate::fx::FxRates;
+use crate::search::{
+    AppEntry, BuiltInCommand, LauncherRow, MAX_VISIBLE_ROWS, search_rows_with_context,
+};
 
 /// Visible phase of [`LauncherMachine`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,12 +22,14 @@ pub enum LauncherPhase {
 }
 
 /// Inputs handled by [`LauncherMachine::step`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum LauncherEvent {
     Toggle,
     Open,
     Dismiss,
     SetApps(Vec<AppEntry>),
+    SetFxRates(FxRates),
+    SetUtcOffset(i32),
     SetQuery(String),
     MoveSelection(i32),
     SelectIndex(usize),
@@ -49,6 +55,8 @@ pub struct LauncherMachine {
     phase: LauncherPhase,
     apps: Vec<AppEntry>,
     frecency: FrecencyStore,
+    fx: FxRates,
+    utc_offset_secs: i32,
 }
 
 impl LauncherMachine {
@@ -59,7 +67,21 @@ impl LauncherMachine {
             phase: LauncherPhase::Hidden,
             apps,
             frecency,
+            fx: FxRates::default(),
+            utc_offset_secs: 0,
         }
+    }
+
+    /// Returns the current exchange rate cache used for currency conversions.
+    #[must_use]
+    pub fn fx(&self) -> &FxRates {
+        &self.fx
+    }
+
+    /// Returns the UTC offset in seconds used for timestamp conversions.
+    #[must_use]
+    pub fn utc_offset_secs(&self) -> i32 {
+        self.utc_offset_secs
     }
 
     /// Returns the current launcher phase.
@@ -115,28 +137,25 @@ impl LauncherMachine {
             },
             LauncherEvent::SetApps(apps) => {
                 self.apps = apps;
-                if let LauncherPhase::Open {
-                    query,
-                    results,
-                    selected,
-                    confirming,
-                } = &mut self.phase
-                {
-                    *results = search_rows(query, &self.apps, &self.frecency, now_secs);
-                    *selected = if results.is_empty() {
-                        0
-                    } else {
-                        (*selected).min(results.len() - 1)
-                    };
-                    if let Some(cmd) = *confirming
-                        && results.get(*selected) != Some(&LauncherRow::Command(cmd))
-                    {
-                        *confirming = None;
-                    }
-                }
+                self.refresh_open_results(now_secs);
+                Vec::new()
+            }
+            LauncherEvent::SetFxRates(fx) => {
+                self.fx = fx;
+                self.refresh_open_results(now_secs);
+                Vec::new()
+            }
+            LauncherEvent::SetUtcOffset(offset_secs) => {
+                self.utc_offset_secs = offset_secs;
+                self.refresh_open_results(now_secs);
                 Vec::new()
             }
             LauncherEvent::SetQuery(new_query) => {
+                let ctx = ConvertContext {
+                    now_unix: now_secs,
+                    utc_offset_secs: self.utc_offset_secs,
+                    fx: &self.fx,
+                };
                 if let LauncherPhase::Open {
                     query,
                     results,
@@ -145,7 +164,13 @@ impl LauncherMachine {
                 } = &mut self.phase
                 {
                     *confirming = None;
-                    *results = search_rows(&new_query, &self.apps, &self.frecency, now_secs);
+                    *results = search_rows_with_context(
+                        &new_query,
+                        &self.apps,
+                        &self.frecency,
+                        now_secs,
+                        &ctx,
+                    );
                     *query = new_query;
                     *selected = 0;
                 }
@@ -201,6 +226,33 @@ impl LauncherMachine {
                 } else {
                     Vec::new()
                 }
+            }
+        }
+    }
+
+    fn refresh_open_results(&mut self, now_secs: u64) {
+        let ctx = ConvertContext {
+            now_unix: now_secs,
+            utc_offset_secs: self.utc_offset_secs,
+            fx: &self.fx,
+        };
+        if let LauncherPhase::Open {
+            query,
+            results,
+            selected,
+            confirming,
+        } = &mut self.phase
+        {
+            *results = search_rows_with_context(query, &self.apps, &self.frecency, now_secs, &ctx);
+            *selected = if results.is_empty() {
+                0
+            } else {
+                (*selected).min(results.len() - 1)
+            };
+            if let Some(cmd) = *confirming
+                && results.get(*selected) != Some(&LauncherRow::Command(cmd))
+            {
+                *confirming = None;
             }
         }
     }
@@ -337,7 +389,16 @@ mod tests {
 
     use super::{LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase};
     use crate::frecency::FrecencyStore;
+    use crate::fx::FxRates;
     use crate::search::{AppEntry, BuiltInCommand, LauncherRow};
+
+    fn sample_fx() -> FxRates {
+        FxRates::parse_frankfurter_json(
+            r#"{"base":"EUR","rates":{"USD":1.10,"GBP":0.85,"JPY":165.0}}"#,
+            1_000,
+        )
+        .expect("sample fx")
+    }
 
     fn sample_apps() -> Vec<AppEntry> {
         vec![
@@ -356,7 +417,17 @@ mod tests {
 
     fn event_gen() -> Gen<LauncherEvent> {
         let queries = [
-            "", "  ", "sa", "restart", "quit", "shut", "lock", "2+2", "nope",
+            "",
+            "  ",
+            "sa",
+            "restart",
+            "quit",
+            "shut",
+            "lock",
+            "2+2",
+            "100 usd to eur",
+            "0 c to f",
+            "nope",
         ];
         gens::one_of(vec![
             gens::constant(LauncherEvent::Toggle),
@@ -370,6 +441,14 @@ mod tests {
             gens::bool().map(|empty| {
                 LauncherEvent::SetApps(if empty { Vec::new() } else { sample_apps() })
             }),
+            gens::bool().map(|has_fx| {
+                LauncherEvent::SetFxRates(if has_fx {
+                    sample_fx()
+                } else {
+                    FxRates::default()
+                })
+            }),
+            gens::constant_from([-18_000, 0, 3_600, 32_400]).map(LauncherEvent::SetUtcOffset),
         ])
     }
 
@@ -463,6 +542,42 @@ mod tests {
                 prop_assert!(!machine.is_open());
             },
         )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn fx_rates_and_utc_offset_refresh_open_conversion_results() {
+        property(gens::constant(()), |_cx, ()| {
+            let mut machine = LauncherMachine::new(sample_apps(), FrecencyStore::new());
+            machine.step(LauncherEvent::Open, 1_700_000_000);
+            machine.step(LauncherEvent::SetQuery("110 usd to eur".to_owned()), 1_700_000_000);
+            prop_assert!(matches!(
+                machine.phase(),
+                LauncherPhase::Open { results, .. } if results.is_empty()
+            ));
+
+            machine.step(LauncherEvent::SetFxRates(sample_fx()), 1_700_000_000);
+            prop_assert!(matches!(
+                machine.phase(),
+                LauncherPhase::Open { results, .. }
+                    if matches!(results.first(), Some(LauncherRow::Math(r)) if r.display == "100.00 EUR")
+            ));
+
+            machine.step(LauncherEvent::SetQuery("1700000000 to date".to_owned()), 1_700_000_000);
+            prop_assert!(matches!(
+                machine.phase(),
+                LauncherPhase::Open { results, .. }
+                    if matches!(results.first(), Some(LauncherRow::Math(r)) if r.display == "2023-11-14 22:13:20 UTC")
+            ));
+
+            machine.step(LauncherEvent::SetUtcOffset(3_600), 1_700_000_000);
+            prop_assert!(matches!(
+                machine.phase(),
+                LauncherPhase::Open { results, .. }
+                    if matches!(results.first(), Some(LauncherRow::Math(r)) if r.display == "2023-11-14 23:13:20 UTC+01:00")
+            ));
+            prop_assert!(machine.check_invariants().is_ok());
+        })
         .check();
     }
 }

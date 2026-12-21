@@ -48,6 +48,15 @@ enum Token {
 /// Evaluates `raw` when it contains a math trigger and parses as a finite arithmetic expression.
 #[must_use]
 pub fn eval_math(raw: &str) -> Option<MathResult> {
+    let value = eval_math_value(raw)?;
+    let formatted = format_math_value(value)?;
+    Some(MathResult {
+        copy_value: formatted.clone(),
+        display: formatted,
+    })
+}
+
+pub(crate) fn eval_math_value(raw: &str) -> Option<f64> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || !has_math_trigger(trimmed) {
         return None;
@@ -59,14 +68,10 @@ pub fn eval_math(raw: &str) -> Option<MathResult> {
         depth: 0,
     };
     let value = parser.parse_expr()?;
-    if parser.pos != parser.tokens.len() {
+    if parser.pos != parser.tokens.len() || !value.is_finite() {
         return None;
     }
-    let formatted = format_math_value(value)?;
-    Some(MathResult {
-        copy_value: formatted.clone(),
-        display: formatted,
-    })
+    Some(value)
 }
 
 fn has_math_trigger(input: &str) -> bool {
@@ -454,7 +459,7 @@ impl Parser<'_> {
     }
 }
 
-fn format_math_value(value: f64) -> Option<String> {
+pub(crate) fn format_math_value(value: f64) -> Option<String> {
     if !value.is_finite() {
         return None;
     }

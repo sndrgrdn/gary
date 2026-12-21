@@ -4,7 +4,9 @@ use std::cmp::Reverse;
 
 use serde::{Deserialize, Serialize};
 
+use crate::convert::{ConvertContext, eval_conversion};
 use crate::frecency::FrecencyStore;
+use crate::fx::FxRates;
 use crate::math::{MathResult, eval_math};
 
 /// Maximum number of rows displayed by the launcher for any query.
@@ -134,13 +136,31 @@ struct RankedRow<'a> {
     row: LauncherRow,
 }
 
-/// Ranks matching apps and built-in commands for `query`, pinning evaluated math at index 0.
+/// Ranks matching apps and built-in commands for `query`, pinning conversions or math at index 0.
 #[must_use]
 pub fn search_rows(
     query: &str,
     apps: &[AppEntry],
     frecency: &FrecencyStore,
     now_secs: u64,
+) -> Vec<LauncherRow> {
+    let empty_fx = FxRates::default();
+    let ctx = ConvertContext {
+        now_unix: now_secs,
+        utc_offset_secs: 0,
+        fx: &empty_fx,
+    };
+    search_rows_with_context(query, apps, frecency, now_secs, &ctx)
+}
+
+/// Ranks matching apps and built-in commands for `query` using `ctx` for smart conversions.
+#[must_use]
+pub fn search_rows_with_context(
+    query: &str,
+    apps: &[AppEntry],
+    frecency: &FrecencyStore,
+    now_secs: u64,
+    ctx: &ConvertContext<'_>,
 ) -> Vec<LauncherRow> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -188,8 +208,8 @@ pub fn search_rows(
     });
 
     let mut out = Vec::with_capacity(MAX_VISIBLE_ROWS);
-    if let Some(math) = eval_math(trimmed) {
-        out.push(LauncherRow::Math(math));
+    if let Some(res) = eval_conversion(trimmed, ctx).or_else(|| eval_math(trimmed)) {
+        out.push(LauncherRow::Math(res));
     }
     let remaining = MAX_VISIBLE_ROWS.saturating_sub(out.len());
     for item in ranked.into_iter().take(remaining) {
