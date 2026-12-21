@@ -24,20 +24,17 @@ if [ "${1:-}" = "-p" ]; then
   step "diff ($crate)"; git diff --check -- "$dir"
   step "clippy ($crate)"; cargo clippy -p "$crate" --all-targets --all-features -- -D warnings
   step "clippy, as a dependency ($crate)"; cargo clippy -p "$crate" --lib --bins -- -D warnings
-  if [ "$crate" = "gary-plugin-sdk" ]; then
-    step "clippy, wasm32-wasip2 (gary-plugin-sdk)"; cargo clippy -p gary-plugin-sdk --target wasm32-wasip2 -- -D warnings
-  fi
   step "test ($crate)"; run_tests -p "$crate" --lib --bins --tests --examples --all-features
   step "doc tests ($crate)"; cargo test -p "$crate" --doc --all-features
   exit 0
 fi
 
 step fmt; cargo fmt --all -- --check
+step rfcs; bin/rfcs
 step "file size"; scripts/file-size.sh
 step diff; git diff --check
 step clippy; cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 # Without test-only features, the way the binary builds its dependencies: dead code hides behind --all-features.
 step "clippy, shipped configuration"; cargo clippy --locked --workspace --lib --bins -- -D warnings
-step "clippy, wasm32-wasip2 (gary-plugin-sdk)"; cargo clippy --locked -p gary-plugin-sdk --target wasm32-wasip2 -- -D warnings
 step test; run_tests --locked --workspace --lib --bins --tests --examples --all-features
 step "doc tests"; cargo test --locked --workspace --doc --all-features

@@ -12,31 +12,31 @@
 //!   `cargo bench --offline -p gary --bench hot_paths -- --out tmp/perf-baseline/baseline.json`
 //!
 //! Measures p50/p95/p99 latency (ns), exact heap allocations (count + bytes per op), and peak RSS
-//! across `gary-core`, `gary-script`, `gary-caps`, `gary-shell`, `gary-protocol`, and `gary-socket`
-//! with zero macOS desk-state side effects and zero VM dependency.
+//! across `gary-core`, `gary-shell`, `gary-protocol`, and `gary-socket` with zero macOS desk-state
+//! side effects and zero VM dependency.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::hint::black_box;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant as StdInstant};
 
-use gary_caps::CapabilityRegistry;
 use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::{Effect, Event, Input, Shell};
 use gary_macos::bench_alloc::{self, CountingAlloc};
+use gary_plugin_sdk::{
+    BarPill, Effect as PluginEffect, GaryPlugin, Input as PluginInput, InvariantViolation, Label,
+    Never, Runtime as PluginRuntime, Surface, Topics, Ui, manifest_for,
+};
 use gary_protocol::{LineBuffer, MAX_MESSAGE_BYTES, Request, Response};
-use gary_script::{HostBinder, HostBridge, PluginVm, PluginVmConfig, precompile_sources};
-use gary_shell::{PluginCheckOptions, ShellDriver, ShellDriverConfig, check_plugin_dir};
+use gary_shell::{BuiltinWidget, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    CapabilityName, DisplayId, DisplayInfo, Instant, NotchRange, Pid, PluginId, PluginKind,
-    PluginOrigin, Rect, SlotKey, SurfaceAddress, SurfaceLayer, Topic, TopicCapability,
-    TopicPayload, WallTime,
+    CapabilityName, DisplayId, DisplayInfo, Instant, NotchRange, Pid, PluginId, PluginOrigin, Rect,
+    SurfaceAddress, SurfaceLayer, Topic, TopicCapability, TopicPayload, WallTime,
 };
 use rune::{Env, Runtime};
-use rune_psychoscript::{Data, Sources};
 
 #[global_allocator]
 static ALLOC: CountingAlloc = CountingAlloc;
@@ -100,75 +100,73 @@ fn sample_displays() -> Vec<DisplayInfo> {
 fn make_temp_root(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("gary-bench-{tag}-{}", std::process::id()));
     drop(fs::remove_dir_all(&dir));
-    fs::create_dir_all(dir.join("config").join("plugins")).unwrap();
+    fs::create_dir_all(dir.join("config")).unwrap();
     dir
 }
 
-const WIDGET_TSX: &str = r#"
-const state = require("@gary/state");
-const theme = require("@gary/theme");
+const CLOCK_TOPIC: TopicCapability = TopicCapability::try_new(CapabilityName::Clock).unwrap();
 
-let text: string = state.latest("clock")?.formatted ?? "12:00";
-if (state.signals && state.signals["clock"]) {
-  state.signals["clock"].Connect((v: any) => {
-    if (v && typeof v.formatted === "string") text = v.formatted;
-  });
+struct BenchWidget;
+
+impl GaryPlugin for BenchWidget {
+    type State = String;
+    type Event = Never;
+    type Timer = Never;
+
+    const ID: &'static str = "bench.widget";
+    const NAME: &'static str = "Bench Widget";
+    const CAPABILITIES: &'static [CapabilityName] = &[];
+    const SUBSCRIBES: &'static [TopicCapability] = &[CLOCK_TOPIC];
+    const SURFACES: &'static [Surface] = &[Surface::Bar, Surface::Popover];
+
+    fn init() -> (Self::State, Vec<PluginEffect<Self::Timer>>) {
+        ("12:00".to_owned(), Vec::new())
+    }
+
+    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
+        Ok(())
+    }
+
+    fn step(
+        state: Self::State,
+        input: PluginInput<Self::Event, Self::Timer>,
+        _topics: &Topics,
+    ) -> (Self::State, Vec<PluginEffect<Self::Timer>>) {
+        let next = match input {
+            PluginInput::Topic(TopicPayload::Clock(snap)) => snap.formatted.to_string(),
+            PluginInput::Topic(_)
+            | PluginInput::Action(_)
+            | PluginInput::TimerFired(_)
+            | PluginInput::Surface(_)
+            | PluginInput::MediaKey(_)
+            | PluginInput::AsyncCompleted { .. } => state,
+        };
+        (next, Vec::new())
+    }
+
+    fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
+        match surface {
+            Surface::Bar => {
+                ui.bar_pill(BarPill::new("Bench"), |ui| {
+                    ui.label(Label::new(state.clone()));
+                });
+            }
+            Surface::Popover => {
+                ui.popover(200.0, |ui| {
+                    ui.label(Label::new(state.clone()));
+                });
+            }
+            Surface::Osd => {}
+        }
+    }
 }
 
-export function saveHotState() {
-  return { text };
+fn bench_builtin() -> BuiltinWidget {
+    BuiltinWidget {
+        manifest: manifest_for::<BenchWidget>().unwrap(),
+        instantiate: || Ok(Box::new(PluginRuntime::<BenchWidget>::new_slot()?)),
+    }
 }
-
-export function loadHotState(s: any) {
-  if (s && typeof s.text === "string") text = s.text;
-}
-
-export function render() {
-  const t = theme.tokens();
-  return (
-    <row key="w.root" align="center" gap={4}>
-      <text key="w.label" size={12} color={t.fg}>{text}</text>
-    </row>
-  );
-}
-"#;
-
-const BRIDGE_JS: &str = r#"
-const audio = require("@gary/audio");
-const apps = require("@gary/apps");
-const storage = require("@gary/storage");
-const state = require("@gary/state");
-
-export function benchAudio() {
-  return audio.snapshot();
-}
-
-export function benchApps() {
-  return apps.running();
-}
-
-export function benchStorageRoundtrip() {
-  storage.set("k", { n: 42 });
-  return storage.get("k");
-}
-
-export function benchStateLatest() {
-  return state.latest("clock");
-}
-
-export function render() {
-  return <text>bridge</text>;
-}
-"#;
-
-const SERVICE_JS: &str = r#"
-const state = require("@gary/state");
-let count = 0;
-if (state.signals && state.signals["clock"]) {
-  state.signals["clock"].Connect(() => { count += 1; });
-}
-export function ping() { return count; }
-"#;
 
 fn bench_core() -> Vec<BenchResult> {
     let mut results = Vec::new();
@@ -185,7 +183,7 @@ fn bench_core() -> Vec<BenchResult> {
             "id": id_str,
             "name": id_str,
             "kinds": ["bar-widget"],
-            "entryPoints": { "bar-widget": "bar.tsx" },
+            "entryPoints": { "bar-widget": "native" },
             "subscribes": ["clock"]
         })
         .to_string();
@@ -236,7 +234,7 @@ fn bench_core() -> Vec<BenchResult> {
         },
     ));
 
-    let clock_topic = Topic::Capability(TopicCapability::new(CapabilityName::Clock).unwrap());
+    let clock_topic = Topic::Capability(CLOCK_TOPIC);
     let fixed_val = Arc::new(serde_json::json!({ "unix": 1000, "formatted": "12:00" }));
     drop(shell.step(Input {
         now: Instant::from_millis(tick),
@@ -286,7 +284,7 @@ fn bench_core() -> Vec<BenchResult> {
         },
     ));
 
-    let addr = SurfaceAddress::parse("bench.w0:main").unwrap();
+    let addr = SurfaceAddress::parse("bench.w0:popover").unwrap();
     results.push(measure(
         "core/shell_step_surface_show_hide",
         200,
@@ -318,176 +316,19 @@ fn bench_core() -> Vec<BenchResult> {
     results
 }
 
-fn bench_script_and_caps() -> Vec<BenchResult> {
-    let mut results = Vec::new();
-    let root = make_temp_root("script");
-    let platform = Arc::new(FakePlatform::default());
-    let caps = Arc::new(CapabilityRegistry::new(
-        Arc::clone(&platform) as Arc<dyn gary_types::Platform>,
-        root.join("config"),
-    ));
-    let theme = Theme::from_palette(&Palette::default());
-    let bridge = HostBridge::new_with_storage(&theme, BTreeMap::new(), Some(root.join("storage")));
-    let clock_topic = Topic::Capability(TopicCapability::new(CapabilityName::Clock).unwrap());
-    bridge.set_latest_topic(
-        clock_topic.clone(),
-        Arc::new(Data::from_json(
-            &serde_json::json!({"unix": 1, "formatted": "12:00"}),
-        )),
-    );
-    let mut sub_clock = BTreeSet::new();
-    sub_clock.insert(clock_topic.clone());
-
-    results.push(measure("script/precompile_widget_tsx", 20, 200, || {
-        let compiled = precompile_sources("bar.tsx", &[("bar.tsx", WIDGET_TSX)]).unwrap();
-        black_box(compiled);
-    }));
-
-    let widget_psbc = precompile_sources("bar.tsx", &[("bar.tsx", WIDGET_TSX)]).unwrap();
-    let service_psbc = precompile_sources("svc.js", &[("svc.js", SERVICE_JS)]).unwrap();
-
-    results.push(measure("script/vm_boot_15_precompiled", 2, 10, || {
-        let mut vms = Vec::with_capacity(15);
-        for i in 0..15 {
-            let (kind, src) = if i < 8 {
-                (PluginKind::BarWidget, widget_psbc.clone())
-            } else if i < 12 {
-                (PluginKind::Overlay, widget_psbc.clone())
-            } else {
-                (PluginKind::Service, service_psbc.clone())
-            };
-            let slot = SlotKey::new(PluginId::parse(&format!("bench.p{i}")).unwrap(), kind);
-            let binder = HostBinder {
-                slot: slot.clone(),
-                allowed_uses: BTreeSet::new(),
-                subscribed_topics: sub_clock.clone(),
-                bridge: bridge.clone(),
-                capabilities: None,
-            };
-            vms.push(PluginVm::start(
-                slot,
-                src,
-                binder,
-                None,
-                PluginVmConfig::default(),
-            ));
-        }
-        black_box(vms);
-    }));
-
-    let reload_slot = SlotKey::new(
-        PluginId::parse("bench.reload").unwrap(),
-        PluginKind::BarWidget,
-    );
-    let reload_vm = PluginVm::start(
-        reload_slot.clone(),
-        widget_psbc.clone(),
-        HostBinder {
-            slot: reload_slot,
-            allowed_uses: BTreeSet::new(),
-            subscribed_topics: sub_clock.clone(),
-            bridge: bridge.clone(),
-            capabilities: None,
-        },
-        None,
-        PluginVmConfig::default(),
-    );
-    results.push(measure("script/vm_reload_prewarmed", 3, 25, || {
-        reload_vm.prewarm();
-        let outcome = reload_vm.reload(widget_psbc.clone()).unwrap();
-        black_box(outcome);
-    }));
-
-    let mut tx = rune::Tx::default();
-    let mut now_s = 1.0f64;
-    results.push(measure("script/vm_poll_idle", 200, 5_000, || {
-        now_s += 0.008;
-        let dirty = reload_vm.poll(now_s, &mut tx);
-        black_box(dirty);
-    }));
-
-    let topic_data = Data::from_json(&serde_json::json!({"unix": 42, "formatted": "12:34"}));
-    results.push(measure(
-        "script/vm_deliver_topic_and_poll",
-        100,
-        2_000,
-        || {
-            now_s += 0.008;
-            let fired = reload_vm.deliver_topic_data(&clock_topic, &topic_data);
-            let dirty = reload_vm.poll(now_s, &mut tx);
-            black_box((fired, dirty));
-        },
-    ));
-
-    // Unsubscribed/no-listener delivery with 50-item payload
-    let apps_topic = Topic::Capability(TopicCapability::new(CapabilityName::Apps).unwrap());
-    let big_items: Vec<serde_json::Value> = (0..50)
-        .map(|i| serde_json::json!({ "pid": 1000 + i, "name": format!("App {i}"), "bundleId": format!("com.example.app{i}"), "active": i == 0 }))
-        .collect();
-    let big_data = Data::from_json(&serde_json::json!({ "apps": big_items }));
-    results.push(measure(
-        "script/vm_deliver_topic_no_listener",
-        200,
-        5_000,
-        || {
-            let fired = reload_vm.deliver_topic_data(&apps_topic, &big_data);
-            black_box(fired);
-        },
-    ));
-
-    let bridge_slot = SlotKey::new(
-        PluginId::parse("bench.bridge").unwrap(),
-        PluginKind::BarWidget,
-    );
-    let bridge_src = Sources::new()
-        .with("bridge.tsx", BRIDGE_JS)
-        .entry("bridge.tsx");
-    let mut allowed_uses = BTreeSet::new();
-    allowed_uses.insert(CapabilityName::Audio);
-    allowed_uses.insert(CapabilityName::Apps);
-    let binder = HostBinder {
-        slot: bridge_slot.clone(),
-        allowed_uses,
-        subscribed_topics: sub_clock,
-        bridge: bridge.clone(),
-        capabilities: Some(Arc::clone(&caps) as Arc<dyn gary_script::CapabilityBinder>),
-    };
-    let bridge_vm = PluginVm::start(
-        bridge_slot,
-        bridge_src,
-        binder,
-        None,
-        PluginVmConfig::default(),
-    );
-
-    results.push(measure("caps/bridge_audio_snapshot", 100, 2_000, || {
-        let v = bridge_vm.call_json("benchAudio", &[]).unwrap();
-        black_box(v);
-    }));
-
-    results.push(measure("caps/bridge_apps_list", 100, 2_000, || {
-        let v = bridge_vm.call_json("benchApps", &[]).unwrap();
-        black_box(v);
-    }));
-
-    results.push(measure("caps/bridge_state_latest", 100, 2_000, || {
-        let v = bridge_vm.call_json("benchStateLatest", &[]).unwrap();
-        black_box(v);
-    }));
-
-    results.push(measure("caps/bridge_storage_set_get", 20, 200, || {
-        let v = bridge_vm.call_json("benchStorageRoundtrip", &[]).unwrap();
-        black_box(v);
-    }));
-
-    drop(fs::remove_dir_all(&root));
-    results
-}
-
 fn bench_shell_driver() -> Vec<BenchResult> {
     let mut results = Vec::new();
     let root = make_temp_root("driver");
     let paths = GaryPaths::under_root(&root);
+    fs::write(
+        paths.shell_config(),
+        serde_json::json!({
+            "enabled": ["bench.widget"],
+            "bar": { "right": ["bench.widget"] }
+        })
+        .to_string(),
+    )
+    .unwrap();
     let platform = Arc::new(FakePlatform::default());
 
     let mut driver = ShellDriver::boot(ShellDriverConfig {
@@ -496,10 +337,11 @@ fn bench_shell_driver() -> Vec<BenchResult> {
         paths,
         own_pid: Pid::new(200).unwrap(),
         displays: sample_displays(),
+        extra_builtins: vec![bench_builtin()],
     })
     .unwrap();
 
-    let clock_topic = Topic::Capability(TopicCapability::new(CapabilityName::Clock).unwrap());
+    let clock_topic = Topic::Capability(CLOCK_TOPIC);
     let fixed_val = Arc::new(serde_json::json!({ "unix": 1000, "formatted": "12:00" }));
     driver.dispatch(
         Instant::from_millis(10),
@@ -597,7 +439,6 @@ fn bench_shell_driver() -> Vec<BenchResult> {
         black_box(dirty);
     }));
 
-    // Headless Rune bar frame reusing Runtime vs fresh frame
     let mut persistent_rt = Runtime::new(
         (),
         |(), _cx| rune::el(),
@@ -608,48 +449,6 @@ fn bench_shell_driver() -> Vec<BenchResult> {
     results.push(measure("shell/rune_empty_frame_reuse", 200, 5_000, || {
         let _ = persistent_rt.frame(0.0);
         black_box(persistent_rt.elements().len());
-    }));
-
-    // Headless plugin check (layout only vs PNG rasterize)
-    let plugin_dir = root.join("config").join("plugins").join("bench-widget");
-    fs::create_dir_all(&plugin_dir).unwrap();
-    fs::write(
-        plugin_dir.join("manifest.json"),
-        serde_json::json!({
-            "schemaVersion": 2,
-            "id": "bench.widget",
-            "name": "Bench Widget",
-            "kinds": ["bar-widget"],
-            "entryPoints": { "bar-widget": "bar.tsx" }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    fs::write(plugin_dir.join("bar.tsx"), WIDGET_TSX).unwrap();
-
-    let opts_layout = PluginCheckOptions {
-        typecheck: false,
-        tree: true,
-        png: None,
-        size: Some((300.0, 38.0)),
-        symbols: None,
-    };
-    results.push(measure("shell/headless_plugin_check_layout", 3, 25, || {
-        let rep = check_plugin_dir(&plugin_dir, &opts_layout);
-        black_box(rep);
-    }));
-
-    let png_out = root.join("bench-out.png");
-    let opts_png = PluginCheckOptions {
-        typecheck: false,
-        tree: true,
-        png: Some(png_out),
-        size: Some((300.0, 38.0)),
-        symbols: None,
-    };
-    results.push(measure("shell/headless_plugin_check_png", 2, 12, || {
-        let rep = check_plugin_dir(&plugin_dir, &opts_png);
-        black_box(rep);
     }));
 
     let stats_line = Request::Stats.encode_line().unwrap();
@@ -670,152 +469,11 @@ fn bench_shell_driver() -> Vec<BenchResult> {
         black_box(out);
     }));
 
-    // Realistic loaded shell: 8 enabled bar widgets subscribed to 8 topics + 20 manifest hotkeys + 1 overlay
-    let loaded_root = make_temp_root("driver-loaded");
-    let loaded_paths = GaryPaths::under_root(&loaded_root);
-    let topics_8 = [
-        "apps",
-        "audio",
-        "battery",
-        "bluetooth",
-        "wifi",
-        "nowplaying",
-        "session",
-        "system",
-    ];
-    let mut enabled_ids = Vec::new();
-    for (idx, topic_name) in topics_8.iter().enumerate() {
-        let pid = format!("bench.w{idx}");
-        enabled_ids.push(pid.clone());
-        let pdir = loaded_paths.user_plugins_dir().join(&pid);
-        fs::create_dir_all(&pdir).unwrap();
-        let mut hotkeys = serde_json::Map::new();
-        for h in 0..3 {
-            if idx * 3 + h < 20 {
-                let key_ch = (b'a' + ((idx * 3 + h) as u8)) as char;
-                hotkeys.insert(
-                    format!("act{h}"),
-                    serde_json::Value::String(format!("hyper+{key_ch}")),
-                );
-            }
-        }
-        let manifest = serde_json::json!({
-            "schemaVersion": 2,
-            "id": pid,
-            "name": pid,
-            "kinds": ["bar-widget", "overlay"],
-            "entryPoints": { "bar-widget": "bar.tsx", "overlay": "overlay.tsx" },
-            "subscribes": [topic_name, "clock"],
-            "hotkeys": hotkeys,
-        });
-        fs::write(pdir.join("manifest.json"), manifest.to_string()).unwrap();
-        fs::write(pdir.join("bar.tsx"), WIDGET_TSX).unwrap();
-        fs::write(pdir.join("overlay.tsx"), WIDGET_TSX).unwrap();
-    }
-    fs::write(
-        loaded_paths.shell_config(),
-        serde_json::json!({
-            "enabled": enabled_ids,
-            "bar": { "left": ["bench.w0", "bench.w1"], "right": ["bench.w2", "bench.w3"] }
-        })
-        .to_string(),
-    )
-    .unwrap();
-
-    let mut loaded_driver = ShellDriver::boot(ShellDriverConfig {
-        platform: Arc::clone(&platform) as Arc<dyn gary_types::Platform>,
-        drives_system: false,
-        paths: loaded_paths,
-        own_pid: Pid::new(201).unwrap(),
-        displays: sample_displays(),
-    })
-    .unwrap();
-    let mut lt_ms = 1000u64;
-    let _ = loaded_driver.tick_feeds(
-        Instant::from_millis(lt_ms),
-        WallTime::from_micros((lt_ms as i64) * 1000),
-    );
-    results.push(measure(
-        "shell/loaded_tick_feeds_due_unchanged_8w",
-        50,
-        500,
-        || {
-            lt_ms += 5_000;
-            let n = loaded_driver.tick_feeds(
-                Instant::from_millis(lt_ms),
-                WallTime::from_micros(1_000_000),
-            );
-            black_box(n);
-        },
-    ));
-    results.push(measure(
-        "shell/loaded_dispatch_frame_20hotkeys",
-        200,
-        5_000,
-        || {
-            lt_ms += 1;
-            loaded_driver.dispatch(
-                Instant::from_millis(lt_ms),
-                WallTime::EPOCH,
-                Event::FrameRecorded {
-                    duration_ns: 100_000,
-                },
-            );
-        },
-    ));
-    let loaded_clock_val = Arc::new(serde_json::json!({"unix": 999, "formatted": "09:59"}));
-    loaded_driver.dispatch(
-        Instant::from_millis(lt_ms),
-        WallTime::EPOCH,
-        Event::TopicPublished {
-            topic: clock_topic.clone(),
-            value: TopicPayload::Json(Arc::clone(&loaded_clock_val)),
-        },
-    );
-    results.push(measure(
-        "shell/loaded_dispatch_topic_dedup_20hotkeys",
-        200,
-        5_000,
-        || {
-            lt_ms += 1;
-            loaded_driver.dispatch(
-                Instant::from_millis(lt_ms),
-                WallTime::EPOCH,
-                Event::TopicPublished {
-                    topic: clock_topic.clone(),
-                    value: TopicPayload::Json(Arc::clone(&loaded_clock_val)),
-                },
-            );
-        },
-    ));
-    let mut lseq = 0u64;
-    let topic_list = [
-        Topic::Capability(TopicCapability::new(CapabilityName::Clock).unwrap()),
-        Topic::Capability(TopicCapability::new(CapabilityName::Audio).unwrap()),
-        Topic::Capability(TopicCapability::new(CapabilityName::Battery).unwrap()),
-        Topic::Capability(TopicCapability::new(CapabilityName::System).unwrap()),
-    ];
-    results.push(measure("shell/loaded_multi_topic_tick_8w", 50, 500, || {
-        lseq += 1;
-        lt_ms += 1;
-        for t in &topic_list {
-            loaded_driver.dispatch(
-                Instant::from_millis(lt_ms),
-                WallTime::EPOCH,
-                Event::TopicPublished {
-                    topic: t.clone(),
-                    value: TopicPayload::Json(Arc::new(
-                        serde_json::json!({ "seq": lseq, "formatted": "12:00" }),
-                    )),
-                },
-            );
-        }
-    }));
-    let mount_addr = SurfaceAddress::parse("bench.w0:main").unwrap();
-    results.push(measure("shell/loaded_mount_measure_surface", 3, 25, || {
-        lt_ms += 1;
-        loaded_driver.dispatch(
-            Instant::from_millis(lt_ms),
+    let mount_addr = SurfaceAddress::parse("bench.widget:popover").unwrap();
+    results.push(measure("shell/mount_measure_surface", 3, 25, || {
+        t_ms += 1;
+        driver.dispatch(
+            Instant::from_millis(t_ms),
             WallTime::EPOCH,
             Event::ShowSurface {
                 address: mount_addr.clone(),
@@ -824,16 +482,15 @@ fn bench_shell_driver() -> Vec<BenchResult> {
                 focusable: true,
             },
         );
-        lt_ms += 1;
-        loaded_driver.dispatch(
-            Instant::from_millis(lt_ms),
+        t_ms += 1;
+        driver.dispatch(
+            Instant::from_millis(t_ms),
             WallTime::EPOCH,
             Event::HideSurface {
                 address: mount_addr.clone(),
             },
         );
     }));
-    drop(fs::remove_dir_all(&loaded_root));
 
     drop(fs::remove_dir_all(&root));
     results
@@ -842,7 +499,7 @@ fn bench_shell_driver() -> Vec<BenchResult> {
 fn bench_protocol_and_socket() -> Vec<BenchResult> {
     let mut results = Vec::new();
     let req = Request::Summon {
-        target: SurfaceAddress::parse("gary.clock:popover").unwrap(),
+        target: SurfaceAddress::parse("bench.widget:popover").unwrap(),
     };
     let line = req.encode_line().unwrap();
     let line_bytes = format!("{line}\n").into_bytes();
@@ -900,7 +557,6 @@ fn main() {
 
     let mut all = Vec::new();
     all.extend(bench_core());
-    all.extend(bench_script_and_caps());
     all.extend(bench_shell_driver());
     all.extend(bench_protocol_and_socket());
 

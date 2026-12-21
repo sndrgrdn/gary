@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use gary_config::{
-    GaryPaths, ManifestError, PackageSource, Palette, PaletteError, PluginManifest, ShellConfig,
-    ShellConfigError, Theme, ThemeError,
+    GaryPaths, ManifestError, Palette, PaletteError, PluginManifest, ShellConfig, ShellConfigError,
+    Theme, ThemeError,
 };
 use gary_types::{
     BarSection, CapabilityName, ColorError, Hotkey, MediaKey, PluginId, PluginKind, PluginOrigin,
@@ -20,37 +20,6 @@ fn plugin_id_gen() -> Gen<PluginId> {
         gens::constant_from(["alpha", "beta", "clock", "bar-1", "widget"]),
     ))
     .map(|(a, b)| PluginId::parse(&format!("{a}.{b}")).expect("valid"))
-}
-
-fn package_source_gen() -> Gen<PackageSource> {
-    let git = gens::tuple((
-        gens::constant_from(["github.com", "gitlab.com"]),
-        gens::constant_from(["sndrgrdn", "anomalyco", "user1"]),
-        gens::constant_from(["gary-plugins", "widgets", "desk-pack"]),
-        gens::option(gens::constant_from(["main", "v1.0.0", "dev"])),
-    ))
-    .map(|(h, o, r, rf)| PackageSource::Git {
-        repo: format!("{h}/{o}/{r}"),
-        reference: rf.map(str::to_owned),
-    });
-
-    let npm = gens::tuple((
-        gens::constant_from(["gary-clock", "@gary/widgets", "@user/bar-pack"]),
-        gens::option(gens::constant_from(["1.0.0", "2.3.4-beta.1", "latest"])),
-    ))
-    .map(|(n, v)| PackageSource::Npm {
-        name: n.to_owned(),
-        version: v.map(str::to_owned),
-    });
-
-    let path = gens::constant_from(["/tmp/plug-a", "./local/widgets", "my-plugins"])
-        .map(|d| PackageSource::Path(d.to_owned()));
-
-    gens::tuple((gens::u8_range(0..=2), git, npm, path)).map(|(tag, g, n, p)| match tag {
-        0 => g,
-        1 => n,
-        _ => p,
-    })
 }
 
 fn palette_gen() -> Gen<Palette> {
@@ -151,10 +120,9 @@ fn shell_config_gen() -> Gen<ShellConfig> {
             0..=6,
         ),
         gens::vec(plugin_id_gen(), 0..=3),
-        gens::vec(package_source_gen(), 0..=3),
         gens::bool(),
     ))
-    .map(|(bar_pairs, extras, raw_pkgs, reveal_menu_bar)| {
+    .map(|(bar_pairs, extras, reveal_menu_bar)| {
         let mut bar: BTreeMap<BarSection, Vec<PluginId>> = BarSection::ALL
             .into_iter()
             .map(|s| (s, Vec::new()))
@@ -170,57 +138,13 @@ fn shell_config_gen() -> Gen<ShellConfig> {
         for id in extras {
             enabled.insert(id);
         }
-        let mut packages = Vec::new();
-        let mut seen = BTreeSet::new();
-        for p in raw_pkgs {
-            if seen.insert(p.identity()) {
-                packages.push(p);
-            }
-        }
         ShellConfig {
             bar,
             enabled,
             settings: BTreeMap::new(),
-            packages,
             reveal_menu_bar,
         }
     })
-}
-
-#[tear_pbt::test]
-fn package_source_display_and_json_roundtrip() {
-    property(package_source_gen(), |_cx, src| {
-        prop_assert_eq!(PackageSource::parse(&src.to_string()), Ok(src.clone()));
-        let json = serde_json::to_string(&src).expect("serialize");
-        let from_json: PackageSource = serde_json::from_str(&json).expect("deserialize");
-        prop_assert_eq!(from_json, src);
-    })
-    .check();
-}
-
-#[tear_pbt::test]
-fn package_source_rejects_hostile_inputs() {
-    property(
-        gens::constant_from([
-            "",
-            "git:github.com/my org/repo",
-            "git:././.",
-            "git:github.com/a/b#ref#extra",
-            "npm:..",
-            "npm:@../..",
-            "npm:foo@../../evil",
-            "npm:foo@1@2",
-            "path:",
-            "path:   ",
-            "path:/tmp/trailing ",
-            "path:/tmp/\0bad",
-            "http://example.com",
-        ]),
-        |_cx, bad| {
-            prop_assert!(PackageSource::parse(bad).is_err(), "must reject {bad:?}");
-        },
-    )
-    .check();
 }
 
 #[tear_pbt::test]
@@ -256,66 +180,39 @@ fn generated_shell_configs_satisfy_invariants_and_roundtrip_json() {
 }
 
 #[tear_pbt::test]
-fn manifest_entry_points_validate_hostile_and_wasm_paths() {
+fn manifest_entry_points_validate_safe_paths() {
     let cases = gens::constant_from([
-        ("plugin.wasm", true, true),
-        ("dir/plugin.wasm", true, true),
-        ("a/b/c/plugin.wasm", true, true),
-        ("dir/plugin.ts.wasm", true, true),
-        ("widget.ts", true, false),
-        ("widget.tsx", true, false),
-        ("dir/widget.tsx", true, false),
-        ("widget.js", true, false),
-        ("widget.jsx", true, false),
-        ("plugin.wasm.ts", true, false),
-        ("dir/plugin.wasm.ts", true, false),
-        (".wasm.ts", true, false),
-        ("..", false, false),
-        ("../plugin.wasm", false, true),
-        ("dir/../plugin.wasm", false, true),
-        ("../widget.tsx", false, false),
-        (".", false, false),
-        ("./plugin.wasm", false, true),
-        ("dir/./plugin.wasm", false, true),
-        ("/", false, false),
-        ("/plugin.wasm", false, true),
-        ("dir//plugin.wasm", false, true),
-        ("plugin.wasm/", false, false),
-        ("dir\\plugin.wasm", false, true),
-        ("..\\plugin.wasm", false, true),
-        ("\\plugin.wasm", false, true),
-        ("plugin\0.wasm", false, true),
-        ("plugin.wasm\0", false, false),
-        ("dir/\0/plugin.wasm", false, true),
-        ("a\0.ts", false, false),
-        ("plugin.WASM", false, false),
-        ("dir/plugin.WASM", false, false),
-        ("plugin.Wasm", false, false),
-        (".wasm", false, true),
-        ("dir/.wasm", false, true),
-        (".tsx", false, false),
-        ("dir/.tsx", false, false),
-        (" .wasm", false, true),
-        ("   .wasm", false, true),
-        ("\t.wasm", false, true),
-        ("dir/ .wasm", false, true),
-        (" .tsx", false, false),
-        ("   /plugin.wasm", false, true),
-        ("", false, false),
-        ("plugin.rs", false, false),
+        ("builtin", true),
+        ("clock", true),
+        ("dir/widget", true),
+        ("a/b/c/widget", true),
+        ("widget.tsx", true),
+        ("..", false),
+        ("../plugin", false),
+        ("dir/../plugin", false),
+        (".", false),
+        ("./plugin", false),
+        ("dir/./plugin", false),
+        ("/", false),
+        ("/plugin", false),
+        ("dir//plugin", false),
+        ("plugin/", false),
+        ("dir\\plugin", false),
+        ("..\\plugin", false),
+        ("\\plugin", false),
+        ("plugin\0name", false),
+        ("plugin\nname", false),
+        ("dir/\0/plugin", false),
+        (" ", false),
+        ("dir/ ", false),
+        ("", false),
     ]);
     let origin_gen = gens::constant_from([PluginOrigin::User, PluginOrigin::Builtin]);
     let kind_gen = gens::constant_from(PluginKind::ALL);
 
     property(
         gens::tuple((cases, origin_gen, kind_gen)),
-        |_cx, ((entry, expect_accept, expect_is_wasm), origin, kind)| {
-            prop_assert_eq!(
-                PluginManifest::is_wasm_entry(entry),
-                expect_is_wasm,
-                "is_wasm_entry mismatch for {entry:?}"
-            );
-
+        |_cx, ((entry, expect_accept), origin, kind)| {
             let id = match origin {
                 PluginOrigin::User => "user.entry",
                 PluginOrigin::Builtin => "gary.entry",
@@ -433,29 +330,26 @@ fn manifest_validates_user_reserved_namespace_dotfiles_and_entry_traversal() {
     let builtin = PluginManifest::parse_json(reserved, PluginOrigin::Builtin).expect("builtin ok");
     builtin.check_invariants().expect("invariants");
 
-    for good_wasm in ["plugin.wasm", "dist/audio.wasm"] {
+    for good_entry in ["builtin", "dist/audio"] {
         let raw = serde_json::json!({
             "schemaVersion": 2,
-            "id": "user.wasm",
+            "id": "user.widget",
             "kinds": ["bar-widget"],
-            "entryPoints": { "bar-widget": good_wasm }
+            "entryPoints": { "bar-widget": good_entry }
         })
         .to_string();
-        let manifest =
-            PluginManifest::parse_json(&raw, PluginOrigin::User).expect("valid wasm entry");
+        let manifest = PluginManifest::parse_json(&raw, PluginOrigin::User).expect("valid entry");
         manifest.check_invariants().expect("invariants");
-        assert!(PluginManifest::is_wasm_entry(good_wasm));
     }
 
     for bad_entry in [
-        "../escape.tsx",
-        ".ts",
-        "sub/.tsx",
-        " .js",
-        "a\0.ts",
-        ".wasm",
-        "../escape.wasm",
-        "sub/.wasm",
+        "",
+        "/abs/entry",
+        "a\\b",
+        "../escape",
+        "sub/./entry",
+        "   ",
+        "a\0b",
     ] {
         let raw = serde_json::json!({
             "schemaVersion": 2,
@@ -530,21 +424,13 @@ fn manifest_rejects_topic_only_uses() {
 }
 
 #[test]
-fn shell_config_rejects_duplicate_bar_widgets_and_packages() {
+fn shell_config_rejects_duplicate_bar_widgets() {
     let dup_bar = r#"{
         "bar": { "left": ["user.a"], "right": ["user.a"] }
     }"#;
     assert!(matches!(
         ShellConfig::parse_json(dup_bar),
         Err(ShellConfigError::DuplicateBarPlugin(_))
-    ));
-
-    let dup_pkg = r#"{
-        "packages": ["git:github.com/sndrgrdn/gary-plugins#main", "git:github.com/sndrgrdn/gary-plugins#dev"]
-    }"#;
-    assert!(matches!(
-        ShellConfig::parse_json(dup_pkg),
-        Err(ShellConfigError::DuplicatePackage(_))
     ));
 
     let ok = ShellConfig::parse_json(r#"{"bar":{"centerBegin":["user.a"]}}"#).expect("valid");
@@ -560,9 +446,5 @@ fn paths_under_root_stay_confined() {
     let root = Path::new("/tmp/gary-test-root");
     let paths = GaryPaths::under_root(root);
     assert!(paths.shell_config().starts_with(root));
-    assert!(paths.packages_dir().starts_with(root));
-    assert_eq!(paths.wasm_cache_dir(), root.join("support/cache/wasm"));
-    assert!(paths.wasm_cache_dir().starts_with(&paths.support_dir));
-    assert!(!paths.wasm_cache_dir().starts_with(&paths.config_dir));
     assert!(paths.system_restore_file().starts_with(root));
 }

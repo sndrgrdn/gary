@@ -463,6 +463,7 @@ fn shell_driver_apply_live_theme_updates_in_memory_without_disk_writes() {
         paths: paths.clone(),
         own_pid: Pid::new(42).expect("pid"),
         displays: vec![display],
+        extra_builtins: Vec::new(),
     })
     .expect("boot driver");
 

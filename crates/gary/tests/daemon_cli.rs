@@ -10,8 +10,7 @@ use std::time::Duration;
 use std::time::Instant;
 
 use gary::daemon_cli::{
-    DaemonSubcommand, LAUNCHER_TOGGLE_ACTION, THEME_TOGGLE_ACTION, emit_action,
-    parse_daemon_subcommand, parse_emit_action, ping_daemon,
+    DaemonSubcommand, emit_action, parse_daemon_subcommand, parse_emit_action, ping_daemon,
 };
 use gary::paths::{ParsedCommand, parse_global_args};
 use gary_client::GaryClient;
@@ -78,7 +77,8 @@ fn daemon_cli_arg_parsing_covers_valid_and_invalid_forms() {
     let parsed = parse_global_args(vec![
         "--daemon-socket".to_owned(),
         "/tmp/custom-garyd.sock".to_owned(),
-        "launcher".to_owned(),
+        "emit".to_owned(),
+        "custom:toggle".to_owned(),
     ])
     .expect("parse global args");
     assert!(matches!(
@@ -89,18 +89,18 @@ fn daemon_cli_arg_parsing_covers_valid_and_invalid_forms() {
             ref args,
             ..
         } if sock == &PathBuf::from("/tmp/custom-garyd.sock")
-            && cmd == "launcher"
-            && args.is_empty()
+            && cmd == "emit"
+            && args == &vec!["custom:toggle".to_owned()]
     ));
 }
 
 #[test]
-fn cli_daemon_status_launcher_theme_and_emit_work_against_temp_garyd() {
+fn cli_daemon_status_and_emit_work_against_temp_garyd() {
     let bin = env!("CARGO_BIN_EXE_gary");
     let dir = temp_dir("live-bus");
     let sock = dir.join("garyd.sock");
 
-    // 1. Before garyd starts, status reports running=false and launcher/theme/emit fail cleanly.
+    // 1. Before garyd starts, status reports running=false and emit fails cleanly.
     let stopped = Command::new(bin)
         .arg("--daemon-socket")
         .arg(&sock)
@@ -112,17 +112,17 @@ fn cli_daemon_status_launcher_theme_and_emit_work_against_temp_garyd() {
         serde_json::from_slice(&stopped.stdout).expect("valid JSON status");
     assert_eq!(stopped_json["running"], false);
 
-    let launcher_err = Command::new(bin)
+    let emit_err = Command::new(bin)
         .arg("--daemon-socket")
         .arg(&sock)
-        .arg("launcher")
+        .args(["emit", "custom:ping"])
         .output()
-        .expect("launcher when stopped");
-    assert!(!launcher_err.status.success());
+        .expect("emit when stopped");
+    assert!(!emit_err.status.success());
     assert!(
-        String::from_utf8_lossy(&launcher_err.stderr).contains("garyd is not running"),
+        String::from_utf8_lossy(&emit_err.stderr).contains("garyd is not running"),
         "expected helpful error message, got: {}",
-        String::from_utf8_lossy(&launcher_err.stderr)
+        String::from_utf8_lossy(&emit_err.stderr)
     );
 
     // 2. Start in-process garyd in temp dir and subscribe an observer to Actions.
@@ -160,37 +160,7 @@ fn cli_daemon_status_launcher_theme_and_emit_work_against_temp_garyd() {
     assert_eq!(status_json["running"], true);
     assert!(status_json["clientId"].as_u64().is_some());
 
-    // 4. `gary launcher` emits `gary-launcher:toggle`.
-    let launcher = Command::new(bin)
-        .arg("--daemon-socket")
-        .arg(&sock)
-        .arg("launcher")
-        .output()
-        .expect("gary launcher");
-    assert!(launcher.status.success());
-    assert_eq!(
-        observer.read_message().expect("read launcher action"),
-        Some(BusMessage::Action {
-            action: LAUNCHER_TOGGLE_ACTION.to_owned(),
-        })
-    );
-
-    // 5. `gary theme` emits `gary-theme:toggle`.
-    let theme = Command::new(bin)
-        .arg("--daemon-socket")
-        .arg(&sock)
-        .arg("theme")
-        .output()
-        .expect("gary theme");
-    assert!(theme.status.success());
-    assert_eq!(
-        observer.read_message().expect("read theme action"),
-        Some(BusMessage::Action {
-            action: THEME_TOGGLE_ACTION.to_owned(),
-        })
-    );
-
-    // 6. `gary emit <action>` and `gary daemon emit <action>` emit arbitrary bus actions.
+    // 4. `gary emit <action>` and `gary daemon emit <action>` emit arbitrary bus actions.
     let emitted = Command::new(bin)
         .arg("--daemon-socket")
         .arg(&sock)

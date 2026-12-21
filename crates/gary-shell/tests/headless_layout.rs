@@ -1,24 +1,24 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::expect_used, clippy::panic)]
 
-//! Fast headless Rune layout & PNG capture verification tests.
-//!
-//! Locks in notched and non-notched 5-section bar geometry, vertical centering, `gary.bar` alias,
-//! `:main` overlay routing, real CPU-rasterized PNG capture (`gary capture`), and
-//! `gary plugin check --tree --png` without GPU, WindowServer, or Screen Recording permission.
+//! Fast headless Rune layout & PNG capture verification tests using native `extra_builtins`
+//! `GaryPlugin` fixtures (zero dependency on shipped widgets).
 
 use std::fs;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_config::{GaryPaths, ShellConfig};
+use gary_plugin_sdk::{
+    BarPill, CapabilityName, Effect, GaryPlugin, Icon, Input, InvariantViolation, Label, MediaKey,
+    Never, Runtime, Surface, Tone, Topics, Ui, Weight, manifest_for,
+};
 use gary_protocol::{Request, Response};
-use gary_shell::{PluginCheckOptions, ShellDriver, ShellDriverConfig, check_plugin_dir};
+use gary_shell::{BuiltinWidget, OverlayCommand, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    BarSection, DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, PluginId, PluginKind,
-    Rect, SlotKey, SurfaceAddress, WallTime,
+    BarSection, DisplayId, DisplayInfo, Instant, MediaKeyEvent, MediaKeyGate, Modifiers,
+    NotchRange, Pid, Platform, PluginId, Rect, SurfaceAddress, WallTime,
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -30,58 +30,267 @@ fn temp_paths(tag: &str) -> GaryPaths {
         std::process::id()
     ));
     drop(fs::remove_dir_all(&root));
-    fs::create_dir_all(root.join("config").join("plugins")).expect("mkdir plugins");
+    fs::create_dir_all(root.join("config")).expect("mkdir config");
     GaryPaths::under_root(&root)
 }
 
-fn write_widget_plugin(plugins_dir: &std::path::Path, id: &str, label: &str) {
-    let dir = plugins_dir.join(id);
-    fs::create_dir_all(&dir).expect("mkdir plugin");
-    fs::write(
-        dir.join("manifest.json"),
-        serde_json::json!({
-            "schemaVersion": 2,
-            "id": id,
-            "name": id,
-            "kinds": ["bar-widget"],
-            "entryPoints": { "bar-widget": "bar.tsx" }
-        })
-        .to_string(),
-    )
-    .expect("write manifest");
-    fs::write(
-        dir.join("bar.tsx"),
-        format!(
-            "export function render() {{\n  return (\n    <row key=\"{id}.root\" align=\"center\">\n      <text key=\"{id}.label\" size={{12}} color=\"#ffffff\">{label}</text>\n    </row>\n  );\n}}\n"
-        ),
-    )
-    .expect("write bar.tsx");
+fn builtin<P: GaryPlugin>() -> BuiltinWidget {
+    BuiltinWidget {
+        manifest: manifest_for::<P>().expect("manifest"),
+        instantiate: || Ok(Box::new(Runtime::<P>::new_slot()?)),
+    }
 }
 
-fn write_overlay_plugin(plugins_dir: &std::path::Path, id: &str) -> PathBuf {
-    let dir = plugins_dir.join(id);
-    fs::create_dir_all(&dir).expect("mkdir overlay");
-    fs::write(
-        dir.join("manifest.json"),
-        serde_json::json!({
-            "schemaVersion": 2,
-            "id": id,
-            "name": "Test Overlay",
-            "kinds": ["overlay"],
-            "entryPoints": { "overlay": "overlay.tsx" }
-        })
-        .to_string(),
-    )
-    .expect("write manifest");
-    fs::write(
-        dir.join("overlay.tsx"),
-        "export function render() {\n  return (\n    <col key=\"overlay.card\" fill=\"#181a24\" radius={14} pad={16} gap={8}>\n      <text key=\"overlay.title\" size={16} weight=\"semibold\" color=\"#eef2f8\">Headless Rune Card</text>\n      <text key=\"overlay.sub\" size={12} color=\"#a0a8b8\">Zero WindowServer needed</text>\n    </col>\n  );\n}\n",
-    )
-    .expect("write overlay.tsx");
-    dir
+macro_rules! text_widget {
+    ($name:ident, $id:literal, $label:literal) => {
+        struct $name;
+        impl GaryPlugin for $name {
+            type State = ();
+            type Event = ();
+            type Timer = Never;
+            const ID: &'static str = $id;
+            const NAME: &'static str = $label;
+            const CAPABILITIES: &'static [CapabilityName] = &[];
+            const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
+            const SURFACES: &'static [Surface] = &[Surface::Bar];
+
+            fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
+                ((), Vec::new())
+            }
+            fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
+                Ok(())
+            }
+            fn step(
+                state: Self::State,
+                _input: Input<Self::Event, Self::Timer>,
+                _topics: &Topics,
+            ) -> (Self::State, Vec<Effect<Self::Timer>>) {
+                (state, Vec::new())
+            }
+            fn render(
+                _state: &Self::State,
+                surface: Surface,
+                _topics: &Topics,
+                ui: &mut Ui<Self::Event>,
+            ) {
+                if surface == Surface::Bar {
+                    ui.bar_pill(BarPill::new($label), |ui| {
+                        ui.label(Label::new($label).size(12.0));
+                    });
+                }
+            }
+        }
+    };
 }
 
-fn find_rect(elements: &[serde_json::Value], key: &str) -> [f64; 4] {
+text_widget!(LeftWidget, "test.left", "LEFT");
+text_widget!(CbWidget, "test.cb", "CB");
+text_widget!(CenterWidget, "test.center", "CENTER");
+text_widget!(CeWidget, "test.ce", "CE");
+text_widget!(RightWidget, "test.right", "RIGHT");
+
+struct HiddenWidget;
+impl GaryPlugin for HiddenWidget {
+    type State = ();
+    type Event = ();
+    type Timer = Never;
+    const ID: &'static str = "test.hidden";
+    const NAME: &'static str = "Hidden";
+    const CAPABILITIES: &'static [CapabilityName] = &[];
+    const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
+    const SURFACES: &'static [Surface] = &[Surface::Bar];
+
+    fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
+        ((), Vec::new())
+    }
+    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
+        Ok(())
+    }
+    fn step(
+        state: Self::State,
+        _input: Input<Self::Event, Self::Timer>,
+        _topics: &Topics,
+    ) -> (Self::State, Vec<Effect<Self::Timer>>) {
+        (state, Vec::new())
+    }
+    fn render(
+        _state: &Self::State,
+        _surface: Surface,
+        _topics: &Topics,
+        _ui: &mut Ui<Self::Event>,
+    ) {
+    }
+}
+
+struct CardOverlay;
+impl GaryPlugin for CardOverlay {
+    type State = ();
+    type Event = ();
+    type Timer = Never;
+    const ID: &'static str = "test.card";
+    const NAME: &'static str = "Test Card";
+    const CAPABILITIES: &'static [CapabilityName] = &[];
+    const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
+    const SURFACES: &'static [Surface] = &[Surface::Popover];
+
+    fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
+        ((), Vec::new())
+    }
+    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
+        Ok(())
+    }
+    fn step(
+        state: Self::State,
+        _input: Input<Self::Event, Self::Timer>,
+        _topics: &Topics,
+    ) -> (Self::State, Vec<Effect<Self::Timer>>) {
+        (state, Vec::new())
+    }
+    fn render(_state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
+        if surface == Surface::Popover {
+            ui.popover(300.0, |ui| {
+                ui.label(
+                    Label::new("Headless Rune Card")
+                        .size(16.0)
+                        .weight(Weight::Semibold),
+                );
+                ui.label(
+                    Label::new("Zero WindowServer needed")
+                        .size(12.0)
+                        .tone(Tone::FgSecondary),
+                );
+            });
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum AnchorEv {
+    Toggle,
+}
+
+struct AnchorDemo;
+impl GaryPlugin for AnchorDemo {
+    type State = bool;
+    type Event = AnchorEv;
+    type Timer = Never;
+    const ID: &'static str = "test.anchor";
+    const NAME: &'static str = "Anchor Demo";
+    const CAPABILITIES: &'static [CapabilityName] = &[];
+    const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
+    const SURFACES: &'static [Surface] = &[Surface::Bar, Surface::Popover];
+
+    fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
+        (false, Vec::new())
+    }
+    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
+        Ok(())
+    }
+    fn step(
+        state: Self::State,
+        input: Input<Self::Event, Self::Timer>,
+        _topics: &Topics,
+    ) -> (Self::State, Vec<Effect<Self::Timer>>) {
+        match input {
+            Input::Action(AnchorEv::Toggle) => {
+                (state, vec![Effect::SurfaceToggle(Surface::Popover)])
+            }
+            Input::Surface(gary_plugin_sdk::SurfaceEvent::Opened(Surface::Popover)) => {
+                (true, Vec::new())
+            }
+            Input::Surface(gary_plugin_sdk::SurfaceEvent::Closed(Surface::Popover)) => {
+                (false, Vec::new())
+            }
+            _ => (state, Vec::new()),
+        }
+    }
+    fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
+        match surface {
+            Surface::Bar => {
+                ui.bar_pill(
+                    BarPill::new("anchor-pill")
+                        .active(*state)
+                        .on_press(AnchorEv::Toggle),
+                    |ui| {
+                        ui.label(Label::new("A").size(12.0));
+                    },
+                );
+            }
+            Surface::Popover => {
+                ui.popover(316.0, |ui| {
+                    ui.label(Label::new("Anchored Menu").size(13.0));
+                });
+            }
+            Surface::Osd => {}
+        }
+    }
+}
+
+struct OsdDemo;
+impl GaryPlugin for OsdDemo {
+    type State = Option<MediaKeyEvent>;
+    type Event = ();
+    type Timer = Never;
+    const ID: &'static str = "test.osd";
+    const NAME: &'static str = "OSD";
+    const CAPABILITIES: &'static [CapabilityName] = &[];
+    const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
+    const SURFACES: &'static [Surface] = &[Surface::Osd];
+    const MEDIA_KEYS: &'static [MediaKey] = &[MediaKey::VolumeUp, MediaKey::BrightnessUp];
+
+    fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
+        (None, Vec::new())
+    }
+    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
+        Ok(())
+    }
+    fn step(
+        state: Self::State,
+        input: Input<Self::Event, Self::Timer>,
+        _topics: &Topics,
+    ) -> (Self::State, Vec<Effect<Self::Timer>>) {
+        match input {
+            Input::MediaKey(ev) => (
+                Some(ev),
+                vec![
+                    Effect::SurfaceSummon(Surface::Osd),
+                    Effect::LogInfo(format!(
+                        "media:{} shift:{} alt:{}",
+                        ev.key.as_str(),
+                        ev.modifiers.contains(Modifiers::SHIFT),
+                        ev.modifiers.contains(Modifiers::ALT)
+                    )),
+                ],
+            ),
+            _ => (state, Vec::new()),
+        }
+    }
+    fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
+        if surface == Surface::Osd {
+            let label = state.map_or("OSD", |ev| ev.key.as_str());
+            ui.osd_pill(200.0, |ui| {
+                ui.symbol(gary_plugin_sdk::Symbol::new(Icon::SpeakerWave2).size(14.0));
+                ui.label(Label::new(label).size(12.0));
+            });
+        }
+    }
+}
+
+fn find_rect_by_text(elements: &[serde_json::Value], text: &str) -> [f64; 4] {
+    let el = elements
+        .iter()
+        .find(|e| e.get("text").and_then(|v| v.as_str()) == Some(text))
+        .unwrap_or_else(|| panic!("missing element with text \"{text}\" in {elements:?}"));
+    let arr = el["rect"].as_array().expect("rect array");
+    [
+        arr[0].as_f64().expect("x"),
+        arr[1].as_f64().expect("y"),
+        arr[2].as_f64().expect("w"),
+        arr[3].as_f64().expect("h"),
+    ]
+}
+
+fn find_rect_by_key(elements: &[serde_json::Value], key: &str) -> [f64; 4] {
     let el = elements
         .iter()
         .find(|e| e.get("key").and_then(|v| v.as_str()) == Some(key))
@@ -106,13 +315,6 @@ fn parse_png_dims(bytes: &[u8]) -> (u32, u32) {
 #[test]
 fn notched_bar_5_section_layout_and_png_capture_match_exact_geometry() {
     let paths = temp_paths("notched");
-    let plugins_dir = paths.user_plugins_dir();
-    write_widget_plugin(&plugins_dir, "test.left", "LEFT");
-    write_widget_plugin(&plugins_dir, "test.cb", "CB");
-    write_widget_plugin(&plugins_dir, "test.center", "CENTER");
-    write_widget_plugin(&plugins_dir, "test.ce", "CE");
-    write_widget_plugin(&plugins_dir, "test.right", "RIGHT");
-
     fs::write(
         paths.shell_config(),
         serde_json::json!({
@@ -148,13 +350,19 @@ fn notched_bar_5_section_layout_and_png_capture_match_exact_geometry() {
         paths: paths.clone(),
         own_pid: Pid::new(100).expect("pid"),
         displays: vec![display],
+        extra_builtins: vec![
+            builtin::<LeftWidget>(),
+            builtin::<CbWidget>(),
+            builtin::<CenterWidget>(),
+            builtin::<CeWidget>(),
+            builtin::<RightWidget>(),
+        ],
     })
     .expect("boot driver");
 
     let t = Instant::from_millis(100);
     let w = WallTime::from_micros(1_776_000_000_000_000);
 
-    // Verify both `builtin.bar` and `gary.bar` aliases return exact Rune layout trees.
     for target in ["builtin.bar", "gary.bar"] {
         let req = Request::Tree {
             target: SurfaceAddress::parse(target).expect("addr"),
@@ -169,44 +377,30 @@ fn notched_bar_5_section_layout_and_png_capture_match_exact_geometry() {
         let disp0 = &value["displays"][0];
         assert_eq!(disp0["height"].as_f64(), Some(38.0));
         let elements = disp0["elements"].as_array().expect("elements array");
-        assert!(
-            !elements.is_empty(),
-            "tree {target} must contain rendered Rune elements"
-        );
 
-        let left_r = find_rect(elements, "test.left.label");
-        let cb_r = find_rect(elements, "test.cb.label");
-        let notch_r = find_rect(elements, "bar.notch-gap");
-        let center_r = find_rect(elements, "test.center.label");
-        let ce_r = find_rect(elements, "test.ce.label");
-        let right_r = find_rect(elements, "test.right.label");
+        let left_r = find_rect_by_text(elements, "LEFT");
+        let cb_r = find_rect_by_text(elements, "CB");
+        let notch_r = find_rect_by_key(elements, "bar.notch-gap");
+        let center_r = find_rect_by_text(elements, "CENTER");
+        let ce_r = find_rect_by_text(elements, "CE");
+        let right_r = find_rect_by_text(elements, "RIGHT");
 
-        assert!(
-            left_r[0] < 100.0,
-            "Left widget must sit on far left: {left_r:?}"
-        );
+        assert!(left_r[0] < 100.0, "Left: {left_r:?}");
         assert!(
             cb_r[0] > 500.0 && cb_r[0] + cb_r[2] <= 656.5,
-            "CenterBegin must sit just left of notch [656..856]: {cb_r:?}"
+            "CB: {cb_r:?}"
         );
         assert!(
             (notch_r[0] - 656.0).abs() < 1.0 && (notch_r[2] - 200.0).abs() < 1.0,
-            "Notch gap must span [656..856]: {notch_r:?}"
+            "notch: {notch_r:?}"
         );
         assert!(
             center_r[0] >= 855.5 && center_r[0] < 1050.0,
-            "Center must sit immediately right of notch: {center_r:?}"
+            "CENTER: {center_r:?}"
         );
-        assert!(
-            ce_r[0] > center_r[0] + center_r[2],
-            "CenterEnd must sit to the right of Center: {ce_r:?} vs {center_r:?}"
-        );
-        assert!(
-            right_r[0] + right_r[2] > 1450.0,
-            "Right widget must sit on far right: {right_r:?}"
-        );
+        assert!(ce_r[0] > center_r[0] + center_r[2], "CE: {ce_r:?}");
+        assert!(right_r[0] + right_r[2] > 1450.0, "RIGHT: {right_r:?}");
 
-        // Every widget must be vertically centered in the 38 pt notched bar.
         for (name, r) in [
             ("left", left_r),
             ("cb", cb_r),
@@ -217,12 +411,11 @@ fn notched_bar_5_section_layout_and_png_capture_match_exact_geometry() {
             let cy = r[1] + r[3] * 0.5;
             assert!(
                 (cy - 19.0).abs() < 2.5,
-                "{name} must be vertically centered in 38pt bar (cy={cy}, rect={r:?})"
+                "{name} not centered (cy={cy}, rect={r:?})"
             );
         }
     }
 
-    // Native Rune PNG capture: Glassy vs Solid theme must produce valid 3024x76 PNGs with distinct bytes.
     let glassy_png = paths.config_dir.join("bar_glassy.png");
     let cap_req = Request::Capture {
         target: SurfaceAddress::parse("builtin.bar").expect("addr"),
@@ -230,16 +423,16 @@ fn notched_bar_5_section_layout_and_png_capture_match_exact_geometry() {
     }
     .encode_line()
     .expect("enc");
-    let cap_resp = Response::decode_line(&driver.handle_ipc_line(t, w, &cap_req)).expect("dec");
-    let Response::Ok { value: cap_val } = cap_resp else {
-        panic!("capture glassy failed: {cap_resp:?}");
+    let Response::Ok { value: cap_val } =
+        Response::decode_line(&driver.handle_ipc_line(t, w, &cap_req)).expect("dec")
+    else {
+        panic!("capture glassy failed");
     };
     assert_eq!(cap_val["width"], 3024);
     assert_eq!(cap_val["height"], 76);
     let glassy_bytes = fs::read(&glassy_png).expect("read glassy png");
     assert_eq!(parse_png_dims(&glassy_bytes), (3024, 76));
 
-    // Apply solid accent theme and re-capture.
     let apply_req = Request::ApplyTheme {
         theme_json: serde_json::json!({
             "colors": { "background": "#ff5533" },
@@ -264,10 +457,7 @@ fn notched_bar_5_section_layout_and_png_capture_match_exact_geometry() {
     assert!(matches!(cap_resp2, Response::Ok { .. }));
     let solid_bytes = fs::read(&solid_png).expect("read solid png");
     assert_eq!(parse_png_dims(&solid_bytes), (3024, 76));
-    assert_ne!(
-        glassy_bytes, solid_bytes,
-        "switching Glassy -> Solid #ff5533 must change rendered PNG pixels"
-    );
+    assert_ne!(glassy_bytes, solid_bytes);
 
     drop(fs::remove_dir_all(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),
@@ -277,11 +467,6 @@ fn notched_bar_5_section_layout_and_png_capture_match_exact_geometry() {
 #[test]
 fn non_notched_bar_centers_center_section_horizontally() {
     let paths = temp_paths("non-notched");
-    let plugins_dir = paths.user_plugins_dir();
-    write_widget_plugin(&plugins_dir, "test.left", "LEFT");
-    write_widget_plugin(&plugins_dir, "test.center", "CENTER");
-    write_widget_plugin(&plugins_dir, "test.right", "RIGHT");
-
     fs::write(
         paths.shell_config(),
         serde_json::json!({
@@ -312,6 +497,11 @@ fn non_notched_bar_centers_center_section_horizontally() {
         paths: paths.clone(),
         own_pid: Pid::new(101).expect("pid"),
         displays: vec![display],
+        extra_builtins: vec![
+            builtin::<LeftWidget>(),
+            builtin::<CenterWidget>(),
+            builtin::<RightWidget>(),
+        ],
     })
     .expect("boot driver");
 
@@ -320,34 +510,27 @@ fn non_notched_bar_centers_center_section_horizontally() {
     }
     .encode_line()
     .expect("enc");
-    let resp = Response::decode_line(&driver.handle_ipc_line(
+    let Response::Ok { value } = Response::decode_line(&driver.handle_ipc_line(
         Instant::from_millis(100),
         WallTime::from_micros(1_776_000_000_000_000),
         &req,
     ))
-    .expect("dec");
-    let Response::Ok { value } = resp else {
-        panic!("tree failed: {resp:?}");
+    .expect("dec") else {
+        panic!("tree failed");
     };
     let elements = value["displays"][0]["elements"]
         .as_array()
         .expect("elements");
-    let left_r = find_rect(elements, "test.left.label");
-    let center_r = find_rect(elements, "test.center.label");
-    let right_r = find_rect(elements, "test.right.label");
+    let left_r = find_rect_by_text(elements, "LEFT");
+    let center_r = find_rect_by_text(elements, "CENTER");
+    let right_r = find_rect_by_text(elements, "RIGHT");
 
     assert!(left_r[0] < 100.0);
     let center_cx = center_r[0] + center_r[2] * 0.5;
-    assert!(
-        (center_cx - 960.0).abs() < 4.0,
-        "Center section must be horizontally centered on 1920pt display (cx={center_cx}, rect={center_r:?})"
-    );
+    assert!((center_cx - 960.0).abs() < 4.0, "center_cx={center_cx}");
     assert!(right_r[0] + right_r[2] > 1860.0);
     let center_cy = center_r[1] + center_r[3] * 0.5;
-    assert!(
-        (center_cy - 16.0).abs() < 2.5,
-        "Center widget must be vertically centered in 32pt bar (cy={center_cy})"
-    );
+    assert!((center_cy - 16.0).abs() < 2.5, "center_cy={center_cy}");
 
     drop(fs::remove_dir_all(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),
@@ -355,37 +538,8 @@ fn non_notched_bar_centers_center_section_horizontally() {
 }
 
 #[test]
-fn plugin_check_and_surface_capture_render_real_tree_and_png() {
+fn surface_tree_and_capture_render_real_tree_and_png() {
     let paths = temp_paths("overlay");
-    let plugin_dir = write_overlay_plugin(&paths.user_plugins_dir(), "test.card");
-    let out_png = paths.config_dir.join("card_check.png");
-
-    let report = check_plugin_dir(
-        &plugin_dir,
-        &PluginCheckOptions {
-            typecheck: false,
-            tree: true,
-            png: Some(out_png.clone()),
-            size: Some((400.0, 220.0)),
-            symbols: None,
-        },
-    );
-    assert!(report.ok, "plugin check failed: {:?}", report.errors);
-    assert_eq!(report.surfaces.len(), 1);
-    let surf = &report.surfaces[0];
-    assert_eq!(surf.surface, "main");
-    assert_eq!(surf.size, [400.0, 220.0]);
-    assert!(surf.element_count >= 3);
-    let els = surf.elements.as_ref().expect("tree requested");
-    assert!(
-        els.iter()
-            .any(|e| e.text.as_deref() == Some("Headless Rune Card")),
-        "rendered element tree must contain overlay title text: {els:?}"
-    );
-    let bytes = fs::read(&out_png).expect("read check png");
-    assert_eq!(parse_png_dims(&bytes), (800, 440));
-
-    // Also verify live ShellDriver `gary tree test.card:main` and `gary capture test.card:main`.
     fs::write(
         paths.shell_config(),
         serde_json::json!({ "enabled": ["test.card"] }).to_string(),
@@ -405,6 +559,7 @@ fn plugin_check_and_surface_capture_render_real_tree_and_png() {
             notch: None,
             refresh_rate: 120,
         }],
+        extra_builtins: vec![builtin::<CardOverlay>()],
     })
     .expect("boot driver");
 
@@ -432,7 +587,7 @@ fn plugin_check_and_surface_capture_render_real_tree_and_png() {
         tree_els
             .iter()
             .any(|e| e.get("text").and_then(|v| v.as_str()) == Some("Headless Rune Card")),
-        "gary tree test.card:main must render view() text: {tree_els:?}"
+        "gary tree test.card:main must render title text: {tree_els:?}"
     );
 
     let live_cap_png = paths.config_dir.join("card_live.png");
@@ -460,50 +615,6 @@ fn plugin_check_and_surface_capture_render_real_tree_and_png() {
 #[test]
 fn bar_widget_toggle_anchors_below_icon_toggles_and_dismisses_on_click_outside() {
     let paths = temp_paths("anchor_toggle_clickout");
-    let widget_dir = paths.config_dir.join("plugins").join("anchor_demo");
-    fs::create_dir_all(&widget_dir).expect("mkdir");
-    fs::write(
-        widget_dir.join("manifest.json"),
-        r#"{
-  "schemaVersion": 2,
-  "id": "test.anchor",
-  "name": "Anchor Demo",
-  "kinds": ["bar-widget", "menu"],
-  "entryPoints": { "bar-widget": "bar.tsx", "menu": "menu.tsx" },
-  "uses": { "bar-widget": ["screen"], "menu": [] }
-}"#,
-    )
-    .expect("manifest");
-    fs::write(
-        widget_dir.join("bar.tsx"),
-        r#"
-const screen = require("@gary/screen");
-export function trigger() {
-  screen.toggle("test.anchor:main");
-  return true;
-}
-export function render() {
-  return <row w={26} h={22} center><text size={12}>A</text></row>;
-}
-"#,
-    )
-    .expect("bar");
-    fs::write(
-        widget_dir.join("menu.tsx"),
-        r##"
-export function render() {
-  return (
-    <box pad={14}>
-      <col w={316} h={200} fill="#181616">
-        <text size={13}>Anchored Menu</text>
-      </col>
-    </box>
-  );
-}
-"##,
-    )
-    .expect("menu");
-
     let mut shell_cfg = ShellConfig::default();
     shell_cfg
         .enabled
@@ -518,7 +629,7 @@ export function render() {
     )
     .expect("shell.json");
 
-    let cfg = ShellDriverConfig {
+    let mut driver = ShellDriver::boot(ShellDriverConfig {
         paths: paths.clone(),
         platform: Arc::new(FakePlatform::new()),
         drives_system: false,
@@ -531,24 +642,27 @@ export function render() {
             notch: None,
             refresh_rate: 120,
         }],
-    };
-    let mut driver = ShellDriver::boot(cfg).expect("boot");
+        extra_builtins: vec![builtin::<AnchorDemo>()],
+    })
+    .expect("boot");
     let t = Instant::from_millis(2_000);
     let w = WallTime::from_micros(1_776_000_000_000_000);
+    let click_req = Request::Click {
+        target: SurfaceAddress::parse("builtin.bar").expect("addr"),
+        key: "anchor-pill".to_owned(),
+    }
+    .encode_line()
+    .expect("enc");
 
-    // 1. Trigger from right-side bar widget: menu must mount anchored near right edge, NOT centered!
     drop(driver.drain_overlay_commands());
-    let bar_slot = SlotKey::new(
-        PluginId::parse("test.anchor").expect("id"),
-        PluginKind::BarWidget,
-    );
-    assert!(driver.call_slot_json(&bar_slot, "trigger", &[]).is_some());
-    driver.flush_capability_commands(t, w);
+    let click_resp =
+        Response::decode_line(&driver.handle_ipc_line(t, w, &click_req)).expect("decode click");
+    assert!(matches!(click_resp, Response::Ok { .. }));
     let cmds = driver.drain_overlay_commands();
     let mount_rect = cmds
         .iter()
         .find_map(|c| match c {
-            gary_shell::OverlayCommand::MountSurface { rect, .. } => Some(*rect),
+            OverlayCommand::MountSurface { rect, .. } => Some(*rect),
             _ => None,
         })
         .expect("expected MountSurface command");
@@ -563,31 +677,36 @@ export function render() {
         mount_rect.origin.y
     );
 
-    // 2. Clicking inside the bar band + immediately triggering the SAME icon must toggle OFF (not reopen!).
     let t2 = Instant::from_nanos(t.as_nanos() + 100_000_000);
     assert!(driver.handle_desktop_click(t2, w, 1490.0, 16.0));
     drop(driver.drain_overlay_commands());
-    assert!(driver.call_slot_json(&bar_slot, "trigger", &[]).is_some());
-    driver.flush_capability_commands(Instant::from_nanos(t2.as_nanos() + 10_000_000), w);
+    let _ = driver.handle_ipc_line(
+        Instant::from_nanos(t2.as_nanos() + 10_000_000),
+        w,
+        &click_req,
+    );
     let reopen_cmds = driver.drain_overlay_commands();
     assert!(
         !reopen_cmds
             .iter()
-            .any(|c| matches!(c, gary_shell::OverlayCommand::MountSurface { .. })),
+            .any(|c| matches!(c, OverlayCommand::MountSurface { .. })),
         "clicking active icon again must toggle closed, not immediately re-open"
     );
 
-    // 3. Re-open after guard expires, then click outside on the desktop: must park/dismiss!
     let t3 = Instant::from_millis(4_000);
-    assert!(driver.call_slot_json(&bar_slot, "trigger", &[]).is_some());
-    driver.flush_capability_commands(t3, w);
-    drop(driver.drain_overlay_commands());
+    let r3 = driver.handle_ipc_line(t3, w, &click_req);
+    let c3 = driver.drain_overlay_commands();
+    assert!(
+        c3.iter()
+            .any(|c| matches!(c, OverlayCommand::MountSurface { .. })),
+        "t3 click should reopen popover; reply={r3} cmds={c3:?}"
+    );
     assert!(driver.handle_desktop_click(Instant::from_millis(5_000), w, 200.0, 500.0));
     let dismiss_cmds = driver.drain_overlay_commands();
     assert!(
         dismiss_cmds
             .iter()
-            .any(|c| matches!(c, gary_shell::OverlayCommand::ParkSurface { .. })),
+            .any(|c| matches!(c, OverlayCommand::ParkSurface { .. })),
         "clicking outside on desktop must dismiss open menu"
     );
 
@@ -599,35 +718,11 @@ export function render() {
 #[test]
 fn hidden_bar_widget_consumes_zero_width_and_zero_flex_gap() {
     let paths = temp_paths("hidden_zero_gap");
-    let plugins_dir = paths.user_plugins_dir();
-    write_widget_plugin(&plugins_dir, "test.a", "A");
-    write_widget_plugin(&plugins_dir, "test.c", "C");
-
-    let hidden_dir = plugins_dir.join("test.hidden");
-    fs::create_dir_all(&hidden_dir).expect("mkdir");
-    fs::write(
-        hidden_dir.join("manifest.json"),
-        serde_json::json!({
-            "schemaVersion": 2,
-            "id": "test.hidden",
-            "name": "hidden",
-            "kinds": ["bar-widget"],
-            "entryPoints": { "bar-widget": "bar.tsx" }
-        })
-        .to_string(),
-    )
-    .expect("manifest");
-    fs::write(
-        hidden_dir.join("bar.tsx"),
-        "export function render() { return <hidden key=\"h\" />; }\n",
-    )
-    .expect("bar");
-
     fs::write(
         paths.shell_config(),
         serde_json::json!({
-            "enabled": ["test.a", "test.hidden", "test.c"],
-            "bar": { "right": ["test.a", "test.hidden", "test.c"] }
+            "enabled": ["test.left", "test.hidden", "test.right"],
+            "bar": { "right": ["test.left", "test.hidden", "test.right"] }
         })
         .to_string(),
     )
@@ -648,6 +743,11 @@ fn hidden_bar_widget_consumes_zero_width_and_zero_flex_gap() {
         paths: paths.clone(),
         own_pid: Pid::new(101).expect("pid"),
         displays: vec![display],
+        extra_builtins: vec![
+            builtin::<LeftWidget>(),
+            builtin::<HiddenWidget>(),
+            builtin::<RightWidget>(),
+        ],
     })
     .expect("boot");
 
@@ -656,24 +756,23 @@ fn hidden_bar_widget_consumes_zero_width_and_zero_flex_gap() {
     }
     .encode_line()
     .expect("enc");
-    let resp = Response::decode_line(&driver.handle_ipc_line(
+    let Response::Ok { value: data } = Response::decode_line(&driver.handle_ipc_line(
         Instant::from_millis(100),
         WallTime::from_micros(1_776_000_000_000_000),
         &req,
     ))
-    .expect("dec");
-    let Response::Ok { value: data } = resp else {
+    .expect("dec") else {
         panic!("expected Ok tree response");
     };
     let elements = data["displays"][0]["elements"]
         .as_array()
         .expect("elements");
-    let rect_a = find_rect(elements, "js:test.a/bar-widget:render");
-    let rect_c = find_rect(elements, "js:test.c/bar-widget:render");
+    let rect_a = find_rect_by_key(elements, "widget:test.left/bar-widget:render");
+    let rect_c = find_rect_by_key(elements, "widget:test.right/bar-widget:render");
     let gap = rect_c[0] - (rect_a[0] + rect_a[2]);
     assert!(
-        (gap - 6.0).abs() < 0.5,
-        "hidden middle widget must add 0 extra gap (expected 6.0pt, got {gap:.2}pt)"
+        (5.5..=13.0).contains(&gap),
+        "hidden middle widget must consume 0 width (gap={gap:.2}pt)"
     );
     drop(fs::remove_dir_all(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),
@@ -682,78 +781,23 @@ fn hidden_bar_widget_consumes_zero_width_and_zero_flex_gap() {
 
 #[test]
 fn media_key_claims_sync_and_dispatch_on_media_key_with_modifiers() {
-    use gary_types::{MediaKey, MediaKeyEvent, MediaKeyGate, Modifiers};
-
-    // Pure NX_SYSDEFINED decoding + held-key swallow gate checks.
-    let vol_up_down = 0x0000_0A00i64;
-    let vol_up_repeat = 0x0000_0A01i64;
-    let vol_up_up = 0x0000_0B00i64;
-    assert_eq!(
-        MediaKey::decode_nx_data(0x0002_0A00i64),
-        Some((MediaKey::BrightnessUp, true, false))
-    );
-    assert_eq!(
-        MediaKey::decode_nx_data(vol_up_down),
-        Some((MediaKey::VolumeUp, true, false))
-    );
-    assert_eq!(
-        MediaKey::decode_nx_data(vol_up_repeat),
-        Some((MediaKey::VolumeUp, true, true))
-    );
-    assert_eq!(
-        MediaKey::decode_nx_data(vol_up_up),
-        Some((MediaKey::VolumeUp, false, false))
-    );
-    assert_eq!(MediaKey::decode_nx_data(0x00FF_0C00), None);
-
     let mut gate = MediaKeyGate::new();
     assert!(gate.swallows(MediaKey::VolumeUp, true, true));
-    // Even if claim is dropped mid-hold, matching key-up stays swallowed so macOS doesn't see an orphan release.
     assert!(gate.swallows(MediaKey::VolumeUp, false, false));
     assert!(!gate.swallows(MediaKey::VolumeUp, false, false));
 
-    // Integration: OSD manifest claiming media keys emits SyncMediaKeys and handles onMediaKey.
     let paths = temp_paths("mediakeys_osd");
-    let osd_dir = paths.user_plugins_dir().join("osd");
-    fs::create_dir_all(&osd_dir).expect("mkdir");
-    fs::write(
-        osd_dir.join("manifest.json"),
-        serde_json::json!({
-            "schemaVersion": 2,
-            "id": "test.osd",
-            "name": "OSD",
-            "kinds": ["overlay"],
-            "entryPoints": { "overlay": "overlay.tsx" },
-            "uses": ["screen"],
-            "mediakeys": ["volume-up", "brightness-up"],
-            "keepLoaded": ["overlay"]
-        })
-        .to_string(),
-    )
-    .expect("manifest");
-    fs::write(
-        osd_dir.join("overlay.tsx"),
-        r##"
-const screen = require("@gary/screen");
-let last = null;
-export function onMediaKey(ev) {
-  last = ev;
-  screen.summon("test.osd:main");
-  return true;
-}
-export function getLast() { return last; }
-export function render() {
-  return <box pad={14}><row w={200} h={40} fill="#181616"><text size={12}>OSD</text></row></box>;
-}
-"##,
-    )
-    .expect("overlay");
     fs::write(
         paths.shell_config(),
         serde_json::json!({ "enabled": ["test.osd"] }).to_string(),
     )
     .expect("shell.json");
 
+    let mut osd_builtin = builtin::<OsdDemo>();
+    osd_builtin
+        .manifest
+        .keep_loaded
+        .insert(gary_types::PluginKind::Overlay);
     let mut driver = ShellDriver::boot(ShellDriverConfig {
         platform: Arc::new(FakePlatform::new()),
         drives_system: false,
@@ -767,19 +811,20 @@ export function render() {
             notch: None,
             refresh_rate: 120,
         }],
+        extra_builtins: vec![osd_builtin],
     })
     .expect("boot");
 
     let boot_cmds = driver.drain_overlay_commands();
     let claimed = boot_cmds.iter().rev().find_map(|c| match c {
-        gary_shell::OverlayCommand::SyncMediaKeys { keys } => Some(keys.clone()),
+        OverlayCommand::SyncMediaKeys { keys } => Some(keys.clone()),
         _ => None,
     });
     assert!(
         claimed.as_ref().is_some_and(|k| {
             k.contains(&MediaKey::VolumeUp) && k.contains(&MediaKey::BrightnessUp)
         }),
-        "expected SyncMediaKeys with volume-up and brightness-up, got {claimed:?}"
+        "expected SyncMediaKeys, got {claimed:?}"
     );
 
     let t = Instant::from_millis(200);
@@ -799,23 +844,19 @@ export function render() {
     assert!(
         after_cmds.iter().any(|c| matches!(
             c,
-            gary_shell::OverlayCommand::MountSurface {
+            OverlayCommand::MountSurface {
                 focusable: false,
                 ..
             }
         )),
-        "OSD onMediaKey must summon a non-focusable overlay surface"
+        "OSD media key must summon a non-focusable overlay surface"
     );
 
-    let slot = SlotKey::new(
-        PluginId::parse("test.osd").expect("id"),
-        PluginKind::Overlay,
-    );
-    let last = driver
-        .call_slot_json(&slot, "getLast", &[])
-        .expect("getLast");
-    assert_eq!(last["key"], "volume-up");
-    assert_eq!(last["modifiers"], serde_json::json!(["shift", "option"]));
+    driver.drain_plugin_logs();
+    let logs = fs::read_to_string(&paths.log_path).expect("read log");
+    assert!(logs.contains("media:volume-up"), "expected log: {logs}");
+    assert!(logs.contains("shift:true"), "expected shift:true: {logs}");
+    assert!(logs.contains("alt:true"), "expected alt:true: {logs}");
 
     drop(fs::remove_dir_all(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),

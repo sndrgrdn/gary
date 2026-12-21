@@ -1,24 +1,26 @@
-//! Headless Rune UI interaction helpers (`Click`, `Hover`, `Scroll`) for Wasm surfaces and bars.
+//! Headless Rune UI interaction helpers (`Click`, `Hover`, `Scroll`) for native plugin surfaces
+//! and bars.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use gary_plugin_sdk::UiEvent;
 use gary_types::{PluginId, PluginKind, SlotKey};
-use gary_wasm::{UiEvent, UiEventSink};
 use rune::{ElementInfo, Runtime, col};
 
-use crate::driver::WasmRenderCtx;
+use crate::driver::RenderCtx;
+use crate::ui_lower::UiEventSink;
 
 use super::{CachedHeadlessState, HeadlessEngine, SurfaceSnapshot, normalize_frame_size};
 
-/// Interactive headless action dispatched against a rendered Wasm Rune tree.
+/// Interactive headless action dispatched against a rendered Rune tree.
 pub(crate) enum HeadlessInteraction<'a> {
     Click(&'a str),
     Hover(&'a str),
     Scroll { dx: f32, dy: f32 },
 }
 
-/// Result of running a [`HeadlessInteraction`] against a Wasm surface or bar.
+/// Result of running a [`HeadlessInteraction`] against a surface or bar.
 pub(crate) struct InteractionOutcome<T> {
     pub(crate) matched: bool,
     pub(crate) events: Vec<T>,
@@ -37,23 +39,25 @@ impl HeadlessEngine {
         let sink: UiEventSink = Rc::new(move |ev| sink_events.borrow_mut().push(ev));
         let symbols = self.symbols.clone();
         let artwork_cache = self.artwork_cache.clone();
+        let icon_cache = self.icon_cache.clone();
         let matched = self.with_runtime(
             (w, h),
             scale,
             true,
             false,
-            Box::new(move |cx| {
+            Box::new(move |_cx| {
                 col()
                     .w_full()
                     .h_full()
                     .child(snapshot.runtime.render_surface_el(
                         &snapshot.surface,
                         &snapshot.tokens,
-                        cx,
-                        WasmRenderCtx {
+                        RenderCtx {
                             sink: Some(Rc::clone(&sink)),
                             symbols: symbols.as_ref(),
                             artwork_cache: artwork_cache.as_ref(),
+                            artwork_url: snapshot.artwork_url.as_deref(),
+                            icon_cache: icon_cache.as_ref(),
                             failure_sink: None,
                         },
                     ))
@@ -169,8 +173,10 @@ fn apply_headless_interaction(
             let point = elements
                 .iter()
                 .find(|e| {
-                    e.key.as_deref().is_some_and(|k| k.starts_with("pill:"))
-                        && e.rect[2] > 0.0
+                    e.key.as_deref().is_some_and(|k| {
+                        k.starts_with("bar-pill:")
+                            || crate::bar_layout::parse_bar_widget_key(k).is_some()
+                    }) && e.rect[2] > 0.0
                         && e.rect[3] > 0.0
                 })
                 .or_else(|| elements.get(1).filter(|e| e.rect[2] > 0.0))

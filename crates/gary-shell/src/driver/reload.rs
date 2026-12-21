@@ -1,4 +1,4 @@
-//! Disk config, palette, theme, and plugin-catalog reload logic for [`ShellDriver`].
+//! Disk config, palette, and theme reload logic for [`ShellDriver`].
 
 use std::collections::BTreeMap;
 
@@ -12,7 +12,7 @@ use crate::driver::state::ThemeSource;
 use crate::driver::{ShellDriver, ShellDriverError};
 
 impl ShellDriver {
-    /// Reloads config, theme, palette, and discovered plugins from disk into `Shell`.
+    /// Reloads config, theme, and palette from disk into `Shell`, keeping compiled-in widgets.
     ///
     /// When `ThemeSource::DaemonPreview` is active, keeps the live preview theme so background
     /// file watches never clobber uncommitted `garyd` previews. Skips redundant `ConfigReloaded`
@@ -23,7 +23,7 @@ impl ShellDriver {
         now: Instant,
         wall: WallTime,
     ) -> Result<(), ShellDriverError> {
-        let disk = load_disk_state(&self.paths)?;
+        let disk = load_disk_state(&self.paths, &self.builtins)?;
         self.disk_theme = disk.theme.clone();
         let effective_theme = match self.theme_source {
             ThemeSource::DaemonPreview => self.shell.theme().clone(),
@@ -38,11 +38,10 @@ impl ShellDriver {
             .collect();
         let config_changed = disk.config != *self.shell.config();
         let catalog_changed = next_catalog != *self.shell.catalog();
-        let roots_changed = disk.plugin_roots != self.plugin_roots;
 
         self.shell.set_palette(disk.palette);
 
-        if !config_changed && !catalog_changed && !roots_changed {
+        if !config_changed && !catalog_changed {
             if theme_changed {
                 self.sync_theme(&effective_theme);
                 self.dispatch(
@@ -83,10 +82,7 @@ impl ShellDriver {
             .cloned()
             .collect();
 
-        self.plugin_roots = disk.plugin_roots;
         self.bar_slots = build_bar_slots(&disk.config);
-        self.bridge
-            .set_all_plugin_settings(merge_plugin_settings(&disk.catalog, &disk.config.settings));
         if theme_changed {
             self.sync_theme(&effective_theme);
         }
@@ -130,25 +126,6 @@ impl ShellDriver {
         self.theme_source = ThemeSource::Disk;
         self.reload_from_disk(now, wall)
     }
-}
-
-pub(crate) fn merge_plugin_settings(
-    catalog: &[PluginManifest],
-    user_settings: &BTreeMap<PluginId, BTreeMap<String, serde_json::Value>>,
-) -> BTreeMap<PluginId, BTreeMap<String, serde_json::Value>> {
-    let mut merged: BTreeMap<PluginId, BTreeMap<String, serde_json::Value>> = BTreeMap::new();
-    for manifest in catalog {
-        if !manifest.default_settings.is_empty() {
-            merged.insert(manifest.id.clone(), manifest.default_settings.clone());
-        }
-    }
-    for (plugin, overrides) in user_settings {
-        let entry = merged.entry(plugin.clone()).or_default();
-        for (k, v) in overrides {
-            entry.insert(k.clone(), v.clone());
-        }
-    }
-    merged
 }
 
 pub(crate) fn build_bar_slots(config: &ShellConfig) -> BTreeMap<BarSection, Vec<SlotKey>> {

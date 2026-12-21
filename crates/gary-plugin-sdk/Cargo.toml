@@ -1,6 +1,6 @@
 [package]
 name = "gary-plugin-sdk"
-description = "Straitjacket Rust SDK for Gary Wasm Component plugins"
+description = "Minimal straitjacket Rust SDK for compiled-in Gary plugins"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,13 +8,32 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-test-support = []
+test-support = ["dep:tear-pbt"]
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wit-bindgen = { workspace = true }
+[dependencies]
+gary-config = { workspace = true }
+gary-types = { workspace = true }
+tear-pbt = { workspace = true, optional = true }
 
 [dev-dependencies]
 tear-pbt = { workspace = true }
 
-[lints]
-workspace = true
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+let_underscore_must_use = "deny"
+panic = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+wildcard_enum_match_arm = "deny"

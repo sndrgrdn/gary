@@ -27,9 +27,8 @@ fn surface_addr_gen() -> Gen<SurfaceAddress> {
 
 fn request_gen() -> Gen<Request> {
     gens::tuple((
-        gens::u8_range(0..=24),
+        gens::u8_range(0..=22),
         surface_addr_gen(),
-        plugin_id_gen(),
         gens::option(plugin_id_gen()),
         gens::constant_from(Permission::ALL),
         gens::u32_range(1..=60),
@@ -37,59 +36,53 @@ fn request_gen() -> Gen<Request> {
         gens::i16_range(i16::MIN..=i16::MAX),
     ))
     .map(
-        |(tag, target, plugin, opt_plugin, permission, secs, dx, dy)| match tag {
+        |(tag, target, opt_plugin, permission, secs, dx, dy)| match tag {
             0 => Request::Ping,
             1 => Request::Quit,
             2 => Request::Summon { target },
             3 => Request::Hide { target },
             4 => Request::Toggle { target },
             5 => Request::ReloadPlugins { plugin: opt_plugin },
-            6 => Request::RescanPlugins,
-            7 => Request::ReloadConfig,
-            8 => Request::ApplyTheme {
+            6 => Request::ReloadConfig,
+            7 => Request::ApplyTheme {
                 theme_json: r#"{"colors":{}}"#.to_owned(),
             },
-            9 => Request::ListPlugins,
-            10 => Request::Doctor,
-            11 => Request::Stats,
-            12 => Request::Permissions,
-            13 => Request::RequestPermission { permission },
-            14 => Request::Call {
-                plugin,
-                method: "ping".to_owned(),
-                args: vec!["a".to_owned(), "123".to_owned()],
-            },
-            15 => Request::Frames { seconds: secs },
-            16 => Request::Trace {
+            8 => Request::ListPlugins,
+            9 => Request::Doctor,
+            10 => Request::Stats,
+            11 => Request::Permissions,
+            12 => Request::RequestPermission { permission },
+            13 => Request::Frames { seconds: secs },
+            14 => Request::Trace {
                 cursor: u64::from(secs),
             },
-            17 => Request::Replay {
+            15 => Request::Replay {
                 jsonl: String::new(),
                 plugin: opt_plugin,
                 span_ms: u64::from(secs) * 100,
             },
-            18 => Request::Action {
+            16 => Request::Action {
                 target,
                 name: "open".to_owned(),
             },
-            19 => Request::Key {
+            17 => Request::Key {
                 target,
                 key: "escape".to_owned(),
             },
-            20 => Request::Scroll {
+            18 => Request::Scroll {
                 target,
                 dx: f64::from(dx),
                 dy: f64::from(dy),
             },
-            21 => Request::Hover {
+            19 => Request::Hover {
                 target,
                 key: "item-0".to_owned(),
             },
-            22 => Request::Click {
+            20 => Request::Click {
                 target,
                 key: "btn-ok".to_owned(),
             },
-            23 => Request::Tree { target },
+            21 => Request::Tree { target },
             _ => Request::Capture {
                 target,
                 output_path: "/tmp/capture.png".to_owned(),
@@ -132,7 +125,7 @@ fn topic_record_gen() -> Gen<TopicRecord> {
 }
 
 #[tear_pbt::test]
-fn request_ndjson_roundtrips_all_25_variants() {
+fn request_ndjson_roundtrips_all_23_variants() {
     property(request_gen(), |_cx, req| {
         let line = req.encode_line().expect("encode");
         prop_assert!(!line.contains('\n') && !line.contains('\r'));

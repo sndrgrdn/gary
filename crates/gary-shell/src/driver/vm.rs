@@ -1,17 +1,11 @@
-//! Plugin VM lifecycle: catalog binding checks, in-place reload vs fresh cold-start VM,
-//! prewarming, and dynamic hotkey cleanup for [`ShellDriver`].
+//! Native plugin slot lifecycle: instantiation from `builtins`, topic seeding, initial effect
+//! execution, eviction, and dynamic hotkey cleanup for [`ShellDriver`].
 
 use std::collections::VecDeque;
-use std::sync::Arc;
-use std::time::Duration;
 
-use gary_config::PluginManifest;
 use gary_core::{Event, VmId};
-use gary_script::{CapabilityBinder, HostBinder, PluginVm, PluginVmConfig};
 use gary_types::{Instant, SlotKey};
-use rune_psychoscript::Sources;
 
-use crate::disk::cached_builtin;
 use crate::driver::{LoadedVm, ManifestBindings, ShellDriver, SlotRuntime};
 
 impl ShellDriver {
@@ -31,6 +25,19 @@ impl ShellDriver {
             });
             return;
         };
+        let Some(builtin) = self
+            .builtins
+            .iter()
+            .rev()
+            .find(|b| b.manifest.id == slot.plugin)
+        else {
+            next.push_back(Event::VmFailed {
+                slot,
+                vm: vm_id,
+                reason: "built-in widget not registered".to_owned(),
+            });
+            return;
+        };
 
         let desired = ManifestBindings {
             allowed_uses: manifest.uses.get(&slot.kind).cloned().unwrap_or_default(),
@@ -42,124 +49,56 @@ impl ShellDriver {
             entry_point: entry_point.to_owned(),
         };
 
-        if PluginManifest::is_wasm_entry(entry_point) {
-            self.start_wasm_slot(now, slot, vm_id, desired, next);
-            return;
-        }
-
-        let cached = cached_builtin(&slot.plugin);
-        let sources = if let Some(bundle) = &cached {
-            bundle.sources.clone()
-        } else if let Some(root) = self.plugin_roots.get(&slot.plugin) {
-            match Sources::from_dir(root) {
-                Ok(s) => s.entry(entry_point),
-                Err(e) => {
-                    next.push_back(Event::VmFailed {
-                        slot,
-                        vm: vm_id,
-                        reason: e.to_string(),
-                    });
-                    return;
-                }
+        let instantiate = builtin.instantiate;
+        let dyn_slot = match instantiate() {
+            Ok(s) => s,
+            Err(err) => {
+                self.evict_loaded_slot(now, &slot, next);
+                next.push_back(Event::VmFailed {
+                    slot,
+                    vm: vm_id,
+                    reason: err.to_string(),
+                });
+                return;
             }
-        } else {
-            next.push_back(Event::VmFailed {
-                slot,
-                vm: vm_id,
-                reason: "plugin source directory not found".to_owned(),
-            });
-            return;
         };
 
-        let existing_bindings_match = self
-            .vms
-            .get(&slot)
-            .is_some_and(|existing| existing.bindings == desired);
-
-        if existing_bindings_match
-            && let Some(existing) = self.vms.get_mut(&slot)
-            && let SlotRuntime::Script(vm) = &existing.runtime
-        {
-            let result = if let Some(bundle) = &cached {
-                vm.reload_compiled(
-                    bundle.sources.clone(),
-                    bundle.compiled.clone(),
-                    Duration::ZERO,
-                )
-            } else {
-                vm.reload(sources)
-            };
-            let outcome = match result {
-                Ok(_outcome) => {
-                    existing.vm_id = vm_id;
-                    vm.trim_idle();
-                    vm.prewarm();
-                    Ok(())
-                }
-                Err(err) => Err(err.message),
-            };
-            match outcome {
-                Ok(()) => {
-                    self.queue_clear_slot_hotkeys(&slot, next);
-                    self.release_slot_input_holds(&slot);
-                    self.mark_slot_dirty(&slot);
-                    next.push_back(Event::VmLoaded { slot, vm: vm_id });
-                }
-                Err(reason) => {
-                    next.push_back(Event::VmFailed {
-                        slot,
-                        vm: vm_id,
-                        reason,
-                    });
-                }
+        let runtime = SlotRuntime::new(dyn_slot);
+        let boot_effects = match self.seed_native_slot(&runtime, &desired) {
+            Ok(effects) => effects,
+            Err(err) => {
+                self.evict_loaded_slot(now, &slot, next);
+                next.push_back(Event::VmFailed {
+                    slot,
+                    vm: vm_id,
+                    reason: err.to_string(),
+                });
+                return;
             }
-            return;
-        }
-
-        let caps_dyn: Arc<dyn CapabilityBinder> =
-            Arc::clone(&self.capabilities) as Arc<dyn CapabilityBinder>;
-        let binder = HostBinder {
-            slot: slot.clone(),
-            allowed_uses: desired.allowed_uses.clone(),
-            subscribed_topics: desired.subscribed_topics.clone(),
-            bridge: Arc::clone(&self.bridge),
-            capabilities: Some(caps_dyn),
         };
 
-        let vm = PluginVm::start(
-            slot.clone(),
-            sources,
-            binder,
-            Some(Arc::clone(&self.symbols)),
-            PluginVmConfig::default(),
-        );
-        if let Some(err) = vm.error() {
-            // Catalog bindings changed (e.g. a revoked capability): never keep serving the
-            // old VM whose HostBinder still has the stale permissions.
-            self.evict_loaded_slot(now, &slot, next);
-            next.push_back(Event::VmFailed {
-                slot,
-                vm: vm_id,
-                reason: err.message,
-            });
-            return;
-        }
-        vm.prewarm();
-        self.clear_wasm_timers_for(&slot);
+        self.clear_plugin_timers_for(&slot);
+        self.native_async.purge_slot(&slot);
         let previous = self.vms.insert(
             slot.clone(),
             LoadedVm {
                 vm_id,
-                runtime: SlotRuntime::Script(std::rc::Rc::new(vm)),
+                runtime,
                 bindings: desired,
             },
         );
         if previous.is_some() {
+            self.platform.stop_plugin_resources(&slot.to_string());
             self.queue_clear_slot_hotkeys(&slot, next);
-            self.release_slot_input_holds(&slot);
         }
         self.mark_slot_dirty(&slot);
-        next.push_back(Event::VmLoaded { slot, vm: vm_id });
+        next.push_back(Event::VmLoaded {
+            slot: slot.clone(),
+            vm: vm_id,
+        });
+        if !boot_effects.is_empty() {
+            self.apply_native_effects(now, &slot, boot_effects, next);
+        }
     }
 
     pub(crate) fn remove_loaded_slot(
@@ -169,17 +108,14 @@ impl ShellDriver {
         clear_hotkeys: bool,
         next: &mut VecDeque<Event>,
     ) {
-        if let Some(removed) = self.vms.remove(slot) {
-            self.clear_wasm_timers_for(slot);
-            self.wasm_async.purge_slot(slot);
-            self.open_wasm_surfaces.retain(|(owner, _)| owner != slot);
-            if removed.runtime.is_wasm() {
-                self.platform.stop_plugin_resources(&slot.to_string());
-            }
+        if self.vms.remove(slot).is_some() {
+            self.clear_plugin_timers_for(slot);
+            self.native_async.purge_slot(slot);
+            self.open_surfaces.retain(|(owner, _)| owner != slot);
+            self.platform.stop_plugin_resources(&slot.to_string());
             if clear_hotkeys {
                 self.queue_clear_slot_hotkeys(slot, next);
             }
-            self.release_slot_input_holds(slot);
             if !self.has_plugin_vm(&slot.plugin) {
                 self.platform
                     .stop_plugin_resources(&slot.plugin.to_string());

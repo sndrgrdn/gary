@@ -1,24 +1,20 @@
 #!/usr/bin/env python3
-"""Live macOS 27 verification & benchmark suite for Gary (Rune + PsychoScript).
+"""Live macOS 27 verification and benchmark suite for Gary (Rune and compiled-in Rust widgets).
 
-Runs inside the Tart guest only (exits 97 outside a VM). Exercises every layer end-to-end:
-  1. Doctor & all 17 macOS 27.3 SPI probes
+Runs inside the Tart guest only (exits 97 outside a VM). Exercises the live shell end-to-end:
+  1. Doctor and all 17 macOS 27.3 SPI probes
   2. Live daemon permissions (flat TCC layer)
   3. Finder (`open ~/Applications/Gary.app`) launch, warm launch_to_ping_ms, built-in widgets
   4. Rune bar rendering, `gary frames`, and real desktop screenshot (`bar_glassy.png`)
-  5. Live `apply-theme` (`Solid` vs `Glassy` + `palette.toml`) + pixel-diff proof (`bar_solid.png`)
-  6. PsychoScript v2 overlay + `@gary/*` capabilities (audio, wifi, clipboard, files symlink block,
-     exec timeout), live `summon`, screenshot (`overlay.png`), and click-outside dismissal
-  7. Pointer top-edge menu-bar reveal (`click` move to y=0 -> back down)
-  8. 20x in-place `PluginVm::reload` (`saveHotState` == 20 + bounded RSS delta)
-  9. Live desktop claims + `kill -9` crash recovery (`gary restore-after`)
- 10. 15s idle CPU (<1.5%), idle Rune presents (<=1), RSS, and 100x CLI `ping` latency
- 11. Clean `gary quit` & zero orphan processes
+  5. Live `apply-theme` (`Solid` vs `Glassy` and `palette.toml`) plus pixel-diff proof (`bar_solid.png`)
+  6. Pointer top-edge menu-bar reveal (`click` move to y=0 then back down)
+  7. Live desktop claims and `kill -9` crash recovery (`gary restore-after`)
+  8. 15s idle CPU (<1.5%), idle Rune presents (<=2), RSS, and 100x CLI `ping` latency
+  9. Clean `gary quit` and zero orphan processes
 """
 import argparse
 import json
 import os
-import shutil
 import signal
 import socket
 import struct
@@ -51,7 +47,7 @@ def sh(*cmd, timeout=20):
 
 
 def png_top_band_hash(path: str, rows: int = 80) -> tuple[int, int, int]:
-    """Reads PNG dimensions and checksum of IDAT bytes (fast stdlib check that capture succeeded and changed)."""
+    """Reads PNG dimensions and checksum of bytes (fast stdlib check that capture succeeded and changed)."""
     data = open(path, "rb").read()
     assert data[:8] == b"\x89PNG\r\n\x1a\n", f"not a PNG: {path}"
     w, h = struct.unpack(">II", data[16:24])
@@ -128,7 +124,7 @@ class GaryChecker:
         return None
 
     def write_default_config(self):
-        os.makedirs(os.path.join(CFG_DIR, "plugins"), exist_ok=True)
+        os.makedirs(CFG_DIR, exist_ok=True)
         with open(os.path.join(CFG_DIR, "palette.toml"), "w") as f:
             f.write('background = "#181a20"\nforeground = "#eef2f8"\naccent = "#ff5533"\n')
         with open(os.path.join(CFG_DIR, "shell.json"), "w") as f:
@@ -144,90 +140,6 @@ class GaryChecker:
                 f,
                 indent=2,
             )
-
-    def install_smoke_plugin(self):
-        pdir = os.path.join(CFG_DIR, "plugins", "vm.smoke")
-        os.makedirs(pdir, exist_ok=True)
-        outside = "/tmp/gary-symlink-secret.txt"
-        with open(outside, "w") as f:
-            f.write("secret")
-        escape_link = os.path.join(CFG_DIR, "escape.txt")
-        if os.path.lexists(escape_link):
-            os.unlink(escape_link)
-        os.symlink(outside, escape_link)
-
-        manifest = {
-            "schemaVersion": 2,
-            "id": "vm.smoke",
-            "name": "VM Smoke Overlay",
-            "kinds": ["overlay"],
-            "entryPoints": {"overlay": "index.tsx"},
-            "surfaces": {"overlay": ["main"]},
-            "uses": {
-                "overlay": ["audio", "wifi", "clipboard", "files", "exec", "tray", "calendar", "nowplaying", "hotkeys"]
-            },
-            "subscribes": {"overlay": ["clock"]},
-        }
-        with open(os.path.join(pdir, "manifest.json"), "w") as f:
-            json.dump(manifest, f, indent=2)
-
-        tsx = """
-const audio = require("@gary/audio");
-const wifi = require("@gary/wifi");
-const clipboard = require("@gary/clipboard");
-const files = require("@gary/files");
-const exec = require("@gary/exec");
-const tray = require("@gary/tray");
-const cal = require("@gary/calendar");
-const np = require("@gary/nowplaying");
-const hk = require("@gary/hotkeys");
-
-let reloads = 0;
-
-export function saveHotState() { return { reloads: reloads + 1 }; }
-export function loadHotState(s: any) {
-  if (s && typeof s.reloads === "number") reloads = s.reloads;
-}
-export function getReloads() { return reloads; }
-
-export function probeCapabilities() {
-  const a = audio.snapshot();
-  const w = wifi.snapshot();
-  const c = clipboard.snapshot();
-  let symlinkBlocked = false;
-  try { files.readText("escape.txt"); } catch (_e) { symlinkBlocked = true; }
-  let execTimedOut = false;
-  try { exec.exec(["/bin/sleep", "3"], { timeoutMs: 80 }); } catch (_e) { execTimedOut = true; }
-  const echo = exec.exec(["/bin/echo", "gary-ok"]);
-  const t = tray.snapshot();
-  const cSnap = cal.snapshot();
-  const npSnap = np.get();
-  hk.register("vm-test", "hyper+m");
-  hk.unregister("vm-test");
-  return {
-    hasAudioDevices: Array.isArray(a.devices),
-    wifiHasPoweredBool: typeof w.powered === "boolean",
-    clipCount: c.count,
-    symlinkBlocked,
-    execTimedOut,
-    echoOut: String(echo.stdout || "").trim(),
-    trayAvailable: t.available === true,
-    calendarHasAvailableBool: typeof cSnap.available === "boolean",
-    nowPlayingHasFlag: typeof npSnap.isPlaying === "boolean",
-  };
-}
-
-export function main(view: any) {
-  return (
-    <col p={16} gap={8}>
-      <text>Gary Live Overlay</text>
-      <text>{`reloads=${reloads}`}</text>
-    </col>
-  );
-}
-"""
-        with open(os.path.join(pdir, "index.tsx"), "w") as f:
-            f.write(tsx.lstrip())
 
     def record(self, step: int, name: str, ok: bool, detail: dict):
         status = "PASS" if ok else "FAIL"
@@ -248,12 +160,11 @@ export function main(view: any) {
                 and doc.get("platform", {}).get("featuresTotal") == 17
                 and doc.get("platform", {}).get("symbolsAvailable") is True
                 and doc.get("platform", {}).get("visionAvailable") is True
-                and doc.get("capabilities") == 32
             )
             self.record(1, "doctor_macos27_spis", ok, {"rc": rc, "platform": doc.get("platform") if isinstance(doc, dict) else doc})
 
         # Launch via Finder (`open ~/Applications/Gary.app`) for live tests
-        if any(s in steps for s in range(2, 12)):
+        if any(s in steps for s in range(2, 10)):
             # Cold launch
             sh("open", self.app)
             cold_ms = self.wait_ping(30.0)
@@ -275,21 +186,16 @@ export function main(view: any) {
 
             if 3 in steps:
                 rc_l, lst = self.cli_json("list")
-                rc_c, clk = self.cli("call", "gary.clock", "currentText")
                 plugins = {item["plugin"] for item in lst} if isinstance(lst, list) else set()
                 ok = (
                     warm_ms is not None
                     and rc_l == 0
                     and {"gary.clock", "gary.battery"}.issubset(plugins)
-                    and rc_c == 0
-                    and ":" in clk
-                    and clk != "--:--"
                 )
                 self.record(3, "finder_launch_and_builtins", ok, {
                     "cold_ms": self.metrics["launch_cold_ms"],
                     "warm_ms": self.metrics["launch_warm_ms"],
                     "plugins": sorted(plugins),
-                    "clock": clk,
                 })
 
             if 4 in steps:
@@ -343,88 +249,27 @@ export function main(view: any) {
                 })
 
             if 6 in steps:
-                self.install_smoke_plugin()
-                sh(self.bin, "--config-dir", CFG_DIR, "plugin", "enable", "vm.smoke")
-                self.cli("rescan")
-                time.sleep(0.6)
-                rc_p, probe = self.cli_json("call", "vm.smoke", "probeCapabilities")
-                rc_s, out_s = self.cli("summon", "vm.smoke:main")
-                time.sleep(0.4)
-                rc_t, tree_open = self.cli_json("tree", "vm.smoke:main")
-                shot_ov = self.capture_surface("vm.smoke:main", "overlay.png")
-                # Click outside to dismiss overlay
-                sh(os.path.join(BIN_DIR, "click"), "10", "700", "click")
-                time.sleep(0.6)
-                rc_t2, tree_after = self.cli_json("tree", "vm.smoke:main")
-                self.cli("hide", "vm.smoke:main")
-                probe_ok = (
-                    rc_p == 0
-                    and isinstance(probe, dict)
-                    and probe.get("hasAudioDevices") is True
-                    and probe.get("wifiHasPoweredBool") is True
-                    and probe.get("symlinkBlocked") is True
-                    and probe.get("execTimedOut") is True
-                    and probe.get("echoOut") == "gary-ok"
-                    and probe.get("trayAvailable") is True
-                    and probe.get("calendarHasAvailableBool") is True
-                    and probe.get("nowPlayingHasFlag") is True
-                )
-                mounted = isinstance(tree_open, dict) and len(tree_open.get("mounts", [])) > 0
-                ok = probe_ok and rc_s == 0 and mounted and shot_ov is not None
-                self.record(6, "psychoscript_caps_overlay_and_click_outside", ok, {
-                    "probe": probe,
-                    "summon": out_s,
-                    "mounts_open": tree_open.get("mounts") if isinstance(tree_open, dict) else None,
-                    "mounts_after_click_outside": tree_after.get("mounts") if isinstance(tree_after, dict) else None,
-                    "screenshot": os.path.basename(shot_ov) if shot_ov else None,
-                })
-
-            if 7 in steps:
                 sh(os.path.join(BIN_DIR, "click"), "500", "0")
                 time.sleep(0.6)
                 sh(os.path.join(BIN_DIR, "click"), "500", "400")
                 time.sleep(0.6)
                 rc_ping, out_ping = self.cli("ping")
                 ok = rc_ping == 0 and "pong" in out_ping
-                self.record(7, "pointer_top_edge_reveal_cycle", ok, {"ping": out_ping})
+                self.record(6, "pointer_top_edge_reveal_cycle", ok, {"ping": out_ping})
 
-            if 8 in steps:
-                pid = self.app_child_pid()
-                rss_before = int(sh("ps", "-p", pid, "-o", "rss=")[1] or "0") if pid else 0
-                t0 = time.perf_counter()
-                reload_ok = True
-                for _ in range(20):
-                    rc_r, _ = self.cli("reload", "vm.smoke")
-                    if rc_r != 0:
-                        reload_ok = False
-                dt_ms = (time.perf_counter() - t0) * 1000.0
-                time.sleep(0.5)
-                rss_after = int(sh("ps", "-p", pid, "-o", "rss=")[1] or "0") if pid else 0
-                rc_cnt, cnt_out = self.cli("call", "vm.smoke", "getReloads")
-                rss_delta_kb = rss_after - rss_before
-                self.metrics["reload_20x"] = {
-                    "avg_ms": round(dt_ms / 20.0, 2),
-                    "hot_count": cnt_out,
-                    "rss_before_kb": rss_before,
-                    "rss_after_kb": rss_after,
-                    "rss_delta_kb": rss_delta_kb,
-                }
-                ok = reload_ok and rc_cnt == 0 and cnt_out.strip() == "20" and rss_delta_kb < 6144
-                self.record(8, "reload_20x_hotstate_and_rss", ok, self.metrics["reload_20x"])
-
-            if 9 in steps:
+            if 7 in steps:
                 # Kill app abruptly, run restore-after, then relaunch cleanly
                 self.kill_all()
                 rc_ra, out_ra = sh(self.bin, "restore-after")
                 sh("open", self.app)
                 relaunch_ms = self.wait_ping(20.0)
                 ok = rc_ra == 0 and relaunch_ms is not None
-                self.record(9, "crash_restore_after_and_relaunch", ok, {
+                self.record(7, "crash_restore_after_and_relaunch", ok, {
                     "restore_after": out_ra,
                     "relaunch_ms": round(relaunch_ms, 1) if relaunch_ms else None,
                 })
 
-            if 10 in steps:
+            if 8 in steps:
                 time.sleep(2.0)
                 pid = self.app_child_pid()
                 _, f_before = self.cli_json("frames", "1")
@@ -469,17 +314,17 @@ export function main(view: any) {
                     "p95": round(pings[int(len(pings) * 0.95)], 2),
                 }
                 ok = cpu_avg < 1.5 and 0 <= presents_delta <= 2 and pings[len(pings) // 2] < 25.0
-                self.record(10, "idle_efficiency_and_non_hol_ipc", ok, {
+                self.record(8, "idle_efficiency_and_non_hol_ipc", ok, {
                     **self.metrics["idle_15s"],
                     "ping_ms": self.metrics["ipc_ping_with_stalled_client_ms"],
                 })
 
-            if 11 in steps:
+            if 9 in steps:
                 rc_q, out_q = self.cli("quit")
                 time.sleep(1.0)
                 leftover = self.app_pids()
                 ok = rc_q == 0 and len(leftover) == 0
-                self.record(11, "clean_quit", ok, {"reply": out_q, "leftover_pids": leftover})
+                self.record(9, "clean_quit", ok, {"reply": out_q, "leftover_pids": leftover})
 
         report = {
             "macos": sh("sw_vers")[1],
@@ -498,7 +343,7 @@ def main():
         sys.exit(97)
     ap = argparse.ArgumentParser()
     ap.add_argument("--app", required=True)
-    ap.add_argument("--steps", default="1-11")
+    ap.add_argument("--steps", default="1-9")
     ap.add_argument("--out", default="/tmp/gary-vm-out")
     args = ap.parse_args()
     checker = GaryChecker(args.app, args.out)

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use crate::domain::{Align, Icon, Justify, Percent, Tone, Weight};
+use crate::scalars::{Align, Icon, Justify, Percent, Tone, Weight};
 
 /// Maximum allowed nesting depth from the root node.
 pub const MAX_TREE_DEPTH: usize = 64;
@@ -614,10 +614,6 @@ impl<E: Clone> ActionMap<E> {
         self.bindings.insert(id, binding);
     }
 
-    pub(crate) fn action_ids(&self) -> impl Iterator<Item = ActionId> + '_ {
-        self.bindings.keys().copied()
-    }
-
     /// Resolves `ev` into a plugin event when its action id and event kind match a binding.
     #[must_use]
     pub fn resolve(&self, ev: UiEvent) -> Option<E> {
@@ -633,7 +629,59 @@ impl<E: Clone> ActionMap<E> {
             },
             (UiEvent::Change { value, phase, .. }, ActionBinding::Drag(f)) => Some(f(value, phase)),
             (UiEvent::Select { index, .. }, ActionBinding::Select(f)) => Some(f(index)),
-            _ => None,
+            (
+                UiEvent::Press(_),
+                ActionBinding::MiddlePress(_)
+                | ActionBinding::Scroll(_)
+                | ActionBinding::Toggle(_)
+                | ActionBinding::Change(_)
+                | ActionBinding::Drag(_)
+                | ActionBinding::Select(_),
+            )
+            | (
+                UiEvent::MiddlePress(_),
+                ActionBinding::Press(_)
+                | ActionBinding::Scroll(_)
+                | ActionBinding::Toggle(_)
+                | ActionBinding::Change(_)
+                | ActionBinding::Drag(_)
+                | ActionBinding::Select(_),
+            )
+            | (
+                UiEvent::Scroll { .. },
+                ActionBinding::Press(_)
+                | ActionBinding::MiddlePress(_)
+                | ActionBinding::Toggle(_)
+                | ActionBinding::Change(_)
+                | ActionBinding::Drag(_)
+                | ActionBinding::Select(_),
+            )
+            | (
+                UiEvent::Toggle { .. },
+                ActionBinding::Press(_)
+                | ActionBinding::MiddlePress(_)
+                | ActionBinding::Scroll(_)
+                | ActionBinding::Change(_)
+                | ActionBinding::Drag(_)
+                | ActionBinding::Select(_),
+            )
+            | (
+                UiEvent::Change { .. },
+                ActionBinding::Press(_)
+                | ActionBinding::MiddlePress(_)
+                | ActionBinding::Scroll(_)
+                | ActionBinding::Toggle(_)
+                | ActionBinding::Select(_),
+            )
+            | (
+                UiEvent::Select { .. },
+                ActionBinding::Press(_)
+                | ActionBinding::MiddlePress(_)
+                | ActionBinding::Scroll(_)
+                | ActionBinding::Toggle(_)
+                | ActionBinding::Change(_)
+                | ActionBinding::Drag(_),
+            ) => None,
         }
     }
 

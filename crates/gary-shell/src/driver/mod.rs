@@ -1,16 +1,16 @@
-//! `ShellDriver`: single-threaded UI-thread host driver wiring `gary-core::Shell`, `PluginVm`s,
-//! `CapabilityRegistry`, `gary_types::Platform`, active timers, ref-counted topic feeds, and
+//! `ShellDriver`: single-threaded UI-thread host driver wiring `gary-core::Shell`, compiled-in
+//! `GaryPlugin` slots, `gary_types::Platform`, active timers, ref-counted topic feeds, and
 //! channel-bridged `gary-socket` IPC.
 
 mod invariants;
 mod ipc_dispatch;
+mod native;
+mod native_async;
 mod reload;
 mod render;
 mod state;
 mod surface;
 mod vm;
-mod wasm;
-mod wasm_async;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -20,31 +20,28 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
-use gary_caps::{CapCommand, CapabilityRegistry};
 use gary_config::GaryPaths;
 use gary_core::{Event, Input, Shell, TimerId, Tokens};
+use gary_plugin_sdk::UiEvent;
 use gary_protocol::{ProcessExit, Response};
-use gary_script::{SharedHostBridge, SymbolProvider};
 use gary_types::{
-    BarBackground, BarSection, DisplayId, DisplayInfo, HyperKeySpec, Instant, Pid, Platform,
-    PluginId, PluginKind, Rgba, SlotKey, Topic, TopicPayload, WallTime,
+    BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId,
+    PluginKind, Rgba, SlotKey, TopicPayload, WallTime,
 };
+use gary_widgets::BuiltinWidget;
 use rune::Tx;
-use rune_psychoscript::Data;
 
 use crate::disk::load_disk_state;
 use crate::feeds::TopicFeedScheduler;
 use crate::symbols::PlatformSymbolProvider;
+use crate::ui_lower::{ArtworkCache, IconCache, SymbolResolver};
 
-use reload::{build_bar_slots, merge_plugin_settings};
+use reload::build_bar_slots;
 pub(crate) use state::{
-    BarDismiss, DockAutohide, LoadedVm, ManifestBindings, ProcessPhase, SlotRuntime, SyncState,
-    ThemeSource, WakeSlot, WasmRenderCtx, WasmRenderFailures,
+    BarDismiss, DockAutohide, LoadedVm, ManifestBindings, ProcessPhase, RenderCtx, RenderFailures,
+    SlotRuntime, SyncState, ThemeSource, WakeSlot,
 };
-
-const FRAME_POLL_BUDGET: Duration = Duration::from_millis(4);
 
 /// Configuration for booting [`ShellDriver`].
 pub struct ShellDriverConfig {
@@ -53,6 +50,7 @@ pub struct ShellDriverConfig {
     pub paths: GaryPaths,
     pub own_pid: Pid,
     pub displays: Vec<DisplayInfo>,
+    pub extra_builtins: Vec<BuiltinWidget>,
 }
 
 /// Error booting or driving [`ShellDriver`].
@@ -80,29 +78,28 @@ pub use crate::ipc::{
     start_ipc_server, start_ipc_server_with_wake,
 };
 
-/// Single-threaded UI-thread host driver coordinating `gary-core::Shell`, live `PluginVm`s,
-/// capabilities, timers, ref-counted topic feeds, and Rune views strictly through `gary_types::Platform`.
+/// Single-threaded UI-thread host driver coordinating `gary-core::Shell`, compiled-in `GaryPlugin`
+/// slots, timers, ref-counted topic feeds, and Rune views strictly through `gary_types::Platform`.
 pub struct ShellDriver {
     pub(crate) platform: Arc<dyn Platform>,
     pub(crate) paths: GaryPaths,
     pub(crate) own_pid: Pid,
     pub(crate) shell: Shell,
-    pub(crate) plugin_roots: BTreeMap<PluginId, PathBuf>,
+    pub(crate) builtins: Vec<BuiltinWidget>,
     pub(crate) bar_slots: BTreeMap<BarSection, Vec<SlotKey>>,
-    pub(crate) bridge: SharedHostBridge,
-    pub(crate) capabilities: Arc<CapabilityRegistry>,
-    pub(crate) symbols: Arc<dyn SymbolProvider>,
-    pub(crate) symbol_resolver: gary_wasm::SymbolResolver,
+    pub(crate) symbol_resolver: SymbolResolver,
     pub(crate) vms: BTreeMap<SlotKey, LoadedVm>,
-    pub(crate) wasm_engine: Option<gary_wasm::WasmEngine>,
-    pub(crate) wasm_timers: BTreeMap<(SlotKey, u64), Instant>,
-    pub(crate) wasm_ui_queue: Rc<RefCell<Vec<(SlotKey, gary_wasm::UiEvent)>>>,
-    pub(crate) wasm_render_failures: WasmRenderFailures,
-    pub(crate) wasm_async: wasm_async::WasmAsyncRunner,
-    pub(crate) artwork_cache: Rc<RefCell<gary_wasm::ArtworkCache>>,
+    pub(crate) plugin_timers: BTreeMap<(SlotKey, u64), Instant>,
+    pub(crate) ui_event_queue: Rc<RefCell<Vec<(SlotKey, UiEvent)>>>,
+    pub(crate) render_failures: RenderFailures,
+    pub(crate) native_async: native_async::NativeAsyncRunner,
+    pub(crate) artwork_cache: Rc<RefCell<ArtworkCache>>,
+    pub(crate) last_artwork_url: Option<String>,
     pub(crate) artwork_ready: Arc<AtomicBool>,
+    pub(crate) icon_cache: Rc<RefCell<IconCache>>,
     pub(crate) ui_wake: WakeSlot,
-    pub(crate) open_wasm_surfaces: BTreeSet<(SlotKey, String)>,
+    pub(crate) open_surfaces: BTreeSet<(SlotKey, String)>,
+    pub(crate) plugin_logs: Vec<(SlotKey, &'static str, String)>,
     pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
     pub(crate) feeds: TopicFeedScheduler,
     pub(crate) overlay_commands: VecDeque<OverlayCommand>,
@@ -115,18 +112,13 @@ pub struct ShellDriver {
     pub(crate) disk_theme: gary_config::Theme,
     pub(crate) theme_tokens: gary_ui::ThemeTokens,
     pub(crate) dirty: DirtyOverlays,
-    pub(crate) poll_cursor: usize,
     pub(crate) req_tokens: Tokens,
     pub(crate) last_ipc_reply: Option<Response>,
-    pub(crate) cmd_scratch: Vec<CapCommand>,
     pub(crate) dock_autohide: DockAutohide,
     pub(crate) awake_owner: Option<PluginId>,
     pub(crate) last_broadcast_awake: gary_types::AwakeMode,
     pub(crate) last_wall: WallTime,
     pub(crate) last_clock: Option<gary_types::topic_payload::ClockSnapshot>,
-    pub(crate) hyperkey_seq: u64,
-    pub(crate) hyperkey_holds: BTreeMap<SlotKey, (u64, HyperKeySpec)>,
-    pub(crate) hyperkey_state: SyncState<Option<HyperKeySpec>>,
     pub(crate) toasts: VecDeque<ToastItem>,
     pub(crate) overlay_metrics: Vec<OverlaySurfaceMetrics>,
     pub(crate) headless: crate::headless::HeadlessEngine,
@@ -136,37 +128,28 @@ pub struct ShellDriver {
 }
 
 impl ShellDriver {
-    /// Boots a [`ShellDriver`] from `cfg`, loading config, palette, theme, and built-in/package/user plugins.
+    /// Boots a [`ShellDriver`] from `cfg`, loading config, palette, theme, and compiled-in widgets.
     pub fn boot(cfg: ShellDriverConfig) -> Result<Self, ShellDriverError> {
-        let disk = load_disk_state(&cfg.paths)?;
+        let mut builtins = crate::builtins::builtin_widgets();
+        builtins.extend(cfg.extra_builtins);
+        let disk = load_disk_state(&cfg.paths, &builtins)?;
         let bar_slots = build_bar_slots(&disk.config);
-        let bridge = gary_script::HostBridge::new_with_storage(
-            &disk.theme,
-            BTreeMap::new(),
-            Some(cfg.paths.storage_dir()),
-        );
-        bridge.set_all_plugin_settings(merge_plugin_settings(&disk.catalog, &disk.config.settings));
-        let capabilities = Arc::new(CapabilityRegistry::new(
-            Arc::clone(&cfg.platform),
-            &cfg.paths.config_dir,
-        ));
-        let symbols: Arc<dyn SymbolProvider> =
-            Arc::new(PlatformSymbolProvider::new(Arc::clone(&cfg.platform), 2));
+        let symbols = Arc::new(PlatformSymbolProvider::new(Arc::clone(&cfg.platform), 2));
         let symbol_resolver = crate::bar_layout::symbol_resolver(&symbols);
         let ui_wake: WakeSlot = Arc::new(Mutex::new(None));
         let artwork_ready = Arc::new(AtomicBool::new(false));
         let artwork_ready_cb = Arc::clone(&artwork_ready);
         let wake_for_artwork = Arc::clone(&ui_wake);
-        let artwork_cache = Rc::new(RefCell::new(gary_wasm::ArtworkCache::new(Arc::new(
-            move || {
-                artwork_ready_cb.store(true, Ordering::Release);
-                state::fire_wake(&wake_for_artwork);
-            },
-        ))));
+        let artwork_cache = Rc::new(RefCell::new(ArtworkCache::new(Arc::new(move || {
+            artwork_ready_cb.store(true, Ordering::Release);
+            state::fire_wake(&wake_for_artwork);
+        }))));
+        let icon_cache = Rc::new(RefCell::new(IconCache::new()));
         let theme_tokens = gary_ui::ThemeTokens::from_theme(&disk.theme);
         let headless = crate::headless::HeadlessEngine::with_assets(
             Some(symbol_resolver.clone()),
             Some(Rc::clone(&artwork_cache)),
+            Some(Rc::clone(&icon_cache)),
         );
         let initial_awake = cfg.platform.stay_awake_mode();
         let mut shell = Shell::new(cfg.own_pid, cfg.drives_system);
@@ -177,22 +160,21 @@ impl ShellDriver {
             paths: cfg.paths,
             own_pid: cfg.own_pid,
             shell,
-            plugin_roots: disk.plugin_roots,
+            builtins,
             bar_slots,
-            bridge,
-            capabilities,
-            symbols,
             symbol_resolver,
             vms: BTreeMap::new(),
-            wasm_engine: None,
-            wasm_timers: BTreeMap::new(),
-            wasm_ui_queue: Rc::new(RefCell::new(Vec::new())),
-            wasm_render_failures: Rc::new(RefCell::new(Vec::new())),
-            wasm_async: wasm_async::WasmAsyncRunner::new(Arc::clone(&ui_wake)),
+            plugin_timers: BTreeMap::new(),
+            ui_event_queue: Rc::new(RefCell::new(Vec::new())),
+            render_failures: Rc::new(RefCell::new(Vec::new())),
+            native_async: native_async::NativeAsyncRunner::new(Arc::clone(&ui_wake)),
             artwork_cache,
+            last_artwork_url: None,
             artwork_ready,
+            icon_cache,
             ui_wake,
-            open_wasm_surfaces: BTreeSet::new(),
+            open_surfaces: BTreeSet::new(),
+            plugin_logs: Vec::new(),
             armed_timers: BTreeMap::new(),
             feeds: TopicFeedScheduler::new(),
             overlay_commands: VecDeque::new(),
@@ -209,18 +191,13 @@ impl ShellDriver {
                 toasts_dirty: false,
                 dirty_surfaces: BTreeSet::new(),
             },
-            poll_cursor: 0,
             req_tokens: Tokens::new(),
             last_ipc_reply: None,
-            cmd_scratch: Vec::new(),
             dock_autohide: DockAutohide::NotOwned,
             awake_owner: None,
             last_broadcast_awake: initial_awake,
             last_wall: WallTime::EPOCH,
             last_clock: None,
-            hyperkey_seq: 0,
-            hyperkey_holds: BTreeMap::new(),
-            hyperkey_state: SyncState::InSync { applied: None },
             toasts: VecDeque::new(),
             overlay_metrics: Vec::new(),
             headless,
@@ -244,12 +221,12 @@ impl ShellDriver {
         Ok(driver)
     }
 
-    /// Drains any capability commands queued by plugin VM calls outside `dispatch` (such as
-    /// `Request::Call`, UI inspection handlers, `onHotkey`, or `poll_vms`).
-    pub fn flush_capability_commands(&mut self, now: Instant, wall: WallTime) {
+    /// Drains queued plugin UI events, async completions, render failures, artwork readiness,
+    /// and logs into `Shell`.
+    pub fn flush_plugin_events(&mut self, now: Instant, wall: WallTime) {
         self.last_wall = wall;
         let mut queue = std::mem::take(&mut self.event_queue);
-        self.drain_capability_commands_into(now, &mut queue);
+        self.drain_plugin_events_into(now, &mut queue);
         if !queue.is_empty() {
             self.process_event_queue(now, wall, &mut queue);
         }
@@ -258,52 +235,19 @@ impl ShellDriver {
         self.drain_plugin_logs();
     }
 
-    fn drain_capability_commands_into(&mut self, now: Instant, queue: &mut VecDeque<Event>) {
-        let mut call_budget = 64usize;
+    fn drain_plugin_events_into(&mut self, now: Instant, queue: &mut VecDeque<Event>) {
         loop {
             let mut progressed = false;
-            for (plugin, value) in self.bridge.drain_published() {
-                progressed = true;
-                queue.push_back(Event::TopicPublished {
-                    topic: Topic::Plugin(plugin),
-                    value: TopicPayload::Json(Arc::new(value.to_json())),
-                });
-            }
-            let calls = self.bridge.drain_calls();
-            if !calls.is_empty() {
-                progressed = true;
-                for req in calls {
-                    if call_budget == 0 {
-                        req.completer
-                            .reject("state.call exceeded per-turn recursion limit (64)");
-                        continue;
-                    }
-                    call_budget -= 1;
-                    match self.dispatch_call_data(&req.plugin, req.kind, &req.method, req.args) {
-                        Ok(data) => req.completer.complete(data),
-                        Err(err) => req.completer.reject(err),
-                    }
-                }
-            }
-            let mut cmds = std::mem::take(&mut self.cmd_scratch);
-            self.capabilities.drain_commands_into(&mut cmds);
-            if !cmds.is_empty() {
-                progressed = true;
-            }
-            for cmd in cmds.drain(..) {
-                self.handle_capability_command(now, cmd, queue);
-            }
-            self.cmd_scratch = cmds;
-            if self.drain_wasm_render_failures(now, queue) {
+            if self.drain_render_failures(now, queue) {
                 progressed = true;
             }
             if self.consume_artwork_ready() {
                 progressed = true;
             }
-            if self.drain_wasm_ui_events(now, queue) {
+            if self.drain_ui_events(now, queue) {
                 progressed = true;
             }
-            if self.drain_wasm_async_topics(now, queue) {
+            if self.drain_async_completions(now, queue) {
                 progressed = true;
             }
             if !progressed {
@@ -312,7 +256,8 @@ impl ShellDriver {
         }
     }
 
-    /// Steps `Shell` with `event`, executes every emitted [`Effect`], and drains queued capability commands.
+    /// Steps `Shell` with `event`, executes every emitted [`gary_core::Effect`], and drains
+    /// follow-up plugin events.
     pub fn dispatch(&mut self, now: Instant, wall: WallTime, event: Event) {
         self.event_queue.push_back(event);
         self.drain_event_queue(now, wall);
@@ -342,43 +287,40 @@ impl ShellDriver {
                 self.last_clock = Some(snap.clone());
             }
             if matches!(ev, Event::ShutdownRequested { .. }) {
-                self.flush_storage_logging();
+                self.drain_plugin_logs();
             }
             let effects = self.shell.step(Input {
                 now,
                 wall,
                 event: ev,
             });
-            let mut delivered: Option<(Topic, TopicPayload, Arc<Data>)> = None;
             for effect in effects {
-                self.execute_effect(now, effect, &mut delivered, queue);
+                self.execute_effect(now, effect, queue);
             }
-            self.drain_capability_commands_into(now, queue);
+            self.drain_plugin_events_into(now, queue);
         }
     }
 
-    /// Installs an immediate wake callback fired whenever any plugin, Wasm UI control, artwork
-    /// decode, or async host command produces work for the UI thread, and enables non-blocking
-    /// background execution for slow Wasm host commands.
+    /// Installs an immediate wake callback fired whenever any plugin UI control, artwork decode,
+    /// or async host effect produces work for the UI thread, and enables non-blocking background
+    /// execution for async host effects.
     pub fn set_command_wake(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
-        self.capabilities.set_on_command(Arc::clone(&cb));
-        self.bridge.set_on_publish(Arc::clone(&cb));
         state::set_wake(&self.ui_wake, cb);
-        self.wasm_async.set_background(true);
+        self.native_async.set_background(true);
     }
 
-    /// Switches Wasm async host commands between background threads (`true`) and synchronous
-    /// in-turn execution (`false`, the default for deterministic headless/unit tests).
-    pub fn set_wasm_async_background(&mut self, enabled: bool) {
-        self.wasm_async.set_background(enabled);
+    /// Switches async host effects between background threads (`true`) and synchronous in-turn
+    /// execution (`false`, the default for deterministic headless/unit tests).
+    pub fn set_async_background(&mut self, enabled: bool) {
+        self.native_async.set_background(enabled);
     }
 
-    /// Returns the earliest deadline among all armed `gary-core` and Wasm plugin timers.
+    /// Returns the earliest deadline among all armed `gary-core` and plugin timers.
     #[must_use]
     pub fn next_timer_deadline(&self) -> Option<Instant> {
         self.armed_timers
             .values()
-            .chain(self.wasm_timers.values())
+            .chain(self.plugin_timers.values())
             .copied()
             .min()
     }
@@ -410,7 +352,7 @@ impl ShellDriver {
             );
             self.drain_event_queue(now, wall);
         }
-        self.flush_storage_logging();
+        self.drain_plugin_logs();
         count
     }
 
@@ -422,15 +364,6 @@ impl ShellDriver {
             self.dirty.toasts_dirty = true;
         }
         removed
-    }
-
-    pub(crate) fn flush_storage_logging(&mut self) {
-        if let Err(errors) = self.bridge.flush_storage() {
-            for (plugin, err) in errors {
-                eprintln!("gary: storage flush ({plugin}): {err}");
-            }
-        }
-        self.drain_plugin_logs();
     }
 
     /// Drains all queued native overlay lifecycle commands for `crate::live` (or tests).
@@ -451,7 +384,7 @@ impl ShellDriver {
         self.feeds.active_count()
     }
 
-    /// Returns whether any running VM exists for `plugin`.
+    /// Returns whether any running slot exists for `plugin`.
     #[must_use]
     pub fn has_plugin_vm(&self, plugin: &PluginId) -> bool {
         self.vms.keys().any(|k| &k.plugin == plugin)
@@ -467,7 +400,7 @@ impl ShellDriver {
             .any(|state| matches!(state, gary_core::MountState::Mounted { .. }))
     }
 
-    /// Fires every armed timer whose deadline is `<= now`.
+    /// Fires every armed `gary-core` and plugin timer whose deadline is `<= now`.
     pub fn fire_due_timers(&mut self, now: Instant, wall: WallTime) -> usize {
         let due: Vec<TimerId> = self
             .armed_timers
@@ -481,7 +414,7 @@ impl ShellDriver {
             self.dispatch(now, wall, Event::Timer(id));
         }
         let mut queue = std::mem::take(&mut self.event_queue);
-        count += self.fire_due_wasm_timers(now, &mut queue);
+        count += self.fire_due_plugin_timers(now, &mut queue);
         if !queue.is_empty() {
             self.process_event_queue(now, wall, &mut queue);
         }
@@ -490,67 +423,16 @@ impl ShellDriver {
         count
     }
 
-    /// Polls loaded plugin VMs under a cooperative 4 ms aggregate frame budget with fair
-    /// round-robin rotation so many active plugins never blow a 120 Hz frame.
-    pub fn poll_vms(&mut self, now_secs: f64, tx: &mut Tx) -> bool {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "UI driver enforces cooperative 4ms per-frame VM poll budget"
-        )]
-        let frame_start = std::time::Instant::now();
-        self.poll_vms_with_budget(now_secs, tx, || frame_start.elapsed())
-    }
-
-    /// Deterministic seam for [`Self::poll_vms`] accepting an explicit elapsed-time probe.
-    pub fn poll_vms_with_budget(
-        &mut self,
-        now_secs: f64,
-        tx: &mut Tx,
-        mut elapsed: impl FnMut() -> Duration,
-    ) -> bool {
-        let mut dirty = self.consume_artwork_ready()
-            || !self.wasm_ui_queue.borrow().is_empty()
-            || !self.wasm_render_failures.borrow().is_empty()
-            || self.has_pending_wasm_async_topics();
-        let total = self.vms.len();
-        if total == 0 {
-            return dirty;
-        }
-        let start = self.poll_cursor % total;
-        let mut polled = 0usize;
-        let mut bar_dirtied = false;
-
-        for (idx, (slot, loaded)) in self
-            .vms
-            .iter()
-            .skip(start)
-            .chain(self.vms.iter().take(start))
-            .enumerate()
-        {
-            if idx > 0 && elapsed() >= FRAME_POLL_BUDGET {
-                break;
-            }
-            if let Some(vm) = loaded.runtime.as_script()
-                && vm.poll(now_secs, tx)
-            {
-                dirty = true;
-                if slot.kind == PluginKind::BarWidget || slot.kind == PluginKind::Bar {
-                    bar_dirtied = true;
-                } else {
-                    self.dirty.dirty_surfaces.insert(slot.clone());
-                }
-            }
-            polled += 1;
-        }
-        if bar_dirtied {
-            self.mark_bar_dirty();
-        }
-        self.poll_cursor = (start + polled) % total;
-        dirty
+    /// Reports whether any native plugin UI events, async completions, render failures, or
+    /// decoded artwork notifications are waiting to be flushed.
+    pub fn poll_vms(&mut self, _now_secs: f64, _tx: &mut Tx) -> bool {
+        self.consume_artwork_ready()
+            || !self.ui_event_queue.borrow().is_empty()
+            || !self.render_failures.borrow().is_empty()
+            || self.has_pending_async_completions()
     }
 
     pub(crate) fn sync_theme(&mut self, theme: &gary_config::Theme) {
-        self.bridge.set_theme(theme);
         self.theme_tokens = gary_ui::ThemeTokens::from_theme(theme);
     }
 
@@ -567,10 +449,6 @@ impl ShellDriver {
         }
     }
 
-    pub(crate) fn is_wasm_slot(&self, slot: &SlotKey) -> bool {
-        self.vms.get(slot).is_some_and(|l| l.runtime.is_wasm())
-    }
-
     #[must_use]
     pub fn platform(&self) -> &dyn Platform {
         self.platform.as_ref()
@@ -579,19 +457,6 @@ impl ShellDriver {
     #[must_use]
     pub fn loaded_vm_count(&self) -> usize {
         self.vms.len()
-    }
-
-    #[must_use]
-    pub fn call_slot_json(
-        &self,
-        slot: &SlotKey,
-        method: &str,
-        args: &[serde_json::Value],
-    ) -> Option<serde_json::Value> {
-        self.vms
-            .get(slot)
-            .and_then(|loaded| loaded.runtime.as_script())
-            .and_then(|vm| vm.call_json(method, args).ok())
     }
 
     #[must_use]
@@ -637,6 +502,6 @@ impl ShellDriver {
 
 impl Drop for ShellDriver {
     fn drop(&mut self) {
-        self.flush_storage_logging();
+        self.drain_plugin_logs();
     }
 }

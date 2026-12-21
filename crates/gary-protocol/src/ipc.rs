@@ -1,4 +1,4 @@
-//! All 25 Gary NDJSON IPC requests, responses, and per-request timeout rules.
+//! All 23 Gary NDJSON IPC requests, responses, and per-request timeout rules.
 
 use std::error::Error;
 use std::fmt;
@@ -51,7 +51,6 @@ pub enum Request {
         #[serde(default)]
         plugin: Option<PluginId>,
     },
-    RescanPlugins,
     ReloadConfig,
     ApplyTheme {
         theme_json: String,
@@ -62,12 +61,6 @@ pub enum Request {
     Permissions,
     RequestPermission {
         permission: Permission,
-    },
-    Call {
-        plugin: PluginId,
-        method: String,
-        #[serde(default)]
-        args: Vec<String>,
     },
     Frames {
         seconds: u32,
@@ -118,7 +111,6 @@ impl Request {
     #[must_use]
     pub fn timeout(&self) -> Duration {
         match self {
-            Self::Call { .. } => Duration::from_secs(61),
             Self::Frames { seconds } => Duration::from_secs(u64::from(*seconds).saturating_add(5)),
             Self::Replay { span_ms, .. } => Duration::from_millis(span_ms.saturating_add(5_000)),
             Self::Doctor => Duration::from_secs(10),

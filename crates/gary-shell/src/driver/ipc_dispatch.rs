@@ -1,86 +1,15 @@
-//! Synchronous IPC request routing and plugin method dispatch for [`ShellDriver`].
+//! Synchronous IPC request routing for [`ShellDriver`].
 
 use std::time::Duration;
 
 use gary_core::Event;
 use gary_protocol::{Request, Response};
-use gary_script::PluginVm;
-use gary_types::{Instant, PluginId, PluginKind, SlotKey, WallTime};
-use rune_psychoscript::Data;
+use gary_types::{Instant, WallTime};
 
 use crate::driver::{IpcInbox, ShellDriver};
 use crate::inspect;
 
 impl ShellDriver {
-    fn dispatch_script_call<T>(
-        &mut self,
-        plugin: &PluginId,
-        kind: Option<PluginKind>,
-        mut invoke: impl FnMut(&PluginVm) -> Result<T, String>,
-    ) -> Result<T, String> {
-        if let Some(k) = kind {
-            let key = SlotKey::new(plugin.clone(), k);
-            let Some(loaded) = self.vms.get(&key) else {
-                return Err(format!("slot {key} is not loaded"));
-            };
-            let Some(vm) = loaded.runtime.as_script() else {
-                return Err(format!("slot {key} is a Wasm plugin"));
-            };
-            let res = invoke(vm);
-            if res.is_ok() {
-                self.mark_slot_dirty(&key);
-            }
-            return res;
-        }
-        let mut first_err: Option<String> = None;
-        for k in PluginKind::HANDLER_ORDER {
-            let key = SlotKey::new(plugin.clone(), k);
-            let Some(loaded) = self.vms.get(&key) else {
-                continue;
-            };
-            let Some(vm) = loaded.runtime.as_script() else {
-                first_err.get_or_insert_with(|| format!("slot {key} is a Wasm plugin"));
-                continue;
-            };
-            match invoke(vm) {
-                Ok(val) => {
-                    self.mark_slot_dirty(&key);
-                    return Ok(val);
-                }
-                Err(msg) if msg.starts_with("no function ") => {
-                    first_err.get_or_insert(msg);
-                }
-                Err(msg) => return Err(msg),
-            }
-        }
-        Err(first_err.unwrap_or_else(|| format!("no running VM for plugin {plugin}")))
-    }
-
-    pub(crate) fn dispatch_call_data(
-        &mut self,
-        plugin: &PluginId,
-        kind: Option<PluginKind>,
-        method: &str,
-        args: Vec<Data>,
-    ) -> Result<Data, String> {
-        self.dispatch_script_call(plugin, kind, |vm| {
-            vm.call_data(method, args.clone()).map_err(|e| e.message)
-        })
-    }
-
-    /// Invokes an exported method on a running plugin VM (targeting `kind` or searching `HANDLER_ORDER`).
-    pub fn dispatch_call(
-        &mut self,
-        plugin: &PluginId,
-        kind: Option<PluginKind>,
-        method: &str,
-        args: &[serde_json::Value],
-    ) -> Result<serde_json::Value, String> {
-        self.dispatch_script_call(plugin, kind, |vm| {
-            vm.call_json(method, args).map_err(|e| e.message)
-        })
-    }
-
     /// Handles one synchronous NDJSON IPC request line and returns the NDJSON response line.
     pub fn handle_ipc_line(&mut self, now: Instant, wall: WallTime, line: &str) -> String {
         let request = match Request::decode_line(line) {
@@ -89,7 +18,7 @@ impl ShellDriver {
         };
 
         if let Some(resp) = inspect::try_handle(self, now, wall, &request) {
-            self.flush_capability_commands(now, wall);
+            self.flush_plugin_events(now, wall);
             return encode_response(&resp);
         }
 
@@ -113,24 +42,6 @@ impl ShellDriver {
                 Ok(()) => Response::ok_text("reloaded"),
                 Err(e) => Response::err(e.to_string()),
             },
-            Request::RescanPlugins => match self.reload_from_disk(now, wall) {
-                Ok(()) => Response::ok_text("reloaded"),
-                Err(e) => Response::err(e.to_string()),
-            },
-            Request::Call {
-                plugin,
-                method,
-                args,
-            } => {
-                let json_args: Vec<serde_json::Value> =
-                    args.into_iter().map(serde_json::Value::String).collect();
-                let result = self.dispatch_call(&plugin, None, &method, &json_args);
-                self.flush_capability_commands(now, wall);
-                match result {
-                    Ok(val) => Response::ok_json(val),
-                    Err(msg) => Response::err(msg),
-                }
-            }
             other => {
                 let is_theme = matches!(other, Request::ApplyTheme { .. });
                 let Some(req_id) = self.req_tokens.issue_request() else {

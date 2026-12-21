@@ -1,4 +1,4 @@
-//! `manifest.json` (schema v2) parsing and validation for Wasm Component and legacy PsychoScript plugins.
+//! Plugin manifest (schema v2) validation and compiled-in manifest builder.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
@@ -10,13 +10,7 @@ use gary_types::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Supported legacy PsychoScript entry-point extensions.
-pub const SCRIPT_EXTENSIONS: &[&str] = &[".ts", ".tsx", ".js", ".jsx"];
-
-/// Supported WebAssembly Component entry-point extension.
-pub const WASM_EXTENSION: &str = ".wasm";
-
-/// Current manifest schema version for Wasm Component and legacy PsychoScript plugins.
+/// Current manifest schema version.
 pub const SCHEMA_VERSION: u32 = 2;
 
 /// Validation error while loading a plugin manifest.
@@ -297,10 +291,97 @@ impl PluginManifest {
         })
     }
 
-    /// Returns true if `path` names a Wasm Component entry point (`.wasm`).
-    #[must_use]
-    pub fn is_wasm_entry(path: &str) -> bool {
-        path.ends_with(WASM_EXTENSION)
+    /// Builds a validated manifest for a compiled-in native Rust widget.
+    #[allow(clippy::too_many_arguments)]
+    pub fn builtin(
+        id: PluginId,
+        name: impl Into<String>,
+        kinds: BTreeSet<PluginKind>,
+        uses: BTreeMap<PluginKind, BTreeSet<CapabilityName>>,
+        subscribes: BTreeMap<PluginKind, BTreeSet<Topic>>,
+        mut surfaces: BTreeMap<PluginKind, BTreeSet<SurfaceName>>,
+        mediakeys: BTreeSet<MediaKey>,
+    ) -> Result<Self, ManifestError> {
+        if kinds.is_empty() {
+            return Err(ManifestError::EmptyKinds);
+        }
+        for (&kind, caps) in &uses {
+            if !kinds.contains(&kind) {
+                return Err(ManifestError::KindNotListed {
+                    field: "uses",
+                    kind,
+                });
+            }
+            for &cap in caps {
+                if !cap.has_host_service() {
+                    return Err(ManifestError::CapabilityWithoutHostService(cap));
+                }
+            }
+        }
+        for &kind in subscribes.keys() {
+            if !kinds.contains(&kind) {
+                return Err(ManifestError::KindNotListed {
+                    field: "subscribes",
+                    kind,
+                });
+            }
+        }
+        let mut all_surfaces = BTreeSet::new();
+        for (&kind, names) in &surfaces {
+            if !kinds.contains(&kind) {
+                return Err(ManifestError::KindNotListed {
+                    field: "surfaces",
+                    kind,
+                });
+            }
+            if !kind.is_surface() {
+                return Err(ManifestError::SurfacesOutsideSurfaceKind(kind));
+            }
+            if names.is_empty() {
+                return Err(ManifestError::EmptySurfaces(kind));
+            }
+            for s in names {
+                if !all_surfaces.insert(s.clone()) {
+                    return Err(ManifestError::DuplicateSurface(s.clone()));
+                }
+            }
+        }
+        for &kind in &kinds {
+            if kind.is_surface() && !surfaces.contains_key(&kind) {
+                let main = SurfaceName::main();
+                if !all_surfaces.insert(main.clone()) {
+                    return Err(ManifestError::DuplicateSurface(main));
+                }
+                let mut set = BTreeSet::new();
+                set.insert(main);
+                surfaces.insert(kind, set);
+            }
+        }
+        let entry_points = kinds
+            .iter()
+            .map(|&kind| (kind, "builtin".to_owned()))
+            .collect();
+        let raw_name = name.into();
+        let display_name = if raw_name.trim().is_empty() {
+            id.to_string()
+        } else {
+            raw_name
+        };
+        Ok(Self {
+            schema_version: SCHEMA_VERSION,
+            id,
+            name: display_name,
+            origin: PluginOrigin::Builtin,
+            kinds,
+            entry_points,
+            uses,
+            subscribes,
+            surfaces,
+            hotkeys: BTreeMap::new(),
+            mediakeys,
+            keep_loaded: BTreeSet::new(),
+            default_settings: BTreeMap::new(),
+        })
     }
 
     /// Verifies every manifest structural invariant.
@@ -394,23 +475,9 @@ fn is_valid_entry_point(path: &str) -> bool {
         return false;
     }
     let segments: Vec<&str> = path.split('/').collect();
-    if segments
+    !segments
         .iter()
         .any(|seg| seg.is_empty() || seg.trim().is_empty() || *seg == "." || *seg == "..")
-    {
-        return false;
-    }
-    let Some(&file) = segments.last() else {
-        return false;
-    };
-    SCRIPT_EXTENSIONS
-        .iter()
-        .copied()
-        .chain(std::iter::once(WASM_EXTENSION))
-        .any(|ext| {
-            file.strip_suffix(ext)
-                .is_some_and(|stem| !stem.trim().is_empty())
-        })
 }
 
 fn resolve_uses(

@@ -1,6 +1,6 @@
 [package]
 name = "gary-config"
-description = "Configuration parsing and validation for Gary: manifest.json (v2), shell.json, theme.json, palette.toml, package sources, and paths"
+description = "Configuration parsing and validation for Gary: plugin manifests, shell.json, theme.json, palette.toml, and paths"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

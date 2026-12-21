@@ -4,7 +4,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
 
-use gary_script::SymbolProvider;
 use gary_types::Platform;
 use rune::{Image, ImageCache};
 
@@ -42,6 +41,29 @@ impl PlatformSymbolProvider {
     #[must_use]
     pub fn cached_count(&self) -> usize {
         self.count.load(Ordering::Relaxed)
+    }
+
+    /// Resolves a vector symbol name and logical point size to a cached Rune [`Image`].
+    #[must_use]
+    pub fn resolve(&self, name: &str, size: f32) -> Option<Image> {
+        if name.is_empty() || !size.is_finite() || size <= 0.0 || size > 1024.0 {
+            return None;
+        }
+        let clamped = size.max(1.0);
+        let size_key = (clamped * 10.0).round() as u32;
+        if let Ok(guard) = self.memo.read()
+            && let Some(entries) = guard.entries.get(name)
+            && let Some((_, img)) = entries.iter().find(|(k, _)| *k == size_key)
+        {
+            return Some(img.clone());
+        }
+
+        let raster = self
+            .platform
+            .rasterize_symbol(name, f64::from(clamped), self.scale)?;
+        let img = self.cache.rgba(raster.width, raster.height, raster.rgba);
+        self.insert_bounded(name, size_key, img.clone());
+        Some(img)
     }
 
     fn insert_bounded(&self, name: &str, size_key: u32, img: Image) {
@@ -82,28 +104,5 @@ impl PlatformSymbolProvider {
             .push((size_key, img));
         guard.order.push_back((name.to_owned(), size_key));
         self.count.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
-impl SymbolProvider for PlatformSymbolProvider {
-    fn resolve(&self, name: &str, size: f32) -> Option<Image> {
-        if name.is_empty() || !size.is_finite() || size <= 0.0 || size > 1024.0 {
-            return None;
-        }
-        let clamped = size.max(1.0);
-        let size_key = (clamped * 10.0).round() as u32;
-        if let Ok(guard) = self.memo.read()
-            && let Some(entries) = guard.entries.get(name)
-            && let Some((_, img)) = entries.iter().find(|(k, _)| *k == size_key)
-        {
-            return Some(img.clone());
-        }
-
-        let raster = self
-            .platform
-            .rasterize_symbol(name, f64::from(clamped), self.scale)?;
-        let img = self.cache.rgba(raster.width, raster.height, raster.rgba);
-        self.insert_bounded(name, size_key, img.clone());
-        Some(img)
     }
 }

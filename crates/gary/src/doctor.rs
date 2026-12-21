@@ -3,9 +3,8 @@
 use std::fs;
 use std::path::Path;
 
-use gary_caps::CapabilityRegistry;
 use gary_config::{GaryPaths, Palette, ShellConfig, Theme};
-use gary_types::Platform;
+use gary_types::{CapabilityName, Platform};
 use serde_json::json;
 
 /// Runs read-only diagnostics against `paths` and `platform`, returning `(all_ok, report_json)`.
@@ -57,7 +56,7 @@ pub fn run_doctor(
     let report = json!({
         "ok": all_ok,
         "version": env!("CARGO_PKG_VERSION"),
-        "capabilities": CapabilityRegistry::catalog().len(),
+        "capabilities": CapabilityName::ALL.len(),
         "config": {
             "dir": paths.config_dir.display().to_string(),
             "paletteOk": palette_ok,

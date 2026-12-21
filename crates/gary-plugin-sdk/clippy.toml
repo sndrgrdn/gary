@@ -1,0 +1,36 @@
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+
+disallowed-methods = [
+  { path = "std::env::var", reason = "read the environment once at the startup boundary (crates/gary) and pass values down" },
+  { path = "std::env::var_os", reason = "read the environment once at the startup boundary (crates/gary) and pass values down" },
+  { path = "std::time::SystemTime::now", reason = "time is injected: take a `Clock` or receive the time in the event" },
+  { path = "std::time::Instant::now", reason = "time is injected: take a `Clock` or receive the time in the event" },
+  { path = "std::thread::sleep", reason = "waits are timers that arrive as events; only a platform driver may block, with a local #[expect]" },
+]
+
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "use BTreeMap for deterministic iteration order" },
+  { path = "std::collections::HashSet", reason = "use BTreeSet for deterministic iteration order" },
+  { path = "std::cell::Cell", reason = "plugins and the SDK are pure state machines without interior mutability" },
+  { path = "std::cell::RefCell", reason = "plugins and the SDK are pure state machines without interior mutability" },
+  { path = "std::cell::UnsafeCell", reason = "plugins and the SDK are pure state machines without interior mutability" },
+  { path = "std::sync::Mutex", reason = "plugins and the SDK are single-threaded pure state machines" },
+  { path = "std::sync::RwLock", reason = "plugins and the SDK are single-threaded pure state machines" },
+  { path = "std::sync::OnceLock", reason = "no hidden global state in plugins or the SDK" },
+  { path = "std::sync::LazyLock", reason = "no hidden global state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicBool", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicI8", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicI16", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicI32", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicI64", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicIsize", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicU8", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicU16", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicU32", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicU64", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicUsize", reason = "no hidden atomic state in plugins or the SDK" },
+  { path = "std::sync::atomic::AtomicPtr", reason = "no hidden atomic state in plugins or the SDK" },
+]

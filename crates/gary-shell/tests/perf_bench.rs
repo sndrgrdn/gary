@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::expect_used, clippy::disallowed_methods)]
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -8,25 +8,27 @@ use std::time::Instant as StdInstant;
 
 use gary_config::GaryPaths;
 use gary_core::{Event, Input, Shell};
+use gary_plugin_sdk::{
+    BarPill, CapabilityName, Effect, GaryPlugin, Icon, Input as PluginInput, InvariantViolation,
+    Label, Never, Runtime, Surface, Topics, Ui, manifest_for,
+};
 use gary_protocol::Request;
-use gary_script::{HostBinder, PluginVm, PluginVmConfig, precompile_sources};
-use gary_shell::{ShellDriver, ShellDriverConfig, builtin_plugins};
+use gary_shell::{BuiltinWidget, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    CapabilityName, DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, PluginId,
-    PluginKind, Rect, SlotKey, SurfaceAddress, Topic, TopicCapability, TopicPayload, WallTime,
+    CapabilityName as Cap, DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, Rect,
+    SurfaceAddress, Topic, TopicCapability, TopicPayload, WallTime,
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-fn temp_paths(tag: &str) -> GaryPaths {
+fn temp_paths(label: &str) -> GaryPaths {
     let n = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let root = std::env::temp_dir().join(format!("gary-bench-{tag}-{}-{n}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("gary-bench-{label}-{}-{n}", std::process::id()));
     drop(fs::create_dir_all(&root));
     GaryPaths::under_root(&root)
 }
 
-#[allow(clippy::expect_used, clippy::disallowed_methods)]
 fn time_us<F: FnMut()>(iters: usize, mut f: F) -> (f64, f64) {
     let mut samples = Vec::with_capacity(iters);
     for _ in 0..iters {
@@ -40,21 +42,84 @@ fn time_us<F: FnMut()>(iters: usize, mut f: F) -> (f64, f64) {
     (p50, p95)
 }
 
+struct BenchClock;
+
+impl GaryPlugin for BenchClock {
+    type State = String;
+    type Event = ();
+    type Timer = Never;
+
+    const ID: &'static str = "bench.clock";
+    const NAME: &'static str = "Bench Clock";
+    const CAPABILITIES: &'static [CapabilityName] = &[];
+    const SUBSCRIBES: &'static [TopicCapability] =
+        &[TopicCapability::try_new(CapabilityName::Clock).expect("clock")];
+    const SURFACES: &'static [Surface] = &[Surface::Bar];
+
+    fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
+        ("--:--".to_owned(), Vec::new())
+    }
+
+    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
+        Ok(())
+    }
+
+    fn step(
+        state: Self::State,
+        input: PluginInput<Self::Event, Self::Timer>,
+        _topics: &Topics,
+    ) -> (Self::State, Vec<Effect<Self::Timer>>) {
+        let next = match input {
+            PluginInput::Topic(TopicPayload::Clock(snap)) => snap.text.to_string(),
+            _ => state,
+        };
+        (next, Vec::new())
+    }
+
+    fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
+        if surface == Surface::Bar {
+            ui.bar_pill(BarPill::new("Clock"), |ui| {
+                ui.symbol(gary_plugin_sdk::Symbol::new(Icon::Clock).size(13.0));
+                ui.label(Label::new(state));
+            });
+        }
+    }
+}
+
+fn bench_clock_builtin() -> BuiltinWidget {
+    BuiltinWidget {
+        manifest: manifest_for::<BenchClock>().expect("manifest"),
+        instantiate: || Ok(Box::new(Runtime::<BenchClock>::new_slot()?)),
+    }
+}
+
 #[test]
 #[ignore = "run explicitly with --release -- --ignored --nocapture"]
-#[allow(clippy::expect_used, clippy::disallowed_methods)]
 fn bench_shell_hot_paths() {
-    // 1. StateHub + Shell::step 200 KB topic publish x 10 subscribers
     let mut shell = Shell::new(Pid::new(1).expect("p"), false);
     let mut catalog = Vec::new();
-    let mut enabled = BTreeSet::new();
+    let mut enabled = std::collections::BTreeSet::new();
     for i in 0..10 {
-        let id = PluginId::parse(&format!("bench.sub{i}")).expect("id");
-        let mf_raw = format!(
-            r#"{{"schemaVersion":2,"id":"bench.sub{i}","name":"Sub{i}","kinds":["service"],"entryPoints":{{"service":"s.ts"}},"subscribes":["apps"]}}"#
-        );
-        let mf = gary_config::PluginManifest::parse_json(&mf_raw, gary_types::PluginOrigin::User)
-            .expect("mf");
+        let id = gary_types::PluginId::parse(&format!("bench.sub{i}")).expect("id");
+        let mf = gary_config::PluginManifest::builtin(
+            id.clone(),
+            format!("Sub{i}"),
+            [gary_types::PluginKind::Service].into_iter().collect(),
+            std::collections::BTreeMap::new(),
+            [(
+                gary_types::PluginKind::Service,
+                [Topic::Capability(
+                    TopicCapability::new(Cap::Apps).expect("apps"),
+                )]
+                .into_iter()
+                .collect(),
+            )]
+            .into_iter()
+            .collect(),
+            std::collections::BTreeMap::new(),
+            std::collections::BTreeSet::new(),
+        )
+        .expect("mf");
         catalog.push(mf);
         enabled.insert(id);
     }
@@ -84,7 +149,7 @@ fn bench_shell_hot_paths() {
             }));
         }
     }
-    let apps_topic = Topic::Capability(TopicCapability::new(CapabilityName::Apps).expect("tc"));
+    let apps_topic = Topic::Capability(TopicCapability::new(Cap::Apps).expect("tc"));
     let big_items: Vec<serde_json::Value> = (0..500)
         .map(|i| {
             serde_json::json!({
@@ -110,88 +175,17 @@ fn bench_shell_hot_paths() {
             },
         }));
     });
-    let prealloc: Vec<Arc<serde_json::Value>> = (0..200u64)
-        .map(|i| Arc::new(serde_json::json!({ "seq": i + 10_000, "running": big_items })))
-        .collect();
-    let mut pre_idx = 0usize;
-    let (hub_dispatch_p50, hub_dispatch_p95) = time_us(200, || {
-        let payload = Arc::clone(&prealloc[pre_idx]);
-        pre_idx += 1;
-        drop(shell.step(Input {
-            now: Instant::from_millis(500 + pre_idx as u64),
-            wall: WallTime::EPOCH,
-            event: Event::TopicPublished {
-                topic: apps_topic.clone(),
-                value: TopicPayload::Json(payload),
-            },
-        }));
+
+    let (native_slot_p50, native_slot_p95) = time_us(1000, || {
+        let slot = Runtime::<BenchClock>::new_slot().expect("slot");
+        let _ = std::hint::black_box(slot);
     });
 
-    // 2. Builtin cold TSX compile + VM start vs precompiled Sources start
-    let clock_bp = builtin_plugins()
-        .into_iter()
-        .find(|b| b.manifest.id.as_str() == "gary.clock")
-        .expect("clock");
-    let slot = SlotKey::new(clock_bp.manifest.id.clone(), PluginKind::BarWidget);
-    let bridge = HostBinder::new_bridge(
-        &gary_config::Theme::from_palette(&gary_config::Palette::default()),
-        BTreeMap::new(),
-    );
-
-    let (cold_compile_p50, cold_compile_p95) = time_us(30, || {
-        let src = precompile_sources(
-            clock_bp.entry_file,
-            &[(clock_bp.entry_file, clock_bp.source)],
-        )
-        .expect("precompile");
-        let binder = HostBinder {
-            slot: slot.clone(),
-            allowed_uses: BTreeSet::new(),
-            subscribed_topics: [Topic::Capability(
-                TopicCapability::new(CapabilityName::Clock).expect("c"),
-            )]
-            .into_iter()
-            .collect(),
-            bridge: Arc::clone(&bridge),
-            capabilities: None,
-        };
-        let vm = PluginVm::start(slot.clone(), src, binder, None, PluginVmConfig::default());
-        assert!(vm.error().is_none());
-    });
-
-    let precompiled = precompile_sources(
-        clock_bp.entry_file,
-        &[(clock_bp.entry_file, clock_bp.source)],
-    )
-    .expect("precompile");
-    let (psbc_start_p50, psbc_start_p95) = time_us(30, || {
-        let binder = HostBinder {
-            slot: slot.clone(),
-            allowed_uses: BTreeSet::new(),
-            subscribed_topics: [Topic::Capability(
-                TopicCapability::new(CapabilityName::Clock).expect("c"),
-            )]
-            .into_iter()
-            .collect(),
-            bridge: Arc::clone(&bridge),
-            capabilities: None,
-        };
-        let vm = PluginVm::start(
-            slot.clone(),
-            precompiled.clone(),
-            binder,
-            None,
-            PluginVmConfig::default(),
-        );
-        assert!(vm.error().is_none());
-    });
-
-    // 3. Full ShellDriver boot + IPC + feed tick
     let paths = temp_paths("driver");
     drop(fs::create_dir_all(&paths.config_dir));
     fs::write(
         paths.shell_config(),
-        r#"{"enabled":["gary.clock","gary.battery"],"bar":{"right":["gary.battery","gary.clock"]}}"#,
+        r#"{"enabled":["bench.clock"],"bar":{"right":["bench.clock"]}}"#,
     )
     .expect("write");
     let disp = vec![DisplayInfo {
@@ -205,13 +199,14 @@ fn bench_shell_hot_paths() {
     let fake = Arc::new(FakePlatform::new());
     let platform: Arc<dyn Platform> = fake;
 
-    let (boot_p50, boot_p95) = time_us(15, || {
+    let (boot_p50, boot_p95) = time_us(50, || {
         let _drv = ShellDriver::boot(ShellDriverConfig {
             platform: Arc::clone(&platform),
             drives_system: false,
             paths: paths.clone(),
             own_pid: Pid::new(42).expect("p"),
             displays: disp.clone(),
+            extra_builtins: vec![bench_clock_builtin()],
         })
         .expect("boot");
     });
@@ -222,6 +217,7 @@ fn bench_shell_hot_paths() {
         paths: paths.clone(),
         own_pid: Pid::new(42).expect("p"),
         displays: disp,
+        extra_builtins: vec![bench_clock_builtin()],
     })
     .expect("boot");
     let ping_line = Request::Ping.encode_line().expect("enc");
@@ -246,9 +242,7 @@ fn bench_shell_hot_paths() {
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "state_hub_200kb_10subs_us": { "p50": hub_p50, "p95": hub_p95 },
-            "state_hub_200kb_10subs_dispatch_only_us": { "p50": hub_dispatch_p50, "p95": hub_dispatch_p95 },
-            "vm_cold_tsx_start_us": { "p50": cold_compile_p50, "p95": cold_compile_p95 },
-            "vm_psbc_start_us": { "p50": psbc_start_p50, "p95": psbc_start_p95 },
+            "native_slot_boot_us": { "p50": native_slot_p50, "p95": native_slot_p95 },
             "driver_boot_us": { "p50": boot_p50, "p95": boot_p95 },
             "ipc_ping_us": { "p50": ipc_ping_p50, "p95": ipc_ping_p95 },
             "ipc_tree_us": { "p50": ipc_tree_p50, "p95": ipc_tree_p95 },

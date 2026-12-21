@@ -383,14 +383,9 @@ pub(super) fn repaint_dirty_overlays(state: &LiveAppState, dirty_flags: &DirtyOv
                     overlay.handle().set_placement(Some(placement));
                     overlay.handle().resize((width, height));
                 }
-                let is_wasm = state.driver.borrow().is_wasm_slot(&key.slot);
-                if is_wasm {
-                    overlay.handle().update(|_, tx| {
-                        tx.instant();
-                    });
-                } else {
-                    overlay.handle().update(|_, _| {});
-                }
+                overlay.handle().update(|_, tx| {
+                    tx.instant();
+                });
             }
         }
     }

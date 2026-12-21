@@ -5,14 +5,14 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gary_config::Theme;
-use gary_script::SymbolProvider;
 use gary_types::{BarBackground, BarSection, DisplayInfo, PluginId, PluginKind, Rgba};
 use gary_ui::ThemeTokens;
-use gary_wasm::{SymbolResolver, UiEventSink};
 
-use crate::driver::{SlotRuntime, WasmRenderCtx};
+use crate::driver::{RenderCtx, SlotRuntime};
+use crate::symbols::PlatformSymbolProvider;
+use crate::ui_lower::{IconCache, SymbolResolver, UiEventSink};
 
-pub(crate) fn symbol_resolver(provider: &Arc<dyn SymbolProvider>) -> SymbolResolver {
+pub(crate) fn symbol_resolver(provider: &Arc<PlatformSymbolProvider>) -> SymbolResolver {
     let provider = Arc::clone(provider);
     Arc::new(move |name, size| provider.resolve(name, size))
 }
@@ -26,6 +26,7 @@ pub(crate) struct BarSnapshot {
     pub(crate) sections: BTreeMap<BarSection, Vec<(PluginId, SlotRuntime)>>,
     pub(crate) contrast_fg: Option<Rgba>,
     pub(crate) symbols: Option<SymbolResolver>,
+    pub(crate) icon_cache: Option<std::rc::Rc<std::cell::RefCell<IconCache>>>,
 }
 
 impl BarSnapshot {
@@ -51,15 +52,16 @@ impl BarSnapshot {
                 .gap(item_gap);
             if let Some(entries) = self.sections.get(&section) {
                 for (plugin, runtime) in entries {
-                    let sink = runtime.is_wasm().then(|| sink_for(plugin)).flatten();
+                    let sink = sink_for(plugin);
                     group = group.child(runtime.render_bar_el(
                         plugin,
                         &self.tokens,
-                        cx,
-                        WasmRenderCtx {
+                        RenderCtx {
                             sink,
                             symbols: self.symbols.as_ref(),
                             artwork_cache: None,
+                            artwork_url: None,
+                            icon_cache: self.icon_cache.as_ref(),
                             failure_sink: None,
                         },
                     ));
@@ -96,13 +98,12 @@ pub(crate) fn rgba_to_rune_color(color: Rgba) -> rune::Color {
     )
 }
 
-pub(crate) fn wasm_bar_widget_key(plugin: &PluginId) -> String {
-    format!("wasm:{plugin}/bar-widget:render")
+pub(crate) fn bar_widget_key(plugin: &PluginId) -> String {
+    format!("widget:{plugin}/bar-widget:render")
 }
 
 pub(crate) fn parse_bar_widget_key(key: &str) -> Option<&str> {
-    key.strip_prefix("js:")
-        .or_else(|| key.strip_prefix("wasm:"))
+    key.strip_prefix("widget:")
         .and_then(|rest| rest.strip_suffix("/bar-widget:render"))
 }
 
@@ -132,12 +133,7 @@ pub(crate) fn build_bar_el(
         .get("background")
         .copied()
         .unwrap_or(Rgba::from_u8(20, 20, 24, 255));
-    let bg_color = rune::Color::srgba_u8(
-        (bg_rgba.r().clamp(0.0, 1.0) * 255.0).round() as u8,
-        (bg_rgba.g().clamp(0.0, 1.0) * 255.0).round() as u8,
-        (bg_rgba.b().clamp(0.0, 1.0) * 255.0).round() as u8,
-        (bg_rgba.a().clamp(0.0, 1.0) * 255.0).round() as u8,
-    );
+    let bg_color = rgba_to_rune_color(bg_rgba);
     match theme.bar.background {
         BarBackground::Glassy => {
             let tint_alpha = (theme.bar.glassy_alpha as f32).clamp(0.0, 0.35);
@@ -226,7 +222,7 @@ mod tests {
     use tear_pbt::prelude::*;
 
     #[tear_pbt::test]
-    fn parse_bar_widget_key_roundtrips_wasm_and_rejects_hostile_keys() {
+    fn parse_bar_widget_key_roundtrips_and_rejects_hostile_keys() {
         let seg = gens::vec(gens::u8_range(b'a'..=b'z'), 1..=8);
         let g = gens::tuple((
             seg.clone(),
@@ -234,12 +230,13 @@ mod tests {
             gens::constant_from([
                 "",
                 "bar.root",
-                "wasm:",
-                "js:",
+                "widget:",
+                "js:user.clock/bar-widget:render",
+                "wasm:user.clock/bar-widget:render",
                 "rust:user.clock/bar-widget:render",
-                "wasm:user.clock/menu:render",
-                "wasm:user.clock/bar-widget:render:extra",
-                "prefix:wasm:user.clock/bar-widget:render",
+                "widget:user.clock/menu:render",
+                "widget:user.clock/bar-widget:render:extra",
+                "prefix:widget:user.clock/bar-widget:render",
             ]),
         ));
         property(g, |_cx, (a, b, hostile)| {
@@ -251,12 +248,8 @@ mod tests {
             let Ok(id) = PluginId::parse(&raw) else {
                 return;
             };
-            let wasm_key = wasm_bar_widget_key(&id);
-            prop_assert_eq!(parse_bar_widget_key(&wasm_key), Some(id.as_str()));
-
-            let js_key = format!("js:{id}/bar-widget:render");
-            prop_assert_eq!(parse_bar_widget_key(&js_key), Some(id.as_str()));
-
+            let key = bar_widget_key(&id);
+            prop_assert_eq!(parse_bar_widget_key(&key), Some(id.as_str()));
             prop_assert_eq!(parse_bar_widget_key(hostile), None);
         })
         .check();

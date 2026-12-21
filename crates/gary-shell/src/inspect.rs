@@ -6,10 +6,9 @@ use std::path::Path;
 
 use crate::driver::ShellDriver;
 use crate::headless::{FrameOptions, HeadlessInteraction, InteractionOutcome, SurfaceSnapshot};
-use gary_core::Event;
+use gary_plugin_sdk::UiEvent;
 use gary_protocol::{Request, Response};
-use gary_types::{BarSection, Instant, PluginKind, SlotKey, SurfaceAddress, WallTime};
-use gary_wasm::UiEvent;
+use gary_types::{BarSection, Instant, SlotKey, SurfaceAddress, WallTime};
 
 const CAPTURE_SCALE: f32 = 2.0;
 const TREE_FRAME_OPTS: FrameOptions = FrameOptions {
@@ -130,6 +129,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
                 runtime,
                 surface: target.surface.as_str().to_owned(),
                 tokens: driver.theme_tokens,
+                artwork_url: driver.last_artwork_url.clone(),
             };
             driver
                 .headless
@@ -156,7 +156,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
     }))
 }
 
-fn try_wasm_interact(
+fn try_interact(
     driver: &mut ShellDriver,
     target: &SurfaceAddress,
     interaction: HeadlessInteraction<'_>,
@@ -168,12 +168,12 @@ fn try_wasm_interact(
     }
     if let Some((slot, runtime, size)) =
         driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
-        && runtime.is_wasm()
     {
         let snap = SurfaceSnapshot {
             runtime,
             surface: target.surface.as_str().to_owned(),
             tokens: driver.theme_tokens,
+            artwork_url: driver.last_artwork_url.clone(),
         };
         let outcome = driver.headless.interact_surface(snap, size, interaction);
         return Some(InteractionOutcome {
@@ -196,7 +196,7 @@ fn enqueue_and_respond(
 ) -> Response {
     let count = events.len();
     for (slot, ev) in events {
-        driver.enqueue_wasm_ui_event(slot, ev);
+        driver.enqueue_ui_event(slot, ev);
     }
     Response::ok_json(serde_json::json!({
         "target": target.to_string(),
@@ -212,25 +212,28 @@ fn handle_click_or_action(
     method: &str,
     query: &str,
 ) -> Response {
-    if let Some(outcome) = try_wasm_interact(driver, target, HeadlessInteraction::Click(query)) {
+    if let Some(outcome) = try_interact(driver, target, HeadlessInteraction::Click(query)) {
         return enqueue_and_respond(driver, target, method, outcome.events);
     }
-    dispatch_surface_call(driver, target, method, &[serde_json::json!(query)])
+    Response::ok_json(serde_json::json!({
+        "target": target.to_string(),
+        "method": method,
+        "handled": false,
+    }))
 }
 
 fn handle_hover(driver: &mut ShellDriver, target: &SurfaceAddress, key: &str) -> Response {
-    if let Some(outcome) = try_wasm_interact(driver, target, HeadlessInteraction::Hover(key)) {
-        return Response::ok_json(serde_json::json!({
-            "target": target.to_string(),
-            "method": "onHover",
-            "handled": outcome.matched,
-        }));
-    }
-    dispatch_surface_call(driver, target, "onHover", &[serde_json::json!(key)])
+    let handled = try_interact(driver, target, HeadlessInteraction::Hover(key))
+        .is_some_and(|outcome| outcome.matched);
+    Response::ok_json(serde_json::json!({
+        "target": target.to_string(),
+        "method": "onHover",
+        "handled": handled,
+    }))
 }
 
 fn handle_scroll(driver: &mut ShellDriver, target: &SurfaceAddress, dx: f64, dy: f64) -> Response {
-    if let Some(outcome) = try_wasm_interact(
+    if let Some(outcome) = try_interact(
         driver,
         target,
         HeadlessInteraction::Scroll {
@@ -240,12 +243,11 @@ fn handle_scroll(driver: &mut ShellDriver, target: &SurfaceAddress, dx: f64, dy:
     ) {
         return enqueue_and_respond(driver, target, "onScroll", outcome.events);
     }
-    dispatch_surface_call(
-        driver,
-        target,
-        "onScroll",
-        &[serde_json::json!({ "dx": dx, "dy": dy })],
-    )
+    Response::ok_json(serde_json::json!({
+        "target": target.to_string(),
+        "method": "onScroll",
+        "handled": false,
+    }))
 }
 
 fn handle_key(
@@ -255,46 +257,17 @@ fn handle_key(
     target: &SurfaceAddress,
     key: &str,
 ) -> Response {
-    if let Some((_, runtime, _)) =
-        driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
-        && runtime.is_wasm()
-    {
-        let handled = if key.eq_ignore_ascii_case("escape") && driver.is_surface_mounted(target) {
-            driver.dispatch(now, wall, Event::ClickOutside);
-            true
-        } else {
-            false
-        };
-        return Response::ok_json(serde_json::json!({
-            "target": target.to_string(),
-            "method": "onKey",
-            "handled": handled,
-        }));
-    }
-    dispatch_surface_call(driver, target, "onKey", &[serde_json::json!(key)])
-}
-
-fn dispatch_surface_call(
-    driver: &ShellDriver,
-    target: &SurfaceAddress,
-    method: &str,
-    args: &[serde_json::Value],
-) -> Response {
-    for kind in PluginKind::ALL {
-        let slot = SlotKey::new(target.plugin.clone(), kind);
-        if let Some(val) = driver.call_slot_json(&slot, method, args) {
-            return Response::ok_json(serde_json::json!({
-                "target": target.to_string(),
-                "method": method,
-                "handled": true,
-                "result": val,
-            }));
-        }
-    }
+    let handled = if key.eq_ignore_ascii_case("escape") && driver.is_surface_mounted(target) {
+        let open = driver.mounted_menu_addresses();
+        driver.dismiss_open_surfaces(now, wall, &open);
+        true
+    } else {
+        false
+    };
     Response::ok_json(serde_json::json!({
         "target": target.to_string(),
-        "method": method,
-        "handled": false,
+        "method": "onKey",
+        "handled": handled,
     }))
 }
 
@@ -339,6 +312,7 @@ fn handle_capture(
             runtime,
             surface: target.surface.as_str().to_owned(),
             tokens: driver.theme_tokens,
+            artwork_url: driver.last_artwork_url.clone(),
         };
         driver
             .headless

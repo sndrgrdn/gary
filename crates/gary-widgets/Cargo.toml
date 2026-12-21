@@ -1,0 +1,37 @@
+[package]
+name = "gary-widgets"
+description = "Compiled-in native Gary shell widgets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-config = { workspace = true }
+gary-plugin-sdk = { workspace = true }
+gary-types = { workspace = true }
+
+[dev-dependencies]
+gary-plugin-sdk = { workspace = true, features = ["test-support"] }
+tear-pbt = { workspace = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+let_underscore_must_use = "deny"
+panic = "deny"
+todo = "deny"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+wildcard_enum_match_arm = "deny"

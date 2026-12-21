@@ -1,4 +1,4 @@
-//! Unified `gary` CLI commands talking to `garyd.sock` (`daemon`, `launcher`, `theme`, `emit`).
+//! Unified `gary` CLI commands talking to `garyd.sock` (`daemon`, `emit`).
 
 use std::error::Error;
 use std::fmt;
@@ -10,8 +10,6 @@ use std::time::Duration;
 use gary_client::{ClientError, GaryClient};
 use gary_protocol::ProcessExit;
 use garyd_core::{BusMessage, ClientId};
-
-pub use garyd_core::{LAUNCHER_TOGGLE_ACTION, THEME_TOGGLE_ACTION};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -157,14 +155,6 @@ fn run_emit_action(socket_path: &Path, action: &str) -> ProcessExit {
     }
 }
 
-fn run_toggle_action(name: &str, action: &str, args: &[String], socket_path: &Path) -> ProcessExit {
-    if !args.is_empty() {
-        eprintln!("{name} takes no arguments");
-        return ProcessExit::Usage;
-    }
-    run_emit_action(socket_path, action)
-}
-
 /// Executes `gary daemon [start|status|emit <action>]`.
 #[must_use]
 pub fn run_daemon(args: &[String], socket_path: &Path, config_dir: Option<&Path>) -> ProcessExit {
@@ -216,18 +206,6 @@ pub fn run_daemon(args: &[String], socket_path: &Path, config_dir: Option<&Path>
             ProcessExit::Error
         }
     }
-}
-
-/// Executes `gary launcher` (emits `gary-launcher:toggle` over `garyd.sock`).
-#[must_use]
-pub fn run_launcher(args: &[String], socket_path: &Path) -> ProcessExit {
-    run_toggle_action("launcher", LAUNCHER_TOGGLE_ACTION, args, socket_path)
-}
-
-/// Executes `gary theme` (emits `gary-theme:toggle` over `garyd.sock`).
-#[must_use]
-pub fn run_theme(args: &[String], socket_path: &Path) -> ProcessExit {
-    run_toggle_action("theme", THEME_TOGGLE_ACTION, args, socket_path)
 }
 
 /// Executes `gary emit <action>` (emits an arbitrary bus action over `garyd.sock`).

@@ -1,21 +1,19 @@
 #![cfg(feature = "test-support")]
 
 use std::collections::BTreeSet;
-use std::num::NonZeroU64;
 
-use gary_plugin_sdk::domain::{
-    AwakeMode, BrightnessSnapshot, DisplayLevel, Icon, Level, Millis, NonNegF64, NowPlayingCommand,
-    NowPlayingTrack, Percent, PowerAction, Scope, SurfaceEvent, TimerToken, Topics, WifiConnection,
-};
-use gary_plugin_sdk::effects::{Effect, Effects};
-use gary_plugin_sdk::plugin::{GaryPlugin, InvariantViolation};
+use gary_types::{CapabilityName, InvariantViolation, TopicCapability};
+
+use gary_plugin_sdk::effects::{Effect, HostEffect};
+use gary_plugin_sdk::plugin::{GaryPlugin, Input, Never, Topics};
+use gary_plugin_sdk::scalars::{Icon, Millis, NonNegF64, Percent, RequestId, Surface};
 use gary_plugin_sdk::testing::{FuzzConfig, Harness, fuzz_plugin};
 use gary_plugin_sdk::ui::{
     ArtworkProps, BarPill, BarPillProps, ColProps, DragPhase, EmptyAction, EmptyStateProps,
     IconButtonProps, Label, ListRowProps, MAX_SEGMENTED_OPTIONS, MAX_TREE_DEPTH, MAX_TREE_NODES,
     NodeId, OsdPillProps, PanelHeaderProps, PanelTrailing, PopoverProps, ProgressTrack,
-    SegmentedProps, Slider, SliderProps, StackProps, Switch, SwitchProps, Symbol, Ui, UiEvent,
-    UiNode, UiTree,
+    SegmentedProps, Slider, SliderProps, Stack, StackProps, Switch, SwitchProps, Symbol, Ui,
+    UiEvent, UiNode, UiTree,
 };
 use tear_pbt::prelude::*;
 
@@ -314,7 +312,7 @@ fn ui_tree_validate_matches_reference_oracle() {
 }
 
 #[test]
-fn ui_tree_validate_enforces_node_and_segmented_caps() {
+fn ui_tree_validate_enforces_caps_and_graph_errors() {
     let too_many_nodes = UiTree {
         nodes: vec![UiNode::Spacer; MAX_TREE_NODES + 1],
         root: 0,
@@ -322,7 +320,7 @@ fn ui_tree_validate_enforces_node_and_segmented_caps() {
     assert!(
         too_many_nodes
             .validate()
-            .expect_err("exceeds MAX_TREE_NODES")
+            .unwrap_err()
             .contains("node count")
     );
 
@@ -340,218 +338,121 @@ fn ui_tree_validate_enforces_node_and_segmented_caps() {
     assert!(
         too_many_options
             .validate()
-            .expect_err("exceeds MAX_SEGMENTED_OPTIONS")
+            .unwrap_err()
             .contains("option count")
     );
-}
 
-#[tear_pbt::test]
-fn timer_token_rejects_zero_and_roundtrips_nonzero() {
-    property(gens::u64_range(0..=10_000), |_cx, raw| {
-        if raw == 0 {
-            prop_assert_eq!(TimerToken::new(raw), None);
-        } else {
-            let tok = TimerToken::new(raw).expect("non-zero token");
-            prop_assert_eq!(tok.get(), raw);
-            prop_assert_eq!(tok.to_string(), raw.to_string());
+    let chain = |depth: usize| {
+        let mut nodes = vec![UiNode::Spacer];
+        for parent in 0..depth {
+            nodes.push(UiNode::Row(StackProps {
+                gap: 0.0,
+                align: None,
+                justify: None,
+                children: vec![u32::try_from(parent).expect("fits in u32")],
+            }));
         }
-    })
-    .check();
+        UiTree {
+            root: u32::try_from(depth).expect("fits in u32"),
+            nodes,
+        }
+    };
+    assert!(chain(64).validate().is_ok());
+    assert!(chain(65).validate().unwrap_err().contains("depth limit"));
+
+    let cycle = UiTree {
+        root: 0,
+        nodes: vec![UiNode::Row(StackProps {
+            gap: 0.0,
+            align: None,
+            justify: None,
+            children: vec![0],
+        })],
+    };
+    assert!(cycle.validate().unwrap_err().contains("cycle"));
 }
 
 #[tear_pbt::test]
-fn non_neg_f64_contract_and_eq_ord_laws() {
-    let hostile = gens::constant_from([
+fn percent_millis_and_non_neg_f64_contracts() {
+    let hostile_f32 = gens::constant_from([
+        -100.0_f32,
+        -0.0,
+        0.0,
+        0.25,
+        0.5,
+        1.0,
+        1.5,
+        f32::NAN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+    ]);
+    let hostile_f64 = gens::constant_from([
+        -100.0_f64,
+        -0.0,
+        0.0,
+        0.5,
+        240.0,
         f64::NAN,
         f64::INFINITY,
         f64::NEG_INFINITY,
-        -100.0,
-        -0.001,
-        -0.0,
-        0.0,
-        0.001,
-        1.5,
-        240.0,
-        1e9,
     ]);
     property(
-        gens::tuple((hostile.clone(), hostile.clone(), hostile)),
-        |_cx, (a, b, c)| {
-            let ca = NonNegF64::clamped(a);
-            let cb = NonNegF64::clamped(b);
-            let cc = NonNegF64::clamped(c);
-
-            prop_assert!(ca.value().is_finite() && ca.value() >= 0.0);
-            if a == 0.0 {
-                prop_assert_eq!(ca.value().to_bits(), 0.0_f64.to_bits());
+        gens::tuple((hostile_f32, gens::u64_range(0..=1_000), hostile_f64)),
+        |_cx, (p_raw, ms_raw, f_raw)| {
+            let clamped = Percent::clamped(p_raw);
+            prop_assert!(clamped.value().is_finite());
+            prop_assert!((0.0..=1.0).contains(&clamped.value()));
+            if p_raw == 0.0 {
+                prop_assert_eq!(clamped.value().to_bits(), 0.0_f32.to_bits());
             }
-            if a.is_finite() && a >= 0.0 {
-                let exact = NonNegF64::new(a).expect("valid non-neg f64");
-                prop_assert_eq!(exact, ca);
+            if p_raw.is_finite() && (0.0..=1.0).contains(&p_raw) {
+                prop_assert_eq!(Percent::new(p_raw), Some(clamped));
             } else {
-                prop_assert_eq!(NonNegF64::new(a), None);
+                prop_assert_eq!(Percent::new(p_raw), None);
             }
 
-            prop_assert_eq!(ca, ca);
-            prop_assert_eq!(ca == cb, cb == ca);
-            if ca == cb && cb == cc {
-                prop_assert_eq!(ca, cc);
+            if ms_raw == 0 {
+                prop_assert_eq!(Millis::new(ms_raw), None);
+                prop_assert_eq!(Millis::from_clamped(ms_raw).value(), 1);
+            } else {
+                prop_assert_eq!(Millis::new(ms_raw).map(Millis::value), Some(ms_raw));
             }
-            prop_assert_eq!(ca == cb, ca.cmp(&cb).is_eq());
-            prop_assert_eq!(ca.partial_cmp(&cb), Some(ca.cmp(&cb)));
+
+            let nn = NonNegF64::clamped(f_raw);
+            prop_assert!(nn.value().is_finite() && nn.value() >= 0.0);
+            if f_raw == 0.0 {
+                prop_assert_eq!(nn.value().to_bits(), 0.0_f64.to_bits());
+            }
+            if f_raw.is_finite() && f_raw >= 0.0 {
+                prop_assert_eq!(NonNegF64::new(f_raw), Some(nn));
+            } else {
+                prop_assert_eq!(NonNegF64::new(f_raw), None);
+            }
         },
     )
     .check();
 }
 
-fn non_neg_gen() -> Gen<NonNegF64> {
-    gens::constant_from([-0.0_f64, 0.0, 0.5, 12.25, 866.0]).map(NonNegF64::clamped)
-}
-
-fn effect_gen() -> Gen<Effect> {
-    gens::one_of([
-        gens::constant(Effect::SurfaceToggle("main".to_owned())),
-        gens::constant(Effect::SurfaceSummon("osd".to_owned())),
-        gens::constant(Effect::SurfaceHide("osd".to_owned())),
-        gens::u64_range(1..=10).map(|ms| Effect::TimerAfter(Millis::from_clamped(ms))),
-        gens::u64_range(1..=10).map(|t| {
-            Effect::TimerCancel(
-                TimerToken::new(t).unwrap_or(TimerToken::from_non_zero(NonZeroU64::MIN)),
-            )
-        }),
-        gens::constant_from([0.0_f32, 0.5, 1.0]).map(|v| Effect::AudioSetVolume {
-            volume: Percent::clamped(v),
-            scope: Scope::Output,
-        }),
-        non_neg_gen().map(Effect::NowPlayingSeek),
-        gens::constant(Effect::NowPlayingControl(NowPlayingCommand::Toggle)),
-        gens::tuple((
-            gens::string().min_len(1).max_len(8),
-            gens::option(gens::string().min_len(1).max_len(16)),
-        ))
-        .map(|(ssid, password)| Effect::WifiJoin { ssid, password }),
-        gens::constant(Effect::PowerSetAwake(AwakeMode::Display)),
-        gens::constant(Effect::PowerExecute(PowerAction::Lock)),
-        gens::string().max_len(8).map(Effect::LogInfo),
-    ])
-}
-
 #[tear_pbt::test]
-fn effect_track_and_wifi_connection_satisfy_eq_laws_and_redact_passwords() {
-    let g = gens::tuple((
-        effect_gen(),
-        effect_gen(),
-        gens::option(non_neg_gen()),
-        gens::option(non_neg_gen()),
-        gens::string().min_len(4).max_len(16),
-    ));
-    property(g, |_cx, (e1, e2, d1, d2, secret)| {
-        prop_assert_eq!(&e1, &e1);
-        prop_assert_eq!(e1 == e2, e2 == e1);
-
-        let t1 = NowPlayingTrack {
-            title: "Song".to_owned(),
-            artist: Some("Artist".to_owned()),
-            album: None,
-            playing: true,
-            elapsed_secs: d1,
-            duration_secs: d2,
-            has_artwork: true,
-        };
-        let t2 = NowPlayingTrack {
-            elapsed_secs: d2,
-            duration_secs: d1,
-            ..t1.clone()
-        };
-        prop_assert_eq!(&t1, &t1);
-        prop_assert_eq!(t1 == t2, t2 == t1);
-
-        let w1 = WifiConnection {
-            ssid: Some("Net".to_owned()),
-            rssi_dbm: Some(-55),
-            transmit_rate_mbps: d1,
-        };
-        let w2 = WifiConnection {
-            transmit_rate_mbps: d2,
-            ..w1.clone()
-        };
-        prop_assert_eq!(&w1, &w1);
-        prop_assert_eq!(w1 == w2, w2 == w1);
-
-        let join = Effect::WifiJoin {
+fn wifi_join_debug_redacts_password_for_effect_and_host_effect() {
+    property(gens::string().min_len(4).max_len(16), |_cx, secret| {
+        let eff: Effect<Never> = Effect::WifiJoin {
+            id: RequestId(7),
             ssid: "CorpWiFi".to_owned(),
             password: Some(secret.clone()),
         };
-        let rendered = format!("{join:?}");
-        prop_assert!(rendered.contains("CorpWiFi"));
-        prop_assert!(rendered.contains("<redacted>"));
-        if !"<redacted>".contains(&secret) && !"CorpWiFi".contains(&secret) {
-            prop_assert!(!rendered.contains(&secret));
-        }
-    })
-    .check();
-}
-
-#[tear_pbt::test]
-fn level_helpers_follow_algebraic_contract() {
-    let pct_gen =
-        gens::constant_from([0.0_f32, 0.004, 0.005, 0.006, 0.5, 1.0]).map(Percent::clamped);
-    let level_gen = gens::one_of([
-        gens::constant(Level::Unavailable),
-        pct_gen.clone().map(Level::Muted),
-        pct_gen.map(Level::Active),
-    ]);
-    property(level_gen, |_cx, level| match level {
-        Level::Unavailable => {
-            prop_assert!(level.is_muted());
-            prop_assert_eq!(level.value(), Percent::ZERO);
-            prop_assert_eq!(level.raw_percent(), None);
-            prop_assert_eq!(level.readout(), "—");
-        }
-        Level::Muted(v) => {
-            prop_assert!(level.is_muted());
-            prop_assert_eq!(level.value(), Percent::ZERO);
-            prop_assert_eq!(level.raw_percent(), Some(v));
-            prop_assert_eq!(level.readout(), "Muted");
-        }
-        Level::Active(v) => {
-            prop_assert_eq!(level.is_muted(), v.value() <= 0.005);
-            prop_assert_eq!(level.value(), v);
-            prop_assert_eq!(level.raw_percent(), Some(v));
-            prop_assert_eq!(level.readout(), v.pct());
-        }
-    })
-    .check();
-}
-
-#[tear_pbt::test]
-fn primary_display_prefers_first_controllable_builtin_else_first_controllable() {
-    let disp_gen = gens::tuple((
-        gens::bool(),
-        gens::option(gens::f32_range(0.0..=1.0).map(Percent::clamped)),
-    ));
-    property(gens::vec(disp_gen, 0..=8), |_cx, specs| {
-        let displays: Vec<DisplayLevel> = specs
-            .into_iter()
-            .enumerate()
-            .map(|(i, (builtin, brightness))| DisplayLevel {
-                id: format!("disp-{i}"),
-                builtin,
-                brightness,
-                control: None,
-            })
-            .collect();
-        let expected = displays
-            .iter()
-            .find(|d| d.builtin && d.brightness.is_some())
-            .or_else(|| displays.iter().find(|d| d.brightness.is_some()))
-            .map(|d| d.id.clone());
-
-        let topics = Topics {
-            brightness: Some(BrightnessSnapshot { displays }),
-            ..Topics::default()
+        let host_eff = HostEffect::WifiJoin {
+            id: RequestId(7),
+            ssid: "CorpWiFi".to_owned(),
+            password: Some(secret.clone()),
         };
-        prop_assert_eq!(topics.primary_display().map(|d| d.id.clone()), expected);
+        for rendered in [format!("{eff:?}"), format!("{host_eff:?}")] {
+            prop_assert!(rendered.contains("CorpWiFi"));
+            prop_assert!(rendered.contains("<redacted>"));
+            if !"<redacted>".contains(&secret) && !"CorpWiFi".contains(&secret) {
+                prop_assert!(!rendered.contains(&secret));
+            }
+        }
     })
     .check();
 }
@@ -568,25 +469,40 @@ fn action_map_resolve_enforces_kind_and_drag_cancel_semantics() {
         Drag(Percent, DragPhase),
     }
 
-    #[derive(Clone, Debug, Default, PartialEq)]
-    struct LogState(Vec<Ev>);
-
     struct Probe;
     impl GaryPlugin for Probe {
-        type State = LogState;
+        type State = Vec<Ev>;
         type Event = Ev;
-        fn id() -> &'static str {
-            "test.action-map"
+        type Timer = Never;
+        const ID: &'static str = "test.action-map";
+        const NAME: &'static str = "ActionMap";
+        const CAPABILITIES: &'static [CapabilityName] = &[];
+        const SUBSCRIBES: &'static [TopicCapability] = &[];
+        const SURFACES: &'static [Surface] = &[Surface::Popover];
+
+        fn init() -> (Vec<Ev>, Vec<Effect<Never>>) {
+            (Vec::new(), Vec::new())
         }
-        fn check_invariants(_: &LogState) -> Result<(), InvariantViolation> {
+        fn check_invariants(_: &Vec<Ev>) -> Result<(), InvariantViolation> {
             Ok(())
         }
-        fn on_action(mut state: LogState, ev: Ev, _: &Topics) -> (LogState, Effects) {
-            state.0.push(ev);
-            (state, Effects::none())
+        fn step(
+            mut state: Vec<Ev>,
+            input: Input<Ev, Never>,
+            _: &Topics,
+        ) -> (Vec<Ev>, Vec<Effect<Never>>) {
+            match input {
+                Input::Action(ev) => state.push(ev),
+                Input::Topic(_)
+                | Input::MediaKey(_)
+                | Input::Surface(_)
+                | Input::AsyncCompleted { .. } => {}
+                Input::TimerFired(never) => match never {},
+            }
+            (state, Vec::new())
         }
-        fn render(_: &LogState, _: &str, _: &Topics, ui: &mut Ui<Ev>) {
-            ui.col_gap(4.0, |ui| {
+        fn render(_: &Vec<Ev>, _: Surface, _: &Topics, ui: &mut Ui<Ev>) {
+            ui.col(Stack::gap(4.0), |ui| {
                 ui.bar_pill(
                     BarPill::new("p")
                         .on_press(Ev::Press)
@@ -615,21 +531,23 @@ fn action_map_resolve_enforces_kind_and_drag_cancel_semantics() {
 
     property(g, |_cx, (val, phase, checked)| {
         let mut h = Harness::<Probe>::new();
-        let tree = h.render("main").expect("valid");
-        prop_assert_eq!(h.registered_ui_events("main").len(), 6);
-        prop_assert!(h.check_invariants().is_ok());
+        let tree = h.render(Surface::Popover).expect("valid");
+        prop_assert_eq!(h.registered_ui_events(Surface::Popover).len(), 6);
 
         let toggle_id = tree
             .nodes
             .iter()
-            .find_map(|n| match n {
-                UiNode::ToggleSwitch(p) => p.on_toggle,
-                _ => None,
+            .find_map(|n| {
+                if let UiNode::ToggleSwitch(p) = n {
+                    p.on_toggle
+                } else {
+                    None
+                }
             })
             .expect("toggle id");
 
-        h.drag("main", "chg", val, phase);
-        h.drag("main", "drg", val, phase);
+        h.drag(Surface::Popover, "chg", val, phase);
+        h.drag(Surface::Popover, "drg", val, phase);
         h.dispatch_ui(UiEvent::Press(toggle_id));
         h.dispatch_ui(UiEvent::Toggle {
             action: toggle_id,
@@ -643,55 +561,51 @@ fn action_map_resolve_enforces_kind_and_drag_cancel_semantics() {
         }
         expected.push(Ev::Drag(val, phase));
         expected.push(Ev::Toggle(checked));
-        prop_assert_eq!(&h.state().0, &expected);
+        prop_assert_eq!(h.state(), &expected);
         prop_assert!(h.check_invariants().is_ok());
     })
     .check();
 }
 
-#[tear_pbt::test]
-fn fuzz_shrinker_always_finds_minimal_two_step_counterexample() {
-    #[derive(Clone, Debug, Default, PartialEq, Eq)]
-    enum BugState {
-        #[default]
-        Closed,
-        Open,
-        Violated,
+#[test]
+fn surface_roundtrip_and_fuzz_clean_plugin() {
+    for s in Surface::ALL {
+        assert_eq!(Surface::parse(s.as_str()), Some(s));
     }
+    assert_eq!(Surface::parse("unknown"), None);
 
-    struct TwoStepBug;
-    impl GaryPlugin for TwoStepBug {
-        type State = BugState;
-        type Event = ();
-        fn id() -> &'static str {
-            "test.two-step"
+    struct Clean;
+    impl GaryPlugin for Clean {
+        type State = ();
+        type Event = Never;
+        type Timer = Never;
+        const ID: &'static str = "test.clean";
+        const NAME: &'static str = "Clean";
+        const CAPABILITIES: &'static [CapabilityName] = &[];
+        const SUBSCRIBES: &'static [TopicCapability] = &[];
+        const SURFACES: &'static [Surface] = &[Surface::Bar];
+
+        fn init() -> ((), Vec<Effect<Never>>) {
+            ((), Vec::new())
         }
-        fn check_invariants(state: &BugState) -> Result<(), InvariantViolation> {
-            if *state == BugState::Violated {
-                return Err(InvariantViolation("open then close violated".to_owned()));
-            }
+        fn check_invariants(_: &()) -> Result<(), InvariantViolation> {
             Ok(())
         }
-        fn on_surface(state: BugState, ev: SurfaceEvent, _: &Topics) -> (BugState, Effects) {
-            match (state, ev) {
-                (BugState::Closed, SurfaceEvent::Opened(_)) => (BugState::Open, Effects::none()),
-                (BugState::Open, SurfaceEvent::Closed(_)) => (BugState::Violated, Effects::none()),
-                (s, _) => (s, Effects::none()),
-            }
+        fn step((): (), _: Input<Never, Never>, _: &Topics) -> ((), Vec<Effect<Never>>) {
+            ((), Vec::new())
         }
-        fn render(_: &BugState, _: &str, _: &Topics, _: &mut Ui<()>) {}
+        fn render(_: &(), _: Surface, _: &Topics, ui: &mut Ui<Never>) {
+            ui.bar_pill(BarPill::new("Clean"), |ui| {
+                ui.symbol(Symbol::new(Icon::Clock));
+            });
+        }
     }
 
-    property(gens::u64_range(1..=16), |_cx, seed| {
-        let failure = fuzz_plugin::<TwoStepBug>(FuzzConfig {
-            seed,
-            runs: 200,
-            max_steps: 20,
-            surfaces: &["main"],
-        })
-        .expect_err("must detect two-step bug");
-        prop_assert_eq!(failure.minimized_trace.len(), 2);
-        prop_assert!(failure.error.contains("open then close violated"));
+    let report = fuzz_plugin::<Clean>(FuzzConfig {
+        seed: 7,
+        runs: 64,
+        max_steps: 12,
     })
-    .check();
+    .expect("clean plugin passes fuzz");
+    assert_eq!(report.runs, 64);
 }

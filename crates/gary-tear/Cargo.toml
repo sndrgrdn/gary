@@ -7,19 +7,14 @@ license.workspace = true
 publish = false
 
 [dependencies]
-gary-caps.workspace = true
 gary-config.workspace = true
 gary-core = { workspace = true, features = ["sim"] }
-gary-pkg.workspace = true
+gary-plugin-sdk = { workspace = true, features = ["test-support"] }
 gary-protocol.workspace = true
-gary-script.workspace = true
 gary-shell.workspace = true
 gary-socket.workspace = true
 gary-types = { workspace = true, features = ["test-support"] }
-gary-ui.workspace = true
-gary-wasm = { workspace = true, features = ["test-support"] }
 garyd-core.workspace = true
-rune-psychoscript.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tear-host = { workspace = true }

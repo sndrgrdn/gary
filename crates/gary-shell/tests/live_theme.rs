@@ -2,19 +2,23 @@
 #![allow(clippy::expect_used)]
 
 use std::fs;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use gary_config::{GaryPaths, Palette, Theme};
+use gary_plugin_sdk::{
+    BarPill, CapabilityName, Effect, GaryPlugin, Input, InvariantViolation, Label, Never, Runtime,
+    Surface, Tone, Topics, Ui, manifest_for,
+};
 use gary_protocol::{Request, Response};
-use gary_shell::{OverlayCommand, ShellDriver, ShellDriverConfig};
+use gary_shell::headless::linear_color_to_hex;
+use gary_shell::{BuiltinWidget, OverlayCommand, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     DisplayId, DisplayInfo, Instant, Pid, PluginId, PluginKind, Rect, SlotKey, WallTime,
 };
-use rune::{Cx, El, Env, Runtime, col};
+use rune::{Cx, El, Env, Runtime as RuneRuntime, col};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -25,7 +29,7 @@ fn temp_paths(label: &str) -> GaryPaths {
         std::process::id()
     ));
     drop(fs::remove_dir_all(&root));
-    fs::create_dir_all(root.join("config").join("plugins")).expect("mkdir plugins");
+    fs::create_dir_all(root.join("config")).expect("mkdir config");
     fs::create_dir_all(root.join("support")).expect("mkdir support");
     GaryPaths::under_root(&root)
 }
@@ -47,58 +51,74 @@ fn sample_display() -> DisplayInfo {
     }
 }
 
-fn write_probe_plugin(plugins_dir: &Path) {
-    let dir = plugins_dir.join("user.theme-probe");
-    fs::create_dir_all(&dir).expect("mkdir plugin");
-    fs::write(
-        dir.join("manifest.json"),
-        r#"{
-            "schemaVersion": 2,
-            "id": "user.theme-probe",
-            "kinds": ["bar-widget", "menu"],
-            "entryPoints": { "bar-widget": "widget.tsx", "menu": "menu.tsx" },
-            "surfaces": { "menu": ["popover"] }
-        }"#,
-    )
-    .expect("write manifest");
-    fs::write(
-        dir.join("widget.tsx"),
-        r#"
-const theme = require("@gary/theme");
-console.log("widget-booted");
-export function render(view: any) {
-  return <text>{`widget:${theme.tokens().accent}`}</text>;
-}
-"#,
-    )
-    .expect("write widget");
-    fs::write(
-        dir.join("menu.tsx"),
-        r#"
-const theme = require("@gary/theme");
-console.warn("menu-warning");
-export function popover(view: any) {
-  return <text>{`popover:${theme.tokens().accent}`}</text>;
-}
-"#,
-    )
-    .expect("write menu");
+struct ThemeProbe;
+
+impl GaryPlugin for ThemeProbe {
+    type State = ();
+    type Event = ();
+    type Timer = Never;
+
+    const ID: &'static str = "test.theme-probe";
+    const NAME: &'static str = "Theme Probe";
+    const CAPABILITIES: &'static [CapabilityName] = &[];
+    const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
+    const SURFACES: &'static [Surface] = &[Surface::Bar, Surface::Popover];
+
+    fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
+        ((), vec![Effect::LogInfo("probe-booted".to_owned())])
+    }
+
+    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
+        Ok(())
+    }
+
+    fn step(
+        state: Self::State,
+        _input: Input<Self::Event, Self::Timer>,
+        _topics: &Topics,
+    ) -> (Self::State, Vec<Effect<Self::Timer>>) {
+        (state, Vec::new())
+    }
+
+    fn render(_state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
+        match surface {
+            Surface::Bar => {
+                ui.bar_pill(BarPill::new("Probe"), |ui| {
+                    ui.label(Label::new("widget-accent").tone(Tone::Accent));
+                });
+            }
+            Surface::Popover => {
+                ui.popover(240.0, |ui| {
+                    ui.label(Label::new("popover-accent").tone(Tone::Accent));
+                });
+            }
+            Surface::Osd => {}
+        }
+    }
 }
 
-fn boot_driver(paths: &GaryPaths) -> ShellDriver {
+fn theme_probe_builtin() -> BuiltinWidget {
+    BuiltinWidget {
+        manifest: manifest_for::<ThemeProbe>().expect("manifest"),
+        instantiate: || Ok(Box::new(Runtime::<ThemeProbe>::new_slot()?)),
+    }
+}
+
+fn boot_driver(paths: &GaryPaths, extra_builtins: Vec<BuiltinWidget>) -> ShellDriver {
     ShellDriver::boot(ShellDriverConfig {
         platform: Arc::new(FakePlatform::default()),
         drives_system: false,
         paths: paths.clone(),
         own_pid: Pid::new(4242).expect("pid"),
         displays: vec![sample_display()],
+        extra_builtins,
     })
     .expect("boot driver")
 }
 
 struct DriverView {
     driver: ShellDriver,
-    menu_slot: SlotKey,
+    panel_slot: SlotKey,
 }
 
 fn render_driver_views(app: &DriverView, cx: &mut Cx<DriverView>) -> El {
@@ -106,25 +126,25 @@ fn render_driver_views(app: &DriverView, cx: &mut Cx<DriverView>) -> El {
         .w_full()
         .h_full()
         .child(app.driver.render_bar(0, cx))
-        .child(app.driver.render_surface(&app.menu_slot, "popover", cx))
+        .child(app.driver.render_surface(&app.panel_slot, "main", cx))
 }
 
-fn dump_texts(rt: &Runtime<DriverView>) -> Vec<String> {
+fn text_hex(rt: &RuneRuntime<DriverView>, needle: &str) -> Option<String> {
     rt.elements()
         .iter()
-        .filter_map(|info| info.text.clone())
-        .collect()
+        .find(|info| info.text.as_deref() == Some(needle))
+        .and_then(|info| info.text_color)
+        .map(linear_color_to_hex)
 }
 
 #[test]
 fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height() {
     let paths = temp_paths("repaint");
-    write_probe_plugin(&paths.user_plugins_dir());
     fs::write(
         paths.shell_config(),
         r#"{
-            "enabled": ["user.theme-probe"],
-            "bar": { "left": ["user.theme-probe"] }
+            "enabled": ["test.theme-probe"],
+            "bar": { "left": ["test.theme-probe"] }
         }"#,
     )
     .expect("write shell.json");
@@ -134,9 +154,9 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
     )
     .expect("write palette.toml");
 
-    let mut driver = boot_driver(&paths);
+    let mut driver = boot_driver(&paths, vec![theme_probe_builtin()]);
     let summon_req = Request::Summon {
-        target: gary_types::SurfaceAddress::parse("user.theme-probe:popover").expect("addr"),
+        target: gary_types::SurfaceAddress::parse("test.theme-probe:main").expect("addr"),
     }
     .encode_line()
     .expect("encode summon");
@@ -146,36 +166,38 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
         Response::decode_line(&summon_reply).expect("decode summon"),
         Response::Ok { .. }
     ));
-    assert!(driver.check_invariants().is_ok());
-    let menu_slot = SlotKey::new(
-        PluginId::parse("user.theme-probe").expect("id"),
-        PluginKind::Menu,
+    driver.check_invariants().expect("invariants");
+    let panel_slot = SlotKey::new(
+        PluginId::parse("test.theme-probe").expect("id"),
+        PluginKind::Panel,
     );
     drop(driver.drain_overlay_commands());
     drop(driver.take_dirty_overlays());
 
-    let mut rt = Runtime::new(
-        DriverView { driver, menu_slot },
+    let mut rt = RuneRuntime::new(
+        DriverView { driver, panel_slot },
         render_driver_views,
         (1440.0, 400.0),
         Env::new(true, 2.0),
     );
     let _ = rt.frame(0.0);
-    let initial_texts = dump_texts(&rt);
-    assert!(
-        initial_texts.iter().any(|t| t == "widget:#112233"),
-        "expected initial widget accent, got {initial_texts:?}"
+    assert_eq!(
+        text_hex(&rt, "widget-accent").as_deref(),
+        Some("#112233"),
+        "expected initial widget accent"
     );
-    assert!(
-        initial_texts.iter().any(|t| t == "popover:#112233"),
-        "expected initial popover accent, got {initial_texts:?}"
+    assert_eq!(
+        text_hex(&rt, "popover-accent").as_deref(),
+        Some("#112233"),
+        "expected initial popover accent"
     );
 
-    // 1. Live theme preview updates accent AND bar.height via lightweight ThemeApplied path.
     let palette = Palette::default();
-    let live_theme =
-        Theme::parse_json(r##"{ "colors": { "accent": "#cc33ff" }, "bar": { "height": 42, "paddingX": 10, "background": "glassy", "glassyAlpha": 0.28 } }"##, &palette)
-            .expect("live theme");
+    let live_theme = Theme::parse_json(
+        r##"{ "colors": { "accent": "#cc33ff" }, "bar": { "height": 42, "paddingX": 10, "background": "glassy", "glassyAlpha": 0.28 } }"##,
+        &palette,
+    )
+    .expect("live theme");
 
     let mut cmds = Vec::new();
     let mut dirty = gary_shell::DirtyOverlays::default();
@@ -185,7 +207,7 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
             Instant::from_millis(100),
             WallTime::EPOCH,
         );
-        assert!(app.driver.check_invariants().is_ok());
+        app.driver.check_invariants().expect("invariants");
         assert_eq!(app.driver.bar_height_for(&sample_display()), 42.0);
         cmds = app.driver.drain_overlay_commands();
         dirty = app.driver.take_dirty_overlays();
@@ -193,10 +215,10 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
     assert!(dirty.bar_dirty);
     assert!(
         dirty.dirty_surfaces.contains(&SlotKey::new(
-            PluginId::parse("user.theme-probe").expect("id"),
-            PluginKind::Menu
+            PluginId::parse("test.theme-probe").expect("id"),
+            PluginKind::Panel
         )),
-        "open menu slot must be marked dirty: {dirty:?}"
+        "open panel slot must be marked dirty: {dirty:?}"
     );
     assert!(
         cmds.iter()
@@ -205,17 +227,11 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
     );
 
     let _ = rt.frame(1.0 / 60.0);
-    let after_live = dump_texts(&rt);
-    assert!(
-        after_live.iter().any(|t| t == "widget:#cc33ff"),
-        "expected repainted widget accent, got {after_live:?}"
-    );
-    assert!(
-        after_live.iter().any(|t| t == "popover:#cc33ff"),
-        "expected repainted popover accent, got {after_live:?}"
-    );
+    rt.settle_all();
+    let _ = rt.frame(2.0 / 60.0);
+    assert_eq!(text_hex(&rt, "widget-accent").as_deref(), Some("#cc33ff"));
+    assert_eq!(text_hex(&rt, "popover-accent").as_deref(), Some("#cc33ff"));
 
-    // 2. Request::ApplyTheme via IPC invalidates views and propagates bar.height.
     let req = Request::ApplyTheme {
         theme_json: serde_json::json!({
             "colors": { "accent": "#22aa66" },
@@ -231,7 +247,7 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
         reply_raw = app
             .driver
             .handle_ipc_line(Instant::from_millis(200), WallTime::EPOCH, &req);
-        assert!(app.driver.check_invariants().is_ok());
+        app.driver.check_invariants().expect("invariants");
         assert_eq!(app.driver.bar_height_for(&sample_display()), 38.0);
         ipc_cmds = app.driver.drain_overlay_commands();
     });
@@ -245,30 +261,24 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
             .any(|c| matches!(c, OverlayCommand::SyncBuiltinBar { enabled: true, .. }))
     );
 
-    let _ = rt.frame(2.0 / 60.0);
-    let after_ipc = dump_texts(&rt);
-    assert!(
-        after_ipc.iter().any(|t| t == "widget:#22aa66"),
-        "expected IPC-repainted widget accent, got {after_ipc:?}"
-    );
-    assert!(
-        after_ipc.iter().any(|t| t == "popover:#22aa66"),
-        "expected IPC-repainted popover accent, got {after_ipc:?}"
-    );
+    let _ = rt.frame(3.0 / 60.0);
+    rt.settle_all();
+    let _ = rt.frame(4.0 / 60.0);
+    assert_eq!(text_hex(&rt, "widget-accent").as_deref(), Some("#22aa66"));
+    assert_eq!(text_hex(&rt, "popover-accent").as_deref(), Some("#22aa66"));
 
-    // 3. Plugin console logs drained into paths.log_path (never ~/Library/Logs/gary.log).
     rt.update(|app, _| {
         app.driver
-            .flush_capability_commands(Instant::from_millis(210), WallTime::EPOCH);
+            .flush_plugin_events(Instant::from_millis(210), WallTime::EPOCH);
     });
     let log_text = fs::read_to_string(&paths.log_path).expect("read temp gary.log");
     assert!(
-        log_text.contains("[plugin:user.theme-probe/bar-widget] [info] widget-booted"),
-        "missing widget console log in:\n{log_text}"
+        log_text.contains("[plugin:test.theme-probe/bar-widget] [info] probe-booted"),
+        "missing boot log in:\n{log_text}"
     );
     assert!(
-        log_text.contains("[plugin:user.theme-probe/menu] [warn] menu-warning"),
-        "missing menu console log in:\n{log_text}"
+        log_text.contains("[plugin:test.theme-probe/panel] [info] probe-booted"),
+        "missing panel boot log in:\n{log_text}"
     );
 
     drop(rt);
@@ -306,7 +316,7 @@ fn palette_newer_than_theme_wins_explicit_keys_and_preview_vs_commit_authority()
         .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(200))
         .expect("set palette mtime");
 
-    let mut driver = boot_driver(&paths);
+    let mut driver = boot_driver(&paths, Vec::new());
     let parse_color = |hex: &str| gary_types::Rgba::parse_hex(hex).expect("valid hex");
     assert_eq!(
         driver.shell().theme().colors.get("accent"),
@@ -323,7 +333,6 @@ fn palette_newer_than_theme_wins_explicit_keys_and_preview_vs_commit_authority()
     assert_eq!(driver.shell().theme().bar.height, 36.0);
     assert_eq!(driver.shell().theme().bar.padding_x, 14.0);
 
-    // Reloading unchanged disk state is a complete no-op (no double reload).
     drop(driver.take_dirty_overlays());
     drop(driver.drain_overlay_commands());
     driver
@@ -332,8 +341,6 @@ fn palette_newer_than_theme_wins_explicit_keys_and_preview_vs_commit_authority()
     assert!(!driver.take_dirty_overlays().bar_dirty);
     assert!(driver.drain_overlay_commands().is_empty());
 
-    // Live daemon preview (preview == true) blocks background watcher from clobbering it,
-    // while preserving theme.json's bar/font/spacing/radius when the daemon theme uses defaults.
     let preview_theme_raw = r##"background = "#222222"
 accent = "#aa55ff"
 pillBg = "#333333"
@@ -364,8 +371,6 @@ pillBg = "#333333"
     assert!(!driver.take_dirty_overlays().bar_dirty);
     assert!(driver.drain_overlay_commands().is_empty());
 
-    // Commit (preview == false) releases back to disk authority; matching palette.toml write
-    // deduplicates as a no-op while preserving theme.json layout fields.
     let mut committed_theme = driver.shell().theme().clone();
     committed_theme.bar = gary_config::BarTheme::default();
     committed_theme.font = gary_config::FontTheme::default();
@@ -386,7 +391,6 @@ pillBg = "#333333"
     );
     assert_eq!(driver.shell().theme().bar.height, 36.0);
 
-    // Build a palette.toml matching the committed theme colors so disk matches live theme.
     let mut toml_lines = String::new();
     for (k, v) in &driver.shell().theme().colors {
         let hex = format!(
@@ -414,7 +418,6 @@ pillBg = "#333333"
     assert!(!driver.take_dirty_overlays().bar_dirty);
     assert!(driver.drain_overlay_commands().is_empty());
 
-    // Subsequent theme.json edit hot-reloads cleanly now that preview == false released authority.
     fs::write(
         paths.theme_config(),
         r##"{
@@ -445,62 +448,6 @@ pillBg = "#333333"
 }
 
 #[test]
-fn reload_from_disk_updates_bridge_theme_before_booting_new_plugin_vm() {
-    let paths = temp_paths("boot-theme-order");
-    let plugin_dir = paths.user_plugins_dir().join("user.init-theme");
-    fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
-    fs::write(
-        plugin_dir.join("manifest.json"),
-        r#"{
-            "schemaVersion": 2,
-            "id": "user.init-theme",
-            "kinds": ["bar-widget"],
-            "entryPoints": { "bar-widget": "widget.tsx" }
-        }"#,
-    )
-    .expect("write manifest");
-    fs::write(
-        plugin_dir.join("widget.tsx"),
-        r#"
-const theme = require("@gary/theme");
-const bootAccent: string = theme.tokens().accent;
-export function getBootAccent() { return bootAccent; }
-export function render(view: any) { return <text>{bootAccent}</text>; }
-"#,
-    )
-    .expect("write widget");
-    fs::write(paths.shell_config(), r#"{ "enabled": [] }"#).expect("write initial shell.json");
-    fs::write(paths.palette_config(), "accent = \"#111111\"\n").expect("write initial palette");
-
-    let mut driver = boot_driver(&paths);
-
-    // Update palette AND enable the plugin in one reload_from_disk call.
-    fs::write(paths.palette_config(), "accent = \"#ee44aa\"\n").expect("write updated palette");
-    fs::write(
-        paths.shell_config(),
-        r#"{ "enabled": ["user.init-theme"], "bar": { "left": ["user.init-theme"] } }"#,
-    )
-    .expect("enable plugin");
-
-    driver
-        .reload_from_disk(Instant::from_millis(100), WallTime::EPOCH)
-        .expect("reload enabling plugin with new theme");
-
-    let slot = SlotKey::new(
-        PluginId::parse("user.init-theme").expect("id"),
-        PluginKind::BarWidget,
-    );
-    assert_eq!(
-        driver.call_slot_json(&slot, "getBootAccent", &[]),
-        Some(serde_json::json!("#ee44aa")),
-        "newly booted VM must observe updated @gary/theme during module init"
-    );
-
-    drop(driver);
-    cleanup_paths(&paths);
-}
-
-#[test]
 fn reverting_preview_with_custom_bar_height_restores_disk_baseline() {
     let paths = temp_paths("revert-bar-height");
     fs::write(
@@ -509,17 +456,17 @@ fn reverting_preview_with_custom_bar_height_restores_disk_baseline() {
     )
     .expect("write theme.json");
 
-    let mut driver = boot_driver(&paths);
+    let mut driver = boot_driver(&paths, Vec::new());
     assert_eq!(driver.shell().theme().bar.height, 36.0);
 
-    // Preview with non-default bar.height overrides the active bar height.
-    let mut preview = Theme::from_palette(&Palette::parse_toml("accent = \"#44aa66\"\n").unwrap());
+    let mut preview =
+        Theme::from_palette(&Palette::parse_toml("accent = \"#44aa66\"\n").expect("palette"));
     preview.bar.height = 46.0;
     driver.apply_live_theme_with_preview(preview, true, Instant::from_millis(50), WallTime::EPOCH);
     assert_eq!(driver.shell().theme().bar.height, 46.0);
 
-    // Reverting to a committed daemon theme with default bar layout restores disk_theme's 36.0.
-    let committed = Theme::from_palette(&Palette::parse_toml("accent = \"#112233\"\n").unwrap());
+    let committed =
+        Theme::from_palette(&Palette::parse_toml("accent = \"#112233\"\n").expect("palette"));
     driver.apply_live_theme_with_preview(
         committed,
         false,

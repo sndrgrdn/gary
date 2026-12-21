@@ -2,23 +2,23 @@
 //!
 //! Runs Rune's real layout, text shaping, and `CpuPainter` rasterizer in-process with zero GPU
 //! setup, zero WindowServer, and zero Screen Recording permission. Shared by `gary tree`,
-//! `gary capture`, `gary plugin check`, and headless layout regression tests.
+//! `gary capture`, and headless layout regression tests.
 
 mod interact;
 
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gary_script::PluginVm;
+use gary_plugin_sdk::UiTree;
 use gary_types::{InvariantViolation, ensure};
 use gary_ui::ThemeTokens;
-use gary_wasm::{
-    ArtworkCache, RenderAssets, RenderOptions, SymbolResolver, ValidatedTree, render_tree_to_el,
-};
 use rune::render::cpu_boot::{CpuPainter, Scene, Target, attach_text};
 use rune::{Color, Cx, El, ElementInfo, Env, Runtime, col, encode_png_rgba8, row};
 
-use crate::driver::WasmRenderCtx;
+use crate::driver::RenderCtx;
+use crate::ui_lower::{
+    ArtworkCache, IconCache, RenderAssets, RenderOptions, SymbolResolver, render_tree_to_el,
+};
 
 pub(crate) use interact::{HeadlessInteraction, InteractionOutcome};
 
@@ -168,6 +168,7 @@ pub(crate) struct SurfaceSnapshot {
     pub(crate) runtime: crate::driver::SlotRuntime,
     pub(crate) surface: String,
     pub(crate) tokens: ThemeTokens,
+    pub(crate) artwork_url: Option<String>,
 }
 
 /// Output of one headless Rune layout + optional CPU PNG render pass.
@@ -180,15 +181,6 @@ pub struct HeadlessFrame {
     pub elements: Vec<HeadlessElement>,
     pub overflow_warnings: Vec<String>,
     pub png: Option<Vec<u8>>,
-}
-
-/// Renders one plugin surface child element using the exact `main`/named surface routing.
-pub(crate) fn surface_el<S: 'static>(vm: &PluginVm, surface: &str, cx: &Cx<S>) -> El {
-    if surface == "main" {
-        vm.view(cx)
-    } else {
-        vm.surface(cx, surface)
-    }
 }
 
 fn normalize_frame_size(logical_size: (f32, f32), scale: f32) -> ((f32, f32), f32, (u32, u32)) {
@@ -230,32 +222,26 @@ struct CachedRuntime {
     text_attached: bool,
 }
 
-/// Reusable single-threaded headless Rune engine owned by [`crate::driver::ShellDriver`] or a
-/// local check invocation (avoids TLS teardown ordering hazards and ~400 KB `Runtime::new` allocs).
+/// Reusable single-threaded headless Rune engine owned by [`crate::driver::ShellDriver`].
 #[derive(Default)]
 pub(crate) struct HeadlessEngine {
     cached: Option<CachedRuntime>,
     pub(super) symbols: Option<SymbolResolver>,
     pub(super) artwork_cache: Option<Rc<RefCell<ArtworkCache>>>,
+    pub(super) icon_cache: Option<Rc<RefCell<IconCache>>>,
 }
 
 impl HeadlessEngine {
-    pub(crate) const fn new() -> Self {
-        Self {
-            cached: None,
-            symbols: None,
-            artwork_cache: None,
-        }
-    }
-
     pub(crate) fn with_assets(
         symbols: Option<SymbolResolver>,
         artwork_cache: Option<Rc<RefCell<ArtworkCache>>>,
+        icon_cache: Option<Rc<RefCell<IconCache>>>,
     ) -> Self {
         Self {
             cached: None,
             symbols,
             artwork_cache,
+            icon_cache,
         }
     }
 
@@ -272,6 +258,17 @@ impl HeadlessEngine {
                     return Err(InvariantViolation::new(
                         "HeadlessEngine",
                         "artwork cache is mutably borrowed during check_invariants",
+                    ));
+                }
+            }
+        }
+        if let Some(cache) = &self.icon_cache {
+            match cache.try_borrow() {
+                Ok(guard) => guard.check_invariants()?,
+                Err(_) => {
+                    return Err(InvariantViolation::new(
+                        "HeadlessEngine",
+                        "icon cache is mutably borrowed during check_invariants",
                     ));
                 }
             }
@@ -315,7 +312,7 @@ impl HeadlessEngine {
             let _ = entry.rt.frame(0.0);
         }
         let out = f(&mut entry.rt);
-        // Drop captured state immediately so no `Rc<PluginVm>` or `BarSnapshot` is retained.
+        // Drop captured state immediately so no `SlotRuntime` or `BarSnapshot` is retained.
         entry.rt.state.builder = None;
         out
     }
@@ -363,32 +360,36 @@ impl HeadlessEngine {
     ) -> Result<HeadlessFrame, String> {
         let symbols = self.symbols.clone();
         let artwork_cache = self.artwork_cache.clone();
-        self.render_el(logical_size, opts, move |cx| {
+        let icon_cache = self.icon_cache.clone();
+        self.render_el(logical_size, opts, move |_cx| {
             col()
                 .w_full()
                 .h_full()
                 .child(snapshot.runtime.render_surface_el(
                     &snapshot.surface,
                     &snapshot.tokens,
-                    cx,
-                    WasmRenderCtx {
+                    RenderCtx {
                         sink: None,
                         symbols: symbols.as_ref(),
                         artwork_cache: artwork_cache.as_ref(),
+                        artwork_url: snapshot.artwork_url.as_deref(),
+                        icon_cache: icon_cache.as_ref(),
                         failure_sink: None,
                     },
                 ))
         })
     }
 
-    pub(crate) fn render_wasm_tree(
+    #[allow(dead_code)]
+    pub(crate) fn render_ui_tree(
         &mut self,
-        tree: ValidatedTree,
+        tree: UiTree,
         tokens: ThemeTokens,
         logical_size: (f32, f32),
         opts: FrameOptions,
     ) -> Result<HeadlessFrame, String> {
         let symbols = self.symbols.clone();
+        let icon_cache = self.icon_cache.clone();
         self.render_el(logical_size, opts, move |_cx| {
             let body = render_tree_to_el(
                 &tokens,
@@ -396,6 +397,7 @@ impl HeadlessEngine {
                 RenderOptions::new().with_assets(RenderAssets {
                     symbols: symbols.as_ref(),
                     now_playing_artwork: None,
+                    icons: icon_cache.as_ref(),
                 }),
             );
             col().w_full().h_full().center().child(body)
@@ -432,6 +434,7 @@ impl HeadlessEngine {
         runtime: crate::driver::SlotRuntime,
         surface: &str,
         tokens: ThemeTokens,
+        artwork_url: Option<&str>,
         max_size: (f32, f32),
     ) -> Option<(f32, f32)> {
         let bound_w = max_size.0.clamp(120.0, 1440.0);
@@ -439,20 +442,23 @@ impl HeadlessEngine {
         let surface_name = surface.to_owned();
         let symbols = self.symbols.clone();
         let artwork_cache = self.artwork_cache.clone();
+        let icon_cache = self.icon_cache.clone();
+        let artwork_url = artwork_url.map(str::to_owned);
         self.with_runtime(
             (bound_w, bound_h),
             1.0,
             true,
             false,
-            Box::new(move |cx| {
+            Box::new(move |_cx| {
                 let child = runtime.render_surface_el(
                     &surface_name,
                     &tokens,
-                    cx,
-                    WasmRenderCtx {
+                    RenderCtx {
                         sink: None,
                         symbols: symbols.as_ref(),
                         artwork_cache: artwork_cache.as_ref(),
+                        artwork_url: artwork_url.as_deref(),
+                        icon_cache: icon_cache.as_ref(),
                         failure_sink: None,
                     },
                 );
@@ -542,23 +548,6 @@ fn render_headless_inner<S: 'static>(
         opts.render_png,
         opts.collect_elements,
     )
-}
-
-/// Renders a plugin surface headlessly using a temporary [`HeadlessEngine`].
-pub(crate) fn render_surface_headless(
-    vm: Rc<PluginVm>,
-    surface: &str,
-    logical_size: (f32, f32),
-    opts: FrameOptions,
-) -> Result<HeadlessFrame, String> {
-    let mut engine = HeadlessEngine::new();
-    let surface_name = surface.to_owned();
-    engine.render_el(logical_size, opts, move |cx| {
-        col()
-            .w_full()
-            .h_full()
-            .child(surface_el(&vm, &surface_name, cx))
-    })
 }
 
 /// Renders one Rune view headlessly, returning the laid-out element tree, overflow warnings, and
@@ -686,23 +675,6 @@ pub fn linear_color_to_hex(color: Color) -> String {
     } else {
         format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
     }
-}
-
-/// Measures the intrinsic logical `(width, height)` of a plugin surface using a fresh engine.
-#[must_use]
-pub fn measure_surface_size(
-    vm: Rc<PluginVm>,
-    surface: &str,
-    max_size: (f32, f32),
-) -> Option<(f32, f32)> {
-    let mut engine = HeadlessEngine::new();
-    let default_theme = gary_config::Theme::from_palette(&gary_config::Palette::default());
-    engine.measure_surface_size(
-        crate::driver::SlotRuntime::Script(vm),
-        surface,
-        ThemeTokens::from_theme(&default_theme),
-        max_size,
-    )
 }
 
 #[cfg(test)]

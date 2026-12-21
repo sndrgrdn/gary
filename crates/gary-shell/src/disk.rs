@@ -1,60 +1,25 @@
-//! Disk config loading, user + managed package plugin discovery, and process-cached `.psbc`
-//! precompilation for built-in plugins.
+//! Disk config, palette, and theme loading paired with compiled-in native widget manifests.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::path::Path;
 
 use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, Theme};
-use gary_pkg::discover_plugins;
-use gary_script::precompile_sources;
-use gary_types::{PluginId, PluginOrigin};
-use rune_psychoscript::{Compiled, Sources};
+use gary_widgets::BuiltinWidget;
 
-use crate::builtins::builtin_plugins;
 use crate::driver::ShellDriverError;
 
 pub(crate) struct DiskState {
     pub config: ShellConfig,
     pub palette: Palette,
     pub theme: Theme,
-    pub plugin_roots: BTreeMap<PluginId, PathBuf>,
     pub catalog: Vec<PluginManifest>,
 }
 
-/// Process-cached precompiled sources and compiled module bundle for one built-in plugin.
-#[derive(Clone)]
-pub(crate) struct CachedBuiltin {
-    pub sources: Sources,
-    pub compiled: Compiled,
-}
-
-static PRECOMPILED_BUILTINS: OnceLock<BTreeMap<PluginId, CachedBuiltin>> = OnceLock::new();
-
-/// Returns the process-cached [`Sources`] plus pre-compiled bundle for a built-in plugin.
-pub(crate) fn cached_builtin(id: &PluginId) -> Option<CachedBuiltin> {
-    let map = PRECOMPILED_BUILTINS.get_or_init(|| {
-        let mut out = BTreeMap::new();
-        for bp in builtin_plugins() {
-            if let Ok(src) = precompile_sources(bp.entry_file, &[(bp.entry_file, bp.source)])
-                && let Ok(compiled) = src.compile()
-            {
-                out.insert(
-                    bp.manifest.id,
-                    CachedBuiltin {
-                        sources: src,
-                        compiled,
-                    },
-                );
-            }
-        }
-        out
-    });
-    map.get(id).cloned()
-}
-
-pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDriverError> {
+pub(crate) fn load_disk_state(
+    paths: &GaryPaths,
+    builtins: &[BuiltinWidget],
+) -> Result<DiskState, ShellDriverError> {
     let palette_path = paths.palette_config();
     let theme_path = paths.theme_config();
 
@@ -89,33 +54,14 @@ pub(crate) fn load_disk_state(paths: &GaryPaths) -> Result<DiskState, ShellDrive
     };
 
     let mut catalog = BTreeMap::new();
-    for bp in builtin_plugins() {
-        catalog.insert(bp.manifest.id.clone(), bp.manifest);
-    }
-
-    let mut plugin_roots = BTreeMap::new();
-    // 1. Managed package store plugins (`packages_dir()`).
-    if let Ok(pkg_plugins) = discover_plugins(&paths.packages_dir(), PluginOrigin::User) {
-        for dp in pkg_plugins {
-            let id = dp.manifest.id.clone();
-            catalog.insert(id.clone(), dp.manifest);
-            plugin_roots.insert(id, dp.root);
-        }
-    }
-    // 2. Local user plugins (`user_plugins_dir()`) override packages with the same id.
-    if let Ok(user_plugins) = discover_plugins(&paths.user_plugins_dir(), PluginOrigin::User) {
-        for dp in user_plugins {
-            let id = dp.manifest.id.clone();
-            catalog.insert(id.clone(), dp.manifest);
-            plugin_roots.insert(id, dp.root);
-        }
+    for widget in builtins {
+        catalog.insert(widget.manifest.id.clone(), widget.manifest.clone());
     }
 
     Ok(DiskState {
         config,
         palette,
         theme,
-        plugin_roots,
         catalog: catalog.into_values().collect(),
     })
 }

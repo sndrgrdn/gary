@@ -1,7 +1,7 @@
 //! Single pure-Rust platform translation boundary (`Platform`) between Gary and macOS 27.3+.
 //!
 //! Only `crates/gary-macos` implements [`Platform`] against macOS 27.3 Apple Silicon APIs. Every
-//! crate above it (`gary-core`, `gary-script`, `gary-caps`, `gary-shell`, `gary`) programs strictly
+//! crate above it (`gary-core`, `gary-plugin-sdk`, `gary-shell`, `gary`) programs strictly
 //! against these pure-Rust types and traits, so OS breakage touches only one mapper crate.
 
 pub mod dto;

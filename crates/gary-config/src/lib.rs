@@ -4,7 +4,6 @@
 
 pub mod atomic;
 pub mod manifest;
-pub mod package;
 pub mod palette;
 pub mod paths;
 pub mod restore;
@@ -12,7 +11,6 @@ pub mod shell;
 pub mod theme;
 
 pub use manifest::{ManifestError, PluginManifest};
-pub use package::{PackageError, PackageIdentity, PackageSource};
 pub use palette::{Palette, PaletteError};
 pub use paths::GaryPaths;
 pub use restore::SystemRestoreFile;

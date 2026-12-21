@@ -1,31 +1,29 @@
-//! In-memory mock host recording emitted [`Effect`]s.
+//! In-memory capability-checking mock host with queued async completions and timer tracking.
 
-use std::collections::BTreeSet;
-use std::num::NonZeroU64;
+use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::{
-    AirplayTarget, AudioSnapshot, AwakeMode, BluetoothPowered, BluetoothRadioState,
-    BluetoothSnapshot, BrightnessSnapshot, DeviceKind, DeviceState, DeviceSummary, DisplayLevel,
-    Level, NowPlayingCommand, NowPlayingSnapshot, Percent, Scope, TimerToken, Transport,
-    WifiNetwork, WifiRadioState, WifiSnapshot, check_non_neg_f64,
+use gary_types::{
+    AirPlayTarget, AudioScope, AwakeMode, CapabilityName, InvariantViolation, MediaCommand,
+    WifiNetwork,
 };
-use crate::effects::Effect;
-use crate::plugin::{EffectRunner, Input, InvariantViolation};
 
-/// Faithful in-memory host used by [`super::Harness`] and [`super::fuzz_plugin`].
+use crate::effects::HostEffect;
+use crate::plugin::{AsyncResult, GaryPlugin, RuntimeError};
+use crate::scalars::{Millis, Percent, RequestId};
+
+/// In-memory mock host recording [`HostEffect`]s, enforcing capabilities, and queuing async work.
 pub struct MockHost {
-    pub audio: AudioSnapshot,
-    pub brightness: BrightnessSnapshot,
-    pub bluetooth: BluetoothSnapshot,
-    pub now_playing: NowPlayingSnapshot,
-    pub wifi: WifiSnapshot,
+    pub allowed_capabilities: BTreeSet<CapabilityName>,
+    pub airplay_targets: Vec<AirPlayTarget>,
     pub wifi_networks: Vec<WifiNetwork>,
     pub power_awake: AwakeMode,
-    pub airplay_targets: Vec<AirplayTarget>,
-    pub fail_next_effect: Option<String>,
-    pub recorded_effects: Vec<Effect>,
-    pub active_timers: BTreeSet<TimerToken>,
-    pub next_timer_token: NonZeroU64,
+    pub last_audio_volume: Option<(Percent, AudioScope)>,
+    pub last_audio_muted: Option<(bool, AudioScope)>,
+    pub last_brightness: Option<Percent>,
+    pub last_media_command: Option<MediaCommand>,
+    pub pending_async: BTreeMap<RequestId, HostEffect>,
+    pub active_timers: BTreeMap<u64, Millis>,
+    pub recorded_effects: Vec<HostEffect>,
     pub logs: Vec<String>,
 }
 
@@ -35,332 +33,216 @@ impl Default for MockHost {
     }
 }
 
-pub(crate) fn default_audio_devices() -> Vec<DeviceSummary> {
-    vec![
-        DeviceSummary {
-            id: "builtin-out".to_owned(),
-            name: "MacBook Pro Speakers".to_owned(),
-            transport: Transport::BuiltIn,
-            kind: DeviceKind::Speaker,
-            output: true,
-            input: false,
-        },
-        DeviceSummary {
-            id: "airpods".to_owned(),
-            name: "AirPods Pro".to_owned(),
-            transport: Transport::Bluetooth,
-            kind: DeviceKind::Headphones,
-            output: true,
-            input: false,
-        },
-        DeviceSummary {
-            id: "builtin-mic".to_owned(),
-            name: "MacBook Pro Microphone".to_owned(),
-            transport: Transport::BuiltIn,
-            kind: DeviceKind::Microphone,
-            output: false,
-            input: true,
-        },
-    ]
-}
-
-pub(crate) fn default_audio_input() -> DeviceState {
-    DeviceState {
-        id: "builtin-mic".to_owned(),
-        name: "MacBook Pro Microphone".to_owned(),
-        transport: Transport::BuiltIn,
-        kind: DeviceKind::Microphone,
-        level: Level::Active(Percent::clamped(0.6)),
-    }
-}
-
 impl MockHost {
-    /// Creates a mock host pre-populated with representative macOS hardware fixtures.
+    /// Creates a mock host with no capabilities granted until configured.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_capabilities(BTreeSet::new())
+    }
+
+    /// Creates a mock host allowing exactly `P::CAPABILITIES`.
+    #[must_use]
+    pub fn for_plugin<P: GaryPlugin>() -> Self {
+        Self::with_capabilities(P::CAPABILITIES.iter().copied().collect())
+    }
+
+    /// Creates a mock host allowing exactly `allowed_capabilities`.
+    #[must_use]
+    pub fn with_capabilities(allowed_capabilities: BTreeSet<CapabilityName>) -> Self {
         Self {
-            audio: AudioSnapshot {
-                devices: default_audio_devices(),
-                output: Some(DeviceState {
-                    id: "builtin-out".to_owned(),
-                    name: "MacBook Pro Speakers".to_owned(),
-                    transport: Transport::BuiltIn,
-                    kind: DeviceKind::Speaker,
-                    level: Level::Active(Percent::clamped(0.5)),
-                }),
-                input: Some(default_audio_input()),
-            },
-            brightness: BrightnessSnapshot {
-                displays: vec![DisplayLevel {
-                    id: "builtin-display".to_owned(),
-                    builtin: true,
-                    brightness: Some(Percent::clamped(0.5)),
-                    control: Some("displayservices".to_owned()),
-                }],
-            },
-            bluetooth: BluetoothSnapshot::default(),
-            now_playing: None,
-            wifi: WifiSnapshot::default(),
+            allowed_capabilities,
+            airplay_targets: vec![AirPlayTarget {
+                name: "Living Room".to_owned(),
+                selected: false,
+            }],
             wifi_networks: vec![
                 WifiNetwork {
-                    ssid: "Home".to_owned(),
+                    ssid: Some("Home".to_owned()),
                     bssid: Some("00:11:22:33:44:55".to_owned()),
-                    rssi_dbm: -52,
-                    noise_dbm: -90,
+                    rssi: -52,
+                    noise: -90,
                     channel: Some(36),
                     secure: true,
                     known: true,
                 },
                 WifiNetwork {
-                    ssid: "Guest".to_owned(),
+                    ssid: Some("Guest".to_owned()),
                     bssid: None,
-                    rssi_dbm: -68,
-                    noise_dbm: -92,
+                    rssi: -68,
+                    noise: -92,
                     channel: Some(6),
                     secure: false,
                     known: false,
                 },
             ],
             power_awake: AwakeMode::Off,
-            airplay_targets: vec![AirplayTarget {
-                name: "Living Room".to_owned(),
-                selected: false,
-            }],
-            fail_next_effect: None,
+            last_audio_volume: None,
+            last_audio_muted: None,
+            last_brightness: None,
+            last_media_command: None,
+            pending_async: BTreeMap::new(),
+            active_timers: BTreeMap::new(),
             recorded_effects: Vec::new(),
-            active_timers: BTreeSet::new(),
-            next_timer_token: NonZeroU64::MIN,
             logs: Vec::new(),
         }
     }
 
-    /// Verifies mock host invariants across simulated hardware state and active timers.
-    pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        for token in &self.active_timers {
-            if token.get() >= self.next_timer_token.get() {
-                return Err(InvariantViolation(format!(
-                    "active timer {token} must be < next_timer_token {}",
-                    self.next_timer_token
-                )));
+    /// Validates, records, and applies host effects, queuing async effects for later completion.
+    pub fn ingest(&mut self, effects: Vec<HostEffect>) -> Result<(), RuntimeError> {
+        for effect in effects {
+            if let Some(cap) = effect.required_capability()
+                && !self.allowed_capabilities.contains(&cap)
+            {
+                return Err(RuntimeError::UndeclaredCapability(cap));
             }
-        }
-        if let Some(track) = &self.now_playing {
-            if let Some(elapsed) = track.elapsed_secs {
-                check_non_neg_f64("mock host now_playing.elapsed_secs", elapsed)?;
+            self.recorded_effects.push(effect.clone());
+
+            if let Some(id) = effect.async_request_id() {
+                self.pending_async.insert(id, effect);
+                continue;
             }
-            if let Some(duration) = track.duration_secs {
-                check_non_neg_f64("mock host now_playing.duration_secs", duration)?;
+
+            match effect {
+                HostEffect::SurfaceSummon(_)
+                | HostEffect::SurfaceHide(_)
+                | HostEffect::SurfaceToggle(_)
+                | HostEffect::AudioSetDefaultDevice { .. }
+                | HostEffect::BluetoothSetPower(_)
+                | HostEffect::BluetoothDiscover(_)
+                | HostEffect::BluetoothRequestAccess
+                | HostEffect::NowPlayingSeek(_)
+                | HostEffect::WifiSetPower(_)
+                | HostEffect::WifiRequestLocation => {}
+                HostEffect::TimerSet { token, delay } => {
+                    self.active_timers.insert(token, delay);
+                }
+                HostEffect::TimerCancel(token) => {
+                    self.active_timers.remove(&token);
+                }
+                HostEffect::AudioSetVolume { volume, scope } => {
+                    self.last_audio_volume = Some((volume, scope));
+                }
+                HostEffect::AudioSetMuted { muted, scope } => {
+                    self.last_audio_muted = Some((muted, scope));
+                }
+                HostEffect::BrightnessSet { level, .. } => {
+                    self.last_brightness = Some(level);
+                }
+                HostEffect::NowPlayingControl(cmd) => {
+                    self.last_media_command = Some(cmd);
+                }
+                HostEffect::PowerSetAwake(mode) => {
+                    self.power_awake = mode;
+                }
+                HostEffect::LogInfo(msg) => self.logs.push(format!("INFO: {msg}")),
+                HostEffect::LogWarn(msg) => self.logs.push(format!("WARN: {msg}")),
+                HostEffect::LogError(msg) => self.logs.push(format!("ERROR: {msg}")),
+                HostEffect::AudioLoadAirplay(_)
+                | HostEffect::AudioSelectAirplay { .. }
+                | HostEffect::BluetoothConnect { .. }
+                | HostEffect::BluetoothDisconnect { .. }
+                | HostEffect::BluetoothPair { .. }
+                | HostEffect::WifiScan(_)
+                | HostEffect::WifiJoin { .. }
+                | HostEffect::WifiForget { .. }
+                | HostEffect::PowerExecute { .. } => {}
             }
-        }
-        if let WifiRadioState::Connected(conn) = &self.wifi.radio
-            && let Some(rate) = conn.transmit_rate_mbps
-        {
-            check_non_neg_f64("mock host wifi.transmit_rate_mbps", rate)?;
         }
         Ok(())
     }
-}
 
-const fn is_infallible(effect: &Effect) -> bool {
-    match effect {
-        Effect::SurfaceSummon(_)
-        | Effect::SurfaceHide(_)
-        | Effect::SurfaceToggle(_)
-        | Effect::TimerAfter(_)
-        | Effect::TimerCancel(_)
-        | Effect::LogInfo(_)
-        | Effect::LogWarn(_)
-        | Effect::LogError(_) => true,
-        Effect::AudioSetVolume { .. }
-        | Effect::AudioSetMuted { .. }
-        | Effect::AudioSetDefaultDevice { .. }
-        | Effect::AudioLoadAirplay
-        | Effect::AudioSelectAirplay(_)
-        | Effect::BrightnessSet { .. }
-        | Effect::BluetoothSetPower(_)
-        | Effect::BluetoothDiscover(_)
-        | Effect::BluetoothConnect(_)
-        | Effect::BluetoothDisconnect(_)
-        | Effect::BluetoothPair(_)
-        | Effect::BluetoothRequestAccess
-        | Effect::NowPlayingControl(_)
-        | Effect::NowPlayingSeek(_)
-        | Effect::WifiSetPower(_)
-        | Effect::WifiScan
-        | Effect::WifiJoin { .. }
-        | Effect::WifiForget(_)
-        | Effect::WifiRequestLocation
-        | Effect::PowerSetAwake(_)
-        | Effect::PowerExecute(_) => false,
+    /// Returns queued async request IDs in deterministic ascending order.
+    #[must_use]
+    pub fn pending_async_ids(&self) -> Vec<RequestId> {
+        self.pending_async.keys().copied().collect()
     }
-}
 
-impl EffectRunner for MockHost {
-    fn run<E>(&mut self, effect: Effect) -> Option<Input<E>> {
-        self.recorded_effects.push(effect.clone());
-        if !is_infallible(&effect)
-            && let Some(msg) = self.fail_next_effect.take()
-        {
-            return Some(Input::EffectFailed(msg));
+    /// Builds the fixture `Ok(AsyncResult)` for queued request `id` without mutating host state.
+    #[must_use]
+    pub fn peek_async_ok(&self, id: RequestId) -> Option<AsyncResult> {
+        let effect = self.pending_async.get(&id)?;
+        let result = match effect {
+            HostEffect::AudioLoadAirplay(_) => {
+                AsyncResult::AirplayTargets(self.airplay_targets.clone())
+            }
+            HostEffect::WifiScan(_) => AsyncResult::WifiScan(self.wifi_networks.clone()),
+            HostEffect::AudioSelectAirplay { .. }
+            | HostEffect::BluetoothConnect { .. }
+            | HostEffect::BluetoothDisconnect { .. }
+            | HostEffect::BluetoothPair { .. }
+            | HostEffect::WifiJoin { .. }
+            | HostEffect::WifiForget { .. }
+            | HostEffect::PowerExecute { .. }
+            | HostEffect::SurfaceSummon(_)
+            | HostEffect::SurfaceHide(_)
+            | HostEffect::SurfaceToggle(_)
+            | HostEffect::TimerSet { .. }
+            | HostEffect::TimerCancel(_)
+            | HostEffect::AudioSetVolume { .. }
+            | HostEffect::AudioSetMuted { .. }
+            | HostEffect::AudioSetDefaultDevice { .. }
+            | HostEffect::BrightnessSet { .. }
+            | HostEffect::BluetoothSetPower(_)
+            | HostEffect::BluetoothDiscover(_)
+            | HostEffect::BluetoothRequestAccess
+            | HostEffect::NowPlayingControl(_)
+            | HostEffect::NowPlayingSeek(_)
+            | HostEffect::WifiSetPower(_)
+            | HostEffect::WifiRequestLocation
+            | HostEffect::PowerSetAwake(_)
+            | HostEffect::LogInfo(_)
+            | HostEffect::LogWarn(_)
+            | HostEffect::LogError(_) => AsyncResult::Unit,
+        };
+        Some(result)
+    }
+
+    /// Removes queued async effect `id` and applies any completion side effects.
+    pub fn commit_async_ok(&mut self, id: RequestId) {
+        if let Some(HostEffect::AudioSelectAirplay { name, .. }) = self.pending_async.remove(&id) {
+            for target in &mut self.airplay_targets {
+                target.selected = target.name == name;
+            }
         }
-        match effect {
-            Effect::SurfaceSummon(_) | Effect::SurfaceHide(_) | Effect::SurfaceToggle(_) => None,
-            Effect::TimerAfter(_) => {
-                let token = TimerToken::from_non_zero(self.next_timer_token);
-                self.next_timer_token = self
-                    .next_timer_token
-                    .checked_add(1)
-                    .unwrap_or(NonZeroU64::MIN);
-                self.active_timers.insert(token);
-                Some(Input::TimerScheduled(token))
-            }
-            Effect::TimerCancel(token) => {
-                self.active_timers.remove(&token);
-                None
-            }
-            Effect::LogInfo(msg) => {
-                self.logs.push(format!("INFO: {msg}"));
-                None
-            }
-            Effect::LogWarn(msg) => {
-                self.logs.push(format!("WARN: {msg}"));
-                None
-            }
-            Effect::LogError(msg) => {
-                self.logs.push(format!("ERROR: {msg}"));
-                None
-            }
-            Effect::AudioSetVolume { volume, scope } => {
-                let target = match scope {
-                    Scope::Output => self.audio.output.as_mut(),
-                    Scope::Input => self.audio.input.as_mut(),
-                };
-                if let Some(dev) = target {
-                    dev.level = match dev.level {
-                        Level::Muted(_) => Level::Muted(volume),
-                        Level::Active(_) | Level::Unavailable => Level::Active(volume),
-                    };
-                }
-                None
-            }
-            Effect::AudioSetMuted { muted, scope } => {
-                let target = match scope {
-                    Scope::Output => self.audio.output.as_mut(),
-                    Scope::Input => self.audio.input.as_mut(),
-                };
-                if let Some(dev) = target {
-                    let v = dev.level.raw_percent().unwrap_or(Percent::ZERO);
-                    dev.level = if muted {
-                        Level::Muted(v)
-                    } else {
-                        Level::Active(v)
-                    };
-                }
-                None
-            }
-            Effect::AudioSetDefaultDevice { id, scope } => {
-                if let Some(summary) = self.audio.devices.iter().find(|d| d.id == id).cloned() {
-                    let slot = match scope {
-                        Scope::Output => &mut self.audio.output,
-                        Scope::Input => &mut self.audio.input,
-                    };
-                    let level = slot.as_ref().map_or(Level::Unavailable, |d| d.level);
-                    *slot = Some(DeviceState {
-                        id,
-                        name: summary.name,
-                        transport: summary.transport,
-                        kind: summary.kind,
-                        level,
-                    });
-                }
-                None
-            }
-            Effect::AudioLoadAirplay => Some(Input::AirplayLoaded(self.airplay_targets.clone())),
-            Effect::AudioSelectAirplay(name) => {
-                for target in &mut self.airplay_targets {
-                    target.selected = target.name == name;
-                }
-                None
-            }
-            Effect::BrightnessSet { level, display } => {
-                if let Some(d) = self
-                    .brightness
-                    .displays
-                    .iter_mut()
-                    .find(|d| display.as_deref().is_none_or(|id| d.id == id))
-                {
-                    d.brightness = Some(level);
-                }
-                None
-            }
-            Effect::BluetoothSetPower(enabled) => {
-                self.bluetooth.radio = if enabled {
-                    match &self.bluetooth.radio {
-                        BluetoothRadioState::On(existing) => {
-                            BluetoothRadioState::On(existing.clone())
-                        }
-                        BluetoothRadioState::Unavailable | BluetoothRadioState::Off => {
-                            BluetoothRadioState::On(BluetoothPowered::default())
-                        }
-                    }
-                } else {
-                    BluetoothRadioState::Off
-                };
-                None
-            }
-            Effect::BluetoothConnect(address) => {
-                if let BluetoothRadioState::On(powered) = &mut self.bluetooth.radio
-                    && let Some(dev) = powered.devices.iter_mut().find(|d| d.address == address)
-                {
-                    dev.connected = true;
-                }
-                None
-            }
-            Effect::BluetoothDisconnect(address) => {
-                if let BluetoothRadioState::On(powered) = &mut self.bluetooth.radio
-                    && let Some(dev) = powered.devices.iter_mut().find(|d| d.address == address)
-                {
-                    dev.connected = false;
-                }
-                None
-            }
-            Effect::NowPlayingControl(cmd) => {
-                if let Some(track) = self.now_playing.as_mut() {
-                    match cmd {
-                        NowPlayingCommand::Play => track.playing = true,
-                        NowPlayingCommand::Pause => track.playing = false,
-                        NowPlayingCommand::Toggle => track.playing = !track.playing,
-                        NowPlayingCommand::Next | NowPlayingCommand::Previous => {}
-                    }
-                }
-                None
-            }
-            Effect::NowPlayingSeek(seconds) => {
-                if let Some(track) = self.now_playing.as_mut() {
-                    track.elapsed_secs = Some(seconds);
-                }
-                None
-            }
-            Effect::WifiSetPower(enabled) => {
-                self.wifi.radio = if enabled {
-                    WifiRadioState::Disconnected
-                } else {
-                    WifiRadioState::Off
-                };
-                None
-            }
-            Effect::WifiScan => Some(Input::WifiScanned(self.wifi_networks.clone())),
-            Effect::PowerSetAwake(mode) => {
-                self.power_awake = mode;
-                None
-            }
-            Effect::BluetoothDiscover(_)
-            | Effect::BluetoothPair(_)
-            | Effect::BluetoothRequestAccess
-            | Effect::WifiJoin { .. }
-            | Effect::WifiForget(_)
-            | Effect::WifiRequestLocation
-            | Effect::PowerExecute(_) => None,
+    }
+
+    /// Removes queued async effect `id` and produces its fixture `Ok(AsyncResult)`.
+    #[must_use]
+    pub fn take_async_ok(&mut self, id: RequestId) -> Option<Result<AsyncResult, String>> {
+        let result = self.peek_async_ok(id)?;
+        self.commit_async_ok(id);
+        Some(Ok(result))
+    }
+
+    /// Removes queued async effect `id` and produces `Err(message)`.
+    #[must_use]
+    pub fn take_async_err(
+        &mut self,
+        id: RequestId,
+        message: impl Into<String>,
+    ) -> Option<Result<AsyncResult, String>> {
+        self.pending_async
+            .remove(&id)
+            .is_some()
+            .then(|| Err(message.into()))
+    }
+
+    /// Verifies mock host invariants across active timers and pending async requests.
+    pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        if self.active_timers.contains_key(&0) {
+            return Err(InvariantViolation::new(
+                "MockHost",
+                "timer token 0 is invalid",
+            ));
         }
+        for (&id, effect) in &self.pending_async {
+            if effect.async_request_id() != Some(id) {
+                return Err(InvariantViolation::new(
+                    "MockHost",
+                    format!("pending async key {id} does not match effect request id"),
+                ));
+            }
+        }
+        Ok(())
     }
 }

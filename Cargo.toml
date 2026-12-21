@@ -5,19 +5,14 @@ members = [
   "crates/gary-config",
   "crates/gary-protocol",
   "crates/gary-socket",
-  "crates/gary-pkg",
   "crates/gary-core",
   "crates/garyd-core",
   "crates/gary-client",
   "crates/garyd",
   "crates/gary-ui",
-  "crates/gary-launcher",
-  "crates/gary-theme",
   "crates/gary-plugin-sdk",
-  "crates/gary-wasm",
-  "crates/gary-script",
+  "crates/gary-widgets",
   "crates/gary-macos",
-  "crates/gary-caps",
   "crates/gary-shell",
   "crates/gary",
   "crates/gary-tear",
@@ -35,17 +30,13 @@ gary-types = { path = "crates/gary-types" }
 gary-config = { path = "crates/gary-config" }
 gary-protocol = { path = "crates/gary-protocol" }
 gary-socket = { path = "crates/gary-socket" }
-gary-pkg = { path = "crates/gary-pkg" }
 gary-core = { path = "crates/gary-core" }
 garyd-core = { path = "crates/garyd-core" }
 gary-client = { path = "crates/gary-client" }
-gary-launcher = { path = "crates/gary-launcher" }
-gary-theme = { path = "crates/gary-theme" }
-gary-wasm = { path = "crates/gary-wasm" }
+gary-plugin-sdk = { path = "crates/gary-plugin-sdk" }
+gary-widgets = { path = "crates/gary-widgets" }
 gary-ui = { path = "crates/gary-ui" }
-gary-script = { path = "crates/gary-script" }
 gary-macos = { path = "crates/gary-macos" }
-gary-caps = { path = "crates/gary-caps" }
 gary-shell = { path = "crates/gary-shell" }
 
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", default-features = false, features = [
@@ -71,7 +62,6 @@ rune = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7
   "accessibility",
   "headless",
 ] }
-rune-psychoscript = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", features = ["serde"] }
 tear-pbt = { git = "https://github.com/anomalyco/tear", rev = "6bc9ebc8737aac2f7941e6629a3877892286d22e" }
 tear-host = { git = "https://github.com/anomalyco/tear", rev = "6bc9ebc8737aac2f7941e6629a3877892286d22e" }
 libc = "0.2"
@@ -84,11 +74,8 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-vision = { version = "0.3.2", default-features = false, features = ["std"] }
 rustix = { version = "1.1.6", default-features = false }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
-wasmtime = { version = "52", default-features = false, features = ["component-model", "cranelift", "cache", "runtime", "std", "parallel-compilation"] }
-wasmtime-wasi = { version = "52", default-features = false, features = ["p2"] }
-wit-bindgen = "0.64"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

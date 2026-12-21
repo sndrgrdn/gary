@@ -8,20 +8,17 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-gary-caps = { workspace = true }
 gary-client = { workspace = true }
 gary-config = { workspace = true }
 gary-core = { workspace = true }
-gary-pkg = { workspace = true }
+gary-plugin-sdk = { workspace = true }
 gary-protocol = { workspace = true }
-gary-script = { workspace = true }
 gary-socket = { workspace = true }
 gary-types = { workspace = true }
 gary-ui = { workspace = true }
-gary-wasm = { workspace = true }
+gary-widgets = { workspace = true }
 garyd-core = { workspace = true }
 rune = { workspace = true }
-rune-psychoscript = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]

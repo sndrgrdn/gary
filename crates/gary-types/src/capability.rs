@@ -111,6 +111,16 @@ impl<'de> Deserialize<'de> for CapabilityName {
 pub struct TopicCapability(CapabilityName);
 
 impl TopicCapability {
+    /// Wraps `cap` if it publishes a topic, returning `None` otherwise (const-evaluable).
+    #[must_use]
+    pub const fn try_new(cap: CapabilityName) -> Option<Self> {
+        if cap.has_topic() {
+            Some(Self(cap))
+        } else {
+            None
+        }
+    }
+
     /// Wraps `cap` if it publishes a topic.
     pub const fn new(cap: CapabilityName) -> Result<Self, IdError> {
         if cap.has_topic() {

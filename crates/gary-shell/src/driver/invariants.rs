@@ -1,5 +1,5 @@
 //! [`ShellDriver::check_invariants`]: cross-subsystem consistency checks between `Shell`,
-//! topic feeds, loaded VMs, dirty flags, dock ownership, and hardware sync state.
+//! topic feeds, loaded plugin slots, plugin timers, dirty flags, and hardware sync state.
 
 use std::collections::BTreeSet;
 
@@ -14,7 +14,17 @@ impl ShellDriver {
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         self.shell.check_invariants()?;
         self.headless.check_invariants()?;
-        self.wasm_async.check_invariants()?;
+        self.native_async.check_invariants()?;
+
+        match self.icon_cache.try_borrow() {
+            Ok(guard) => guard.check_invariants()?,
+            Err(_) => {
+                return Err(InvariantViolation::new(
+                    "ShellDriver",
+                    "icon cache is mutably borrowed during check_invariants",
+                ));
+            }
+        }
 
         let feed_topics: BTreeSet<_> = self.feeds.active_keys().cloned().collect();
         ensure(
@@ -23,30 +33,12 @@ impl ShellDriver {
             || "active feed topics differ from StateHub running_feeds".into(),
         )?;
 
-        let mut has_wasm = false;
         for (slot, loaded) in &self.vms {
             ensure(self.shell.slots().is_running(slot), "ShellDriver", || {
                 format!("loaded VM for non-running slot {slot}")
             })?;
-            if let crate::driver::SlotRuntime::Wasm(w) = &loaded.runtime {
-                has_wasm = true;
-                match w.try_borrow() {
-                    Ok(guard) => guard.check_invariants()?,
-                    Err(_) => {
-                        return Err(InvariantViolation::new(
-                            "ShellDriver",
-                            format!("wasm slot {slot} is mutably borrowed during check_invariants"),
-                        ));
-                    }
-                }
-            }
+            loaded.runtime.check_invariants()?;
         }
-
-        ensure(
-            !has_wasm || self.wasm_engine.is_some(),
-            "ShellDriver",
-            || "loaded wasm slot without initialized WasmEngine".into(),
-        )?;
 
         for (slot, rec) in self.shell.slots().slots() {
             if let SlotPhase::Running { vm, .. } = rec.phase {
@@ -58,16 +50,12 @@ impl ShellDriver {
             }
         }
 
-        for (slot, token) in self.wasm_timers.keys() {
+        for (slot, token) in self.plugin_timers.keys() {
             ensure(*token >= 1, "ShellDriver", || {
-                format!("armed wasm timer for {slot} has invalid token {token}")
+                format!("armed plugin timer for {slot} has invalid token {token}")
             })?;
-            let is_wasm = self
-                .vms
-                .get(slot)
-                .is_some_and(|l| matches!(l.runtime, crate::driver::SlotRuntime::Wasm(_)));
-            ensure(is_wasm, "ShellDriver", || {
-                format!("armed wasm timer for non-wasm or unloaded slot {slot}")
+            ensure(self.vms.contains_key(slot), "ShellDriver", || {
+                format!("armed plugin timer for unloaded slot {slot}")
             })?;
         }
 
@@ -84,13 +72,6 @@ impl ShellDriver {
                 "armed bar dismiss has no target addresses".into()
             })?;
         }
-
-        let expected_hyperkey = self.active_hyperkey_spec();
-        ensure(
-            self.hyperkey_state.desired() == &expected_hyperkey,
-            "ShellDriver",
-            || "hyperkey sync state desired value is stale".into(),
-        )?;
 
         Ok(())
     }

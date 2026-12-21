@@ -181,12 +181,10 @@ impl Shell {
                     }
                 }
             }
-            Request::RescanPlugins
-            | Request::ReloadConfig
+            Request::ReloadConfig
             | Request::Doctor
             | Request::Permissions
             | Request::RequestPermission { .. }
-            | Request::Call { .. }
             | Request::Frames { .. }
             | Request::Action { .. }
             | Request::Key { .. }

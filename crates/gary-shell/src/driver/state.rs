@@ -1,21 +1,24 @@
 //! Explicit runtime state types owned by [`crate::driver::ShellDriver`].
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use gary_core::VmId;
+use gary_plugin_sdk::{
+    DynPluginSlot, HostEffect, InvariantViolation, RuntimeError, Surface, UiTree,
+};
 use gary_protocol::ProcessExit;
-use gary_script::PluginVm;
 use gary_types::{CapabilityName, Instant, PluginId, SlotKey, Topic};
 use gary_ui::ThemeTokens;
-use gary_wasm::{
-    ArtworkCache, RenderAssets, RenderOptions, SymbolResolver, UiEventSink, WasmError,
-    WasmPluginSlot, render_tree_to_el,
+
+use crate::ui_lower::{
+    ArtworkCache, IconCache, RenderAssets, RenderOptions, SymbolResolver, UiEventSink,
+    render_tree_to_el,
 };
 
-pub(crate) type WasmRenderFailures = Rc<RefCell<Vec<(SlotKey, VmId, String)>>>;
+pub(crate) type RenderFailures = Rc<RefCell<Vec<(SlotKey, VmId, String)>>>;
 pub(crate) type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 pub(crate) type WakeSlot = Arc<Mutex<Option<WakeCallback>>>;
 
@@ -34,11 +37,13 @@ pub(crate) fn fire_wake(slot: &WakeSlot) {
     }
 }
 
-pub(crate) struct WasmRenderCtx<'a> {
+pub(crate) struct RenderCtx<'a> {
     pub sink: Option<UiEventSink>,
     pub symbols: Option<&'a SymbolResolver>,
     pub artwork_cache: Option<&'a Rc<RefCell<ArtworkCache>>>,
-    pub failure_sink: Option<(&'a SlotKey, VmId, &'a WasmRenderFailures)>,
+    pub artwork_url: Option<&'a str>,
+    pub icon_cache: Option<&'a Rc<RefCell<IconCache>>>,
+    pub failure_sink: Option<(&'a SlotKey, VmId, &'a RenderFailures)>,
 }
 
 /// Catalog-derived bindings installed into a slot's host environment.
@@ -49,92 +54,117 @@ pub(crate) struct ManifestBindings {
     pub entry_point: String,
 }
 
-/// Active plugin runtime backing one loaded slot.
-#[derive(Clone)]
-pub(crate) enum SlotRuntime {
-    Script(Rc<PluginVm>),
-    Wasm(Rc<RefCell<WasmPluginSlot>>),
+struct SlotCell {
+    slot: Box<dyn DynPluginSlot>,
+    cached_trees: BTreeMap<Surface, Option<UiTree>>,
 }
 
+/// Active native `GaryPlugin` runtime backing one loaded slot.
+#[derive(Clone)]
+pub(crate) struct SlotRuntime(Rc<RefCell<SlotCell>>);
+
 impl SlotRuntime {
-    pub(crate) const fn is_wasm(&self) -> bool {
-        matches!(self, Self::Wasm(_))
+    pub(crate) fn new(slot: Box<dyn DynPluginSlot>) -> Self {
+        Self(Rc::new(RefCell::new(SlotCell {
+            slot,
+            cached_trees: BTreeMap::new(),
+        })))
     }
 
-    pub(crate) fn as_script(&self) -> Option<&Rc<PluginVm>> {
-        match self {
-            Self::Script(vm) => Some(vm),
-            Self::Wasm(_) => None,
+    pub(crate) fn dispatch(
+        &self,
+        f: impl FnOnce(&mut dyn DynPluginSlot) -> Result<Vec<HostEffect>, RuntimeError>,
+    ) -> Result<Vec<HostEffect>, Option<RuntimeError>> {
+        let Ok(mut guard) = self.0.try_borrow_mut() else {
+            return Err(None);
+        };
+        let res = f(guard.slot.as_mut());
+        if res.is_ok() {
+            guard.cached_trees.clear();
+        }
+        res.map_err(Some)
+    }
+
+    pub(crate) fn take_initial_effects(&self) -> Vec<HostEffect> {
+        self.0
+            .try_borrow_mut()
+            .map(|mut g| g.slot.take_initial_effects())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn invalidate_views(&self) {
+        if let Ok(mut guard) = self.0.try_borrow_mut() {
+            guard.cached_trees.clear();
         }
     }
 
-    pub(crate) fn render_bar_el<S: 'static>(
+    pub(crate) fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        match self.0.try_borrow() {
+            Ok(guard) => guard.slot.check_invariants(),
+            Err(_) => Err(InvariantViolation::new(
+                "ShellDriver",
+                "plugin slot is mutably borrowed during check_invariants",
+            )),
+        }
+    }
+
+    pub(crate) fn render_bar_el(
         &self,
         plugin: &PluginId,
         tokens: &ThemeTokens,
-        cx: &mut rune::Cx<S>,
-        render_ctx: WasmRenderCtx<'_>,
+        render_ctx: RenderCtx<'_>,
     ) -> rune::El {
-        match self {
-            Self::Script(vm) => vm.view(cx),
-            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", tokens, render_ctx)
-                .key(crate::bar_layout::wasm_bar_widget_key(plugin)),
-        }
+        self.render_surface_el(Surface::Bar.as_str(), tokens, render_ctx)
+            .key(crate::bar_layout::bar_widget_key(plugin))
     }
 
-    pub(crate) fn render_surface_el<S: 'static>(
+    pub(crate) fn render_surface_el(
         &self,
         surface: &str,
         tokens: &ThemeTokens,
-        cx: &rune::Cx<S>,
-        render_ctx: WasmRenderCtx<'_>,
+        ctx: RenderCtx<'_>,
     ) -> rune::El {
-        match self {
-            Self::Script(vm) => crate::headless::surface_el(vm, surface, cx),
-            Self::Wasm(slot) => render_wasm_slot_el(slot, surface, tokens, render_ctx),
-        }
-    }
-}
-
-fn render_wasm_slot_el(
-    slot: &Rc<RefCell<WasmPluginSlot>>,
-    surface: &str,
-    tokens: &ThemeTokens,
-    ctx: WasmRenderCtx<'_>,
-) -> rune::El {
-    let Ok(mut guard) = slot.try_borrow_mut() else {
-        return rune::el();
-    };
-    let tree = match guard.render(surface) {
-        Ok(Some(t)) => t,
-        Ok(None) => return rune::el(),
-        Err(err) => {
-            if (guard.is_trapped() || matches!(err, WasmError::Trapped(_) | WasmError::Call(_)))
-                && let Some((slot_key, vm_id, failures)) = ctx.failure_sink
-                && let Ok(mut pending) = failures.try_borrow_mut()
-                && !pending.iter().any(|(s, v, _)| s == slot_key && *v == vm_id)
-            {
-                pending.push((slot_key.clone(), vm_id, err.to_string()));
-            }
+        let Some(surf) = Surface::parse(surface) else {
             return rune::el();
+        };
+        let Ok(mut guard) = self.0.try_borrow_mut() else {
+            return rune::el();
+        };
+        if !guard.cached_trees.contains_key(&surf) {
+            match guard.slot.render(surf) {
+                Ok(maybe_tree) => {
+                    guard.cached_trees.insert(surf, maybe_tree);
+                }
+                Err(err) => {
+                    if let Some((slot_key, vm_id, failures)) = ctx.failure_sink
+                        && let Ok(mut pending) = failures.try_borrow_mut()
+                        && !pending.iter().any(|(s, v, _)| s == slot_key && *v == vm_id)
+                    {
+                        pending.push((slot_key.clone(), vm_id, err.to_string()));
+                    }
+                    return rune::el();
+                }
+            }
         }
-    };
-    let artwork_url = guard.now_playing_artwork().map(str::to_owned);
-    drop(guard);
-    let artwork_pixels = artwork_url
-        .as_deref()
-        .zip(ctx.artwork_cache)
-        .and_then(|(url, cache)| cache.try_borrow_mut().ok()?.resolve(url));
-    render_tree_to_el(
-        tokens,
-        &tree,
-        RenderOptions::new()
-            .with_on_event(ctx.sink)
-            .with_assets(RenderAssets {
-                symbols: ctx.symbols,
-                now_playing_artwork: artwork_pixels.as_ref(),
-            }),
-    )
+        let Some(Some(tree)) = guard.cached_trees.get(&surf) else {
+            return rune::el();
+        };
+        let artwork_pixels = ctx
+            .artwork_url
+            .zip(ctx.artwork_cache)
+            .and_then(|(url, cache)| cache.try_borrow_mut().ok()?.resolve(url));
+        render_tree_to_el(
+            tokens,
+            tree,
+            RenderOptions::new()
+                .with_on_event(ctx.sink)
+                .with_assets(RenderAssets {
+                    symbols: ctx.symbols,
+                    now_playing_artwork: artwork_pixels.as_ref(),
+                    icons: ctx.icon_cache,
+                }),
+        )
+    }
 }
 
 /// Live plugin slot plus the exact host bindings it was booted with.
@@ -149,26 +179,6 @@ pub(crate) struct LoadedVm {
 pub(crate) enum SyncState<T> {
     InSync { applied: T },
     Failed { desired: T, error: String },
-}
-
-impl<T> SyncState<T> {
-    pub fn desired(&self) -> &T {
-        match self {
-            Self::InSync { applied } => applied,
-            Self::Failed { desired, .. } => desired,
-        }
-    }
-
-    pub fn applied(&self) -> Option<&T> {
-        match self {
-            Self::InSync { applied } => Some(applied),
-            Self::Failed { .. } => None,
-        }
-    }
-
-    pub const fn is_failed(&self) -> bool {
-        matches!(self, Self::Failed { .. })
-    }
 }
 
 /// Ownership of the Dock auto-hide preference Gary may temporarily mutate.

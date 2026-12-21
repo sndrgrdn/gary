@@ -60,24 +60,8 @@ impl GaryPaths {
     }
 
     #[must_use]
-    pub fn user_plugins_dir(&self) -> PathBuf {
-        self.config_dir.join("plugins")
-    }
-
-    #[must_use]
-    pub fn packages_dir(&self) -> PathBuf {
-        self.support_dir.join("packages")
-    }
-
-    #[must_use]
     pub fn storage_dir(&self) -> PathBuf {
         self.support_dir.join("storage")
-    }
-
-    /// App-managed directory for Wasmtime AOT compilation caches under `support_dir`.
-    #[must_use]
-    pub fn wasm_cache_dir(&self) -> PathBuf {
-        self.support_dir.join("cache").join("wasm")
     }
 
     #[must_use]

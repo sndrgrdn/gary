@@ -26,7 +26,7 @@ use gary_socket::{SocketError, request_line};
 use gary_types::{Permission, Pid, Platform, PluginId, SurfaceAddress};
 
 fn usage() -> &'static str {
-    "gary — programmable macOS 27 desktop shell (Rune + PsychoScript)
+    "gary — programmable macOS 27 desktop shell (Rune)
 
 Usage:
   gary [--config-dir <dir>] [--root <dir>] [--support-dir <dir>] [--log <path>] [--socket <path>] [--daemon-socket <path>] <command> [args...]
@@ -43,9 +43,7 @@ Commands:
   hide <plugin[:surface]>       Hide a plugin surface
   toggle <plugin[:surface]>     Toggle a plugin surface
   reload [plugin]               Hot-reload one or all plugin VMs
-  rescan                        Rescan plugin directories
   reload-config                 Reload shell.json, theme.json, and palette.toml
-  call <plugin> <method> [...]  Invoke an exported plugin function
   trace [cursor]                Read event trace entries since cursor
   tree <plugin[:surface]>       Dump structured surface or bar tree JSON
   click <target> <key>          Send a synthetic click to a surface element
@@ -55,12 +53,10 @@ Commands:
   action <target> <name>        Invoke a named surface action
   capture <target> <path>       Capture a surface artifact (.png or .json)
   frames [seconds]              Read live frame, VM, and topic feed telemetry
-  plugin <list|new|check|api|enable|disable|install|remove|sync> [...]
-                                Manage, validate, and inspect Gary v2 plugins and APIs
+  plugin <list|enable|disable> [...]
+                                List, enable, or disable compiled-in Gary widgets
   daemon [start|status|emit <action>]
                                 Start garyd, check status, or emit a bus action
-  launcher                      Toggle gary-launcher via garyd
-  theme                         Toggle gary-theme via garyd
   emit <action>                 Emit a named bus action over garyd.sock
   login [on|off|status]         Manage the LaunchAgent login item
   restore-after                 Restore menu bar / Dock if a prior run crashed
@@ -133,8 +129,6 @@ fn main() -> ExitCode {
             &daemon_socket_path,
             Some(paths.config_dir.as_path()),
         )),
-        "launcher" => exit_with(daemon_cli::run_launcher(&rest, &daemon_socket_path)),
-        "theme" => exit_with(daemon_cli::run_theme(&rest, &daemon_socket_path)),
         "emit" => exit_with(daemon_cli::run_emit(&rest, &daemon_socket_path)),
         "login" => exit_with(login::run_login(&rest, &paths.log_path)),
         "restore-after" => run_restore_after(&paths, platform.as_ref()),
@@ -296,46 +290,16 @@ fn run_app(
     let displays = platform.snapshot_displays();
 
     if !headless {
-        let daemon_socket_for_overlays = daemon_socket.clone();
-        let paths_for_overlays = paths.clone();
-        let platform_for_overlays = Arc::clone(&platform);
-        return match gary_shell::run_live_shell_with_overlays(
+        return match gary_shell::run_live_shell_with_daemon(
             ShellDriverConfig {
                 platform,
                 drives_system: true,
                 paths: paths.clone(),
                 own_pid,
                 displays,
+                extra_builtins: Vec::new(),
             },
             Some(daemon_socket),
-            move |app| {
-                let mut launcher_cfg =
-                    gary_launcher::EmbeddedLauncherConfig::new(daemon_socket_for_overlays.clone());
-                launcher_cfg.palette_path = Some(paths_for_overlays.palette_config());
-                launcher_cfg.frecency_path = Some(
-                    paths_for_overlays
-                        .support_dir
-                        .join("launcher-frecency.json"),
-                );
-                launcher_cfg.platform = Some(Arc::clone(&platform_for_overlays));
-                let launcher_guard = gary_launcher::attach_embedded_launcher(app, launcher_cfg);
-
-                let mut theme_cfg =
-                    gary_theme::EmbeddedThemeConfig::new(daemon_socket_for_overlays);
-                theme_cfg.palette_path = Some(paths_for_overlays.palette_config());
-                theme_cfg.theme_dirs = Some(vec![
-                    paths_for_overlays
-                        .support_dir
-                        .join("theme")
-                        .join("pristine"),
-                    paths_for_overlays.config_dir.join("themes"),
-                ]);
-                theme_cfg.support_dir = Some(paths_for_overlays.support_dir);
-                theme_cfg.platform = Some(platform_for_overlays);
-                let theme_guard = gary_theme::attach_embedded_theme(app, theme_cfg);
-
-                vec![Box::new(launcher_guard), Box::new(theme_guard)]
-            },
         ) {
             Ok(code) => exit_with(code),
             Err(ShellDriverError::AlreadyRunning(_)) => exit_with(ProcessExit::AlreadyRunning),
@@ -361,6 +325,7 @@ fn run_app(
         paths: paths.clone(),
         own_pid,
         displays,
+        extra_builtins: Vec::new(),
     }) {
         Ok(d) => d,
         Err(e) => {
@@ -448,7 +413,6 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
         "quit" => Ok(Request::Quit),
         "list" => Ok(Request::ListPlugins),
         "stats" => Ok(Request::Stats),
-        "rescan" => Ok(Request::RescanPlugins),
         "reload-config" => Ok(Request::ReloadConfig),
         "reload" => {
             let plugin = match args.first() {
@@ -482,15 +446,6 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
             let raw = required_arg(args, 0, "request-permission requires a permission name")?;
             Ok(Request::RequestPermission {
                 permission: Permission::parse(raw).map_err(|e| e.to_string())?,
-            })
-        }
-        "call" => {
-            let plugin = required_arg(args, 0, "call requires <plugin> <method> [args...]")?;
-            let method = required_arg(args, 1, "call requires <plugin> <method> [args...]")?;
-            Ok(Request::Call {
-                plugin: PluginId::parse(plugin).map_err(|e| e.to_string())?,
-                method: method.to_owned(),
-                args: args.iter().skip(2).cloned().collect(),
             })
         }
         "click" => {

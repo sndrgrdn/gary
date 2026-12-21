@@ -393,7 +393,8 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
                 dirty = true;
             }
             BackgroundSignal::OutsidePress => {
-                drv.dispatch(now, wall, Event::ClickOutside);
+                let open = drv.mounted_menu_addresses();
+                drv.dismiss_open_surfaces(now, wall, &open);
                 dirty = true;
             }
             BackgroundSignal::DesktopClick { x, y } => {
@@ -402,12 +403,11 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
                 }
             }
             BackgroundSignal::SurfaceKey { slot, key } => {
-                let handled =
-                    drv.call_slot_json(&slot, "onKey", &[serde_json::Value::String(key.clone())]);
-                if key == "escape" && handled.is_none() {
-                    drv.dispatch(now, wall, Event::ClickOutside);
+                if key == "escape" {
+                    let open = drv.mounted_menu_addresses();
+                    drv.dismiss_open_surfaces(now, wall, &open);
                 }
-                drv.flush_capability_commands(now, wall);
+                drv.flush_plugin_events(now, wall);
                 drv.mark_slot_dirty(&slot);
                 dirty = true;
             }
@@ -444,7 +444,7 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
         let timer_count = drv.fire_due_timers(now, wall);
         let feed_count = drv.tick_feeds(now, wall);
         let vm_dirty = drv.poll_vms(now_secs, tx);
-        drv.flush_capability_commands(now, wall);
+        drv.flush_plugin_events(now, wall);
         dirty |= ipc_count > 0 || timer_count > 0 || feed_count > 0 || vm_dirty;
         let cmds = drv.drain_overlay_commands();
         let flags = drv.take_dirty_overlays();
@@ -470,14 +470,8 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
     }
 
     let want_media_retry = matches!(state.media_keys, SyncState::Failed { .. });
-    let want_hyper_retry = state.driver.borrow().needs_hyperkey_retry();
-    if (want_media_retry || want_hyper_retry) && accessibility_granted(&state.driver) {
-        if want_hyper_retry {
-            state.driver.borrow_mut().retry_hyperkey_if_needed();
-        }
-        if want_media_retry {
-            overlays::retry_media_keys(state);
-        }
+    if want_media_retry && accessibility_granted(&state.driver) {
+        overlays::retry_media_keys(state);
     }
 
     update_toast_overlay(state, has_toasts, dirty_flags.toasts_dirty);
@@ -766,9 +760,6 @@ where
     app.run();
 
     drop(overlay_guards);
-    if driver.borrow().active_hyperkey_spec().is_some() {
-        drop(platform_for_cleanup.set_hyperkey(None));
-    }
     drop(platform_for_cleanup.set_media_key_claims(std::collections::BTreeSet::new(), None));
     UI_DRIVER.with(|slot| {
         *slot.borrow_mut() = None;
@@ -781,7 +772,7 @@ where
     if let Ok(th) = watch_thread {
         drop(th.join());
     }
-    driver.borrow_mut().flush_storage_logging();
+    driver.borrow_mut().drain_plugin_logs();
 
     let code = exit_slot
         .lock()

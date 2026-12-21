@@ -38,6 +38,7 @@ impl ShellDriver {
             loaded.runtime.clone(),
             surface,
             self.theme_tokens,
+            self.last_artwork_url.as_deref(),
             (max_w, max_h),
         ) else {
             return fallback;
@@ -147,7 +148,7 @@ impl ShellDriver {
             .mounts()
             .iter()
             .filter(|(key, state)| {
-                key.slot.kind == PluginKind::Menu
+                matches!(key.slot.kind, PluginKind::Menu | PluginKind::Panel)
                     && matches!(state, gary_core::MountState::Mounted { .. })
             })
             .map(|(key, _)| (key.slot.plugin.clone(), key.surface.as_str().to_owned()))
@@ -212,13 +213,32 @@ impl ShellDriver {
         if in_bar_band {
             self.bar_dismiss = BarDismiss::Armed {
                 at: now,
-                addresses: open_menus,
+                addresses: open_menus.clone(),
             };
         } else {
             self.bar_dismiss = BarDismiss::Idle;
         }
-        self.dispatch(now, wall, Event::ClickOutside);
+        self.dismiss_open_surfaces(now, wall, &open_menus);
         true
+    }
+
+    pub(crate) fn dismiss_open_surfaces(
+        &mut self,
+        now: Instant,
+        wall: WallTime,
+        open_menus: &[(PluginId, String)],
+    ) {
+        self.dispatch(now, wall, Event::ClickOutside);
+        // `gary-core::SurfaceManager::on_click_outside` only parks `PluginKind::Menu`;
+        // explicitly hide mounted `PluginKind::Panel` popovers emitted by `gary-plugin-sdk`.
+        for (plugin, surf_name) in open_menus {
+            if let Ok(surface) = gary_types::SurfaceName::parse(surf_name) {
+                let address = SurfaceAddress::new(plugin.clone(), surface);
+                if self.is_surface_mounted(&address) {
+                    self.dispatch(now, wall, Event::HideSurface { address });
+                }
+            }
+        }
     }
 
     /// Computes (and caches per display) the global top-down bounding rect of a bar widget on the

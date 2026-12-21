@@ -9,14 +9,6 @@ fmt *args:
 lock:
     cargo metadata --format-version 1 >/dev/null
 
-# Clippy the Wasm plugin SDK for wasm32-wasip2.
-wasm-check:
-    cargo clippy --locked -p gary-plugin-sdk --target wasm32-wasip2 -- -D warnings
-
-# Run Gary's headless plugin checker against a plugin directory.
-plugin-check dir *args:
-    cargo run --locked -p gary -- plugin check {{dir}} {{args}}
-
 # Formatting, code shape, clippy, and every test.
 check *args:
     scripts/check {{args}}

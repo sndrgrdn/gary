@@ -1,7 +1,8 @@
 //! Declarative flat-arena UI tree, validation, and ergonomic builders.
 
 mod nodes;
-mod props;
+
+use std::rc::Rc;
 
 pub(crate) use nodes::ActionBinding;
 pub use nodes::{
@@ -11,17 +12,347 @@ pub use nodes::{
     ProgressTrack, SegmentedProps, SliderProps, StackProps, SwitchProps, Symbol, UiEvent, UiNode,
     UiTree,
 };
-use props::SliderBinding;
-pub use props::{BarPill, IconButton, ListRow, Segmented, Slider, Stack, Switch};
 
-use std::num::NonZeroU16;
+use crate::scalars::{Align, Icon, Justify, Percent, Surface, Tone};
 
-use crate::domain::{Align, Icon, Justify, Tone};
+const MAX_ACTIONS_PER_SURFACE: u32 = 999_999;
 
-enum LocalIdState {
-    Next(NonZeroU16),
-    AtLimit,
-    Overflowed,
+/// Builder properties for a menu-bar pill container.
+pub struct BarPill<E> {
+    pub label: String,
+    pub active: bool,
+    pub gap: Option<f32>,
+    pub px: Option<f32>,
+    pub on_press: Option<E>,
+    pub on_middle_press: Option<E>,
+    pub on_scroll: Option<Rc<dyn Fn(f32) -> E>>,
+}
+
+impl<E> BarPill<E> {
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            active: false,
+            gap: None,
+            px: None,
+            on_press: None,
+            on_middle_press: None,
+            on_scroll: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    #[must_use]
+    pub const fn gap(mut self, gap: f32) -> Self {
+        self.gap = Some(gap);
+        self
+    }
+
+    #[must_use]
+    pub const fn px(mut self, px: f32) -> Self {
+        self.px = Some(px);
+        self
+    }
+
+    #[must_use]
+    pub fn on_press(mut self, event: E) -> Self {
+        self.on_press = Some(event);
+        self
+    }
+
+    #[must_use]
+    pub fn on_middle_press(mut self, event: E) -> Self {
+        self.on_middle_press = Some(event);
+        self
+    }
+
+    #[must_use]
+    pub fn on_scroll(mut self, map: impl Fn(f32) -> E + 'static) -> Self {
+        self.on_scroll = Some(Rc::new(map));
+        self
+    }
+}
+
+/// Builder properties for a flex stack (`row` or `col`).
+#[derive(Clone, Copy, Debug)]
+pub struct Stack {
+    pub gap: f32,
+    pub align: Option<Align>,
+    pub justify: Option<Justify>,
+}
+
+impl Stack {
+    #[must_use]
+    pub const fn gap(gap: f32) -> Self {
+        Self {
+            gap,
+            align: None,
+            justify: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn align(mut self, align: Align) -> Self {
+        self.align = Some(align);
+        self
+    }
+
+    #[must_use]
+    pub const fn justify(mut self, justify: Justify) -> Self {
+        self.justify = Some(justify);
+        self
+    }
+}
+
+/// Builder properties for an interactive popover list row.
+pub struct ListRow<E> {
+    pub label: String,
+    pub icon: Option<Icon>,
+    pub icon_tone: Option<Tone>,
+    pub meta: Option<String>,
+    pub selected: bool,
+    pub disabled: bool,
+    pub on_press: Option<E>,
+}
+
+impl<E> ListRow<E> {
+    #[must_use]
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            icon: None,
+            icon_tone: None,
+            meta: None,
+            selected: false,
+            disabled: false,
+            on_press: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn icon(mut self, icon: Icon) -> Self {
+        self.icon = Some(icon);
+        self
+    }
+
+    #[must_use]
+    pub const fn icon_tone(mut self, tone: Tone) -> Self {
+        self.icon_tone = Some(tone);
+        self
+    }
+
+    #[must_use]
+    pub fn meta(mut self, meta: impl Into<String>) -> Self {
+        self.meta = Some(meta.into());
+        self
+    }
+
+    #[must_use]
+    pub const fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub fn on_press(mut self, event: E) -> Self {
+        self.on_press = Some(event);
+        self
+    }
+}
+
+enum SliderBinding<E> {
+    Change(Rc<dyn Fn(Percent) -> E>),
+    Drag(Rc<dyn Fn(Percent, DragPhase) -> E>),
+}
+
+/// Builder properties for a continuous slider control.
+pub struct Slider<E> {
+    pub value: Percent,
+    pub label: String,
+    pub disabled: bool,
+    pub tone: Option<Tone>,
+    on_change: Option<SliderBinding<E>>,
+}
+
+impl<E> Slider<E> {
+    #[must_use]
+    pub fn new(value: Percent, label: impl Into<String>) -> Self {
+        Self {
+            value,
+            label: label.into(),
+            disabled: false,
+            tone: None,
+            on_change: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub const fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    #[must_use]
+    pub fn on_change(mut self, map: impl Fn(Percent) -> E + 'static) -> Self {
+        self.on_change = Some(SliderBinding::Change(Rc::new(map)));
+        self
+    }
+
+    #[must_use]
+    pub fn on_drag(mut self, map: impl Fn(Percent, DragPhase) -> E + 'static) -> Self {
+        self.on_change = Some(SliderBinding::Drag(Rc::new(map)));
+        self
+    }
+}
+
+/// Builder properties for a boolean toggle switch.
+pub struct Switch<E> {
+    pub checked: bool,
+    pub label: String,
+    pub disabled: bool,
+    pub on_toggle: Option<Rc<dyn Fn(bool) -> E>>,
+}
+
+impl<E> Switch<E> {
+    #[must_use]
+    pub fn new(checked: bool, label: impl Into<String>) -> Self {
+        Self {
+            checked,
+            label: label.into(),
+            disabled: false,
+            on_toggle: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub fn on_toggle(mut self, map: impl Fn(bool) -> E + 'static) -> Self {
+        self.on_toggle = Some(Rc::new(map));
+        self
+    }
+}
+
+/// Builder properties for an icon button.
+pub struct IconButton<E> {
+    pub icon: Icon,
+    pub label: String,
+    pub active: bool,
+    pub tone: Option<Tone>,
+    pub size: Option<f32>,
+    pub icon_size: Option<f32>,
+    pub round: bool,
+    pub on_press: Option<E>,
+}
+
+impl<E> IconButton<E> {
+    #[must_use]
+    pub fn new(icon: Icon, label: impl Into<String>) -> Self {
+        Self {
+            icon,
+            label: label.into(),
+            active: false,
+            tone: None,
+            size: None,
+            icon_size: None,
+            round: false,
+            on_press: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn active(mut self, active: bool) -> Self {
+        self.active = active;
+        self
+    }
+
+    #[must_use]
+    pub const fn tone(mut self, tone: Tone) -> Self {
+        self.tone = Some(tone);
+        self
+    }
+
+    #[must_use]
+    pub const fn size(mut self, size: f32) -> Self {
+        self.size = Some(size);
+        self
+    }
+
+    #[must_use]
+    pub const fn icon_size(mut self, size: f32) -> Self {
+        self.icon_size = Some(size);
+        self
+    }
+
+    #[must_use]
+    pub const fn round(mut self, round: bool) -> Self {
+        self.round = round;
+        self
+    }
+
+    #[must_use]
+    pub fn on_press(mut self, event: E) -> Self {
+        self.on_press = Some(event);
+        self
+    }
+}
+
+/// Builder properties for a mutually exclusive segmented control.
+pub struct Segmented<E> {
+    pub options: Vec<String>,
+    pub selected: u32,
+    pub disabled: bool,
+    pub on_select: Option<Rc<dyn Fn(u32) -> E>>,
+}
+
+impl<E> Segmented<E> {
+    #[must_use]
+    pub fn new<I, S>(options: I, selected: u32) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        Self {
+            options: options.into_iter().map(Into::into).collect(),
+            selected,
+            disabled: false,
+            on_select: None,
+        }
+    }
+
+    #[must_use]
+    pub const fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+
+    #[must_use]
+    pub fn on_select(mut self, map: impl Fn(u32) -> E + 'static) -> Self {
+        self.on_select = Some(Rc::new(map));
+        self
+    }
 }
 
 /// Arena builder accumulating [`UiNode`]s and action bindings during `GaryPlugin::render`.
@@ -30,24 +361,44 @@ pub struct Ui<E> {
     root: Option<NodeId>,
     scopes: Vec<Vec<NodeId>>,
     actions: ActionMap<E>,
-    surface_slot: NonZeroU16,
-    local_ids: LocalIdState,
+    action_base: u32,
+    next_local_action: u32,
+    action_overflowed: bool,
+}
+
+impl<E: Clone> Default for Ui<E> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<E: Clone> Ui<E> {
-    pub(crate) fn new(surface_slot: NonZeroU16) -> Self {
+    /// Creates a standalone UI builder whose action IDs start at `1`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_base(0)
+    }
+
+    /// Creates a UI builder whose action IDs stay disjoint across surfaces and stable per render.
+    #[must_use]
+    pub fn for_surface(surface: Surface) -> Self {
+        Self::with_base(surface.action_base())
+    }
+
+    fn with_base(action_base: u32) -> Self {
         Self {
             nodes: Vec::new(),
             root: None,
             scopes: Vec::new(),
             actions: ActionMap::default(),
-            surface_slot,
-            local_ids: LocalIdState::Next(NonZeroU16::MIN),
+            action_base,
+            next_local_action: 1,
+            action_overflowed: false,
         }
     }
 
     pub(crate) fn finish(self) -> Result<(Option<UiTree>, ActionMap<E>), String> {
-        if matches!(self.local_ids, LocalIdState::Overflowed) {
+        if self.action_overflowed {
             return Err("surface action id space exhausted".to_owned());
         }
         let tree = self.root.map(|root| UiTree {
@@ -58,21 +409,15 @@ impl<E: Clone> Ui<E> {
     }
 
     fn alloc_action(&mut self, binding: ActionBinding<E>) -> ActionId {
-        match self.local_ids {
-            LocalIdState::Next(local) => {
-                let id = (u32::from(self.surface_slot.get()) << 16) | u32::from(local.get());
-                self.local_ids = match local.checked_add(1) {
-                    Some(next) => LocalIdState::Next(next),
-                    None => LocalIdState::AtLimit,
-                };
-                self.actions.insert(id, binding);
-                id
-            }
-            LocalIdState::AtLimit | LocalIdState::Overflowed => {
-                self.local_ids = LocalIdState::Overflowed;
-                0
-            }
+        if self.next_local_action > MAX_ACTIONS_PER_SURFACE {
+            self.action_overflowed = true;
+            return 0;
         }
+        let local = self.next_local_action;
+        self.next_local_action = self.next_local_action.saturating_add(1);
+        let id = self.action_base.saturating_add(local);
+        self.actions.insert(id, binding);
+        id
     }
 
     fn push_node(&mut self, node: UiNode) -> NodeId {
@@ -339,11 +684,6 @@ impl<E: Clone> Ui<E> {
         self.push_col(props, Some(max_height), f);
     }
 
-    /// Shorthand for emitting a vertically scrollable column with spacing `gap` and `max_height`.
-    pub fn scroll_col(&mut self, gap: f32, max_height: f32, f: impl FnOnce(&mut Self)) {
-        self.col_scrollable(Stack::gap(gap), max_height, f);
-    }
-
     /// Emits a flexible empty spacer.
     pub fn spacer(&mut self) {
         self.push_node(UiNode::Spacer);
@@ -354,19 +694,9 @@ impl<E: Clone> Ui<E> {
         self.label(Label::new(text).size(size).tone(tone));
     }
 
-    /// Shorthand for emitting a muted tabular value readout label.
-    pub fn muted_value(&mut self, text: impl Into<String>) {
-        self.label(Label::new(text).size(11.0).tone(Tone::FgMuted).tabular());
-    }
-
     /// Shorthand for emitting a [`Symbol`] with `size` and `tone`.
     pub fn icon(&mut self, icon: Icon, size: f32, tone: Tone) {
         self.symbol(Symbol::new(icon).size(size).tone(tone));
-    }
-
-    /// Shorthand for emitting a vertical stack with spacing `gap`.
-    pub fn col_gap(&mut self, gap: f32, f: impl FnOnce(&mut Self)) {
-        self.col(Stack::gap(gap), f);
     }
 
     /// Shorthand for emitting a center-aligned space-between horizontal row.
@@ -377,26 +707,5 @@ impl<E: Clone> Ui<E> {
                 .justify(Justify::Between),
             f,
         );
-    }
-
-    /// Shorthand for a selectable list row with a trailing checkmark when `selected` is `true`.
-    pub fn selectable_row(
-        &mut self,
-        label: impl Into<String>,
-        icon: Icon,
-        selected: bool,
-        on_press: E,
-    ) {
-        let row = ListRow::new(label)
-            .icon(icon)
-            .selected(selected)
-            .on_press(on_press);
-        if selected {
-            self.list_row_with(row, |ui| {
-                ui.icon(Icon::Checkmark, 12.0, Tone::Fg);
-            });
-        } else {
-            self.list_row(row);
-        }
     }
 }
