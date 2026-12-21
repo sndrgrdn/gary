@@ -20,7 +20,16 @@ use rune::{Color, Cx, El, ElementInfo, Env, Runtime, col, encode_png_rgba8, row}
 
 use crate::driver::WasmRenderCtx;
 
-pub(crate) use interact::HeadlessInteraction;
+pub(crate) use interact::{HeadlessInteraction, InteractionOutcome};
+
+/// Per-frame rendering options for internal headless Rune passes.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FrameOptions {
+    pub scale: f32,
+    pub dark: bool,
+    pub render_png: bool,
+    pub collect_elements: bool,
+}
 
 /// Resolved typography for a rendered text element.
 #[derive(Debug, Clone, PartialEq)]
@@ -314,125 +323,83 @@ impl HeadlessEngine {
     fn render_el(
         &mut self,
         logical_size: (f32, f32),
-        scale: f32,
-        dark: bool,
-        render_png: bool,
-        collect_elements: bool,
+        opts: FrameOptions,
         build: impl Fn(&mut Cx<CachedHeadlessState>) -> El + 'static,
     ) -> Result<HeadlessFrame, String> {
-        let ((w, h), scale, pixel_size) = normalize_frame_size(logical_size, scale);
-        let (wp, hp) = pixel_size;
-        self.with_runtime((w, h), scale, dark, render_png, Box::new(build), |rt| {
-            let element_count = rt.elements().len();
-            let elements: Vec<HeadlessElement> = if collect_elements {
-                rt.elements()
-                    .iter()
-                    .map(HeadlessElement::from_rune)
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let overflow_warnings: Vec<String> = rt
-                .overflow_warnings()
-                .into_iter()
-                .map(|w| w.message)
-                .collect();
-            let png = if render_png {
-                Some(rasterize_runtime_png(rt, (wp, hp))?)
-            } else {
-                None
-            };
-            Ok(HeadlessFrame {
-                logical_size: (w, h),
-                pixel_size: (wp, hp),
-                scale,
-                element_count,
-                elements,
-                overflow_warnings,
-                png,
-            })
-        })
+        let ((w, h), scale, pixel_size) = normalize_frame_size(logical_size, opts.scale);
+        self.with_runtime(
+            (w, h),
+            scale,
+            opts.dark,
+            opts.render_png,
+            Box::new(build),
+            |rt| {
+                collect_frame(
+                    rt,
+                    (w, h),
+                    pixel_size,
+                    scale,
+                    opts.render_png,
+                    opts.collect_elements,
+                )
+            },
+        )
     }
 
     pub(crate) fn render_bar(
         &mut self,
         bar: crate::bar_layout::BarSnapshot,
-        scale: f32,
-        dark: bool,
-        render_png: bool,
-        collect_elements: bool,
+        opts: FrameOptions,
     ) -> Result<HeadlessFrame, String> {
         let size = (bar.display.frame.size.width as f32, bar.height);
-        self.render_el(size, scale, dark, render_png, collect_elements, move |cx| {
-            bar.render(cx)
-        })
+        self.render_el(size, opts, move |cx| bar.render(cx))
     }
 
     pub(crate) fn render_surface(
         &mut self,
         snapshot: SurfaceSnapshot,
         logical_size: (f32, f32),
-        scale: f32,
-        render_png: bool,
-        collect_elements: bool,
+        opts: FrameOptions,
     ) -> Result<HeadlessFrame, String> {
         let symbols = self.symbols.clone();
         let artwork_cache = self.artwork_cache.clone();
-        self.render_el(
-            logical_size,
-            scale,
-            true,
-            render_png,
-            collect_elements,
-            move |cx| {
-                col()
-                    .w_full()
-                    .h_full()
-                    .child(snapshot.runtime.render_surface_el(
-                        &snapshot.surface,
-                        &snapshot.tokens,
-                        cx,
-                        WasmRenderCtx {
-                            sink: None,
-                            symbols: symbols.as_ref(),
-                            artwork_cache: artwork_cache.as_ref(),
-                            failure_sink: None,
-                        },
-                    ))
-            },
-        )
+        self.render_el(logical_size, opts, move |cx| {
+            col()
+                .w_full()
+                .h_full()
+                .child(snapshot.runtime.render_surface_el(
+                    &snapshot.surface,
+                    &snapshot.tokens,
+                    cx,
+                    WasmRenderCtx {
+                        sink: None,
+                        symbols: symbols.as_ref(),
+                        artwork_cache: artwork_cache.as_ref(),
+                        failure_sink: None,
+                    },
+                ))
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render_wasm_tree(
         &mut self,
         tree: ValidatedTree,
         tokens: ThemeTokens,
         logical_size: (f32, f32),
-        scale: f32,
-        dark: bool,
-        render_png: bool,
-        collect_elements: bool,
+        opts: FrameOptions,
     ) -> Result<HeadlessFrame, String> {
         let symbols = self.symbols.clone();
-        self.render_el(
-            logical_size,
-            scale,
-            dark,
-            render_png,
-            collect_elements,
-            move |_cx| {
-                let body = render_tree_to_el(
-                    &tokens,
-                    &tree,
-                    RenderOptions::new().with_assets(RenderAssets {
-                        symbols: symbols.as_ref(),
-                        now_playing_artwork: None,
-                    }),
-                );
-                col().w_full().h_full().center().child(body)
-            },
-        )
+        self.render_el(logical_size, opts, move |_cx| {
+            let body = render_tree_to_el(
+                &tokens,
+                &tree,
+                RenderOptions::new().with_assets(RenderAssets {
+                    symbols: symbols.as_ref(),
+                    now_playing_artwork: None,
+                }),
+            );
+            col().w_full().h_full().center().child(body)
+        })
     }
 
     pub(crate) fn measure_bar_widget_rects(
@@ -514,25 +481,14 @@ impl HeadlessEngine {
     }
 }
 
-fn render_headless_inner<S: 'static>(
-    state: S,
-    view: fn(&S, &mut Cx<S>) -> El,
+fn collect_frame<S: 'static>(
+    rt: &mut Runtime<S>,
     logical_size: (f32, f32),
+    pixel_size: (u32, u32),
     scale: f32,
-    dark: bool,
     render_png: bool,
     collect_elements: bool,
 ) -> Result<HeadlessFrame, String> {
-    let ((w, h), scale, pixel_size) = normalize_frame_size(logical_size, scale);
-    let (wp, hp) = pixel_size;
-
-    let mut rt = Runtime::new(state, view, (w, h), Env::new(dark, scale));
-    rt.transparent = true;
-    if render_png {
-        attach_text(&mut rt.text.atlas);
-    }
-    let _ = rt.frame(0.0);
-
     let element_count = rt.elements().len();
     let elements: Vec<HeadlessElement> = if collect_elements {
         rt.elements()
@@ -547,16 +503,14 @@ fn render_headless_inner<S: 'static>(
         .into_iter()
         .map(|w| w.message)
         .collect();
-
     let png = if render_png {
-        Some(rasterize_runtime_png(&mut rt, (wp, hp))?)
+        Some(rasterize_runtime_png(rt, pixel_size)?)
     } else {
         None
     };
-
     Ok(HeadlessFrame {
-        logical_size: (w, h),
-        pixel_size: (wp, hp),
+        logical_size,
+        pixel_size,
         scale,
         element_count,
         elements,
@@ -565,31 +519,46 @@ fn render_headless_inner<S: 'static>(
     })
 }
 
+fn render_headless_inner<S: 'static>(
+    state: S,
+    view: fn(&S, &mut Cx<S>) -> El,
+    logical_size: (f32, f32),
+    opts: FrameOptions,
+) -> Result<HeadlessFrame, String> {
+    let ((w, h), scale, pixel_size) = normalize_frame_size(logical_size, opts.scale);
+
+    let mut rt = Runtime::new(state, view, (w, h), Env::new(opts.dark, scale));
+    rt.transparent = true;
+    if opts.render_png {
+        attach_text(&mut rt.text.atlas);
+    }
+    let _ = rt.frame(0.0);
+
+    collect_frame(
+        &mut rt,
+        (w, h),
+        pixel_size,
+        scale,
+        opts.render_png,
+        opts.collect_elements,
+    )
+}
+
 /// Renders a plugin surface headlessly using a temporary [`HeadlessEngine`].
 pub(crate) fn render_surface_headless(
     vm: Rc<PluginVm>,
     surface: &str,
     logical_size: (f32, f32),
-    scale: f32,
-    dark: bool,
-    render_png: bool,
-    collect_elements: bool,
+    opts: FrameOptions,
 ) -> Result<HeadlessFrame, String> {
     let mut engine = HeadlessEngine::new();
     let surface_name = surface.to_owned();
-    engine.render_el(
-        logical_size,
-        scale,
-        dark,
-        render_png,
-        collect_elements,
-        move |cx| {
-            col()
-                .w_full()
-                .h_full()
-                .child(surface_el(&vm, &surface_name, cx))
-        },
-    )
+    engine.render_el(logical_size, opts, move |cx| {
+        col()
+            .w_full()
+            .h_full()
+            .child(surface_el(&vm, &surface_name, cx))
+    })
 }
 
 /// Renders one Rune view headlessly, returning the laid-out element tree, overflow warnings, and
@@ -602,7 +571,17 @@ pub fn render_headless<S: 'static>(
     dark: bool,
     render_png: bool,
 ) -> Result<HeadlessFrame, String> {
-    render_headless_inner(state, view, logical_size, scale, dark, render_png, true)
+    render_headless_inner(
+        state,
+        view,
+        logical_size,
+        FrameOptions {
+            scale,
+            dark,
+            render_png,
+            collect_elements: true,
+        },
+    )
 }
 
 fn rasterize_runtime_png<S: 'static>(

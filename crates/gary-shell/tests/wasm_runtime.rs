@@ -194,7 +194,6 @@ fn shell_driver_runs_probe_wasm_lifecycle_media_keys_and_cli_inspect() {
     );
     driver.check_invariants().expect("invariants after clock");
 
-    // Hardware media key opens OSD overlay and arms a 1500ms dismiss timer.
     driver.dispatch(
         Instant::from_millis(20),
         WallTime::EPOCH,
@@ -219,7 +218,6 @@ fn shell_driver_runs_probe_wasm_lifecycle_media_keys_and_cli_inspect() {
     );
     assert!(driver.next_timer_deadline().is_some());
 
-    // Firing the OSD hide timer parks the OSD surface.
     let fired = driver.fire_due_timers(Instant::from_millis(2_000), WallTime::EPOCH);
     assert!(fired >= 1, "osd hide timer must fire");
     let park_cmds = driver.drain_overlay_commands();
@@ -235,7 +233,6 @@ fn shell_driver_runs_probe_wasm_lifecycle_media_keys_and_cli_inspect() {
         .check_invariants()
         .expect("invariants after osd park");
 
-    // Expiring the 60s park timer unmounts the surface cleanly.
     let _expired = driver.fire_due_timers(Instant::from_millis(70_000), WallTime::EPOCH);
     let unmount_cmds = driver.drain_overlay_commands();
     assert!(
@@ -247,7 +244,6 @@ fn shell_driver_runs_probe_wasm_lifecycle_media_keys_and_cli_inspect() {
         "park expiration must unmount osd surface: {unmount_cmds:?}"
     );
 
-    // CLI inspect Click on the Wasm bar widget toggles `"main"` open.
     drop(driver.take_dirty_overlays());
     let click_bar = send_ipc(
         &mut driver,
@@ -274,7 +270,6 @@ fn shell_driver_runs_probe_wasm_lifecycle_media_keys_and_cli_inspect() {
         "sibling bar-widget must be notified and dirtied when popover opens"
     );
 
-    // CLI inspect Action on the Wasm `"main"` popover toggles audio mute and records host mutation.
     drop(fake.take_mutations());
     let mute_resp = send_ipc(
         &mut driver,
@@ -297,7 +292,6 @@ fn shell_driver_runs_probe_wasm_lifecycle_media_keys_and_cli_inspect() {
         "expected SetAudioMuted(Output, true), got: {mutations:?}"
     );
 
-    // CLI inspect Click on `builtin.bar` toggles `"main"` closed cleanly.
     drop(driver.drain_overlay_commands());
     let click_builtin = send_ipc(
         &mut driver,
@@ -322,7 +316,6 @@ fn shell_driver_runs_probe_wasm_lifecycle_media_keys_and_cli_inspect() {
         "second bar click must toggle main popover closed: {close_main:?}"
     );
 
-    // CLI inspect Scroll on the Wasm bar widget changes volume and summons `"osd"`.
     let scroll_resp = send_ipc(
         &mut driver,
         70_400,
@@ -387,7 +380,6 @@ fn keep_last_good_preserves_running_wasm_vm_on_corrupt_hot_reload() {
     assert_eq!(driver.loaded_vm_count(), 1);
     driver.check_invariants().expect("invariants before reload");
 
-    // Corrupt the wasm binary on disk and hot-reload.
     fs::write(plugin_dir.join("probe.wasm"), b"corrupt wasm bytes").expect("corrupt wasm");
     let reload = send_ipc(
         &mut driver,
@@ -398,14 +390,12 @@ fn keep_last_good_preserves_running_wasm_vm_on_corrupt_hot_reload() {
     );
     assert_eq!(reload["status"], "ok");
 
-    // Old healthy VM must remain loaded and consistent with Shell::slots().
     driver
         .check_invariants()
         .expect("invariants after failed hot reload");
     assert!(driver.has_plugin_vm(&probe_id));
     assert_eq!(driver.loaded_vm_count(), 1);
 
-    // Old VM continues rendering the bar cleanly.
     let mut rt = Runtime::new(
         BarState { driver },
         bar_view,
@@ -464,7 +454,6 @@ fn power_awake_survives_hot_reload_and_releases_when_plugin_stops() {
     let power_id = PluginId::parse("user.power").expect("power id");
     drop(driver.take_dirty_overlays());
 
-    // Select `"Display"` on the Segmented control to activate stay-awake.
     let resp = send_ipc(
         &mut driver,
         100,
@@ -488,7 +477,6 @@ fn power_awake_survives_hot_reload_and_releases_when_plugin_stops() {
         .check_invariants()
         .expect("invariants after awake on");
 
-    // Hot-reloading the owning plugin preserves stay-awake.
     let reload = send_ipc(
         &mut driver,
         200,
@@ -506,7 +494,6 @@ fn power_awake_survives_hot_reload_and_releases_when_plugin_stops() {
         .check_invariants()
         .expect("invariants after hot reload");
 
-    // Disabling the owning plugin releases stay-awake back to Off.
     let paths = GaryPaths::under_root(&root);
     fs::write(
         paths.shell_config(),
@@ -559,7 +546,6 @@ fn bluetooth_discovery_holder_is_released_on_stop() {
     let bt_id = PluginId::parse("user.bt").expect("bt id");
     let expected_holder = SlotKey::new(bt_id.clone(), PluginKind::Menu).to_string();
 
-    // Toggling "Radio Power" off then on calls bluetooth.discover(true) with holder = slot.to_string().
     let main_addr = SurfaceAddress::new(bt_id, SurfaceName::parse("main").expect("main"));
     let off_resp = send_ipc(
         &mut driver,
@@ -591,7 +577,6 @@ fn bluetooth_discovery_holder_is_released_on_stop() {
         "expected BluetoothDiscover({expected_holder}, true), got: {start_mutations:?}"
     );
 
-    // Disabling plugin via config reload emits StopVm and releases slot's Bluetooth holder.
     let paths = GaryPaths::under_root(&root);
     fs::write(paths.shell_config(), r#"{ "enabled": [] }"#).expect("disable bt");
     driver
@@ -630,7 +615,6 @@ fn cancelled_wasm_timer_does_not_fire() {
     let mut driver = boot_driver(&root, r#"{ "enabled": ["user.osd"] }"#);
     let osd_id = PluginId::parse("user.osd").expect("osd id");
 
-    // Two VolumeUp presses on the same tick cancel timer #1 and arm timer #2.
     driver.dispatch(
         Instant::from_millis(100),
         WallTime::EPOCH,
@@ -652,7 +636,6 @@ fn cancelled_wasm_timer_does_not_fire() {
         },
     );
 
-    // Hiding the OSD cancels timer #2 via on_surface_closed("osd").
     driver.dispatch(
         Instant::from_millis(100),
         WallTime::EPOCH,
@@ -673,7 +656,6 @@ fn check_plugin_dir_validates_probe_wasm_and_catches_failures() {
     let valid_dir = root.join("valid");
     fs::create_dir_all(valid_dir.join("target")).expect("mkdir valid + target");
     fs::copy(probe_wasm_path(), valid_dir.join("probe.wasm")).expect("copy probe.wasm");
-    // Unrelated script under target/ must be ignored when all entry points are Wasm.
     fs::write(
         valid_dir.join("target/unrelated.ts"),
         r#"import * as x from "@gary/nonexistent";"#,
@@ -717,7 +699,6 @@ fn check_plugin_dir_validates_probe_wasm_and_catches_failures() {
         report.surfaces
     );
 
-    // Manifest with corrupt Wasm bytes must fail check_plugin_dir.
     let bad_dir = root.join("corrupt");
     fs::create_dir_all(&bad_dir).expect("mkdir corrupt");
     fs::write(bad_dir.join("probe.wasm"), b"corrupt wasm bytes").expect("write corrupt");

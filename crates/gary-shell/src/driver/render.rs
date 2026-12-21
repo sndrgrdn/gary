@@ -10,7 +10,7 @@ use gary_types::{
 use crate::bar_layout::{
     BarSnapshot, bar_section_key, build_bar_el, default_size_for_kind, rgba_to_rune_color,
 };
-use crate::driver::{ShellDriver, SlotRuntime, WasmRenderCtx};
+use crate::driver::{LoadedVm, ShellDriver, SlotRuntime, WasmRenderCtx};
 
 impl ShellDriver {
     /// Applies a live theme preview in memory with zero disk writes, repainting the bar and all
@@ -227,6 +227,21 @@ impl ShellDriver {
         None
     }
 
+    fn live_wasm_render_ctx<'a>(
+        &'a self,
+        slot: &'a SlotKey,
+        loaded: &LoadedVm,
+        with_artwork: bool,
+    ) -> WasmRenderCtx<'a> {
+        let is_wasm = loaded.runtime.is_wasm();
+        WasmRenderCtx {
+            sink: is_wasm.then(|| self.wasm_event_sink(slot)),
+            symbols: Some(&self.symbol_resolver),
+            artwork_cache: with_artwork.then_some(&self.artwork_cache),
+            failure_sink: is_wasm.then_some((slot, loaded.vm_id, &self.wasm_render_failures)),
+        }
+    }
+
     /// Renders the built-in 5-section bar for `display_index` into a Rune `El`.
     pub fn render_bar<S: 'static>(&self, display_index: usize, cx: &mut rune::Cx<S>) -> rune::El {
         let Some(display) = self.shell.surfaces().displays().get(display_index) else {
@@ -248,20 +263,11 @@ impl ShellDriver {
             if let Some(slots) = self.bar_slots.get(&section) {
                 for key in slots {
                     if let Some(loaded) = self.vms.get(key) {
-                        let is_wasm = loaded.runtime.is_wasm();
-                        let sink = is_wasm.then(|| self.wasm_event_sink(key));
-                        let failure_sink =
-                            is_wasm.then_some((key, loaded.vm_id, &self.wasm_render_failures));
                         group = group.child(loaded.runtime.render_bar_el(
                             &key.plugin,
                             &self.theme_tokens,
                             cx,
-                            WasmRenderCtx {
-                                sink,
-                                symbols: Some(&self.symbol_resolver),
-                                artwork_cache: None,
-                                failure_sink,
-                            },
+                            self.live_wasm_render_ctx(key, loaded, false),
                         ));
                     }
                 }
@@ -303,19 +309,11 @@ impl ShellDriver {
         cx: &rune::Cx<S>,
     ) -> rune::El {
         self.vms.get(slot).map_or_else(rune::el, |loaded| {
-            let is_wasm = loaded.runtime.is_wasm();
-            let sink = is_wasm.then(|| self.wasm_event_sink(slot));
-            let failure_sink = is_wasm.then_some((slot, loaded.vm_id, &self.wasm_render_failures));
             loaded.runtime.render_surface_el(
                 surface,
                 &self.theme_tokens,
                 cx,
-                WasmRenderCtx {
-                    sink,
-                    symbols: Some(&self.symbol_resolver),
-                    artwork_cache: Some(&self.artwork_cache),
-                    failure_sink,
-                },
+                self.live_wasm_render_ctx(slot, loaded, true),
             )
         })
     }

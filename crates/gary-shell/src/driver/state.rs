@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use gary_core::VmId;
 use gary_protocol::ProcessExit;
@@ -18,6 +18,21 @@ use gary_wasm::{
 pub(crate) type WasmRenderFailures = Rc<RefCell<Vec<(SlotKey, VmId, String)>>>;
 pub(crate) type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 pub(crate) type WakeSlot = Arc<Mutex<Option<WakeCallback>>>;
+
+pub(crate) fn set_wake(slot: &WakeSlot, cb: WakeCallback) {
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(cb);
+}
+
+pub(crate) fn fire_wake(slot: &WakeSlot) {
+    let cb = slot
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .cloned();
+    if let Some(wake) = cb {
+        wake();
+    }
+}
 
 pub(crate) struct WasmRenderCtx<'a> {
     pub sink: Option<UiEventSink>,

@@ -162,10 +162,11 @@ impl ShellDriver {
         next.push_back(Event::VmLoaded { slot, vm: vm_id });
     }
 
-    pub(crate) fn evict_loaded_slot(
+    pub(crate) fn remove_loaded_slot(
         &mut self,
         now: Instant,
         slot: &SlotKey,
+        clear_hotkeys: bool,
         next: &mut VecDeque<Event>,
     ) {
         if let Some(removed) = self.vms.remove(slot) {
@@ -175,7 +176,9 @@ impl ShellDriver {
             if removed.runtime.is_wasm() {
                 self.platform.stop_plugin_resources(&slot.to_string());
             }
-            self.queue_clear_slot_hotkeys(slot, next);
+            if clear_hotkeys {
+                self.queue_clear_slot_hotkeys(slot, next);
+            }
             self.release_slot_input_holds(slot);
             if !self.has_plugin_vm(&slot.plugin) {
                 self.platform
@@ -184,6 +187,15 @@ impl ShellDriver {
             }
             self.mark_slot_dirty(slot);
         }
+    }
+
+    pub(crate) fn evict_loaded_slot(
+        &mut self,
+        now: Instant,
+        slot: &SlotKey,
+        next: &mut VecDeque<Event>,
+    ) {
+        self.remove_loaded_slot(now, slot, true, next);
     }
 
     pub(crate) fn queue_clear_slot_hotkeys(&self, slot: &SlotKey, next: &mut VecDeque<Event>) {

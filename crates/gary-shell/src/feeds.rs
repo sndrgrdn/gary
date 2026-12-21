@@ -69,13 +69,7 @@ impl TopicFeedScheduler {
         wall: WallTime,
     ) -> Option<TopicPayload> {
         let entry = self.active.get_mut(topic)?;
-        if matches!(topic, Topic::Capability(tc) if tc.get() == CapabilityName::Clock) {
-            let subsec_us = wall.as_micros().rem_euclid(1_000_000) as u64;
-            let rem_us = 1_000_000u64.saturating_sub(subsec_us).max(1_000);
-            entry.next_due = now.saturating_add(Duration::from_micros(rem_us));
-        } else {
-            entry.next_due = now.saturating_add(entry.cadence);
-        }
+        entry.next_due = next_deadline_for(topic, entry.cadence, now, wall);
         sample_topic_if_changed(platform, topic, wall, &mut entry.last_value)
     }
 
@@ -101,14 +95,7 @@ impl TopicFeedScheduler {
             if entry.next_due > now {
                 continue;
             }
-            if matches!(topic, Topic::Capability(tc) if tc.get() == CapabilityName::Clock) {
-                // Align next clock tick to the exact next wall-clock second boundary.
-                let subsec_us = wall.as_micros().rem_euclid(1_000_000) as u64;
-                let rem_us = 1_000_000u64.saturating_sub(subsec_us).max(1_000);
-                entry.next_due = now.saturating_add(Duration::from_micros(rem_us));
-            } else {
-                entry.next_due = now.saturating_add(entry.cadence);
-            }
+            entry.next_due = next_deadline_for(topic, entry.cadence, now, wall);
             if let Some(changed) =
                 sample_topic_if_changed(platform, topic, wall, &mut entry.last_value)
             {
@@ -328,13 +315,30 @@ fn sample_topic_if_changed(
     }
 }
 
-pub(crate) fn clock_snapshot_for_wall(wall: WallTime, utc_offset_secs: i32) -> ClockSnapshot {
+fn next_deadline_for(topic: &Topic, cadence: Duration, now: Instant, wall: WallTime) -> Instant {
+    if matches!(topic, Topic::Capability(tc) if tc.get() == CapabilityName::Clock) {
+        let subsec_us = wall.as_micros().rem_euclid(1_000_000) as u64;
+        let rem_us = 1_000_000u64.saturating_sub(subsec_us).max(1_000);
+        now.saturating_add(Duration::from_micros(rem_us))
+    } else {
+        now.saturating_add(cadence)
+    }
+}
+
+fn decompose_wall_clock(wall: WallTime, utc_offset_secs: i32) -> (i64, i64, i64, i64) {
     let utc_secs = wall.as_micros().div_euclid(1_000_000);
     let local_secs = utc_secs.saturating_add(i64::from(utc_offset_secs));
     let day_secs = local_secs.rem_euclid(86_400);
-    let hour = day_secs / 3_600;
-    let minute = (day_secs % 3_600) / 60;
-    let second = day_secs % 60;
+    (
+        utc_secs,
+        day_secs / 3_600,
+        (day_secs % 3_600) / 60,
+        day_secs % 60,
+    )
+}
+
+pub(crate) fn clock_snapshot_for_wall(wall: WallTime, utc_offset_secs: i32) -> ClockSnapshot {
+    let (utc_secs, hour, minute, second) = decompose_wall_clock(wall, utc_offset_secs);
     let formatted_text: Arc<str> = Arc::from(format!("{hour:02}:{minute:02}"));
     ClockSnapshot {
         unix: utc_secs,
@@ -351,12 +355,7 @@ fn clock_snapshot_from_wall(
     utc_offset_secs: i32,
     slot: &Option<TopicPayload>,
 ) -> Option<TopicPayload> {
-    let utc_secs = wall.as_micros().div_euclid(1_000_000);
-    let local_secs = utc_secs.saturating_add(i64::from(utc_offset_secs));
-    let day_secs = local_secs.rem_euclid(86_400);
-    let hour = day_secs / 3_600;
-    let minute = (day_secs % 3_600) / 60;
-    let second = day_secs % 60;
+    let (utc_secs, hour, minute, second) = decompose_wall_clock(wall, utc_offset_secs);
     if let Some(TopicPayload::Clock(prev)) = slot.as_ref()
         && prev.unix == utc_secs
         && prev.hour == hour

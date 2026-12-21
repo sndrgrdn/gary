@@ -4,18 +4,18 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use gary_core::{Event, VmId};
 use gary_types::{
-    AwakeMode, CapabilityName, Instant, SlotKey, SurfaceAddress, SurfaceName, Topic,
+    AwakeMode, CapabilityName, Instant, Platform, SlotKey, SurfaceAddress, SurfaceName, Topic,
     TopicCapability,
 };
 use gary_wasm::{HostCommand, UiEvent, UiEventSink, WasmEngine, WasmPluginSlot};
 
-use crate::driver::state::WakeSlot;
+use crate::driver::state::{WakeSlot, fire_wake};
 use crate::driver::wasm_async::WasmAsyncOutcome;
 use crate::driver::{LoadedVm, ManifestBindings, ShellDriver, SlotRuntime};
 
@@ -28,14 +28,7 @@ fn push_wasm_ui_event(
     ev: UiEvent,
 ) {
     queue.borrow_mut().push((slot, ev));
-    let cb = wake
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .cloned();
-    if let Some(wake_cb) = cb {
-        wake_cb();
-    }
+    fire_wake(wake);
 }
 
 fn wants_power_awake(bindings: &ManifestBindings) -> bool {
@@ -379,6 +372,20 @@ impl ShellDriver {
         }
     }
 
+    fn spawn_wasm_action(
+        &mut self,
+        slot: SlotKey,
+        label: &'static str,
+        refresh: Option<CapabilityName>,
+        task: impl FnOnce(Arc<dyn Platform>) -> Result<(), String> + Send + 'static,
+    ) {
+        if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
+            let platform = Arc::clone(&self.platform);
+            self.wasm_async
+                .run_action(slot, vm_id, label, refresh, move || task(platform));
+        }
+    }
+
     pub(crate) fn apply_wasm_commands(
         &mut self,
         now: Instant,
@@ -454,85 +461,57 @@ impl ShellDriver {
                     }
                 }
                 HostCommand::SelectAirplay(name) => {
-                    if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
-                        let platform = Arc::clone(&self.platform);
-                        self.wasm_async.run_action(
-                            slot,
-                            vm_id,
-                            "select_airplay",
-                            Some(CapabilityName::Audio),
-                            move || platform.select_airplay(&name),
-                        );
-                    }
+                    self.spawn_wasm_action(
+                        slot,
+                        "select_airplay",
+                        Some(CapabilityName::Audio),
+                        move |platform| platform.select_airplay(&name),
+                    );
                 }
                 HostCommand::BluetoothConnect(address) => {
-                    if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
-                        let platform = Arc::clone(&self.platform);
-                        self.wasm_async.run_action(
-                            slot,
-                            vm_id,
-                            "bluetooth_connect",
-                            Some(CapabilityName::Bluetooth),
-                            move || platform.bluetooth_connect(&address).map(|_| ()),
-                        );
-                    }
+                    self.spawn_wasm_action(
+                        slot,
+                        "bluetooth_connect",
+                        Some(CapabilityName::Bluetooth),
+                        move |platform| platform.bluetooth_connect(&address).map(|_| ()),
+                    );
                 }
                 HostCommand::BluetoothDisconnect(address) => {
-                    if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
-                        let platform = Arc::clone(&self.platform);
-                        self.wasm_async.run_action(
-                            slot,
-                            vm_id,
-                            "bluetooth_disconnect",
-                            Some(CapabilityName::Bluetooth),
-                            move || platform.bluetooth_disconnect(&address).map(|_| ()),
-                        );
-                    }
+                    self.spawn_wasm_action(
+                        slot,
+                        "bluetooth_disconnect",
+                        Some(CapabilityName::Bluetooth),
+                        move |platform| platform.bluetooth_disconnect(&address).map(|_| ()),
+                    );
                 }
                 HostCommand::BluetoothPair(address) => {
-                    if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
-                        let platform = Arc::clone(&self.platform);
-                        self.wasm_async.run_action(
-                            slot,
-                            vm_id,
-                            "bluetooth_pair",
-                            Some(CapabilityName::Bluetooth),
-                            move || platform.bluetooth_pair(&address).map(|_| ()),
-                        );
-                    }
+                    self.spawn_wasm_action(
+                        slot,
+                        "bluetooth_pair",
+                        Some(CapabilityName::Bluetooth),
+                        move |platform| platform.bluetooth_pair(&address).map(|_| ()),
+                    );
                 }
                 HostCommand::WifiJoin { ssid, password } => {
-                    if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
-                        let platform = Arc::clone(&self.platform);
-                        self.wasm_async.run_action(
-                            slot,
-                            vm_id,
-                            "wifi_join",
-                            Some(CapabilityName::WiFi),
-                            move || platform.wifi_join(&ssid, password.as_deref()).map(|_| ()),
-                        );
-                    }
+                    self.spawn_wasm_action(
+                        slot,
+                        "wifi_join",
+                        Some(CapabilityName::WiFi),
+                        move |platform| platform.wifi_join(&ssid, password.as_deref()).map(|_| ()),
+                    );
                 }
                 HostCommand::WifiForget(ssid) => {
-                    if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
-                        let platform = Arc::clone(&self.platform);
-                        self.wasm_async.run_action(
-                            slot,
-                            vm_id,
-                            "wifi_forget",
-                            Some(CapabilityName::WiFi),
-                            move || platform.wifi_forget(&ssid).map(|_| ()),
-                        );
-                    }
+                    self.spawn_wasm_action(
+                        slot,
+                        "wifi_forget",
+                        Some(CapabilityName::WiFi),
+                        move |platform| platform.wifi_forget(&ssid).map(|_| ()),
+                    );
                 }
                 HostCommand::PowerExecute(action) => {
-                    if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
-                        let platform = Arc::clone(&self.platform);
-                        self.wasm_async
-                            .run_action(slot, vm_id, "power_execute", None, move || {
-                                platform.power_action(action)
-                            });
-                    }
+                    self.spawn_wasm_action(slot, "power_execute", None, move |platform| {
+                        platform.power_action(action)
+                    });
                 }
             }
         }
@@ -561,29 +540,16 @@ impl ShellDriver {
             }
             match item.outcome {
                 WasmAsyncOutcome::WifiScan(res) => {
-                    let delivered = self.invoke_wasm_slot(
-                        now,
-                        &item.slot,
-                        "wifi scan",
-                        queue,
-                        |w| match &res {
-                            Ok(list) => w.deliver_wifi_scan(Ok(list.as_slice())),
-                            Err(err) => w.deliver_wifi_scan(Err(err.as_str())),
-                        },
-                    );
-                    if delivered {
+                    if self.invoke_wasm_slot(now, &item.slot, "wifi scan", queue, |w| {
+                        w.deliver_wifi_scan(res.as_deref().map_err(String::as_str))
+                    }) {
                         self.mark_slot_dirty(&item.slot);
                     }
                 }
                 WasmAsyncOutcome::AirplayTargets(res) => {
-                    let delivered =
-                        self.invoke_wasm_slot(now, &item.slot, "airplay targets", queue, |w| {
-                            match &res {
-                                Ok(list) => w.deliver_airplay_targets(Ok(list.as_slice())),
-                                Err(err) => w.deliver_airplay_targets(Err(err.as_str())),
-                            }
-                        });
-                    if delivered {
+                    if self.invoke_wasm_slot(now, &item.slot, "airplay targets", queue, |w| {
+                        w.deliver_airplay_targets(res.as_deref().map_err(String::as_str))
+                    }) {
                         self.mark_slot_dirty(&item.slot);
                     }
                 }
@@ -828,8 +794,8 @@ mod tests {
     }
 
     #[test]
-    fn same_tick_timer_cancel_skips_second_timer_in_same_fire_pass() {
-        let (root, _fake, mut driver, slot) = temp_driver_with_probe("same-tick-cancel");
+    fn future_wasm_timer_stays_armed_until_deadline() {
+        let (root, _fake, mut driver, slot) = temp_driver_with_probe("timer-deadline");
         let t0 = Instant::from_millis(50);
         let mut q = VecDeque::new();
         assert!(
@@ -846,18 +812,13 @@ mod tests {
         assert_eq!(driver.wasm_timers.len(), 1);
         let (&(_, tok1), &deadline) = driver.wasm_timers.iter().next().expect("armed timer");
 
-        driver.wasm_timers.remove(&(slot.clone(), tok1));
+        let before = Instant::from_nanos(deadline.as_nanos().saturating_sub(1_000_000));
         let mut q2 = VecDeque::new();
-        let fired = driver.fire_due_wasm_timers(deadline, &mut q2);
-        assert_eq!(fired, 0);
+        assert_eq!(driver.fire_due_wasm_timers(before, &mut q2), 0);
+        assert!(driver.wasm_timers.contains_key(&(slot.clone(), tok1)));
 
-        driver.wasm_timers.insert(
-            (slot.clone(), tok1),
-            deadline.saturating_add(Duration::from_secs(5)),
-        );
-        let fired_future = driver.fire_due_wasm_timers(deadline, &mut q2);
-        assert_eq!(fired_future, 0);
-        assert!(driver.wasm_timers.contains_key(&(slot, tok1)));
+        assert_eq!(driver.fire_due_wasm_timers(deadline, &mut q2), 1);
+        assert!(!driver.wasm_timers.contains_key(&(slot, tok1)));
         driver.check_invariants().expect("invariants");
         drop(fs::remove_dir_all(&root));
     }

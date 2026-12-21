@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gary_core::Event;
 use gary_protocol::{Request, Response};
+use gary_script::PluginVm;
 use gary_types::{Instant, PluginId, PluginKind, SlotKey, WallTime};
 use rune_psychoscript::Data;
 
@@ -11,13 +12,12 @@ use crate::driver::{IpcInbox, ShellDriver};
 use crate::inspect;
 
 impl ShellDriver {
-    pub(crate) fn dispatch_call_data(
+    fn dispatch_script_call<T>(
         &mut self,
         plugin: &PluginId,
         kind: Option<PluginKind>,
-        method: &str,
-        args: Vec<Data>,
-    ) -> Result<Data, String> {
+        mut invoke: impl FnMut(&PluginVm) -> Result<T, String>,
+    ) -> Result<T, String> {
         if let Some(k) = kind {
             let key = SlotKey::new(plugin.clone(), k);
             let Some(loaded) = self.vms.get(&key) else {
@@ -26,7 +26,7 @@ impl ShellDriver {
             let Some(vm) = loaded.runtime.as_script() else {
                 return Err(format!("slot {key} is a Wasm plugin"));
             };
-            let res = vm.call_data(method, args).map_err(|e| e.message);
+            let res = invoke(vm);
             if res.is_ok() {
                 self.mark_slot_dirty(&key);
             }
@@ -42,18 +42,30 @@ impl ShellDriver {
                 first_err.get_or_insert_with(|| format!("slot {key} is a Wasm plugin"));
                 continue;
             };
-            match vm.call_data(method, args.clone()) {
+            match invoke(vm) {
                 Ok(val) => {
                     self.mark_slot_dirty(&key);
                     return Ok(val);
                 }
-                Err(e) if e.message.starts_with("no function ") => {
-                    first_err.get_or_insert(e.message);
+                Err(msg) if msg.starts_with("no function ") => {
+                    first_err.get_or_insert(msg);
                 }
-                Err(e) => return Err(e.message),
+                Err(msg) => return Err(msg),
             }
         }
         Err(first_err.unwrap_or_else(|| format!("no running VM for plugin {plugin}")))
+    }
+
+    pub(crate) fn dispatch_call_data(
+        &mut self,
+        plugin: &PluginId,
+        kind: Option<PluginKind>,
+        method: &str,
+        args: Vec<Data>,
+    ) -> Result<Data, String> {
+        self.dispatch_script_call(plugin, kind, |vm| {
+            vm.call_data(method, args.clone()).map_err(|e| e.message)
+        })
     }
 
     /// Invokes an exported method on a running plugin VM (targeting `kind` or searching `HANDLER_ORDER`).
@@ -64,42 +76,9 @@ impl ShellDriver {
         method: &str,
         args: &[serde_json::Value],
     ) -> Result<serde_json::Value, String> {
-        if let Some(k) = kind {
-            let key = SlotKey::new(plugin.clone(), k);
-            let Some(loaded) = self.vms.get(&key) else {
-                return Err(format!("slot {key} is not loaded"));
-            };
-            let Some(vm) = loaded.runtime.as_script() else {
-                return Err(format!("slot {key} is a Wasm plugin"));
-            };
-            let res = vm.call_json(method, args).map_err(|e| e.message);
-            if res.is_ok() {
-                self.mark_slot_dirty(&key);
-            }
-            return res;
-        }
-        let mut first_err: Option<String> = None;
-        for k in PluginKind::HANDLER_ORDER {
-            let key = SlotKey::new(plugin.clone(), k);
-            let Some(loaded) = self.vms.get(&key) else {
-                continue;
-            };
-            let Some(vm) = loaded.runtime.as_script() else {
-                first_err.get_or_insert_with(|| format!("slot {key} is a Wasm plugin"));
-                continue;
-            };
-            match vm.call_json(method, args) {
-                Ok(val) => {
-                    self.mark_slot_dirty(&key);
-                    return Ok(val);
-                }
-                Err(e) if e.message.starts_with("no function ") => {
-                    first_err.get_or_insert(e.message);
-                }
-                Err(e) => return Err(e.message),
-            }
-        }
-        Err(first_err.unwrap_or_else(|| format!("no running VM for plugin {plugin}")))
+        self.dispatch_script_call(plugin, kind, |vm| {
+            vm.call_json(method, args).map_err(|e| e.message)
+        })
     }
 
     /// Handles one synchronous NDJSON IPC request line and returns the NDJSON response line.

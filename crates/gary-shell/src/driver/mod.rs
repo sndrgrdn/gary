@@ -19,7 +19,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use gary_caps::{CapCommand, CapabilityRegistry};
@@ -160,14 +160,7 @@ impl ShellDriver {
         let artwork_cache = Rc::new(RefCell::new(gary_wasm::ArtworkCache::new(Arc::new(
             move || {
                 artwork_ready_cb.store(true, Ordering::Release);
-                let cb = wake_for_artwork
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .as_ref()
-                    .cloned();
-                if let Some(wake) = cb {
-                    wake();
-                }
+                state::fire_wake(&wake_for_artwork);
             },
         ))));
         let theme_tokens = gary_ui::ThemeTokens::from_theme(&disk.theme);
@@ -370,7 +363,7 @@ impl ShellDriver {
     pub fn set_command_wake(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
         self.capabilities.set_on_command(Arc::clone(&cb));
         self.bridge.set_on_publish(Arc::clone(&cb));
-        *self.ui_wake.lock().unwrap_or_else(PoisonError::into_inner) = Some(cb);
+        state::set_wake(&self.ui_wake, cb);
         self.wasm_async.set_background(true);
     }
 

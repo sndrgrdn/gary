@@ -5,12 +5,25 @@ use std::fs;
 use std::path::Path;
 
 use crate::driver::ShellDriver;
-use crate::headless::{HeadlessInteraction, SurfaceSnapshot};
+use crate::headless::{FrameOptions, HeadlessInteraction, InteractionOutcome, SurfaceSnapshot};
 use gary_core::Event;
 use gary_protocol::{Request, Response};
 use gary_types::{BarSection, Instant, PluginKind, SlotKey, SurfaceAddress, WallTime};
+use gary_wasm::UiEvent;
 
 const CAPTURE_SCALE: f32 = 2.0;
+const TREE_FRAME_OPTS: FrameOptions = FrameOptions {
+    scale: CAPTURE_SCALE,
+    dark: true,
+    render_png: false,
+    collect_elements: true,
+};
+const CAPTURE_FRAME_OPTS: FrameOptions = FrameOptions {
+    scale: CAPTURE_SCALE,
+    dark: true,
+    render_png: true,
+    collect_elements: false,
+};
 
 fn is_bar_target(target: &SurfaceAddress) -> bool {
     matches!(target.plugin.as_str(), "builtin.bar" | "gary.bar")
@@ -66,12 +79,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
             let height = driver.bar_height_for(&d);
             let snap = driver.bar_snapshot(idx);
             let (elements, overflow_warnings) = snap
-                .and_then(|s| {
-                    driver
-                        .headless
-                        .render_bar(s, CAPTURE_SCALE, true, false, true)
-                        .ok()
-                })
+                .and_then(|s| driver.headless.render_bar(s, TREE_FRAME_OPTS).ok())
                 .map_or_else(
                     || (Vec::new(), Vec::new()),
                     |frame| {
@@ -125,7 +133,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
             };
             driver
                 .headless
-                .render_surface(snap, size, CAPTURE_SCALE, false, true)
+                .render_surface(snap, size, TREE_FRAME_OPTS)
                 .ok()
                 .map(|frame| {
                     (
@@ -148,28 +156,15 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
     }))
 }
 
-fn handle_click_or_action(
+fn try_wasm_interact(
     driver: &mut ShellDriver,
     target: &SurfaceAddress,
-    method: &str,
-    query: &str,
-) -> Response {
+    interaction: HeadlessInteraction<'_>,
+) -> Option<InteractionOutcome<(SlotKey, UiEvent)>> {
     if is_bar_target(target)
         && let Some(snap) = driver.bar_snapshot(0)
     {
-        let outcome = driver
-            .headless
-            .interact_bar(snap, HeadlessInteraction::Click(query));
-        let count = outcome.events.len();
-        for (slot, ev) in outcome.events {
-            driver.enqueue_wasm_ui_event(slot, ev);
-        }
-        return Response::ok_json(serde_json::json!({
-            "target": target.to_string(),
-            "method": method,
-            "handled": count > 0,
-            "events": count,
-        }));
+        return Some(driver.headless.interact_bar(snap, interaction));
     }
     if let Some((slot, runtime, size)) =
         driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
@@ -180,49 +175,51 @@ fn handle_click_or_action(
             surface: target.surface.as_str().to_owned(),
             tokens: driver.theme_tokens,
         };
-        let outcome =
-            driver
-                .headless
-                .interact_surface(snap, size, HeadlessInteraction::Click(query));
-        let count = outcome.events.len();
-        for ev in outcome.events {
-            driver.enqueue_wasm_ui_event(slot.clone(), ev);
-        }
-        return Response::ok_json(serde_json::json!({
-            "target": target.to_string(),
-            "method": method,
-            "handled": count > 0,
-            "events": count,
-        }));
+        let outcome = driver.headless.interact_surface(snap, size, interaction);
+        return Some(InteractionOutcome {
+            matched: outcome.matched,
+            events: outcome
+                .events
+                .into_iter()
+                .map(|ev| (slot.clone(), ev))
+                .collect(),
+        });
+    }
+    None
+}
+
+fn enqueue_and_respond(
+    driver: &mut ShellDriver,
+    target: &SurfaceAddress,
+    method: &str,
+    events: Vec<(SlotKey, UiEvent)>,
+) -> Response {
+    let count = events.len();
+    for (slot, ev) in events {
+        driver.enqueue_wasm_ui_event(slot, ev);
+    }
+    Response::ok_json(serde_json::json!({
+        "target": target.to_string(),
+        "method": method,
+        "handled": count > 0,
+        "events": count,
+    }))
+}
+
+fn handle_click_or_action(
+    driver: &mut ShellDriver,
+    target: &SurfaceAddress,
+    method: &str,
+    query: &str,
+) -> Response {
+    if let Some(outcome) = try_wasm_interact(driver, target, HeadlessInteraction::Click(query)) {
+        return enqueue_and_respond(driver, target, method, outcome.events);
     }
     dispatch_surface_call(driver, target, method, &[serde_json::json!(query)])
 }
 
 fn handle_hover(driver: &mut ShellDriver, target: &SurfaceAddress, key: &str) -> Response {
-    if is_bar_target(target)
-        && let Some(snap) = driver.bar_snapshot(0)
-    {
-        let outcome = driver
-            .headless
-            .interact_bar(snap, HeadlessInteraction::Hover(key));
-        return Response::ok_json(serde_json::json!({
-            "target": target.to_string(),
-            "method": "onHover",
-            "handled": outcome.matched,
-        }));
-    }
-    if let Some((_, runtime, size)) =
-        driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
-        && runtime.is_wasm()
-    {
-        let snap = SurfaceSnapshot {
-            runtime,
-            surface: target.surface.as_str().to_owned(),
-            tokens: driver.theme_tokens,
-        };
-        let outcome = driver
-            .headless
-            .interact_surface(snap, size, HeadlessInteraction::Hover(key));
+    if let Some(outcome) = try_wasm_interact(driver, target, HeadlessInteraction::Hover(key)) {
         return Response::ok_json(serde_json::json!({
             "target": target.to_string(),
             "method": "onHover",
@@ -233,54 +230,15 @@ fn handle_hover(driver: &mut ShellDriver, target: &SurfaceAddress, key: &str) ->
 }
 
 fn handle_scroll(driver: &mut ShellDriver, target: &SurfaceAddress, dx: f64, dy: f64) -> Response {
-    if is_bar_target(target)
-        && let Some(snap) = driver.bar_snapshot(0)
-    {
-        let outcome = driver.headless.interact_bar(
-            snap,
-            HeadlessInteraction::Scroll {
-                dx: dx as f32,
-                dy: dy as f32,
-            },
-        );
-        let count = outcome.events.len();
-        for (slot, ev) in outcome.events {
-            driver.enqueue_wasm_ui_event(slot, ev);
-        }
-        return Response::ok_json(serde_json::json!({
-            "target": target.to_string(),
-            "method": "onScroll",
-            "handled": count > 0,
-            "events": count,
-        }));
-    }
-    if let Some((slot, runtime, size)) =
-        driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
-        && runtime.is_wasm()
-    {
-        let snap = SurfaceSnapshot {
-            runtime,
-            surface: target.surface.as_str().to_owned(),
-            tokens: driver.theme_tokens,
-        };
-        let outcome = driver.headless.interact_surface(
-            snap,
-            size,
-            HeadlessInteraction::Scroll {
-                dx: dx as f32,
-                dy: dy as f32,
-            },
-        );
-        let count = outcome.events.len();
-        for ev in outcome.events {
-            driver.enqueue_wasm_ui_event(slot.clone(), ev);
-        }
-        return Response::ok_json(serde_json::json!({
-            "target": target.to_string(),
-            "method": "onScroll",
-            "handled": count > 0,
-            "events": count,
-        }));
+    if let Some(outcome) = try_wasm_interact(
+        driver,
+        target,
+        HeadlessInteraction::Scroll {
+            dx: dx as f32,
+            dy: dy as f32,
+        },
+    ) {
+        return enqueue_and_respond(driver, target, "onScroll", outcome.events);
     }
     dispatch_surface_call(
         driver,
@@ -370,9 +328,7 @@ fn handle_capture(
         let Some(snap) = driver.bar_snapshot(0) else {
             return Response::err("capture failed: no displays available");
         };
-        driver
-            .headless
-            .render_bar(snap, CAPTURE_SCALE, true, true, false)
+        driver.headless.render_bar(snap, CAPTURE_FRAME_OPTS)
     } else {
         let Some((_, runtime, size)) =
             driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
@@ -386,7 +342,7 @@ fn handle_capture(
         };
         driver
             .headless
-            .render_surface(snap, size, CAPTURE_SCALE, true, false)
+            .render_surface(snap, size, CAPTURE_FRAME_OPTS)
     };
 
     let frame = match rendered {

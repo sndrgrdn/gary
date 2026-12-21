@@ -24,7 +24,7 @@ use gary_script::{
 use gary_types::{CapabilityName, Platform, PluginKind, PluginOrigin, SlotKey};
 
 use crate::bar_layout::{default_size_for_kind, symbol_resolver};
-use crate::headless::{HeadlessElement, HeadlessEngine, render_surface_headless};
+use crate::headless::{FrameOptions, HeadlessElement, HeadlessEngine, render_surface_headless};
 use typecheck::{
     DryRunPlatform, TempDir, collect_script_files, resolve_png_output_path,
     run_ephemeral_typecheck, scan_gary_specifiers,
@@ -395,10 +395,12 @@ pub fn check_plugin_dir(dir: &Path, opts: &PluginCheckOptions) -> PluginCheckRep
                     Rc::clone(&vm),
                     &surface_name,
                     viewport,
-                    2.0,
-                    true,
-                    opts.png.is_some(),
-                    opts.tree,
+                    FrameOptions {
+                        scale: 2.0,
+                        dark: true,
+                        render_png: opts.png.is_some(),
+                        collect_elements: opts.tree,
+                    },
                 );
                 if let Some(err) = vm.error() {
                     report

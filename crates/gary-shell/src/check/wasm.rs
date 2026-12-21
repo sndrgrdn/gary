@@ -12,7 +12,7 @@ use gary_wasm::{ValidatedTree, WasmEngine, WasmPluginSlot};
 
 use crate::bar_layout::default_size_for_kind;
 use crate::check::{CheckedSurface, PluginCheckOptions, PluginCheckReport, record_checked_surface};
-use crate::headless::HeadlessEngine;
+use crate::headless::{FrameOptions, HeadlessEngine};
 
 pub(super) struct WasmCheckCx<'a> {
     pub abs_dir: &'a Path,
@@ -192,10 +192,12 @@ pub(super) fn check_wasm_slot(
                 tree,
                 tokens,
                 viewport,
-                2.0,
-                true,
-                cx.opts.png.is_some(),
-                cx.opts.tree,
+                FrameOptions {
+                    scale: 2.0,
+                    dark: true,
+                    render_png: cx.opts.png.is_some(),
+                    collect_elements: cx.opts.tree,
+                },
             ) {
                 Ok(frame) => {
                     record_checked_surface(
@@ -264,9 +266,6 @@ mod tests {
             &mut errors
         ));
 
-        // Probe's "Surface & Timer" list row action emits `log::error("probe: surface-timer")`.
-        // ActionIds are scoped per surface (`(surface_index << 16) | local_id`), so scan the first
-        // surface slot's range to hit the action deterministically.
         for local_id in 1..=32u32 {
             let action_id = (1u32 << 16) | local_id;
             slot.on_ui_event(gary_wasm::UiEvent::Press(action_id))
