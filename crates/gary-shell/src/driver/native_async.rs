@@ -1,7 +1,5 @@
 //! Bounded non-blocking async host-effect runner for native `GaryPlugin` instances.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
 use gary_plugin_sdk::{AsyncResult, RequestId};
@@ -20,7 +18,6 @@ pub(crate) struct NativeAsyncRunner {
     background: bool,
     tx: Sender<NativeAsyncCompletion>,
     rx: Receiver<NativeAsyncCompletion>,
-    pending: Arc<AtomicUsize>,
     wake: WakeSlot,
 }
 
@@ -31,7 +28,6 @@ impl NativeAsyncRunner {
             background: false,
             tx,
             rx,
-            pending: Arc::new(AtomicUsize::new(0)),
             wake,
         }
     }
@@ -40,17 +36,10 @@ impl NativeAsyncRunner {
         self.background = enabled;
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
-        self.pending.load(Ordering::Acquire) > 0
-    }
-
     pub(crate) fn drain(&self) -> Vec<NativeAsyncCompletion> {
         let mut out = Vec::new();
         while let Ok(item) = self.rx.try_recv() {
             out.push(item);
-        }
-        if !out.is_empty() {
-            self.pending.fetch_sub(out.len(), Ordering::AcqRel);
         }
         out
     }
@@ -64,11 +53,9 @@ impl NativeAsyncRunner {
         work: impl FnOnce() -> Result<AsyncResult, String> + Send + 'static,
     ) {
         let tx = self.tx.clone();
-        let pending = Arc::clone(&self.pending);
         let wake = self.wake.clone();
         if !self.background {
             let result = work();
-            pending.fetch_add(1, Ordering::AcqRel);
             drop(tx.send(NativeAsyncCompletion {
                 plugin,
                 id,
@@ -80,13 +67,11 @@ impl NativeAsyncRunner {
         }
         let plugin_for_err = plugin.clone();
         let tx_for_err = self.tx.clone();
-        let pending_for_err = Arc::clone(&self.pending);
         let wake_for_err = self.wake.clone();
         if let Err(err) = std::thread::Builder::new()
             .name(format!("gary-{label}"))
             .spawn(move || {
                 let result = work();
-                pending.fetch_add(1, Ordering::AcqRel);
                 drop(tx.send(NativeAsyncCompletion {
                     plugin,
                     id,
@@ -96,7 +81,6 @@ impl NativeAsyncRunner {
                 fire_wake(&wake);
             })
         {
-            pending_for_err.fetch_add(1, Ordering::AcqRel);
             drop(tx_for_err.send(NativeAsyncCompletion {
                 plugin: plugin_for_err,
                 id,

@@ -29,7 +29,6 @@ use gary_types::{
     BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId, Rgba,
     TopicPayload, WallTime,
 };
-use rune::Tx;
 
 use crate::disk::load_disk_state;
 use crate::feeds::TopicFeedScheduler;
@@ -72,8 +71,8 @@ impl fmt::Display for ShellDriverError {
 impl Error for ShellDriverError {}
 
 pub use crate::ipc::{
-    DirtyOverlays, IpcEnvelope, IpcInbox, OverlayCommand, OverlaySurfaceMetrics, ToastItem,
-    start_ipc_server, start_ipc_server_with_wake,
+    DirtyOverlays, IpcEnvelope, IpcInbox, OverlayCommand, OverlaySurfaceMetrics, start_ipc_server,
+    start_ipc_server_with_wake,
 };
 
 /// Single-threaded UI-thread host driver coordinating `gary-core::Shell`, compiled-in `GaryPlugin`
@@ -119,7 +118,6 @@ pub struct ShellDriver {
     pub(crate) last_broadcast_awake: gary_types::AwakeMode,
     pub(crate) last_wall: WallTime,
     pub(crate) last_clock: Option<gary_types::topic_payload::ClockSnapshot>,
-    pub(crate) toasts: VecDeque<ToastItem>,
     pub(crate) overlay_metrics: Vec<OverlaySurfaceMetrics>,
     pub(crate) headless: crate::headless::HeadlessEngine,
     pub(crate) metrics_sampler: Option<Box<dyn Fn() -> Vec<OverlaySurfaceMetrics>>>,
@@ -191,7 +189,6 @@ impl ShellDriver {
             theme_tokens,
             dirty: DirtyOverlays {
                 bar_dirty: true,
-                toasts_dirty: false,
                 dirty_surfaces: BTreeSet::new(),
             },
             req_tokens: Tokens::new(),
@@ -200,7 +197,6 @@ impl ShellDriver {
             last_broadcast_awake: initial_awake,
             last_wall: WallTime::EPOCH,
             last_clock: None,
-            toasts: VecDeque::new(),
             overlay_metrics: Vec::new(),
             headless,
             metrics_sampler: None,
@@ -223,19 +219,24 @@ impl ShellDriver {
     }
 
     /// Drains queued plugin UI events, async completions, artwork readiness, and logs.
-    pub fn flush_plugin_events(&mut self, now: Instant, wall: WallTime) {
+    ///
+    /// Returns `true` if any plugin event, artwork update, or bridge snapshot was processed.
+    pub fn flush_plugin_events(&mut self, now: Instant, wall: WallTime) -> bool {
         self.last_wall = wall;
         let mut queue = std::mem::take(&mut self.event_queue);
-        self.drain_plugin_events_into(now, &mut queue);
+        let mut progressed = self.drain_plugin_events_into(now, &mut queue);
         if !queue.is_empty() {
+            progressed = true;
             self.process_event_queue(now, wall, &mut queue);
         }
         queue.clear();
         self.event_queue = queue;
         self.drain_plugin_logs();
+        progressed
     }
 
-    fn drain_plugin_events_into(&mut self, now: Instant, queue: &mut VecDeque<Event>) {
+    fn drain_plugin_events_into(&mut self, now: Instant, queue: &mut VecDeque<Event>) -> bool {
+        let mut any = false;
         loop {
             let mut progressed = false;
             if self.consume_artwork_ready() {
@@ -256,7 +257,9 @@ impl ShellDriver {
             if !progressed {
                 break;
             }
+            any = true;
         }
+        any
     }
 
     /// Steps `Shell` with `event`, executes every emitted [`gary_core::Effect`], and drains
@@ -338,25 +341,19 @@ impl ShellDriver {
             .min()
     }
 
-    /// Returns the earliest deadline across armed timers, active topic feeds, and toast expiry.
+    /// Returns the earliest deadline across armed timers and active topic feeds.
     #[must_use]
     pub fn next_wake_deadline(&self) -> Option<Instant> {
-        let toast_exp = self.toasts.iter().map(|t| t.expires_at).min();
-        [
-            self.next_timer_deadline(),
-            self.feeds.next_deadline(),
-            toast_exp,
-        ]
-        .into_iter()
-        .flatten()
-        .min()
+        [self.next_timer_deadline(), self.feeds.next_deadline()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
-    /// Samples due active topic feeds from `Platform` and expires due toasts.
+    /// Samples due active topic feeds from `Platform`.
     pub fn tick_feeds(&mut self, now: Instant, wall: WallTime) -> usize {
-        let mut count = self.expire_toasts(now);
         let updates = self.feeds.sample_due(self.platform.as_ref(), now, wall);
-        count += updates.len();
+        let count = updates.len();
         if !updates.is_empty() {
             self.event_queue.extend(
                 updates
@@ -367,16 +364,6 @@ impl ShellDriver {
         }
         self.drain_plugin_logs();
         count
-    }
-
-    fn expire_toasts(&mut self, now: Instant) -> usize {
-        let before = self.toasts.len();
-        self.toasts.retain(|t| t.expires_at > now);
-        let removed = before.saturating_sub(self.toasts.len());
-        if removed > 0 {
-            self.dirty.toasts_dirty = true;
-        }
-        removed
     }
 
     /// Drains all queued native overlay lifecycle commands for `crate::live` (or tests).
@@ -436,21 +423,6 @@ impl ShellDriver {
         count
     }
 
-    /// Reports whether any native plugin UI events, async completions, or artwork are queued.
-    pub fn poll_vms(&mut self, _now_secs: f64, _tx: &mut Tx) -> bool {
-        self.consume_artwork_ready()
-            || !self.ui_event_queue.borrow().is_empty()
-            || self.has_pending_async_completions()
-            || self
-                .wm_bridge
-                .as_ref()
-                .is_some_and(crate::wm_bridge::WmBridge::has_pending)
-            || self
-                .weather_bridge
-                .as_ref()
-                .is_some_and(crate::weather_bridge::WeatherBridge::has_pending)
-    }
-
     pub(crate) fn sync_theme(&mut self, theme: &gary_config::Theme) {
         self.theme_tokens = gary_ui::ThemeTokens::from_theme(theme);
     }
@@ -485,11 +457,6 @@ impl ShellDriver {
     #[must_use]
     pub fn loaded_plugin_count(&self) -> usize {
         self.plugins.len()
-    }
-
-    #[must_use]
-    pub fn toasts(&self) -> &VecDeque<ToastItem> {
-        &self.toasts
     }
 
     #[must_use]

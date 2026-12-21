@@ -483,10 +483,6 @@ impl ShellDriver {
         }
     }
 
-    pub(crate) fn has_pending_async_completions(&self) -> bool {
-        self.native_async.has_pending()
-    }
-
     pub(crate) fn drain_wm_updates(&mut self, queue: &mut VecDeque<Event>) -> bool {
         let Some(snap) = self
             .wm_bridge

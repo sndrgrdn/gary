@@ -7,9 +7,7 @@ use std::sync::mpsc::{self, Receiver};
 
 use gary_protocol::Response;
 use gary_socket::ReplyHandle;
-use gary_types::{
-    BarBackground, DisplayId, Instant, MediaKey, PluginId, Rect, SurfaceLayer, SurfaceName,
-};
+use gary_types::{BarBackground, DisplayId, MediaKey, PluginId, Rect, SurfaceLayer, SurfaceName};
 
 /// Pending IPC line received on the background `gary-socket` thread awaiting UI-thread dispatch.
 pub struct IpcEnvelope {
@@ -20,14 +18,6 @@ pub struct IpcEnvelope {
 /// Receiving end of the `gary-socket` -> UI-thread IPC bridge.
 pub struct IpcInbox {
     pub(crate) rx: Receiver<IpcEnvelope>,
-}
-
-/// One queued toast notification with an explicit expiry timestamp.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToastItem {
-    pub title: String,
-    pub body: Option<String>,
-    pub expires_at: Instant,
 }
 
 /// Live compositor frame/present counters sampled from an active Rune overlay handle.
@@ -45,14 +35,13 @@ pub struct OverlaySurfaceMetrics {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DirtyOverlays {
     pub bar_dirty: bool,
-    pub toasts_dirty: bool,
     pub dirty_surfaces: BTreeSet<PluginId>,
 }
 
 impl DirtyOverlays {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        !self.bar_dirty && !self.toasts_dirty && self.dirty_surfaces.is_empty()
+        !self.bar_dirty && self.dirty_surfaces.is_empty()
     }
 }
 

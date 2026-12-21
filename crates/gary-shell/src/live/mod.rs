@@ -1,5 +1,5 @@
 //! Live Rune native windowing runtime (`App::windowless().keep_running()`, multi-display notched
-//! bar overlays, dynamic plugin surface overlays, toast overlay, zero-idle-wake `Condvar` +
+//! bar overlays, dynamic plugin surface overlays, zero-idle-wake `Condvar` +
 //! `AppHandle::wake()` scheduler, desktop pointer menu-bar reveal, and FS config watcher).
 
 mod insets;
@@ -20,10 +20,7 @@ use gary_socket::SocketError;
 use gary_types::{
     DisplayId, Instant, MediaKey, Permission, PermissionState, PluginId, Rect, SurfaceName,
 };
-use rune::{
-    Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, KeyPolicy, NativeDisplayId,
-    OverlayHandle, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge, Tx,
-};
+use rune::{App, AppHandle, AppSpec, Cx, DisplayTarget, El, NativeDisplayId, OverlayHandle, Tx};
 
 use crate::daemon_bridge::DaemonBridge;
 use crate::driver::{
@@ -35,7 +32,7 @@ pub use crate::scheduler::{monotonic_since, now_wall};
 use overlays::apply_overlay_command;
 
 thread_local! {
-    /// Main UI-thread handle to [`ShellDriver`], accessed lock-free by Rune bar/surface/toast views.
+    /// Main UI-thread handle to [`ShellDriver`], accessed lock-free by Rune bar/surface views.
     static UI_DRIVER: RefCell<Option<Rc<RefCell<ShellDriver>>>> = const { RefCell::new(None) };
 }
 
@@ -106,14 +103,6 @@ impl SurfaceOverlay {
     }
 }
 
-pub(super) struct ToastOverlayState;
-
-pub(super) enum ToastOverlay {
-    Uncreated,
-    Hidden(OverlayHandle<ToastOverlayState>),
-    Visible(OverlayHandle<ToastOverlayState>),
-}
-
 pub(super) enum PointerMonitor {
     Pending,
     Active(Box<dyn Any>),
@@ -169,7 +158,6 @@ pub struct LiveAppState {
     builtin_bar: BuiltinBar,
     surface_overlays: BTreeMap<SurfaceOverlayKey, SurfaceOverlay>,
     media_keys: SyncState<BTreeSet<MediaKey>>,
-    toast_overlay: ToastOverlay,
     exit_slot: Arc<Mutex<Option<ProcessExit>>>,
     displays_for_ptr: Arc<[(DisplayId, Rect)]>,
     any_surface_mounted: Arc<AtomicBool>,
@@ -253,10 +241,6 @@ pub(super) fn on_surface_key(
         h.wake();
     }
     true
-}
-
-pub(super) fn toast_view(_state: &ToastOverlayState, cx: &mut Cx<ToastOverlayState>) -> El {
-    with_ui_driver(|drv| drv.render_toasts(cx)).unwrap_or_else(rune::el)
 }
 
 fn sample_surface_metrics<S: 'static>(handle: &OverlayHandle<S>) -> OverlaySurfaceMetrics {
@@ -359,7 +343,7 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
     }
 }
 
-fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
+fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
     install_pointer_monitor(state);
 
     let now = monotonic_since(state.start_instant);
@@ -436,21 +420,19 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
         }
     }
 
-    let (overlay_cmds, dirty_flags, has_toasts, exited, next_wake, mounted) = {
+    let (overlay_cmds, dirty_flags, exited, next_wake, mounted) = {
         let mut drv = state.driver.borrow_mut();
         let ipc_count = drv.drain_ipc(&state.inbox, now, wall);
         let timer_count = drv.fire_due_timers(now, wall);
         let feed_count = drv.tick_feeds(now, wall);
-        let vm_dirty = drv.poll_vms(now_secs, tx);
-        drv.flush_plugin_events(now, wall);
-        dirty |= ipc_count > 0 || timer_count > 0 || feed_count > 0 || vm_dirty;
+        let plugin_dirty = drv.flush_plugin_events(now, wall);
+        dirty |= ipc_count > 0 || timer_count > 0 || feed_count > 0 || plugin_dirty;
         let cmds = drv.drain_overlay_commands();
         let flags = drv.take_dirty_overlays();
-        let has_toasts = !drv.toasts().is_empty();
         let exited = drv.exited();
         let next_wake = drv.next_wake_deadline();
         let mounted = drv.has_any_surface_mounted();
-        (cmds, flags, has_toasts, exited, next_wake, mounted)
+        (cmds, flags, exited, next_wake, mounted)
     };
     state.any_surface_mounted.store(mounted, Ordering::Relaxed);
     state.scheduler.set_deadline(next_wake);
@@ -472,7 +454,6 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
         overlays::retry_media_keys(state);
     }
 
-    update_toast_overlay(state, has_toasts, dirty_flags.toasts_dirty);
     overlays::repaint_dirty_overlays(state, &dirty_flags);
 
     if let Some(code) = exited {
@@ -489,63 +470,6 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
     }
 
     dirty
-}
-
-fn update_toast_overlay(state: &mut LiveAppState, has_toasts: bool, toasts_dirty: bool) {
-    if has_toasts {
-        let current = std::mem::replace(&mut state.toast_overlay, ToastOverlay::Uncreated);
-        state.toast_overlay = match current {
-            ToastOverlay::Uncreated => {
-                if let Some(app_h) = state.app_handle.get() {
-                    let handle = app_h.overlay(move || {
-                        let spec = OverlaySpec::new("gary-toasts", (320.0, 96.0), toast_view)
-                            .edge(ScreenEdge::Top)
-                            .align(Align::End)
-                            .margin(44.0)
-                            .inset(16.0)
-                            .macos_level(27)
-                            .options(OverlayOptions {
-                                display: DisplayTarget::Primary,
-                                input: OverlayInput::None,
-                                keys: KeyPolicy::None,
-                                prewarm: true,
-                                ..OverlayOptions::default()
-                            });
-                        (spec, ToastOverlayState)
-                    });
-                    handle.show();
-                    if toasts_dirty {
-                        handle.update(|_, _| {});
-                    }
-                    ToastOverlay::Visible(handle)
-                } else {
-                    ToastOverlay::Uncreated
-                }
-            }
-            ToastOverlay::Hidden(handle) => {
-                handle.show();
-                if toasts_dirty {
-                    handle.update(|_, _| {});
-                }
-                ToastOverlay::Visible(handle)
-            }
-            ToastOverlay::Visible(handle) => {
-                if toasts_dirty {
-                    handle.update(|_, _| {});
-                }
-                ToastOverlay::Visible(handle)
-            }
-        };
-    } else {
-        let current = std::mem::replace(&mut state.toast_overlay, ToastOverlay::Uncreated);
-        state.toast_overlay = match current {
-            ToastOverlay::Visible(handle) => {
-                handle.hide();
-                ToastOverlay::Hidden(handle)
-            }
-            other => other,
-        };
-    }
 }
 
 fn run_scheduler_loop(
@@ -708,7 +632,6 @@ where
             media_keys: SyncState::InSync {
                 applied: BTreeSet::new(),
             },
-            toast_overlay: ToastOverlay::Uncreated,
             exit_slot: exit_for_init,
             displays_for_ptr,
             any_surface_mounted: any_mounted_for_init,

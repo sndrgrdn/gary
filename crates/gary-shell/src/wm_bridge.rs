@@ -68,13 +68,6 @@ impl WmBridge {
         }
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
-        self.latest
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
-    }
-
     pub(crate) fn drain(&self) -> Option<WmSnapshot> {
         self.latest
             .lock()

@@ -13,8 +13,7 @@ use crate::driver::{WakeSlot, fire_wake};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
-const PRIMARY_PLUGIN_ID: &str = "gary.weather";
-const FALLBACK_PLUGIN_ID: &str = "sndrgrdn.weather";
+const PLUGIN_ID: &str = "gary.weather";
 const FORECAST_POINTS: usize = 5;
 const FORECAST_STEP_HOURS: usize = 3;
 
@@ -35,12 +34,10 @@ impl WeatherSettings {
     }
 }
 
-/// Reads weather coordinates and place name from `"gary.weather"` (falling back to `"sndrgrdn.weather"`).
+/// Reads weather coordinates and place name from `"gary.weather"`.
 pub(crate) fn weather_settings(config: &ShellConfig) -> Option<WeatherSettings> {
-    let table = [PRIMARY_PLUGIN_ID, FALLBACK_PLUGIN_ID]
-        .into_iter()
-        .filter_map(|id| PluginId::parse(id).ok())
-        .find_map(|id| config.settings.get(&id))?;
+    let id = PluginId::parse(PLUGIN_ID).ok()?;
+    let table = config.settings.get(&id)?;
     let latitude = table.get("latitude")?.as_f64()?;
     let longitude = table.get("longitude")?.as_f64()?;
     if !latitude.is_finite()
@@ -205,11 +202,6 @@ impl WeatherBridge {
         &self.settings
     }
 
-    pub(crate) fn has_pending(&self) -> bool {
-        let guard = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.is_some()
-    }
-
     pub(crate) fn drain(&self) -> Option<WeatherSnapshot> {
         let mut guard = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         guard.take()
@@ -334,29 +326,17 @@ mod tests {
     }
 
     #[tear_pbt::test]
-    fn weather_settings_prefers_gary_and_falls_back_to_sndrgrdn() {
+    fn weather_settings_reads_gary_weather_and_validates_bounds() {
         let primary = ShellConfig::parse_json(
             r#"{
                 "settings": {
-                    "gary.weather": { "latitude": 53.2, "longitude": 5.8, "place": "Leeuwarden" },
-                    "sndrgrdn.weather": { "latitude": 52.3, "longitude": 4.9, "place": "Amsterdam" }
+                    "gary.weather": { "latitude": 53.2, "longitude": 5.8, "place": " Leeuwarden " }
                 }
             }"#,
         )
         .expect("primary cfg");
         let parsed = weather_settings(&primary).expect("settings");
         assert_eq!(parsed.place, "Leeuwarden");
-
-        let fallback = ShellConfig::parse_json(
-            r#"{
-                "settings": {
-                    "sndrgrdn.weather": { "latitude": 52.3, "longitude": 4.9, "place": " Amsterdam " }
-                }
-            }"#,
-        )
-        .expect("fallback cfg");
-        let parsed_fb = weather_settings(&fallback).expect("fallback settings");
-        assert_eq!(parsed_fb.place, "Amsterdam");
 
         let bad_lat = ShellConfig::parse_json(
             r#"{ "settings": { "gary.weather": { "latitude": 95.0, "longitude": 5.8, "place": "Mars" } } }"#,

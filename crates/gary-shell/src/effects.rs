@@ -1,31 +1,15 @@
 //! Effect execution and media-key delivery for [`ShellDriver`].
 
 use std::collections::VecDeque;
-use std::time::Duration;
 
 use gary_core::{Effect, Event, TimerCommand};
 use gary_plugin_sdk::{MediaKeyEvent, Surface, SurfaceEvent, TopicPayload};
 use gary_types::{CapabilityName, Instant, Topic, WallTime};
 
 use crate::driver::{ProcessPhase, ShellDriver};
-use crate::ipc::{OverlayCommand, ToastItem};
-
-const MAX_TOASTS: usize = 32;
+use crate::ipc::OverlayCommand;
 
 impl ShellDriver {
-    fn push_toast(&mut self, title: String, body: Option<String>, now: Instant, duration_ms: u64) {
-        if self.toasts.len() == MAX_TOASTS {
-            self.toasts.pop_front();
-        }
-        let ttl = Duration::from_millis(duration_ms.clamp(200, 30_000));
-        self.toasts.push_back(ToastItem {
-            title,
-            body,
-            expires_at: now.saturating_add(ttl),
-        });
-        self.dirty.toasts_dirty = true;
-    }
-
     pub(crate) fn execute_effect(
         &mut self,
         now: Instant,
@@ -247,17 +231,6 @@ impl ShellDriver {
                 });
             }
         }
-    }
-
-    /// Pushes a transient host toast notification.
-    pub fn show_toast(
-        &mut self,
-        title: String,
-        body: Option<String>,
-        now: Instant,
-        duration_ms: u64,
-    ) {
-        self.push_toast(title, body, now, duration_ms);
     }
 
     /// Delivers a hardware media-key event from the native OS tap to all claiming plugins.

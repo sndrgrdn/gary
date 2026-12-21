@@ -1,4 +1,4 @@
-//! Overlay, bar, toast, hotkey, and media-key command execution for the live Rune shell.
+//! Overlay, bar, hotkey, and media-key command execution for the live Rune shell.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

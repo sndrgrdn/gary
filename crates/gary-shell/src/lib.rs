@@ -22,7 +22,7 @@ mod wm_bridge;
 pub use daemon_bridge::{DaemonBridge, DaemonBridgeMode};
 pub use driver::{
     DirtyOverlays, IpcInbox, OverlayCommand, ShellDriver, ShellDriverConfig, ShellDriverError,
-    ToastItem, start_ipc_server, start_ipc_server_with_wake,
+    start_ipc_server, start_ipc_server_with_wake,
 };
 pub use feeds::TopicFeedScheduler;
 pub use gary_plugins::{BuiltinPlugin, builtin_plugins};

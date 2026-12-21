@@ -20,8 +20,8 @@ gary (composition root: MacosPlatform -> Arc<dyn Platform>)
    gary-shell::live::run_live_shell_with_daemon (delegates to run_live_shell_with_overlays; App::windowless().keep_running())
          |  - AppHandle::wake() from gary-socket IPC, scheduler, and pointer observer
          |  - Multi-display notched bar OverlayHandles (set_macos_level 26 <-> 23)
-         |  - Plugin surface OverlayHandles and toast OverlayHandle
-         |  - Explicit phases: BuiltinBar, SurfaceOverlay, ToastOverlay, PointerMonitor, SchedulerState
+         |  - Plugin surface OverlayHandles
+         |  - Explicit phases: BuiltinBar, SurfaceOverlay, PointerMonitor, SchedulerState
          v
    gary-shell::ShellDriver
          +--> gary-core::Shell::step         (pure deterministic state machines)

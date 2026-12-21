@@ -1,4 +1,4 @@
-//! Bar, surface, and toast view rendering helpers for [`ShellDriver`].
+//! Bar and surface view rendering helpers for [`ShellDriver`].
 
 use std::collections::BTreeMap;
 
@@ -292,19 +292,6 @@ impl ShellDriver {
                 self.live_render_ctx(plugin, true),
             )
         })
-    }
-
-    /// Renders currently queued toasts into a Rune `El`.
-    pub fn render_toasts<S: 'static>(&self, _cx: &rune::Cx<S>) -> rune::El {
-        let mut stack = rune::col().gap(6.0);
-        for item in &self.toasts {
-            let mut card = rune::col().gap(2.0).child(rune::text(&item.title));
-            if let Some(ref detail) = item.body {
-                card = card.child(rune::text(detail));
-            }
-            stack = stack.child(card);
-        }
-        stack
     }
 
     #[must_use]

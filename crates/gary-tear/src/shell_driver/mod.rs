@@ -485,11 +485,11 @@ impl DriverApp {
                         }
                     }
                     IpcVerb::TreeSurface => {
-                        if value["vmLoaded"].as_bool() != Some(self.enabled) {
+                        if value["pluginLoaded"].as_bool() != Some(self.enabled) {
                             return Err(Failure::mismatch(
-                                "tree-surface-vm-loaded",
+                                "tree-surface-plugin-loaded",
                                 Some(self.enabled),
-                                value["vmLoaded"].as_bool(),
+                                value["pluginLoaded"].as_bool(),
                             ));
                         }
                     }
