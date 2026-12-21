@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use rune::{Color, El, Pixels, SurfaceFit, SvgRasterOptions, el, svg_rgba_with_options};
 
+use crate::lower::SymbolResolver;
 use crate::slot::gary::plugin::ui;
 
 const ICON_CACHE_LIMIT: usize = 256;
@@ -54,6 +55,30 @@ const fn icon_cache_key(icon: ui::Icon) -> u8 {
         ui::Icon::BatteryFull => 15,
         ui::Icon::Warning => 16,
         ui::Icon::Settings => 17,
+    }
+}
+
+fn sf_symbol_name(icon: ui::Icon) -> &'static str {
+    match icon {
+        ui::Icon::SpeakerSlash => "speaker.slash.fill",
+        ui::Icon::SpeakerWave1 => "speaker.wave.1.fill",
+        ui::Icon::SpeakerWave2 => "speaker.wave.2.fill",
+        ui::Icon::SpeakerWave3 => "speaker.wave.3.fill",
+        ui::Icon::Headphones => "headphones",
+        ui::Icon::AirplayAudio => "airplayaudio",
+        ui::Icon::BluetoothWave => "dot.radiowaves.left.and.right",
+        ui::Icon::Display => "display",
+        ui::Icon::Iphone => "iphone",
+        ui::Icon::Mic => "mic.fill",
+        ui::Icon::HifiSpeaker => "hifispeaker.fill",
+        ui::Icon::Checkmark => "checkmark",
+        ui::Icon::SunMax => "sun.max.fill",
+        ui::Icon::SunMin => "sun.min.fill",
+        ui::Icon::Clock => "clock",
+        ui::Icon::Wifi => "wifi",
+        ui::Icon::BatteryFull => "battery.100",
+        ui::Icon::Warning => "exclamationmark.triangle.fill",
+        ui::Icon::Settings => "gearshape",
     }
 }
 
@@ -108,7 +133,22 @@ fn icon_svg_body(icon: ui::Icon) -> &'static str {
     }
 }
 
-pub(crate) fn render_icon(icon: ui::Icon, size: f32, color: Color) -> El {
+pub(crate) fn render_icon(
+    icon: ui::Icon,
+    size: f32,
+    color: Color,
+    symbols: Option<&SymbolResolver>,
+) -> El {
+    if let Some(resolver) = symbols
+        && let Some(img) = resolver(sf_symbol_name(icon), size)
+    {
+        return el()
+            .size(size, size)
+            .shrink_by(0.0)
+            .pixels_fit(img.pixels(), SurfaceFit::Fit)
+            .pixels_tint(color);
+    }
+
     let rgb = color_to_srgb_rgb(color);
     let px = (size * 2.0).round().max(16.0) as u32;
     let key = (icon_cache_key(icon), px, rgb);

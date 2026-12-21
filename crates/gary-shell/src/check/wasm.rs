@@ -8,8 +8,8 @@ use gary_config::{PluginManifest, Theme};
 use gary_types::{CapabilityName, Platform, PluginKind, SlotKey};
 use gary_ui::ThemeTokens;
 use gary_wasm::{
-    ClockSnapshot, MediaKey, MediaKeyEvent, Modifiers, SurfaceEvent, ValidatedTree, WasmEngine,
-    WasmPluginSlot, render_tree_to_el,
+    ClockSnapshot, MediaKey, MediaKeyEvent, Modifiers, SurfaceEvent, SymbolResolver, ValidatedTree,
+    WasmEngine, WasmPluginSlot, render_tree_to_el_with_symbols,
 };
 use rune::{Cx, El, col, text};
 
@@ -30,14 +30,16 @@ pub(super) struct WasmCheckCx<'a> {
 struct WasmPreviewState {
     tree: ValidatedTree,
     theme: Theme,
+    symbols: Option<SymbolResolver>,
 }
 
 fn wasm_preview_view(state: &WasmPreviewState, _cx: &mut Cx<WasmPreviewState>) -> El {
     let tokens = ThemeTokens::from_theme(&state.theme);
-    let body = match render_tree_to_el(&tokens, &state.tree) {
-        Ok(elem) => elem,
-        Err(err) => text(err.to_string()).color(tokens.bad),
-    };
+    let body =
+        match render_tree_to_el_with_symbols(&tokens, &state.tree, None, state.symbols.as_ref()) {
+            Ok(elem) => elem,
+            Err(err) => text(err.to_string()).color(tokens.bad),
+        };
     col().w_full().h_full().center().child(body)
 }
 
@@ -177,6 +179,11 @@ pub(super) fn check_wasm_slot(
             let state = WasmPreviewState {
                 tree,
                 theme: cx.theme.clone(),
+                symbols: cx
+                    .opts
+                    .symbols
+                    .as_ref()
+                    .map(crate::bar_layout::symbol_resolver),
             };
             match render_headless(
                 state,

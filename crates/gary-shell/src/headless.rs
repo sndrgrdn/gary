@@ -214,11 +214,19 @@ struct CachedRuntime {
 #[derive(Default)]
 pub(crate) struct HeadlessEngine {
     cached: Option<CachedRuntime>,
+    symbols: Option<gary_wasm::SymbolResolver>,
 }
 
 impl HeadlessEngine {
     pub(crate) const fn new() -> Self {
-        Self { cached: None }
+        Self {
+            cached: None,
+            symbols: None,
+        }
+    }
+
+    pub(crate) fn set_symbols(&mut self, symbols: gary_wasm::SymbolResolver) {
+        self.symbols = Some(symbols);
     }
 
     fn with_runtime<R>(
@@ -327,6 +335,7 @@ impl HeadlessEngine {
         render_png: bool,
         collect_elements: bool,
     ) -> Result<HeadlessFrame, String> {
+        let symbols = self.symbols.clone();
         self.render_el(
             logical_size,
             scale,
@@ -342,6 +351,7 @@ impl HeadlessEngine {
                         &snapshot.theme,
                         cx,
                         None,
+                        symbols.as_ref(),
                     ))
             },
         )
@@ -382,13 +392,15 @@ impl HeadlessEngine {
         let bound_w = max_size.0.clamp(120.0, 1440.0);
         let bound_h = max_size.1.clamp(60.0, 1080.0);
         let surface_name = surface.to_owned();
+        let symbols = self.symbols.clone();
         self.with_runtime(
             (bound_w, bound_h),
             1.0,
             true,
             false,
             Box::new(move |cx| {
-                let child = runtime.render_surface_el(&surface_name, &theme, cx, None);
+                let child =
+                    runtime.render_surface_el(&surface_name, &theme, cx, None, symbols.as_ref());
                 row().w_full().h_full().child(col().child(child))
             }),
             |rt| {

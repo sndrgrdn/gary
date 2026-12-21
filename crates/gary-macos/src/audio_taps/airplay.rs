@@ -15,9 +15,12 @@ use objc2_core_graphics::CGEvent;
 use objc2_foundation::NSString;
 
 use crate::audio::local_non_airplay_output_names;
+use crate::cache::TtlCache;
 use crate::spi::{self, dlopen_framework, dlsym_fn};
 
 const SOUND_DEVICE_PREFIX: &str = "sound-device-";
+static AIRPLAY_CACHE: TtlCache<Result<Vec<AirPlayTarget>, String>> =
+    TtlCache::new(Duration::from_secs(120));
 
 type Ptr = *const c_void;
 type MutPtr = *mut c_void;
@@ -261,18 +264,38 @@ fn with_sound_outputs<T>(
     body(&rows)
 }
 
+fn cached_airplay_targets(
+    cache: &TtlCache<Result<Vec<AirPlayTarget>, String>>,
+    fetch: impl FnOnce() -> Result<Vec<AirPlayTarget>, String>,
+) -> Result<Vec<AirPlayTarget>, String> {
+    let mut is_leader = false;
+    let result = cache
+        .get_or_refresh(|| {
+            is_leader = true;
+            fetch()
+        })
+        .as_ref()
+        .clone();
+    if is_leader && result.is_err() {
+        cache.invalidate();
+    }
+    result
+}
+
 /// Lists available AirPlay targets by automating Control Center's Sound module via Accessibility.
 pub fn airplay_targets() -> Result<Vec<AirPlayTarget>, String> {
-    let local = local_non_airplay_output_names();
-    with_sound_outputs(|rows| {
-        let outputs: Vec<AirPlayTarget> = rows.iter().map(|(t, _)| t.clone()).collect();
-        Ok(filter_airplay_targets(&outputs, &local))
+    cached_airplay_targets(&AIRPLAY_CACHE, || {
+        let local = local_non_airplay_output_names();
+        with_sound_outputs(|rows| {
+            let outputs: Vec<AirPlayTarget> = rows.iter().map(|(t, _)| t.clone()).collect();
+            Ok(filter_airplay_targets(&outputs, &local))
+        })
     })
 }
 
 /// Selects the named AirPlay speaker via Control Center's Sound module.
 pub fn select_airplay(name: &str) -> Result<(), String> {
-    with_sound_outputs(|rows| {
+    let result = with_sound_outputs(|rows| {
         let Some((target, el)) = rows.iter().find(|(t, _)| t.name == name) else {
             return Err(format!("Control Center has no sound output {name}"));
         };
@@ -280,7 +303,9 @@ pub fn select_airplay(name: &str) -> Result<(), String> {
             ax_press(el);
         }
         Ok(())
-    })
+    });
+    AIRPLAY_CACHE.invalidate();
+    result
 }
 
 #[cfg(test)]
@@ -309,5 +334,46 @@ mod tests {
         let filtered = filter_airplay_targets(&outputs, &local);
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].name, "HomePod");
+    }
+
+    #[test]
+    fn airplay_cache_caches_ok_retries_err_and_invalidates() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let cache = TtlCache::new(Duration::from_secs(120));
+        let calls = AtomicUsize::new(0);
+
+        let err = cached_airplay_targets(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Err("unavailable".to_owned())
+        });
+        assert_eq!(err, Err("unavailable".to_owned()));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let sample = vec![AirPlayTarget {
+            name: "HomePod".to_owned(),
+            selected: false,
+        }];
+        let first = cached_airplay_targets(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(sample.clone())
+        });
+        assert_eq!(first.as_ref(), Ok(&sample));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        let second = cached_airplay_targets(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        });
+        assert_eq!(second.as_ref(), Ok(&sample));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        cache.invalidate();
+        let third = cached_airplay_targets(&cache, || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        });
+        assert_eq!(third.as_ref(), Ok(&Vec::new()));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
 }

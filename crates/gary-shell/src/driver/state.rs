@@ -10,7 +10,7 @@ use gary_protocol::ProcessExit;
 use gary_script::PluginVm;
 use gary_types::{CapabilityName, Instant, PluginId, Topic};
 use gary_ui::ThemeTokens;
-use gary_wasm::{UiEventSink, WasmPluginSlot, render_tree_to_el_interactive};
+use gary_wasm::{SymbolResolver, UiEventSink, WasmPluginSlot, render_tree_to_el_with_symbols};
 
 /// Catalog-derived bindings installed into a slot's host environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,10 +45,11 @@ impl SlotRuntime {
         tokens: &ThemeTokens,
         cx: &mut rune::Cx<S>,
         sink: Option<UiEventSink>,
+        symbols: Option<&SymbolResolver>,
     ) -> rune::El {
         match self {
             Self::Script(vm) => vm.view(cx),
-            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", tokens, sink)
+            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", tokens, sink, symbols)
                 .key(crate::bar_layout::wasm_bar_widget_key(plugin)),
         }
     }
@@ -59,12 +60,13 @@ impl SlotRuntime {
         theme: &Theme,
         cx: &rune::Cx<S>,
         sink: Option<UiEventSink>,
+        symbols: Option<&SymbolResolver>,
     ) -> rune::El {
         match self {
             Self::Script(vm) => crate::headless::surface_el(vm, surface, cx),
             Self::Wasm(slot) => {
                 let tokens = ThemeTokens::from_theme(theme);
-                render_wasm_slot_el(slot, surface, &tokens, sink)
+                render_wasm_slot_el(slot, surface, &tokens, sink, symbols)
             }
         }
     }
@@ -75,6 +77,7 @@ fn render_wasm_slot_el(
     surface: &str,
     tokens: &ThemeTokens,
     sink: Option<UiEventSink>,
+    symbols: Option<&SymbolResolver>,
 ) -> rune::El {
     let Ok(mut guard) = slot.try_borrow_mut() else {
         return rune::el();
@@ -84,7 +87,7 @@ fn render_wasm_slot_el(
         Ok(None) | Err(_) => return rune::el(),
     };
     drop(guard);
-    render_tree_to_el_interactive(tokens, &tree, sink).unwrap_or_else(|_| rune::el())
+    render_tree_to_el_with_symbols(tokens, &tree, sink, symbols).unwrap_or_else(|_| rune::el())
 }
 
 /// Live plugin slot plus the exact host bindings it was booted with.

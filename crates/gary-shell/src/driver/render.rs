@@ -161,6 +161,7 @@ impl ShellDriver {
             theme,
             sections,
             contrast_fg,
+            symbols: Some(crate::bar_layout::symbol_resolver(&self.symbols)),
         })
     }
 
@@ -226,6 +227,11 @@ impl ShellDriver {
             cx.foreground(rgba_to_rune_color(color));
         }
         let tokens = gary_ui::ThemeTokens::from_theme(theme);
+        let symbols = self
+            .vms
+            .values()
+            .any(|l| l.runtime.is_wasm())
+            .then(|| crate::bar_layout::symbol_resolver(&self.symbols));
         let render_sec = |section: BarSection, item_gap: f32| {
             let mut group = rune::row()
                 .key(bar_section_key(section))
@@ -241,6 +247,7 @@ impl ShellDriver {
                             &tokens,
                             cx,
                             sink,
+                            symbols.as_ref(),
                         ));
                     }
                 }
@@ -282,10 +289,16 @@ impl ShellDriver {
         cx: &rune::Cx<S>,
     ) -> rune::El {
         self.vms.get(slot).map_or_else(rune::el, |loaded| {
-            let sink = loaded.runtime.is_wasm().then(|| self.wasm_event_sink(slot));
-            loaded
-                .runtime
-                .render_surface_el(surface, self.shell.theme(), cx, sink)
+            let is_wasm = loaded.runtime.is_wasm();
+            let sink = is_wasm.then(|| self.wasm_event_sink(slot));
+            let symbols = is_wasm.then(|| crate::bar_layout::symbol_resolver(&self.symbols));
+            loaded.runtime.render_surface_el(
+                surface,
+                self.shell.theme(),
+                cx,
+                sink,
+                symbols.as_ref(),
+            )
         })
     }
 

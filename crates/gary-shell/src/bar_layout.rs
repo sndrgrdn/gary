@@ -2,11 +2,19 @@
 //! overlay rendering and headless `gary tree` / `gary capture`.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use gary_config::Theme;
+use gary_script::SymbolProvider;
 use gary_types::{BarBackground, BarSection, DisplayInfo, PluginId, PluginKind, Rgba};
+use gary_wasm::SymbolResolver;
 
 use crate::driver::SlotRuntime;
+
+pub(crate) fn symbol_resolver(provider: &Arc<dyn SymbolProvider>) -> SymbolResolver {
+    let provider = Arc::clone(provider);
+    Arc::new(move |name, size| provider.resolve(name, size))
+}
 
 /// Owned snapshot of one display's bar layout and live widget runtimes for headless Rune rendering.
 pub(crate) struct BarSnapshot {
@@ -15,6 +23,7 @@ pub(crate) struct BarSnapshot {
     pub(crate) theme: Theme,
     pub(crate) sections: BTreeMap<BarSection, Vec<(PluginId, SlotRuntime)>>,
     pub(crate) contrast_fg: Option<Rgba>,
+    pub(crate) symbols: Option<SymbolResolver>,
 }
 
 impl BarSnapshot {
@@ -33,7 +42,13 @@ impl BarSnapshot {
                 .gap(item_gap);
             if let Some(entries) = self.sections.get(&section) {
                 for (plugin, runtime) in entries {
-                    group = group.child(runtime.render_bar_el(plugin, &tokens, cx, None));
+                    group = group.child(runtime.render_bar_el(
+                        plugin,
+                        &tokens,
+                        cx,
+                        None,
+                        self.symbols.as_ref(),
+                    ));
                 }
             }
             group
