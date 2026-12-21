@@ -19,6 +19,8 @@ pub struct ClockSnapshot {
     pub hour: i64,
     pub minute: i64,
     pub second: i64,
+    #[serde(default)]
+    pub utc_offset_secs: i32,
     pub text: Arc<str>,
     pub formatted: Arc<str>,
 }

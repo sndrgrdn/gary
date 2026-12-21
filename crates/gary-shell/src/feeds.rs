@@ -337,6 +337,7 @@ pub(crate) fn clock_snapshot_for_wall(wall: WallTime, utc_offset_secs: i32) -> C
         hour,
         minute,
         second,
+        utc_offset_secs,
         text: Arc::clone(&formatted_text),
         formatted: formatted_text,
     }
@@ -370,6 +371,7 @@ fn clock_snapshot_from_wall(
         hour,
         minute,
         second,
+        utc_offset_secs,
         text,
         formatted,
     }))

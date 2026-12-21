@@ -421,6 +421,7 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
                     hour: i64::from(n % 24),
                     minute: i64::from(n % 60),
                     second: i64::from(n % 60),
+                    utc_offset_secs: 0,
                     text: Arc::clone(&t),
                     formatted: t,
                 }),
