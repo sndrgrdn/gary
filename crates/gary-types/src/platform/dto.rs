@@ -345,7 +345,8 @@ impl Default for BluetoothSnapshot {
 }
 
 /// Snapshot of a single workspace reported by `gary-wm`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WorkspaceInfo {
     pub id: String,
     pub focused: bool,

@@ -187,6 +187,7 @@ fn apply_headless_interaction(
             };
             rt.wheel_xy(cx, cy, dx, dy);
             let _ = rt.frame(INTERACT_DT);
+            rt.wheel_ended();
             true
         }
     }

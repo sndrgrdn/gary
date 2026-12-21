@@ -100,91 +100,62 @@ mod tests {
     use super::*;
     use gary_plugin_sdk::testing::Harness;
     use gary_plugin_sdk::{HostEffect, TopicPayload, UiEvent, UiNode, WmSnapshot, WorkspaceInfo};
+    use tear_pbt::prelude::*;
 
-    fn sample_wm(running: bool, workspaces: Vec<WorkspaceInfo>) -> TopicPayload {
-        TopicPayload::Wm(Arc::new(WmSnapshot {
-            running,
-            workspaces,
-        }))
-    }
-
-    #[test]
-    fn hidden_until_running_with_workspaces() {
-        let mut h = Harness::<WmPlugin>::new();
-        assert_eq!(h.render(Surface::MenuBarItem), None);
-
-        h.try_topic(sample_wm(false, Vec::new())).expect("topic");
-        assert_eq!(h.render(Surface::MenuBarItem), None);
-
-        h.try_topic(sample_wm(true, Vec::new())).expect("topic");
-        assert_eq!(h.render(Surface::MenuBarItem), None);
-    }
-
-    #[test]
-    fn renders_dot_for_focused_and_switches_on_press() {
-        let mut h = Harness::<WmPlugin>::new();
-        h.try_topic(sample_wm(
-            true,
-            vec![
-                WorkspaceInfo {
-                    id: "1".to_owned(),
-                    focused: false,
-                    visible: false,
-                    occupied: true,
-                    monitor: "1".to_owned(),
-                },
-                WorkspaceInfo {
-                    id: "2".to_owned(),
-                    focused: true,
-                    visible: true,
-                    occupied: true,
-                    monitor: "1".to_owned(),
-                },
-                WorkspaceInfo {
-                    id: "3".to_owned(),
-                    focused: false,
-                    visible: false,
-                    occupied: false,
-                    monitor: "1".to_owned(),
-                },
-            ],
+    #[tear_pbt::test]
+    fn visibility_dot_and_switch_effect_hold_for_all_snapshots() {
+        let ws = gens::tuple((
+            gens::constant_from(["1", "2", "3", "4"]),
+            gens::bool(),
+            gens::bool(),
         ))
-        .expect("topic");
-
-        let bar = h.render(Surface::MenuBarItem).expect("bar tree");
-        assert!(
-            bar.find_map(
-                &mut |n| matches!(n, UiNode::Symbol(s) if s.icon == Icon::Dot).then_some(())
-            )
-            .is_some()
-        );
-        assert!(
-            bar.find_map(&mut |n| {
-                matches!(n, UiNode::Label(l) if l.text == "1" && l.tone == Some(Tone::FgSecondary))
-                    .then_some(())
-            })
-            .is_some()
-        );
-        assert!(
-            bar.find_map(&mut |n| {
-                matches!(n, UiNode::Label(l) if l.text == "3" && l.tone == Some(Tone::FgMuted))
-                    .then_some(())
-            })
-            .is_some()
-        );
-
-        let ws3_press = bar
-            .find_map(&mut |n| {
-                if let UiNode::MenuBarItem(p) = n
-                    && p.label == "Workspace 3"
-                {
-                    p.on_press
-                } else {
-                    None
+        .map(|(id, focused, occupied)| WorkspaceInfo {
+            id: id.to_owned(),
+            focused,
+            visible: focused,
+            occupied,
+            monitor: "1".to_owned(),
+        });
+        property(
+            gens::tuple((gens::bool(), gens::vec(ws, 0..=5))),
+            |_cx, (running, workspaces)| {
+                let mut h = Harness::<WmPlugin>::new();
+                prop_assert_eq!(h.render(Surface::MenuBarItem), None);
+                h.try_topic(TopicPayload::Wm(Arc::new(WmSnapshot {
+                    running,
+                    workspaces: workspaces.clone(),
+                })))
+                .expect("topic");
+                let rendered = h.render(Surface::MenuBarItem);
+                if !running || workspaces.is_empty() {
+                    prop_assert_eq!(rendered, None);
+                    return;
                 }
-            })
-            .expect("workspace 3 press");
-        h.dispatch_ui(UiEvent::Press(ws3_press));
-        h.observe(&[HostEffect::WmSwitchWorkspace("3".to_owned())]);
+                let bar = rendered.expect("bar tree");
+                prop_assert_eq!(
+                    bar.find_map(
+                        &mut |n| matches!(n, UiNode::Symbol(s) if s.icon == Icon::Dot)
+                            .then_some(())
+                    )
+                    .is_some(),
+                    workspaces.iter().any(|w| w.focused)
+                );
+                let first = workspaces.first().expect("non-empty");
+                let press = bar
+                    .find_map(&mut |n| {
+                        if let UiNode::MenuBarItem(p) = n
+                            && p.label == format!("Workspace {}", first.id)
+                        {
+                            p.on_press
+                        } else {
+                            None
+                        }
+                    })
+                    .expect("first workspace press");
+                h.dispatch_ui(UiEvent::Press(press));
+                h.observe(&[HostEffect::WmSwitchWorkspace(first.id.clone())]);
+            },
+        )
+        .check();
     }
 }

@@ -454,7 +454,9 @@ impl ShellDriver {
                 HostEffect::WmSwitchWorkspace(workspace) => {
                     let sock = self.paths.wm_socket();
                     self.native_async.run_detached("wm-switch", move || {
-                        drop(crate::wm_bridge::switch_workspace(&sock, &workspace));
+                        if let Err(err) = crate::wm_bridge::switch_workspace(&sock, &workspace) {
+                            eprintln!("gary: wm switch ({workspace}): {err}");
+                        }
                     });
                 }
             }
