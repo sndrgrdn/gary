@@ -48,7 +48,7 @@ pub struct InstalledApp {
     pub bundle_id: Option<String>,
 }
 
-/// Premultiplied RGBA8 bitmap returned by symbol/icon rasterization.
+/// Straight-alpha sRGB RGBA8 bitmap returned by symbol/icon rasterization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RasterImage {
     pub width: u32,

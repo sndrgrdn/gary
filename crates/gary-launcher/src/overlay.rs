@@ -22,9 +22,13 @@ use crate::search::{AppEntry, BuiltInCommand, LauncherRow};
 use crate::state::{
     LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, MAX_QUERY_CHARS,
 };
-use crate::view::{ActivateRowFn, LAUNCHER_WIDTH, SEARCH_BAR_HEIGHT, render_launcher_interactive};
+use crate::view::{
+    ActivateRowFn, LAUNCHER_SHADOW_PAD, LAUNCHER_WIDTH, SEARCH_BAR_HEIGHT, render_launcher_padded,
+};
 
 const LAUNCHER_MAX_HEIGHT: f32 = 520.0;
+const OVERLAY_WIDTH: f32 = LAUNCHER_WIDTH + LAUNCHER_SHADOW_PAD * 2.0;
+const OVERLAY_MAX_HEIGHT: f32 = LAUNCHER_MAX_HEIGHT + LAUNCHER_SHADOW_PAD * 2.0;
 const ICON_SIZE: f64 = 18.0;
 const ICON_SCALE: usize = 2;
 const MAX_ICON_CACHE: usize = 128;
@@ -210,7 +214,7 @@ impl LauncherOverlayState {
                     self.bridge.set_desktop_click_active(true);
                     if let Some(handle) = self.handle.get() {
                         handle.set_display(DisplayTarget::UnderPointer);
-                        handle.place(ScreenEdge::Top, margin);
+                        handle.place(ScreenEdge::Top, (margin - LAUNCHER_SHADOW_PAD).max(0.0));
                         handle.show();
                         handle.request_keys();
                     }
@@ -298,19 +302,19 @@ pub fn attach_launcher_overlay(
 
     let mut spec = OverlaySpec::new(
         "gary-launcher",
-        (LAUNCHER_WIDTH, SEARCH_BAR_HEIGHT),
+        (OVERLAY_WIDTH, SEARCH_BAR_HEIGHT + LAUNCHER_SHADOW_PAD * 2.0),
         launcher_view,
     )
     .edge(ScreenEdge::Top)
     .align(Align::Center)
-    .margin(initial_margin)
+    .margin((initial_margin - LAUNCHER_SHADOW_PAD).max(0.0))
     .interactive(true)
     .macos_level(level)
     .window_backdrop(WindowBackdrop::None)
     .release_gpu_when_hidden()
     .fit_content_height()
-    .min_size((LAUNCHER_WIDTH, 1.0))
-    .max_size((LAUNCHER_WIDTH, LAUNCHER_MAX_HEIGHT))
+    .min_size((OVERLAY_WIDTH, 1.0))
+    .max_size((OVERLAY_WIDTH, OVERLAY_MAX_HEIGHT))
     .options(OverlayOptions {
         display: DisplayTarget::UnderPointer,
         level: OverlayLevel::AboveOverlays,
@@ -387,9 +391,9 @@ pub fn attach_launcher_overlay(
 fn launcher_view(state: &LauncherOverlayState, cx: &mut rune::Cx<LauncherOverlayState>) -> El {
     state
         .rendered_height
-        .set(cx.window_size().1.max(SEARCH_BAR_HEIGHT));
+        .set((cx.window_size().1 - LAUNCHER_SHADOW_PAD * 2.0).max(SEARCH_BAR_HEIGHT));
     let icons = state.resolve_visible_icons();
-    render_launcher_interactive(
+    render_launcher_padded(
         state.machine.phase(),
         &state.tokens,
         &icons,

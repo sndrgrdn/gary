@@ -48,6 +48,7 @@ rune = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7
   "uber-shaders",
   "partial-damage",
   "retained-paint",
+  "layer-effects",
   "cpu-boot",
   "text-full",
   "embedded-fonts",

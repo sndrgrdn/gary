@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-//! SF Symbol rasterization to premultiplied RGBA8 pixels (`gary_types::RasterImage`).
+//! SF Symbol and app icon rasterization to straight-alpha RGBA8 pixels (`gary_types::RasterImage`).
 
 use gary_types::RasterImage;
 use objc2::rc::{Retained, autoreleasepool};
@@ -68,15 +68,33 @@ impl RgbaBitmapContext {
     fn into_raster_image(self) -> RasterImage {
         let Self {
             ctx,
-            rgba,
+            mut rgba,
             width,
             height,
         } = self;
         drop(ctx);
+        unpremultiply_rgba_in_place(&mut rgba);
         RasterImage {
             width,
             height,
             rgba,
+        }
+    }
+}
+
+fn unpremultiply_rgba_in_place(rgba: &mut [u8]) {
+    let (pixels, _tail) = rgba.as_chunks_mut::<4>();
+    for px in pixels {
+        let a = u32::from(px[3]);
+        if a == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+        } else if a < 255 {
+            let half = a / 2;
+            px[0] = ((u32::from(px[0]) * 255 + half) / a).min(255) as u8;
+            px[1] = ((u32::from(px[1]) * 255 + half) / a).min(255) as u8;
+            px[2] = ((u32::from(px[2]) * 255 + half) / a).min(255) as u8;
         }
     }
 }
@@ -164,7 +182,7 @@ fn rasterize_ns_image(img: &NSImage, layout: SymbolLayout) -> Option<RasterImage
     Some(bitmap.into_raster_image())
 }
 
-/// Rasterizes a macOS SF Symbol at `point_size` and display `scale` into premultiplied RGBA8.
+/// Rasterizes a macOS SF Symbol at `point_size` and display `scale` into straight-alpha RGBA8.
 #[must_use]
 pub fn rasterize_sf_symbol(name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
     if name.is_empty() || !point_size.is_finite() || point_size <= 0.0 || scale == 0 {
@@ -185,7 +203,7 @@ pub fn rasterize_sf_symbol(name: &str, point_size: f64, scale: usize) -> Option<
 }
 
 /// Rasterizes the macOS icon for `app_path` at `point_size` and display `scale` into
-/// premultiplied RGBA8.
+/// straight-alpha RGBA8.
 #[must_use]
 pub fn rasterize_app_icon(app_path: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
     if app_path.is_empty() || !point_size.is_finite() || point_size <= 0.0 || scale == 0 {

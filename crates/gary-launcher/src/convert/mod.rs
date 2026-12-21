@@ -80,6 +80,7 @@ fn same_result(value: String) -> MathResult {
     MathResult {
         copy_value: value.clone(),
         display: value,
+        swatch_rgb: None,
     }
 }
 
@@ -153,7 +154,11 @@ fn try_color_conversion(lhs: &str, rhs: &str) -> Option<MathResult> {
     } else {
         return None;
     };
-    Some(same_result(out))
+    Some(MathResult {
+        copy_value: out.clone(),
+        display: out,
+        swatch_rgb: Some([r, g, b]),
+    })
 }
 
 fn parse_color(input: &str) -> Option<[u8; 3]> {
@@ -658,6 +663,7 @@ fn try_currency_conversion(lhs: &str, rhs: &str, fx: &FxRates) -> Option<MathRes
     Some(MathResult {
         display: format!("{formatted} {dst}"),
         copy_value: formatted,
+        swatch_rgb: None,
     })
 }
 

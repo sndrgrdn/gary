@@ -175,6 +175,7 @@ pub(super) fn try_unit_conversion(lhs: &str, rhs: &str) -> Option<MathResult> {
     Some(MathResult {
         display: format!("{copy_value} {}", dst.label),
         copy_value,
+        swatch_rgb: None,
     })
 }
 

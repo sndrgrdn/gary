@@ -44,18 +44,10 @@ pub fn glass_surface_with_kind(
     let r = radius.max(0.0);
     let elevation_alpha = if tokens.is_dark { 71 } else { 36 };
     let specular_alpha = if tokens.is_dark { 31 } else { 140 };
-    el().system_material(kind.into_material())
+    let inner = el()
+        .system_material(kind.into_material())
         .w(width)
         .radius(r)
-        .shadow_outside()
-        .box_shadow(Shadow {
-            x: 0.0,
-            y: 4.0,
-            blur: 12.0,
-            spread: 0.0,
-            color: Color::srgba_u8(0, 0, 0, elevation_alpha),
-            inset: false,
-        })
         .clip_rounded(r)
         .child(
             col()
@@ -75,7 +67,19 @@ pub fn glass_surface_with_kind(
                     inset: true,
                 })
                 .children(children),
-        )
+        );
+    el().w(width)
+        .radius(r)
+        .shadow_outside()
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 1.5,
+            blur: 6.0,
+            spread: 0.0,
+            color: Color::srgba_u8(0, 0, 0, elevation_alpha),
+            inset: false,
+        })
+        .child(inner)
 }
 
 /// Panel header row with a `13.5pt` semibold title and an optional trailing element.

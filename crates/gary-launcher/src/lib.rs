@@ -25,6 +25,6 @@ pub use state::{
     QuerySelection, result_row_key,
 };
 pub use view::{
-    ActivateRowFn, LAUNCHER_WIDTH, RESULTS_MAX_HEIGHT, SEARCH_BAR_HEIGHT, render_launcher,
-    render_launcher_interactive,
+    ActivateRowFn, LAUNCHER_SHADOW_PAD, LAUNCHER_WIDTH, RESULTS_MAX_HEIGHT, SEARCH_BAR_HEIGHT,
+    render_launcher, render_launcher_interactive, render_launcher_padded,
 };

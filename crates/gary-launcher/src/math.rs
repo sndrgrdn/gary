@@ -7,6 +7,7 @@ const MAX_DEPTH: usize = 64;
 pub struct MathResult {
     pub display: String,
     pub copy_value: String,
+    pub swatch_rgb: Option<[u8; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,7 @@ pub fn eval_math(raw: &str) -> Option<MathResult> {
     Some(MathResult {
         copy_value: formatted.clone(),
         display: formatted,
+        swatch_rgb: None,
     })
 }
 
@@ -493,6 +495,7 @@ mod tests {
                 Some(MathResult {
                     display: "0.3".to_owned(),
                     copy_value: "0.3".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -500,6 +503,7 @@ mod tests {
                 Some(MathResult {
                     display: "36".to_owned(),
                     copy_value: "36".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -507,6 +511,7 @@ mod tests {
                 Some(MathResult {
                     display: "1024".to_owned(),
                     copy_value: "1024".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -514,6 +519,7 @@ mod tests {
                 Some(MathResult {
                     display: "512".to_owned(),
                     copy_value: "512".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -521,6 +527,7 @@ mod tests {
                 Some(MathResult {
                     display: "21".to_owned(),
                     copy_value: "21".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -528,6 +535,7 @@ mod tests {
                 Some(MathResult {
                     display: "11".to_owned(),
                     copy_value: "11".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -535,6 +543,7 @@ mod tests {
                 Some(MathResult {
                     display: "1".to_owned(),
                     copy_value: "1".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -542,6 +551,7 @@ mod tests {
                 Some(MathResult {
                     display: "0.125".to_owned(),
                     copy_value: "0.125".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -549,6 +559,7 @@ mod tests {
                 Some(MathResult {
                     display: "-4".to_owned(),
                     copy_value: "-4".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -556,6 +567,7 @@ mod tests {
                 Some(MathResult {
                     display: "0.2".to_owned(),
                     copy_value: "0.2".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(
@@ -563,6 +575,7 @@ mod tests {
                 Some(MathResult {
                     display: "46".to_owned(),
                     copy_value: "46".to_owned(),
+                    swatch_rgb: None,
                 })
             );
             prop_assert_eq!(eval_math("1"), None);

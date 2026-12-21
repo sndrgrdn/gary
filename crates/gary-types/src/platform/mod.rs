@@ -80,7 +80,7 @@ pub trait Platform: Send + Sync + 'static {
         Vec::new()
     }
 
-    /// Rasterizes the icon of an application bundle at `app_path` into premultiplied RGBA8 pixels.
+    /// Rasterizes the icon of an application bundle at `app_path` into straight-alpha sRGB RGBA8 pixels.
     fn rasterize_app_icon(
         &self,
         _app_path: &str,
