@@ -13,6 +13,7 @@ mod shell_deep;
 mod shell_driver;
 mod shell_surfaces;
 mod socket_race;
+mod wasm_slot;
 
 use tear_host::serve_tests;
 
@@ -29,6 +30,7 @@ fn main() {
         Box::new(script_storage::ScriptStorageTest),
         Box::new(shell_boot::ShellBootTest),
         Box::new(daemon_core::DaemonCoreTest),
+        Box::new(wasm_slot::WasmSlotTest),
     ]) {
         eprintln!("gary-tear: {err}");
         std::process::exit(1);

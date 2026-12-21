@@ -803,6 +803,8 @@ dependencies = [
  "gary-shell",
  "gary-socket",
  "gary-types",
+ "gary-ui",
+ "gary-wasm",
  "garyd-core",
  "rune-psychoscript",
  "serde",
