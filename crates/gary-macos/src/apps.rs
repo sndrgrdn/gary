@@ -371,7 +371,21 @@ pub fn write_clipboard_text(text: &str) -> bool {
     })
 }
 
-/// Reads plain UTF-8 text from the macOS general pasteboard, if available.
+const MAX_CLIPBOARD_UTF16: usize = 4096;
+
+fn ns_string_prefix(ns_str: &NSString, max_utf16: usize) -> String {
+    let len = ns_str.len_utf16();
+    if len <= max_utf16 {
+        return ns_str.to_string();
+    }
+    let mut end = max_utf16;
+    if end > 0 && (0xD800..=0xDBFF).contains(&ns_str.characterAtIndex(end - 1)) {
+        end -= 1;
+    }
+    ns_str.substringToIndex(end).to_string()
+}
+
+/// Reads plain UTF-8 text from the macOS general pasteboard, capped to a bounded prefix.
 #[must_use]
 pub fn read_clipboard_text() -> Option<String> {
     autoreleasepool(|_| {
@@ -380,7 +394,7 @@ pub fn read_clipboard_text() -> Option<String> {
         let data_type = unsafe { NSPasteboardTypeString };
         pasteboard
             .stringForType(data_type)
-            .map(|ns_str| ns_str.to_string())
+            .map(|ns_str| ns_string_prefix(&ns_str, MAX_CLIPBOARD_UTF16))
     })
 }
 
@@ -390,9 +404,10 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use objc2_foundation::NSString;
     use tear_pbt::prelude::*;
 
-    use super::scan_installed_apps_in;
+    use super::{MAX_CLIPBOARD_UTF16, ns_string_prefix, scan_installed_apps_in};
 
     static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -480,6 +495,46 @@ mod tests {
                 }
 
                 drop(fs::remove_dir_all(&base));
+            },
+        )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn ns_string_prefix_caps_utf16_without_splitting_surrogates() {
+        property(
+            gens::tuple((
+                gens::usize_range(0..=32),
+                gens::usize_range(0..=24),
+                gens::bool(),
+            )),
+            |_cx, (prefix_ascii, cap, use_emoji)| {
+                let unit = if use_emoji { "😀" } else { "é" };
+                let mut raw = "a".repeat(prefix_ascii);
+                for _ in 0..20 {
+                    raw.push_str(unit);
+                }
+                let ns = NSString::from_str(&raw);
+                let out = ns_string_prefix(&ns, cap);
+                let out_utf16 = out.encode_utf16().count();
+                prop_assert!(out_utf16 <= cap);
+                prop_assert!(raw.starts_with(&out));
+                if ns.len_utf16() <= cap {
+                    prop_assert_eq!(out, raw);
+                } else {
+                    let next_len = raw
+                        .get(out.len()..)
+                        .and_then(|tail| tail.chars().next())
+                        .map_or(0, char::len_utf16);
+                    prop_assert!(out_utf16 + next_len > cap);
+                }
+                let big_cap = MAX_CLIPBOARD_UTF16;
+                let huge = "x".repeat(big_cap + 256);
+                let huge_ns = NSString::from_str(&huge);
+                prop_assert_eq!(
+                    ns_string_prefix(&huge_ns, big_cap).encode_utf16().count(),
+                    big_cap
+                );
             },
         )
         .check();

@@ -1,9 +1,16 @@
 //! Reference UTF-8 caret/selection editing helpers for the `gary-launcher` Tear model.
 
-use gary_launcher::{LauncherEvent, LauncherRow, QuerySelection};
+use gary_launcher::{LauncherEvent, LauncherRow, MAX_QUERY_CHARS, QuerySelection};
 use tear_host::Failure;
 
 pub(super) const INSERTS: [&str; 8] = ["a", "sa", " ", "€", "é", "日", "2+2", "x\ny"];
+
+pub(super) fn truncate_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => s.get(..byte_idx).unwrap_or(s),
+        None => s,
+    }
+}
 
 fn clamp_boundary(s: &str, pos: usize) -> usize {
     let mut i = pos.min(s.len());
@@ -52,22 +59,34 @@ pub(super) fn apply_ref_edit(
 ) -> Option<bool> {
     let changed = match event {
         LauncherEvent::InsertText(raw) => {
-            let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
-            if cleaned.is_empty() {
+            let limit = match *selection {
+                QuerySelection::All => MAX_QUERY_CHARS,
+                QuerySelection::Caret(_) => MAX_QUERY_CHARS.saturating_sub(query.chars().count()),
+            };
+            if limit == 0 {
                 false
             } else {
-                match *selection {
-                    QuerySelection::All => {
-                        *query = cleaned;
-                        *selection = QuerySelection::Caret(query.len());
+                let cleaned: String = raw
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .take(limit)
+                    .collect();
+                if cleaned.is_empty() {
+                    false
+                } else {
+                    match *selection {
+                        QuerySelection::All => {
+                            *query = cleaned;
+                            *selection = QuerySelection::Caret(query.len());
+                        }
+                        QuerySelection::Caret(pos) => {
+                            let at = clamp_boundary(query, pos);
+                            query.insert_str(at, &cleaned);
+                            *selection = QuerySelection::Caret(at + cleaned.len());
+                        }
                     }
-                    QuerySelection::Caret(pos) => {
-                        let at = clamp_boundary(query, pos);
-                        query.insert_str(at, &cleaned);
-                        *selection = QuerySelection::Caret(at + cleaned.len());
-                    }
+                    true
                 }
-                true
             }
         }
         LauncherEvent::Backspace | LauncherEvent::DeleteWordBackward => {

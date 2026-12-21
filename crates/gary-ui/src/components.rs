@@ -218,6 +218,7 @@ pub fn kbd(tokens: &ThemeTokens, label: &str) -> El {
         .py(1.5)
         .min_w(18.0)
         .radius(5.0)
+        .shrink_by(0.0)
         .fill(tokens.hover)
         .border(1.0, tokens.border_subtle)
         .center()

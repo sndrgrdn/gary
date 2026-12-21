@@ -19,14 +19,15 @@ use rune::{
 use crate::frecency::FrecencyStore;
 use crate::fx::{FxBridge, FxRates};
 use crate::search::{AppEntry, BuiltInCommand, LauncherRow};
-use crate::state::{LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase};
+use crate::state::{
+    LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, MAX_QUERY_CHARS,
+};
 use crate::view::{ActivateRowFn, LAUNCHER_WIDTH, SEARCH_BAR_HEIGHT, render_launcher_interactive};
 
 const LAUNCHER_MAX_HEIGHT: f32 = 520.0;
 const ICON_SIZE: f64 = 18.0;
 const ICON_SCALE: usize = 2;
 const MAX_ICON_CACHE: usize = 128;
-const MAX_PASTE_CHARS: usize = 512;
 const DEFAULT_DISPLAY_HEIGHT: f32 = 900.0;
 const MIN_TOP_MARGIN: f32 = 80.0;
 const TOP_MARGIN_RATIO: f32 = 0.22;
@@ -38,7 +39,8 @@ enum PanelFocus {
     Focused,
 }
 
-struct LauncherCore {
+/// Overlay state owning the launcher state machine, platform handles, and interior-mutable icon cache.
+pub struct LauncherOverlayState {
     machine: LauncherMachine,
     focus: PanelFocus,
     tokens: ThemeTokens,
@@ -47,11 +49,13 @@ struct LauncherCore {
     frecency_path: PathBuf,
     fx_path: PathBuf,
     fx_bridge: FxBridge,
-    icon_cache: BTreeMap<String, Pixels>,
+    icon_cache: RefCell<BTreeMap<String, Pixels>>,
+    handle: Arc<OnceLock<OverlayHandle<Self>>>,
+    on_activate: ActivateRowFn,
 }
 
-impl LauncherCore {
-    fn resolve_visible_icons(&mut self) -> BTreeMap<String, Pixels> {
+impl LauncherOverlayState {
+    fn resolve_visible_icons(&self) -> BTreeMap<String, Pixels> {
         let paths: Vec<String> = match self.machine.phase() {
             LauncherPhase::Hidden => return BTreeMap::new(),
             LauncherPhase::Open { results, .. } => results
@@ -71,18 +75,20 @@ impl LauncherCore {
         out
     }
 
-    fn resolve_app_icon(&mut self, path: &str) -> Option<Pixels> {
-        if let Some(pixels) = self.icon_cache.get(path) {
-            return Some(pixels.clone());
+    fn resolve_app_icon(&self, path: &str) -> Option<Pixels> {
+        let cached = self.icon_cache.borrow().get(path).cloned();
+        if let Some(pixels) = cached {
+            return Some(pixels);
         }
         let raster = self
             .platform
             .rasterize_app_icon(path, ICON_SIZE, ICON_SCALE)?;
         let pixels = Pixels::from_rgba(raster.width, raster.height, raster.rgba);
-        while self.icon_cache.len() >= MAX_ICON_CACHE {
-            drop(self.icon_cache.pop_first());
+        let mut cache = self.icon_cache.borrow_mut();
+        while cache.len() >= MAX_ICON_CACHE {
+            drop(cache.pop_first());
         }
-        self.icon_cache.insert(path.to_owned(), pixels.clone());
+        cache.insert(path.to_owned(), pixels.clone());
         Some(pixels)
     }
 
@@ -96,65 +102,51 @@ impl LauncherCore {
         );
     }
 
-    fn start_fx_refresh(&mut self, now_unix: u64, handle: &OverlayHandle<LauncherOverlayState>) {
+    fn start_fx_refresh(&mut self, now_unix: u64, handle: &OverlayHandle<Self>) {
         let fx_handle = handle.clone();
-        self.fx_bridge = FxBridge::refresh_if_stale(self.fx_path.clone(), now_unix, move |rates| {
-            fx_handle.update(move |s, tx| {
-                s.apply_fx_rates(rates);
-                tx.instant();
+        self.fx_bridge
+            .refresh_if_stale(self.fx_path.clone(), now_unix, move |rates| {
+                fx_handle.update(move |s, tx| {
+                    s.apply_fx_rates(rates);
+                    tx.instant();
+                });
             });
-        });
     }
-}
 
-/// Overlay state owning the interior-mutable [`LauncherCore`] and overlay handle slot.
-pub struct LauncherOverlayState {
-    core: RefCell<LauncherCore>,
-    handle: Arc<OnceLock<OverlayHandle<Self>>>,
-    on_activate: ActivateRowFn,
-}
-
-impl LauncherOverlayState {
     /// Checks state-machine, focus-phase, and bounded icon-cache invariants.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        let core = self.core.borrow();
+        let cache = self.icon_cache.try_borrow().map_err(|_| {
+            InvariantViolation::new("LauncherOverlayState", "icon_cache is currently borrowed")
+        })?;
         ensure(
-            core.icon_cache.len() <= MAX_ICON_CACHE,
+            cache.len() <= MAX_ICON_CACHE,
             "LauncherOverlayState",
-            || {
-                format!(
-                    "icon_cache length {} exceeds {MAX_ICON_CACHE}",
-                    core.icon_cache.len()
-                )
-            },
+            || format!("icon_cache length {} exceeds {MAX_ICON_CACHE}", cache.len()),
         )?;
-        let focus_matches = (core.focus == PanelFocus::Hidden) == !core.machine.is_open();
+        drop(cache);
+        let focus_matches = (self.focus == PanelFocus::Hidden) == !self.machine.is_open();
         ensure(focus_matches, "LauncherOverlayState", || {
             format!(
                 "focus {:?} diverges from machine.is_open() == {}",
-                core.focus,
-                core.machine.is_open()
+                self.focus,
+                self.machine.is_open()
             )
         })?;
-        core.machine.check_invariants()
+        self.machine.check_invariants()
     }
 
     /// Toggles the launcher open or closed, refreshing apps, timezone, and FX when opening.
     pub fn toggle(&mut self, tx: &mut Tx) {
         let now_unix = now_unix_secs();
-        let (opened, effects) = {
-            let mut core = self.core.borrow_mut();
-            let was_open = core.machine.is_open();
-            if !was_open {
-                core.refresh_context_on_open(now_unix);
-            }
-            let effects = core.machine.step(LauncherEvent::Toggle, now_unix);
-            (!was_open && core.machine.is_open(), effects)
-        };
-        if opened {
+        let was_open = self.machine.is_open();
+        if !was_open {
+            self.refresh_context_on_open(now_unix);
+        }
+        let effects = self.machine.step(LauncherEvent::Toggle, now_unix);
+        if !was_open && self.machine.is_open() {
             let handle = self.handle.get().cloned();
             if let Some(handle) = handle {
-                self.core.borrow_mut().start_fx_refresh(now_unix, &handle);
+                self.start_fx_refresh(now_unix, &handle);
             }
         }
         self.apply_effects(effects, tx);
@@ -162,14 +154,13 @@ impl LauncherOverlayState {
 
     /// Updates the Tinted Glass palette tokens derived from a live theme change.
     pub fn set_tokens(&mut self, tokens: ThemeTokens) {
-        self.core.borrow_mut().tokens = tokens;
+        self.tokens = tokens;
     }
 
     fn apply_fx_rates(&mut self, rates: FxRates) {
         let now_unix = now_unix_secs();
-        let mut core = self.core.borrow_mut();
         drop(
-            core.machine
+            self.machine
                 .step(LauncherEvent::SetFxRates(rates), now_unix),
         );
     }
@@ -177,12 +168,8 @@ impl LauncherOverlayState {
     fn dispatch(&mut self, event: LauncherEvent, tx: &mut Tx) {
         let is_nav = matches!(event, LauncherEvent::MoveSelection(_));
         let now_unix = now_unix_secs();
-        let (effects, scroll_key) = {
-            let mut core = self.core.borrow_mut();
-            let effects = core.machine.step(event, now_unix);
-            let scroll_key = is_nav.then(|| core.machine.selected_row_key()).flatten();
-            (effects, scroll_key)
-        };
+        let effects = self.machine.step(event, now_unix);
+        let scroll_key = is_nav.then(|| self.machine.selected_row_key()).flatten();
         self.apply_effects(effects, tx);
         if let Some(key) = scroll_key {
             tx.scroll_into_view(key);
@@ -190,8 +177,7 @@ impl LauncherOverlayState {
     }
 
     fn paste_from_clipboard(&mut self, tx: &mut Tx) {
-        let raw = self.core.borrow().platform.read_clipboard_text();
-        let Some(raw) = raw else {
+        let Some(raw) = self.platform.read_clipboard_text() else {
             return;
         };
         let cleaned = sanitize_paste_text(&raw);
@@ -204,11 +190,8 @@ impl LauncherOverlayState {
         for effect in effects {
             match effect {
                 LauncherEffect::Show => {
-                    let margin = {
-                        let mut core = self.core.borrow_mut();
-                        core.focus = PanelFocus::Waiting;
-                        top_margin_for_display(core.bridge.display_frame_for_pointer())
-                    };
+                    self.focus = PanelFocus::Waiting;
+                    let margin = top_margin_for_display(self.bridge.display_frame_for_pointer());
                     if let Some(handle) = self.handle.get() {
                         handle.set_display(DisplayTarget::UnderPointer);
                         handle.place(ScreenEdge::Top, margin);
@@ -217,35 +200,30 @@ impl LauncherOverlayState {
                     }
                 }
                 LauncherEffect::Hide => {
-                    self.core.borrow_mut().focus = PanelFocus::Hidden;
+                    self.focus = PanelFocus::Hidden;
                     if let Some(handle) = self.handle.get() {
                         handle.release_keys();
                         handle.hide();
                     }
                 }
                 LauncherEffect::CopyClipboard(text) => {
-                    let _ok = self.core.borrow().platform.write_clipboard_text(&text);
+                    let _ok = self.platform.write_clipboard_text(&text);
                 }
                 LauncherEffect::LaunchApp { path, .. } => {
-                    if let Err(err) = self.core.borrow().platform.activate_app(&path) {
+                    if let Err(err) = self.platform.activate_app(&path) {
                         eprintln!("gary-launcher: launch {path}: {err}");
                     }
                 }
                 LauncherEffect::RevealInFinder(path) => {
-                    if let Err(err) = self.core.borrow().platform.reveal_in_finder(&path) {
+                    if let Err(err) = self.platform.reveal_in_finder(&path) {
                         eprintln!("gary-launcher: reveal {path}: {err}");
                     }
                 }
                 LauncherEffect::RunCommand(cmd) => {
-                    let (platform, bridge) = {
-                        let core = self.core.borrow();
-                        (Arc::clone(&core.platform), core.bridge.clone())
-                    };
-                    run_command(cmd, platform.as_ref(), &bridge);
+                    run_command(cmd, self.platform.as_ref(), &self.bridge);
                 }
                 LauncherEffect::SaveFrecency => {
-                    let core = self.core.borrow();
-                    if let Err(err) = core.machine.frecency().save(&core.frecency_path) {
+                    if let Err(err) = self.machine.frecency().save(&self.frecency_path) {
                         eprintln!("gary-launcher: save frecency: {err}");
                     }
                 }
@@ -318,17 +296,15 @@ pub fn attach_launcher_overlay(
     spec = spec.on_focus(on_launcher_focus);
 
     let state = LauncherOverlayState {
-        core: RefCell::new(LauncherCore {
-            machine,
-            focus: PanelFocus::Hidden,
-            tokens,
-            bridge: bridge.clone(),
-            platform,
-            frecency_path,
-            fx_path,
-            fx_bridge: FxBridge::default(),
-            icon_cache: BTreeMap::new(),
-        }),
+        machine,
+        focus: PanelFocus::Hidden,
+        tokens,
+        bridge: bridge.clone(),
+        platform,
+        frecency_path,
+        fx_path,
+        fx_bridge: FxBridge::default(),
+        icon_cache: RefCell::new(BTreeMap::new()),
         handle: Arc::clone(&handle_slot),
         on_activate,
     };
@@ -358,11 +334,10 @@ pub fn attach_launcher_overlay(
 }
 
 fn launcher_view(state: &LauncherOverlayState, _cx: &mut rune::Cx<LauncherOverlayState>) -> El {
-    let mut core = state.core.borrow_mut();
-    let icons = core.resolve_visible_icons();
+    let icons = state.resolve_visible_icons();
     render_launcher_interactive(
-        core.machine.phase(),
-        &core.tokens,
+        state.machine.phase(),
+        &state.tokens,
         &icons,
         Some(&state.on_activate),
     )
@@ -408,8 +383,10 @@ fn map_key_action(ev: &KeyEvent) -> Option<KeyAction> {
         Key::Right => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretRight)),
         Key::Home => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretHome)),
         Key::End => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretEnd)),
-        Key::Command(ch) if !ev.mods.shift && !ev.mods.alt => map_command_char(*ch),
-        Key::Text(s) if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt => {
+        Key::Command(ch) if !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl => {
+            map_command_char(*ch)
+        }
+        Key::Text(s) if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl => {
             let mut chars = s.chars();
             let ch = chars.next()?;
             chars.next().is_none().then(|| map_command_char(ch))?
@@ -423,7 +400,7 @@ fn map_key_action(ev: &KeyEvent) -> Option<KeyAction> {
 }
 
 fn on_launcher_key(state: &mut LauncherOverlayState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if !state.core.borrow().machine.is_open() {
+    if !state.machine.is_open() {
         return false;
     }
     let Some(action) = map_key_action(ev) else {
@@ -447,12 +424,8 @@ fn step_panel_focus(focus: PanelFocus, focused: bool) -> (PanelFocus, bool) {
 }
 
 fn on_launcher_focus(state: &mut LauncherOverlayState, focused: bool, tx: &mut Tx) {
-    let should_dismiss = {
-        let mut core = state.core.borrow_mut();
-        let (next, dismiss) = step_panel_focus(core.focus, focused);
-        core.focus = next;
-        dismiss
-    };
+    let (next, should_dismiss) = step_panel_focus(state.focus, focused);
+    state.focus = next;
     if should_dismiss {
         state.dispatch(LauncherEvent::Dismiss, tx);
     }
@@ -469,7 +442,7 @@ fn on_launcher_outside_press(
 fn sanitize_paste_text(raw: &str) -> String {
     raw.chars()
         .filter(|ch| !ch.is_control())
-        .take(MAX_PASTE_CHARS)
+        .take(MAX_QUERY_CHARS)
         .collect()
 }
 
@@ -533,10 +506,10 @@ mod tests {
     use tear_pbt::prelude::*;
 
     use super::{
-        KeyAction, MAX_PASTE_CHARS, MIN_TOP_MARGIN, PanelFocus, map_key_action,
-        sanitize_paste_text, step_panel_focus, top_margin_for_display,
+        KeyAction, MIN_TOP_MARGIN, PanelFocus, map_key_action, sanitize_paste_text,
+        step_panel_focus, top_margin_for_display,
     };
-    use crate::state::LauncherEvent;
+    use crate::state::{LauncherEvent, MAX_QUERY_CHARS};
 
     fn key_event(key: Key, mods: Mods) -> KeyEvent {
         KeyEvent { key, mods }
@@ -581,9 +554,9 @@ mod tests {
                 raw.push(if i % 11 == 0 { 'é' } else { 'a' });
             }
             let cleaned = sanitize_paste_text(&raw);
-            prop_assert!(cleaned.chars().count() <= MAX_PASTE_CHARS);
+            prop_assert!(cleaned.chars().count() <= MAX_QUERY_CHARS);
             prop_assert!(cleaned.chars().all(|ch| !ch.is_control()));
-            prop_assert_eq!(cleaned.chars().count(), count.min(MAX_PASTE_CHARS));
+            prop_assert_eq!(cleaned.chars().count(), count.min(MAX_QUERY_CHARS));
         })
         .check();
     }
@@ -766,6 +739,18 @@ mod tests {
             ];
             for (ev, want) in cases {
                 prop_assert_eq!(map_key_action(&ev), want);
+            }
+            let cmd_ctrl = Mods {
+                cmd: true,
+                ctrl: true,
+                ..Mods::default()
+            };
+            for ch in ['a', 'c', 'v'] {
+                prop_assert_eq!(map_key_action(&key_event(Key::Command(ch), cmd_ctrl)), None);
+                prop_assert_eq!(
+                    map_key_action(&key_event(Key::Text(ch.to_string()), cmd_ctrl)),
+                    None
+                );
             }
         })
         .check();

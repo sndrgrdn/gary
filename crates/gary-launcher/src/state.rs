@@ -9,6 +9,9 @@ use crate::search::{
     AppEntry, BuiltInCommand, LauncherRow, MAX_VISIBLE_ROWS, search_rows_with_context,
 };
 
+/// Maximum number of Unicode scalar values permitted in the launcher query.
+pub const MAX_QUERY_CHARS: usize = 512;
+
 /// Stable Rune element key for the calculator/conversion result row.
 pub const CALC_ROW_KEY: &str = "launcher.calc.row";
 
@@ -201,14 +204,29 @@ impl LauncherMachine {
                 self.refresh_open_results(now_secs);
                 Vec::new()
             }
-            LauncherEvent::SetQuery(new_query) => {
+            LauncherEvent::SetQuery(mut new_query) => {
+                let end = truncate_chars(&new_query, MAX_QUERY_CHARS).len();
+                new_query.truncate(end);
                 let selection = QuerySelection::Caret(new_query.len());
                 self.apply_query_change(new_query, selection, now_secs);
                 Vec::new()
             }
             LauncherEvent::InsertText(raw) => {
                 self.edit_query(now_secs, |query, selection| {
-                    let cleaned: String = raw.chars().filter(|ch| !ch.is_control()).collect();
+                    let limit = match *selection {
+                        QuerySelection::All => MAX_QUERY_CHARS,
+                        QuerySelection::Caret(_) => {
+                            MAX_QUERY_CHARS.saturating_sub(query.chars().count())
+                        }
+                    };
+                    if limit == 0 {
+                        return false;
+                    }
+                    let cleaned: String = raw
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(limit)
+                        .collect();
                     if cleaned.is_empty() {
                         return false;
                     }
@@ -548,6 +566,16 @@ impl LauncherMachine {
                 selected,
                 confirming,
             } => {
+                ensure(
+                    query.chars().count() <= MAX_QUERY_CHARS,
+                    "LauncherMachine",
+                    || {
+                        format!(
+                            "query length {} chars exceeds {MAX_QUERY_CHARS}",
+                            query.chars().count()
+                        )
+                    },
+                )?;
                 match selection {
                     QuerySelection::Caret(pos) => {
                         ensure(
@@ -613,6 +641,14 @@ pub(crate) fn clamp_char_boundary(s: &str, byte_idx: usize) -> usize {
         idx -= 1;
     }
     idx
+}
+
+#[must_use]
+pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => s.get(..byte_idx).unwrap_or(s),
+        None => s,
+    }
 }
 
 fn prev_char_boundary(s: &str, pos: usize) -> usize {
@@ -706,7 +742,10 @@ fn wrap_index(selected: usize, delta: i32, len: usize) -> usize {
 mod tests {
     use tear_pbt::prelude::*;
 
-    use super::{LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, QuerySelection};
+    use super::{
+        LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, MAX_QUERY_CHARS,
+        QuerySelection,
+    };
     use crate::frecency::FrecencyStore;
     use crate::fx::FxRates;
     use crate::search::{AppEntry, BuiltInCommand, LauncherRow};
@@ -815,69 +854,151 @@ mod tests {
         .check();
     }
 
+    #[derive(Clone, Debug)]
+    enum EditOp {
+        Insert(String),
+        Backspace,
+        DeleteForward,
+        DeleteWordBackward,
+        MoveLeft,
+        MoveRight,
+        MoveHome,
+        MoveEnd,
+        SelectAll,
+        Clear,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum RowKindProbe {
+        Math,
+        App,
+        Command,
+    }
+
+    fn utf8_chunk_gen() -> Gen<String> {
+        let chunks = [
+            "a", " ", "café", "€", "日", "😀", "c\nf", "\r\t", "10", "word ",
+        ];
+        gens::vec(gens::constant_from(chunks), 0..=12).map(|parts| parts.concat())
+    }
+
+    fn edit_op_gen() -> Gen<EditOp> {
+        gens::one_of(vec![
+            utf8_chunk_gen().map(EditOp::Insert),
+            gens::constant(EditOp::Backspace),
+            gens::constant(EditOp::DeleteForward),
+            gens::constant(EditOp::DeleteWordBackward),
+            gens::constant(EditOp::MoveLeft),
+            gens::constant(EditOp::MoveRight),
+            gens::constant(EditOp::MoveHome),
+            gens::constant(EditOp::MoveEnd),
+            gens::constant(EditOp::SelectAll),
+            gens::constant(EditOp::Clear),
+        ])
+    }
+
     #[tear_pbt::test]
     fn utf8_editing_and_copy_selected_work_across_row_kinds() {
-        property(gens::constant(()), |_cx, ()| {
-            let mut machine = LauncherMachine::new(sample_apps(), FrecencyStore::new());
-            let _ = machine.step(LauncherEvent::Open, 100);
-            let _ = machine.step(LauncherEvent::InsertText("café €\n10".to_owned()), 101);
-            prop_assert!(matches!(
-                machine.phase(),
-                LauncherPhase::Open { query, selection: QuerySelection::Caret(pos), .. }
-                    if query == "café €10" && *pos == query.len()
-            ));
-            let _ = machine.step(LauncherEvent::MoveCaretLeft, 102);
-            let _ = machine.step(LauncherEvent::MoveCaretLeft, 103);
-            let _ = machine.step(LauncherEvent::Backspace, 104);
-            prop_assert!(matches!(
-                machine.phase(),
-                LauncherPhase::Open { query, .. } if query == "café 10"
-            ));
-            let _ = machine.step(LauncherEvent::MoveCaretEnd, 105);
-            let _ = machine.step(LauncherEvent::DeleteWordBackward, 106);
-            prop_assert!(matches!(
-                machine.phase(),
-                LauncherPhase::Open { query, .. } if query == "café "
-            ));
-            let _ = machine.step(LauncherEvent::SelectAll, 107);
-            prop_assert!(matches!(
-                machine.phase(),
-                LauncherPhase::Open {
-                    selection: QuerySelection::All,
-                    ..
+        let seed_chunks = ["a", "é", "€", "日", "😀", " ", "x\ny"];
+        let probe_gen =
+            gens::constant_from([RowKindProbe::Math, RowKindProbe::App, RowKindProbe::Command]);
+        property(
+            gens::tuple((
+                gens::constant_from(seed_chunks),
+                gens::usize_range(0..=MAX_QUERY_CHARS + 120),
+                gens::vec(edit_op_gen(), 1..=40),
+                gens::constant_from(seed_chunks),
+                probe_gen,
+            )),
+            |_cx, (seed_chunk, seed_reps, ops, extra_chunk, probe)| {
+                let mut machine = LauncherMachine::new(sample_apps(), FrecencyStore::new());
+                let _ = machine.step(LauncherEvent::Open, 100);
+
+                let oversized_seed = seed_chunk.repeat(seed_reps);
+                let _ = machine.step(LauncherEvent::SetQuery(oversized_seed.clone()), 101);
+                prop_assert!(machine.check_invariants().is_ok());
+                let want_seed_chars = oversized_seed.chars().count().min(MAX_QUERY_CHARS);
+                prop_assert!(matches!(
+                    machine.phase(),
+                    LauncherPhase::Open { query, selection: QuerySelection::Caret(pos), .. }
+                        if query.chars().count() == want_seed_chars
+                            && *pos == query.len()
+                            && query.is_char_boundary(*pos)
+                ));
+
+                if oversized_seed.chars().count() >= MAX_QUERY_CHARS {
+                    let before_query = match machine.phase() {
+                        LauncherPhase::Open { query, .. } => query.clone(),
+                        LauncherPhase::Hidden => String::new(),
+                    };
+                    let _ = machine.step(LauncherEvent::InsertText(extra_chunk.to_owned()), 102);
+                    prop_assert!(matches!(
+                        machine.phase(),
+                        LauncherPhase::Open { query, .. } if *query == before_query
+                    ));
                 }
-            ));
-            let _ = machine.step(LauncherEvent::InsertText("2+2".to_owned()), 108);
-            prop_assert_eq!(
-                machine.step(LauncherEvent::CopySelected, 109),
-                vec![
-                    LauncherEffect::CopyClipboard("4".to_owned()),
-                    LauncherEffect::Hide,
-                ]
-            );
-            prop_assert!(!machine.is_open());
 
-            let _ = machine.step(LauncherEvent::Open, 110);
-            let _ = machine.step(LauncherEvent::SetQuery("safari".to_owned()), 111);
-            prop_assert_eq!(
-                machine.step(LauncherEvent::CopySelected, 112),
-                vec![
-                    LauncherEffect::CopyClipboard("/Applications/Safari.app".to_owned()),
-                    LauncherEffect::Hide,
-                ]
-            );
+                for (idx, op) in ops.into_iter().enumerate() {
+                    let event = match op {
+                        EditOp::Insert(text) => LauncherEvent::InsertText(text),
+                        EditOp::Backspace => LauncherEvent::Backspace,
+                        EditOp::DeleteForward => LauncherEvent::DeleteForward,
+                        EditOp::DeleteWordBackward => LauncherEvent::DeleteWordBackward,
+                        EditOp::MoveLeft => LauncherEvent::MoveCaretLeft,
+                        EditOp::MoveRight => LauncherEvent::MoveCaretRight,
+                        EditOp::MoveHome => LauncherEvent::MoveCaretHome,
+                        EditOp::MoveEnd => LauncherEvent::MoveCaretEnd,
+                        EditOp::SelectAll => LauncherEvent::SelectAll,
+                        EditOp::Clear => LauncherEvent::ClearQuery,
+                    };
+                    let _ = machine.step(event, 110 + idx as u64);
+                    prop_assert!(machine.check_invariants().is_ok());
+                    if let LauncherPhase::Open {
+                        query, selection, ..
+                    } = machine.phase()
+                    {
+                        prop_assert!(query.chars().count() <= MAX_QUERY_CHARS);
+                        match selection {
+                            QuerySelection::Caret(pos) => {
+                                prop_assert!(*pos <= query.len() && query.is_char_boundary(*pos));
+                            }
+                            QuerySelection::All => prop_assert!(!query.is_empty()),
+                        }
+                    }
+                }
 
-            let _ = machine.step(LauncherEvent::Open, 113);
-            let _ = machine.step(LauncherEvent::SetQuery("restart".to_owned()), 114);
-            prop_assert_eq!(
-                machine.step(LauncherEvent::CopySelected, 115),
-                vec![
-                    LauncherEffect::CopyClipboard("Restart".to_owned()),
-                    LauncherEffect::Hide,
-                ]
-            );
-            prop_assert!(machine.check_invariants().is_ok());
-        })
+                let oversized_replace = extra_chunk.repeat(MAX_QUERY_CHARS + 32);
+                let _ = machine.step(LauncherEvent::SelectAll, 300);
+                let _ = machine.step(LauncherEvent::InsertText(oversized_replace.clone()), 301);
+                prop_assert!(machine.check_invariants().is_ok());
+                let want_rep_chars = oversized_replace
+                    .chars()
+                    .filter(|ch| !ch.is_control())
+                    .count()
+                    .min(MAX_QUERY_CHARS);
+                prop_assert!(matches!(
+                    machine.phase(),
+                    LauncherPhase::Open { query, .. } if query.chars().count() == want_rep_chars
+                ));
+
+                let (probe_query, want_copy) = match probe {
+                    RowKindProbe::Math => ("2+2", "4"),
+                    RowKindProbe::App => ("safari", "/Applications/Safari.app"),
+                    RowKindProbe::Command => ("restart", "Restart"),
+                };
+                let _ = machine.step(LauncherEvent::SelectAll, 302);
+                let _ = machine.step(LauncherEvent::InsertText(probe_query.to_owned()), 303);
+                prop_assert_eq!(
+                    machine.step(LauncherEvent::CopySelected, 304),
+                    vec![
+                        LauncherEffect::CopyClipboard(want_copy.to_owned()),
+                        LauncherEffect::Hide,
+                    ]
+                );
+                prop_assert!(!machine.is_open());
+                prop_assert!(machine.check_invariants().is_ok());
+            },
+        )
         .check();
     }
 

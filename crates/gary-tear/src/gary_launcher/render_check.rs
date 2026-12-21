@@ -392,12 +392,21 @@ pub(super) fn check_rendered_frame(phase: &LauncherPhase, ctx: RenderCtx) -> Res
 
                 check_search_bar_geometry(elements, query)?;
 
-                if query.is_empty() {
-                    assert_true(
-                        count_by_key(elements, "launcher.query.placeholder") == 1,
-                        "render-empty-placeholder",
-                        "expected launcher.query.placeholder",
-                    )?;
+                if query.trim().is_empty() {
+                    assert_near("render-blank-surface-h", sh, SEARCH_BAR_HEIGHT, SIZE_EPS)?;
+                    if query.is_empty() {
+                        assert_true(
+                            count_by_key(elements, "launcher.query.placeholder") == 1,
+                            "render-empty-placeholder",
+                            "expected launcher.query.placeholder",
+                        )?;
+                    } else {
+                        assert_true(
+                            count_by_key(elements, "launcher.query.placeholder") == 0,
+                            "render-whitespace-no-placeholder",
+                            "whitespace query rendered placeholder",
+                        )?;
+                    }
                     for forbidden in [
                         "launcher.search.hairline",
                         "launcher.results",
@@ -406,14 +415,14 @@ pub(super) fn check_rendered_frame(phase: &LauncherPhase, ctx: RenderCtx) -> Res
                         assert_true(
                             count_by_key(elements, forbidden) == 0,
                             "render-empty-query-forbidden",
-                            format!("empty query rendered {forbidden}"),
+                            format!("blank query rendered {forbidden}"),
                         )?;
                     }
                     for label in FOOTER_LABELS {
                         assert_true(
                             !has_text(elements, label),
                             "render-empty-query-no-footer",
-                            format!("empty query rendered footer label {label:?}"),
+                            format!("blank query rendered footer label {label:?}"),
                         )?;
                     }
                 } else {
@@ -427,12 +436,27 @@ pub(super) fn check_rendered_frame(phase: &LauncherPhase, ctx: RenderCtx) -> Res
                         "render-nonempty-hairline",
                         "expected exactly one launcher.search.hairline",
                     )?;
-                    for label in FOOTER_LABELS {
+                    if results.is_empty() {
                         assert_true(
-                            has_text(elements, label),
-                            "render-nonempty-footer",
-                            format!("missing footer label {label:?}"),
+                            has_text(elements, "Esc") && has_text(elements, "Close"),
+                            "render-empty-results-footer-esc",
+                            format!("empty results footer missing Esc/Close for {query:?}"),
                         )?;
+                        for absent in ["Navigate", "Open", "Reveal", "Copy"] {
+                            assert_true(
+                                !has_text(elements, absent),
+                                "render-empty-results-footer-absent",
+                                format!("empty results footer rendered {absent:?} for {query:?}"),
+                            )?;
+                        }
+                    } else {
+                        for label in FOOTER_LABELS {
+                            assert_true(
+                                has_text(elements, label),
+                                "render-nonempty-footer",
+                                format!("missing footer label {label:?}"),
+                            )?;
+                        }
                     }
                     match selection {
                         QuerySelection::All => {
@@ -519,6 +543,7 @@ pub(super) fn check_render_matrix_once() -> Result<(), Failure> {
     for ev in [
         LauncherEvent::SetQuery("1".to_owned()),
         LauncherEvent::SetQuery(String::new()),
+        LauncherEvent::SetQuery("   \t ".to_owned()),
         LauncherEvent::SetQuery(
             "café résumé 日本語 — super long launcher query to verify zero bounce".to_owned(),
         ),

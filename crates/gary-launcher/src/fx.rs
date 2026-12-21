@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 
 use serde::{Deserialize, Serialize};
@@ -103,28 +105,49 @@ impl FxRates {
     }
 }
 
+struct InFlightGuard(Arc<AtomicBool>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 /// Non-blocking background fetcher for ECB exchange rates that detaches on drop.
 #[derive(Debug, Default)]
 pub struct FxBridge {
+    in_flight: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl FxBridge {
-    /// Checks cached rates at `path` and spawns a detached background `curl` refresh if stale.
-    #[must_use]
+    /// Checks cached rates at `path` and spawns a detached background `curl` refresh if stale
+    /// and no refresh is already in flight.
     pub fn refresh_if_stale(
+        &mut self,
         path: PathBuf,
         now_unix: u64,
         on_update: impl FnOnce(FxRates) + Send + 'static,
-    ) -> Self {
+    ) {
+        if self
+            .in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
         let cached = FxRates::load(&path);
         if !cached.is_stale(now_unix) {
-            return Self { handle: None };
+            self.in_flight.store(false, Ordering::Release);
+            return;
         }
+        let guard = InFlightGuard(Arc::clone(&self.in_flight));
         let handle = thread::Builder::new()
             .name("gary-fx-fetch".to_owned())
             .spawn(move || {
+                let _guard = guard;
                 let Ok(output) = Command::new(CURL_BIN)
+                    .stdin(Stdio::null())
                     .args(["-fsS", "--max-time", "8", FRANKFURTER_URL])
                     .output()
                 else {
@@ -143,7 +166,7 @@ impl FxBridge {
                 on_update(rates);
             })
             .ok();
-        Self { handle }
+        self.handle = handle;
     }
 }
 
@@ -192,11 +215,12 @@ fn sanitize_rates(raw: BTreeMap<String, f64>) -> BTreeMap<String, f64> {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     use tear_pbt::prelude::*;
 
-    use super::{FX_STALE_SECS, FxRates};
+    use super::{FX_STALE_SECS, FxBridge, FxRates, InFlightGuard};
 
     static NEXT_DIR_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -281,6 +305,36 @@ mod tests {
 
             fs::write(&path, b"not json").expect("corrupt fx");
             prop_assert_eq!(FxRates::load(&path), FxRates::default());
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn fx_bridge_in_flight_guard_skips_reentrant_refresh_and_resets_on_drop() {
+        property(gens::u64_range(100..=10_000), |_cx, now| {
+            let dir = TempDir::new();
+            let path = dir.0.join("fx.json");
+            let flag = Arc::new(AtomicBool::new(false));
+            let mut bridge = FxBridge {
+                in_flight: Arc::clone(&flag),
+                handle: None,
+            };
+
+            let guard = InFlightGuard(Arc::clone(&flag));
+            flag.store(true, Ordering::Release);
+            bridge.refresh_if_stale(path.clone(), now, |_| {});
+            prop_assert!(bridge.handle.is_none());
+            prop_assert!(flag.load(Ordering::Acquire));
+
+            drop(guard);
+            prop_assert!(!flag.load(Ordering::Acquire));
+
+            let fx = FxRates::parse_frankfurter_json(r#"{"base":"EUR","rates":{"USD":1.1}}"#, now)
+                .expect("parse");
+            fx.save(&path).expect("save");
+            bridge.refresh_if_stale(path, now, |_| {});
+            prop_assert!(bridge.handle.is_none());
+            prop_assert!(!flag.load(Ordering::Acquire));
         })
         .check();
     }

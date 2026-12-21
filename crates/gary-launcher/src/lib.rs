@@ -21,8 +21,8 @@ pub use search::{
     AppEntry, BuiltInCommand, LauncherRow, MAX_VISIBLE_ROWS, search_rows, search_rows_with_context,
 };
 pub use state::{
-    CALC_ROW_KEY, LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, QuerySelection,
-    result_row_key,
+    CALC_ROW_KEY, LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, MAX_QUERY_CHARS,
+    QuerySelection, result_row_key,
 };
 pub use view::{
     ActivateRowFn, LAUNCHER_WIDTH, RESULTS_MAX_HEIGHT, SEARCH_BAR_HEIGHT, render_launcher,

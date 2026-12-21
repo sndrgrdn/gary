@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_launcher::{
     BuiltInCommand, FrecencyStore, FxRates, LauncherEffect, LauncherEvent, LauncherMachine,
-    LauncherPhase, LauncherRow, MAX_VISIBLE_ROWS, MathResult, QuerySelection,
+    LauncherPhase, LauncherRow, MAX_QUERY_CHARS, MAX_VISIBLE_ROWS, MathResult, QuerySelection,
 };
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
 use gary_types::{AwakeMode, Platform, PowerAction};
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use actions::{AppsPreset, LauncherAction, apps_for_preset, launcher_choices};
-use edit_ref::{apply_ref_edit, check_selection_invariant, expected_copy_value};
+use edit_ref::{apply_ref_edit, check_selection_invariant, expected_copy_value, truncate_chars};
 use render_check::{RenderCtx, check_render_matrix_once, check_rendered_frame};
 
 const BASE_NOW_UNIX: u64 = 1_700_000_000;
@@ -326,8 +326,10 @@ impl LauncherApp {
         }
         match event {
             LauncherEvent::SetQuery(q) => {
-                query.clone_from(q);
-                *selection = QuerySelection::Caret(q.len());
+                let bounded = truncate_chars(q, MAX_QUERY_CHARS);
+                query.clear();
+                query.push_str(bounded);
+                *selection = QuerySelection::Caret(query.len());
                 *selected = 0;
                 *confirming = None;
             }

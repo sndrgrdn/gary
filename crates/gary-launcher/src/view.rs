@@ -57,7 +57,7 @@ pub fn render_launcher_interactive(
             confirming,
         } => {
             let mut sections = vec![render_search_bar(query, *selection, tokens)];
-            if !query.is_empty() {
+            if !query.trim().is_empty() {
                 sections.push(hairline(tokens).key("launcher.search.hairline"));
                 sections.push(render_results(
                     query,
@@ -68,16 +68,18 @@ pub fn render_launcher_interactive(
                     icons,
                     on_activate,
                 ));
-                sections.push(action_footer(
-                    tokens,
+                let hints: &[ActionHint<'_>] = if results.is_empty() {
+                    &[ActionHint::new("Esc", "Close")]
+                } else {
                     &[
                         ActionHint::new("↑↓", "Navigate"),
                         ActionHint::new("↩", "Open"),
                         ActionHint::new("⌘↩", "Reveal"),
                         ActionHint::new("⌘C", "Copy"),
                         ActionHint::new("Esc", "Close"),
-                    ],
-                ));
+                    ]
+                };
+                sections.push(action_footer(tokens, hints));
             }
 
             glass_surface_with_kind(
@@ -158,6 +160,7 @@ fn render_search_bar(query: &str, selection: QuerySelection, tokens: &ThemeToken
                         .w(1.5)
                         .h(18.0)
                         .radius(1.0)
+                        .shrink_by(0.0)
                         .fill(tokens.accent),
                 );
                 if !after.is_empty() {
