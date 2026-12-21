@@ -40,9 +40,7 @@ impl Error for ThemeError {}
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FontTheme {
     pub family: String,
-    pub mono_family: String,
     pub size: f64,
-    pub small: f64,
     pub title: f64,
 }
 
@@ -50,9 +48,7 @@ impl Default for FontTheme {
     fn default() -> Self {
         Self {
             family: "SF Pro".to_owned(),
-            mono_family: "SF Mono".to_owned(),
             size: 13.0,
-            small: 11.0,
             title: 15.0,
         }
     }
@@ -82,7 +78,6 @@ impl Default for SpacingTheme {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RadiusTheme {
     pub item: f64,
-    pub card: f64,
     pub panel: f64,
 }
 
@@ -90,7 +85,6 @@ impl Default for RadiusTheme {
     fn default() -> Self {
         Self {
             item: 6.0,
-            card: 10.0,
             panel: 14.0,
         }
     }
@@ -157,7 +151,7 @@ impl Theme {
     }
 
     /// Maximum depth of a color-token dependency chain resolved from `theme.json`.
-    pub const MAX_RESOLVE_DEPTH: usize = 64;
+    const MAX_RESOLVE_DEPTH: usize = 64;
 
     /// Verifies resolved theme values stay within their documented ranges and color tokens.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
@@ -184,14 +178,8 @@ impl Theme {
         ensure(!self.font.family.trim().is_empty(), "Theme", || {
             "font.family is empty".into()
         })?;
-        ensure(!self.font.mono_family.trim().is_empty(), "Theme", || {
-            "font.monoFamily is empty".into()
-        })?;
         ensure(is_positive_dim(self.font.size), "Theme", || {
             format!("font.size {} out of range", self.font.size)
-        })?;
-        ensure(is_positive_dim(self.font.small), "Theme", || {
-            format!("font.small {} out of range", self.font.small)
         })?;
         ensure(is_positive_dim(self.font.title), "Theme", || {
             format!("font.title {} out of range", self.font.title)
@@ -207,9 +195,6 @@ impl Theme {
         })?;
         ensure(is_non_negative_dim(self.radius.item), "Theme", || {
             format!("radius.item {} out of range", self.radius.item)
-        })?;
-        ensure(is_non_negative_dim(self.radius.card), "Theme", || {
-            format!("radius.card {} out of range", self.radius.card)
         })?;
         ensure(is_non_negative_dim(self.radius.panel), "Theme", || {
             format!("radius.panel {} out of range", self.radius.panel)
@@ -282,17 +267,12 @@ impl Theme {
         if font.family.trim().is_empty() {
             return Err(ThemeError::EmptyFontFamily("font.family"));
         }
-        if font.mono_family.trim().is_empty() {
-            return Err(ThemeError::EmptyFontFamily("font.monoFamily"));
-        }
         validate_positive("font.size", font.size)?;
-        validate_positive("font.small", font.small)?;
         validate_positive("font.title", font.title)?;
         validate_non_negative("spacing.item", spacing.item)?;
         validate_non_negative("spacing.section", spacing.section)?;
         validate_non_negative("spacing.panel", spacing.panel)?;
         validate_non_negative("radius.item", radius.item)?;
-        validate_non_negative("radius.card", radius.card)?;
         validate_non_negative("radius.panel", radius.panel)?;
         validate_positive("bar.height", bar.height)?;
         validate_non_negative("bar.paddingX", bar.padding_x)?;

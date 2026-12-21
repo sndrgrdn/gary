@@ -26,7 +26,7 @@ use gary_plugin_sdk::UiEvent;
 use gary_plugins::BuiltinPlugin;
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId, Rgba,
+    BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId,
     TopicPayload, WallTime,
 };
 
@@ -326,11 +326,6 @@ impl ShellDriver {
         self.native_async.set_background(true);
     }
 
-    /// Switches async host effects between background threads (`true`) and synchronous execution.
-    pub fn set_async_background(&mut self, enabled: bool) {
-        self.native_async.set_background(enabled);
-    }
-
     /// Returns the earliest deadline among all armed `gary-core` and plugin timers.
     #[must_use]
     pub fn next_timer_deadline(&self) -> Option<Instant> {
@@ -457,16 +452,6 @@ impl ShellDriver {
     #[must_use]
     pub fn loaded_plugin_count(&self) -> usize {
         self.plugins.len()
-    }
-
-    #[must_use]
-    pub fn bar_contrast_foreground(&self, display: &DisplayId) -> Option<Rgba> {
-        self.shell.bar().contrast_fg(display)
-    }
-
-    /// Stores live compositor frame/present counters sampled from active Rune overlays.
-    pub fn set_overlay_metrics(&mut self, metrics: Vec<OverlaySurfaceMetrics>) {
-        self.overlay_metrics = metrics;
     }
 
     /// Installs the lazy overlay-metrics sampler invoked only when handling `Request::Frames`.

@@ -31,3 +31,4 @@ pub use live::{
     run_live_shell_with_overlays,
 };
 pub use symbols::PlatformSymbolProvider;
+pub use ui_lower::MARQUEE_CHAR_WIDTH_FACTOR;

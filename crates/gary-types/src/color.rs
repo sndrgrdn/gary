@@ -69,12 +69,6 @@ impl<'de> Deserialize<'de> for Rgba {
 impl Rgba {
     pub const BLACK: Self = Self::rgb(0.0, 0.0, 0.0);
     pub const WHITE: Self = Self::rgb(1.0, 1.0, 1.0);
-    pub const TRANSPARENT: Self = Self {
-        r: 0.0,
-        g: 0.0,
-        b: 0.0,
-        a: 0.0,
-    };
 
     /// Creates a clamped RGBA color (`0.0..=1.0` per channel).
     #[must_use]

@@ -12,17 +12,6 @@ use crate::bar_layout::{
 use crate::driver::{RenderCtx, ShellDriver, SlotRuntime};
 
 impl ShellDriver {
-    /// Applies a live theme preview in memory with zero disk writes, repainting the bar and all
-    /// running plugin views and open surfaces.
-    pub fn apply_live_theme(
-        &mut self,
-        theme: gary_config::Theme,
-        now: gary_types::Instant,
-        wall: gary_types::WallTime,
-    ) {
-        self.apply_live_theme_with_preview(theme, true, now, wall);
-    }
-
     /// Applies a daemon theme update in memory with zero disk writes.
     ///
     /// Holds daemon override authority only while `preview` is `true` so background disk watches

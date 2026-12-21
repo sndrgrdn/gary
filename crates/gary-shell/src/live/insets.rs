@@ -122,13 +122,16 @@ pub(super) fn compute_display_insets(
     out
 }
 
-pub(super) fn format_insets_json(pid: u32, displays: &BTreeMap<String, EdgeInsets>) -> String {
+pub(super) fn format_insets_json(
+    pid: u32,
+    displays: &BTreeMap<String, EdgeInsets>,
+) -> Result<String, serde_json::Error> {
     #[derive(Serialize)]
     struct InsetsPayload<'a> {
         pid: u32,
         displays: &'a BTreeMap<String, EdgeInsets>,
     }
-    serde_json::to_string_pretty(&InsetsPayload { pid, displays }).unwrap_or_default()
+    serde_json::to_string_pretty(&InsetsPayload { pid, displays })
 }
 
 pub(super) struct InsetsPublisher {
@@ -159,7 +162,14 @@ impl InsetsPublisher {
         if let Some(parent) = self.path.parent() {
             drop(fs::create_dir_all(parent));
         }
-        let payload = format!("{}\n", format_insets_json(self.pid, &insets));
+        let json = match format_insets_json(self.pid, &insets) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("gary: failed to serialize insets.json: {e}");
+                return;
+            }
+        };
+        let payload = format!("{json}\n");
         let tmp = self
             .path
             .with_file_name(format!(".insets.json.{}.tmp", self.pid));

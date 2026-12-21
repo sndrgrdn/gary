@@ -1,6 +1,7 @@
 //! Interactive and status control builders lowered by [`super::render_tree_to_el`].
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::rc::Rc;
 
 use gary_plugin_sdk::ui::{
@@ -363,12 +364,12 @@ pub(super) fn render_empty_state(cx: &mut LowerCtx<'_>, p: &EmptyStateProps) -> 
 
 pub(super) fn render_segmented(cx: &mut LowerCtx<'_>, p: &SegmentedProps) -> El {
     let tokens = cx.tokens;
-    let group_id = p.options.join("|");
-    let group_key = cx.next_key("segmented", &group_id);
+    cx.next_key_joined_into("segmented", &p.options, '|');
+    let base_len = cx.key_buf.len();
     let interactive = !p.disabled && p.on_select.is_some();
     let track_bg = tokens.fg.alpha(if tokens.is_dark { 0.08 } else { 0.06 });
     let mut track = row()
-        .key(group_key.clone())
+        .key(cx.key_buf.as_str())
         .w_full()
         .h(28.0)
         .px(2.0)
@@ -390,8 +391,10 @@ pub(super) fn render_segmented(cx: &mut LowerCtx<'_>, p: &SegmentedProps) -> El 
         } else {
             tokens.fg_secondary
         };
+        cx.key_buf.truncate(base_len);
+        let _ok = write!(&mut cx.key_buf, ":{idx}").is_ok();
         let mut seg = row()
-            .key(format!("{group_key}:{idx}"))
+            .key(cx.key_buf.as_str())
             .grow(1.0)
             .min_w(0.0)
             .h_full()

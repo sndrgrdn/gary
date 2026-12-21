@@ -167,12 +167,6 @@ impl PluginId {
         Self::parse(&format!("gary.{name}"))
     }
 
-    /// Returns true when the identifier uses the reserved `gary.` namespace.
-    #[must_use]
-    pub fn is_reserved(&self) -> bool {
-        self.0.starts_with("gary.")
-    }
-
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

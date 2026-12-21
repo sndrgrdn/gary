@@ -106,20 +106,43 @@ pub(super) struct LowerCtx<'a> {
     pub(super) hovered_marquees: Option<&'a Rc<RefCell<BTreeSet<String>>>>,
     pub(super) panel_open: bool,
     local_icons: IconCache,
-    control_counts: BTreeMap<(&'static str, String), usize>,
-    key_buf: String,
+    control_counts: BTreeMap<String, usize>,
+    pub(super) key_buf: String,
 }
 
 impl LowerCtx<'_> {
-    pub(super) fn next_key(&mut self, kind: &'static str, identity: &str) -> String {
-        let count = self
-            .control_counts
-            .entry((kind, identity.to_owned()))
-            .or_insert(0);
-        let occ = *count;
-        *count = occ.saturating_add(1);
+    fn bump_key_buf_count(&mut self) -> usize {
+        if let Some(count) = self.control_counts.get_mut(self.key_buf.as_str()) {
+            let occ = *count;
+            *count = occ.saturating_add(1);
+            return occ;
+        }
+        self.control_counts.insert(self.key_buf.clone(), 1);
+        0
+    }
+
+    pub(super) fn next_key_into(&mut self, kind: &'static str, identity: &str) {
         self.key_buf.clear();
-        let _ok = write!(&mut self.key_buf, "{kind}:{identity}:{occ}").is_ok();
+        let _ok = write!(&mut self.key_buf, "{kind}:{identity}").is_ok();
+        let occ = self.bump_key_buf_count();
+        let _ok = write!(&mut self.key_buf, ":{occ}").is_ok();
+    }
+
+    pub(super) fn next_key_joined_into(&mut self, kind: &'static str, parts: &[String], sep: char) {
+        self.key_buf.clear();
+        let _ok = write!(&mut self.key_buf, "{kind}:").is_ok();
+        for (i, part) in parts.iter().enumerate() {
+            if i > 0 {
+                self.key_buf.push(sep);
+            }
+            self.key_buf.push_str(part);
+        }
+        let occ = self.bump_key_buf_count();
+        let _ok = write!(&mut self.key_buf, ":{occ}").is_ok();
+    }
+
+    pub(super) fn next_key(&mut self, kind: &'static str, identity: &str) -> String {
+        self.next_key_into(kind, identity);
         self.key_buf.clone()
     }
 

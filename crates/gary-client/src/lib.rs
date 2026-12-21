@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Persistent NDJSON Unix-socket client for `garyd`, with standalone `palette.toml` fallback.
+//! Persistent NDJSON Unix-socket client for `garyd`.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -11,7 +11,6 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gary_config::{Palette, Theme};
 use gary_types::DisplayId;
 use garyd_core::{BusMessage, BusRequest, BusTopic, ClientId, DisplayInsets, HotkeyBinding};
 
@@ -28,17 +27,6 @@ pub use supervisor::{
 };
 
 const MAX_LINE_BYTES: usize = 1024 * 1024;
-
-/// Loads `palette.toml` from `palette_path` (falling back to [`Palette::default`]) and returns
-/// the derived [`Theme`] for standalone mode.
-#[must_use]
-pub fn load_standalone_theme(palette_path: Option<&Path>) -> Theme {
-    let palette = palette_path
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|raw| Palette::parse_toml(&raw).ok())
-        .unwrap_or_default();
-    Theme::from_palette(&palette)
-}
 
 /// Default `garyd` Unix socket path (`$TMPDIR/garyd.sock`).
 #[must_use]
@@ -95,13 +83,6 @@ impl From<serde_json::Error> for ClientError {
     fn from(value: serde_json::Error) -> Self {
         Self::Json(value)
     }
-}
-
-/// Connection mode returned by [`GaryClient::connect_or_standalone`].
-#[derive(Debug)]
-pub enum BusMode {
-    Connected(GaryClient),
-    Standalone { theme: Theme },
 }
 
 /// Cloned write half of a [`GaryClient`] connection sharing the same underlying Unix socket
@@ -203,21 +184,6 @@ impl GaryWriter {
         write_request(&mut self.writer, req)
     }
 
-    /// Broadcasts a connection-scoped live theme preview to all `Theme` subscribers.
-    pub fn theme_preview(&mut self, theme: Theme) -> Result<(), ClientError> {
-        self.send(&BusRequest::ThemePreview { theme })
-    }
-
-    /// Commits a theme persistently and broadcasts it to all `Theme` subscribers.
-    pub fn theme_commit(&mut self, theme: Theme) -> Result<(), ClientError> {
-        self.send(&BusRequest::ThemeCommit { theme })
-    }
-
-    /// Reverts an active preview owned by this client.
-    pub fn theme_revert(&mut self) -> Result<(), ClientError> {
-        self.send(&BusRequest::ThemeRevert)
-    }
-
     /// Publishes per-display reserved bar insets.
     pub fn update_insets(
         &mut self,
@@ -273,21 +239,6 @@ impl GaryClient {
         }
     }
 
-    /// Connects to `garyd` if running; otherwise loads `palette.toml` directly for standalone mode.
-    #[must_use]
-    pub fn connect_or_standalone(
-        socket_path: &Path,
-        name: impl Into<String>,
-        palette_path: Option<&Path>,
-    ) -> BusMode {
-        if let Ok(client) = Self::connect(socket_path, name) {
-            return BusMode::Connected(client);
-        }
-        BusMode::Standalone {
-            theme: load_standalone_theme(palette_path),
-        }
-    }
-
     /// Returns the monotonic [`ClientId`] assigned by `garyd`.
     #[must_use]
     pub const fn client_id(&self) -> ClientId {
@@ -326,21 +277,6 @@ impl GaryClient {
     /// Replaces this client's declarative hotkey bindings.
     pub fn set_hotkeys(&mut self, bindings: Vec<HotkeyBinding>) -> Result<(), ClientError> {
         self.send(&BusRequest::SetHotkeys { bindings })
-    }
-
-    /// Broadcasts a connection-scoped live theme preview to all `Theme` subscribers.
-    pub fn theme_preview(&mut self, theme: Theme) -> Result<(), ClientError> {
-        self.writer.theme_preview(theme)
-    }
-
-    /// Commits a theme persistently and broadcasts it to all `Theme` subscribers.
-    pub fn theme_commit(&mut self, theme: Theme) -> Result<(), ClientError> {
-        self.writer.theme_commit(theme)
-    }
-
-    /// Reverts an active preview owned by this client.
-    pub fn theme_revert(&mut self) -> Result<(), ClientError> {
-        self.writer.theme_revert()
     }
 
     /// Publishes per-display reserved bar insets.

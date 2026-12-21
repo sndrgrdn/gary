@@ -54,7 +54,7 @@ impl LineBuffer {
     }
 
     /// Appends one outcome per completed frame in `chunk` to `out` without allocating an output vector.
-    pub fn push_into(&mut self, chunk: &[u8], out: &mut Vec<Result<String, LineError>>) {
+    fn push_into(&mut self, chunk: &[u8], out: &mut Vec<Result<String, LineError>>) {
         self.push_each(chunk, |item| out.push(item));
     }
 

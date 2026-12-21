@@ -1,6 +1,7 @@
 //! Native Rune UI inspection and automation IPC handlers (`Tree`, `Click`, `Hover`, `Scroll`,
 //! `Key`, `Action`, `Capture`, `Frames`) for `ShellDriver`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -74,6 +75,16 @@ pub(crate) fn try_handle(
     }
 }
 
+fn tree_elements_json(
+    elements: &[crate::headless::HeadlessElement],
+) -> Result<Vec<serde_json::Value>, Response> {
+    elements
+        .iter()
+        .map(crate::headless::HeadlessElement::to_json)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Response::err(format!("tree JSON serialize failed: {e}")))
+}
+
 fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
     if is_bar_target(target) {
         let display_count = driver.shell().surfaces().displays().len();
@@ -82,7 +93,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
             let Some(d) = driver.shell().surfaces().displays().get(idx).cloned() else {
                 continue;
             };
-            let mut sections = serde_json::Map::new();
+            let mut sections: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
             for section in BarSection::ALL {
                 let widgets: Vec<String> = driver
                     .shell()
@@ -91,24 +102,21 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
                     .get(&section)
                     .map(|ids| ids.iter().map(|id| id.as_str().to_owned()).collect())
                     .unwrap_or_default();
-                sections.insert(
-                    bar_section_key(section).to_owned(),
-                    serde_json::json!(widgets),
-                );
+                sections.insert(bar_section_key(section), widgets);
             }
             let height = driver.bar_height_for(&d);
             let snap = driver.bar_snapshot(idx);
-            let (elements, overflow_warnings) = snap
-                .and_then(|s| driver.headless.render_bar(s, TREE_FRAME_OPTS).ok())
-                .map_or_else(
-                    || (Vec::new(), Vec::new()),
-                    |frame| {
-                        (
-                            frame.elements.iter().map(|e| e.to_json()).collect(),
-                            frame.overflow_warnings,
-                        )
-                    },
-                );
+            let (elements, overflow_warnings) =
+                match snap.and_then(|s| driver.headless.render_bar(s, TREE_FRAME_OPTS).ok()) {
+                    Some(frame) => {
+                        let elements = match tree_elements_json(&frame.elements) {
+                            Ok(els) => els,
+                            Err(resp) => return resp,
+                        };
+                        (elements, frame.overflow_warnings)
+                    }
+                    None => (Vec::new(), Vec::new()),
+                };
             displays.push(serde_json::json!({
                 "display": d.id.as_str(),
                 "frame": d.frame,
@@ -143,7 +151,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
         })
         .collect();
 
-    let (size, elements, overflow_warnings) = driver
+    let (size, elements, overflow_warnings) = match driver
         .resolve_surface_vm(&target.plugin, target.surface.as_str())
         .and_then(|(_, runtime, size)| {
             let snap = SurfaceSnapshot {
@@ -156,15 +164,20 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
                 .headless
                 .render_surface(&target.to_string(), snap, size, TREE_FRAME_OPTS)
                 .ok()
-                .map(|frame| {
-                    (
-                        Some([frame.logical_size.0, frame.logical_size.1]),
-                        frame.elements.iter().map(|e| e.to_json()).collect(),
-                        frame.overflow_warnings,
-                    )
-                })
-        })
-        .unwrap_or_else(|| (None, Vec::new(), Vec::new()));
+        }) {
+        Some(frame) => {
+            let elements = match tree_elements_json(&frame.elements) {
+                Ok(els) => els,
+                Err(resp) => return resp,
+            };
+            (
+                Some([frame.logical_size.0, frame.logical_size.1]),
+                elements,
+                frame.overflow_warnings,
+            )
+        }
+        None => (None, Vec::new(), Vec::new()),
+    };
 
     Response::ok_json(serde_json::json!({
         "target": target.to_string(),
@@ -308,7 +321,10 @@ fn handle_capture(
 
     if path.extension().and_then(|e| e.to_str()) == Some("json") {
         let tree = handle_tree(driver, target);
-        let text = serde_json::to_string_pretty(&tree).unwrap_or_default();
+        let text = match serde_json::to_string_pretty(&tree) {
+            Ok(s) => s,
+            Err(e) => return Response::err(format!("capture JSON serialize failed: {e}")),
+        };
         return match fs::write(path, text) {
             Ok(()) => Response::ok_json(serde_json::json!({
                 "target": target.to_string(),

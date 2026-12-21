@@ -71,11 +71,6 @@ pub struct ReplyHandle {
 pub type ReplySink = ReplyHandle;
 
 impl ReplyHandle {
-    #[must_use]
-    pub const fn request_id(&self) -> u64 {
-        self.request_id
-    }
-
     /// Queues one reply line for the server loop and wakes it through the wake socketpair.
     pub fn send(self, line: impl Into<String>) -> bool {
         let mut queue = self

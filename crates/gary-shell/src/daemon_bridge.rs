@@ -68,11 +68,7 @@ impl DaemonBridge {
     /// for every [`BusMessage::Theme`] pushed by `garyd` (initial active theme, live previews,
     /// commits, and reverts).
     #[must_use]
-    pub fn connect_or_standalone<F>(
-        socket_path: &Path,
-        _palette_path: Option<&Path>,
-        on_theme: F,
-    ) -> Self
+    pub fn connect_or_standalone<F>(socket_path: &Path, on_theme: F) -> Self
     where
         F: Fn(Theme, bool) + Send + Sync + 'static,
     {

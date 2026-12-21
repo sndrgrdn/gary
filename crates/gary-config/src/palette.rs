@@ -49,7 +49,7 @@ impl Default for Palette {
 impl Palette {
     /// Built-in default dark palette used when `palette.toml` is absent.
     #[must_use]
-    pub fn builtin_dark() -> Self {
+    fn builtin_dark() -> Self {
         let entries = [
             ("background", Rgba::from_u8(0x16, 0x16, 0x1e, 0xff)),
             ("foreground", Rgba::from_u8(0xe5, 0xe9, 0xf0, 0xff)),

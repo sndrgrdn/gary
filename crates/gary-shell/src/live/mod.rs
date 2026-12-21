@@ -536,7 +536,6 @@ where
     let platform_for_cleanup = Arc::clone(&cfg.platform);
     let socket_path = cfg.paths.socket_path.clone();
     let config_dir: PathBuf = cfg.paths.config_dir.clone();
-    let palette_path = cfg.paths.palette_config();
     let insets_path = cfg.paths.insets_file();
     let display_rects: Arc<[(DisplayId, Rect)]> = cfg
         .displays
@@ -600,16 +599,12 @@ where
         Some(sock) => {
             let bg_tx_daemon = bg_tx.clone();
             let wake_daemon = Arc::clone(&app_handle_once);
-            DaemonBridge::connect_or_standalone(
-                &sock,
-                Some(&palette_path),
-                move |theme, preview| {
-                    drop(bg_tx_daemon.send(BackgroundSignal::DaemonTheme { theme, preview }));
-                    if let Some(h) = wake_daemon.get() {
-                        h.wake();
-                    }
-                },
-            )
+            DaemonBridge::connect_or_standalone(&sock, move |theme, preview| {
+                drop(bg_tx_daemon.send(BackgroundSignal::DaemonTheme { theme, preview }));
+                if let Some(h) = wake_daemon.get() {
+                    h.wake();
+                }
+            })
         }
         None => DaemonBridge::standalone(driver.borrow().shell().theme().clone()),
     };

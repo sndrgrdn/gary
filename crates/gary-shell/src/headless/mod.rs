@@ -102,8 +102,7 @@ impl HeadlessElement {
     }
 
     /// Serializes this element to a compact camelCase JSON object.
-    #[must_use]
-    pub fn to_json(&self) -> serde_json::Value {
+    pub fn to_json(&self) -> Result<serde_json::Value, serde_json::Error> {
         const fn is_false(v: &bool) -> bool {
             !*v
         }
@@ -163,7 +162,7 @@ impl HeadlessElement {
             disabled: self.disabled,
             focused: self.focused,
         };
-        serde_json::to_value(view).unwrap_or(serde_json::Value::Null)
+        serde_json::to_value(view)
     }
 }
 
@@ -632,54 +631,6 @@ fn collect_frame<S: 'static>(
         overflow_warnings,
         png,
     })
-}
-
-fn render_headless_inner<S: 'static>(
-    state: S,
-    view: fn(&S, &mut Cx<S>) -> El,
-    logical_size: (f32, f32),
-    opts: FrameOptions,
-) -> Result<HeadlessFrame, String> {
-    let ((w, h), scale, pixel_size) = normalize_frame_size(logical_size, opts.scale);
-
-    let mut rt = Runtime::new(state, view, (w, h), Env::new(opts.dark, scale));
-    rt.transparent = true;
-    if opts.render_png {
-        attach_text(&mut rt.text.atlas);
-    }
-    let _ = rt.frame(0.0);
-
-    collect_frame(
-        &mut rt,
-        (w, h),
-        pixel_size,
-        scale,
-        opts.render_png,
-        opts.collect_elements,
-    )
-}
-
-/// Renders one Rune view headlessly, returning the laid-out element tree, overflow warnings, and
-/// optionally a CPU-rasterized sRGB PNG buffer.
-pub fn render_headless<S: 'static>(
-    state: S,
-    view: fn(&S, &mut Cx<S>) -> El,
-    logical_size: (f32, f32),
-    scale: f32,
-    dark: bool,
-    render_png: bool,
-) -> Result<HeadlessFrame, String> {
-    render_headless_inner(
-        state,
-        view,
-        logical_size,
-        FrameOptions {
-            scale,
-            dark,
-            render_png,
-            collect_elements: true,
-        },
-    )
 }
 
 fn rasterize_runtime_png<S: 'static>(
