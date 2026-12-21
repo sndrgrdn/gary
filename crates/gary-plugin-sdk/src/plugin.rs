@@ -13,7 +13,7 @@ use gary_types::{
     WifiSnapshot,
 };
 
-use crate::effects::{Effect, HostEffect};
+use crate::effects::{Effect, HostEffect, TimerOp};
 use crate::scalars::{PluginPresence, RequestId, Surface, SurfaceEvent};
 use crate::ui::{ActionMap, Ui, UiEvent, UiTree};
 
@@ -80,13 +80,12 @@ impl Topics {
     }
 }
 
-/// Error returned when a plugin violates invariants, declarations, or UI validity.
+/// Error returned when a plugin violates invariants or declarations.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeError {
     Invariant(InvariantViolation),
     UndeclaredCapability(CapabilityName),
     UndeclaredSurface(Surface),
-    InvalidUiTree(String),
     TimerTokenExhausted,
 }
 
@@ -103,7 +102,6 @@ impl fmt::Display for RuntimeError {
             Self::UndeclaredSurface(surface) => {
                 write!(f, "plugin referenced undeclared surface {surface}")
             }
-            Self::InvalidUiTree(msg) => write!(f, "invalid ui tree: {msg}"),
             Self::TimerTokenExhausted => f.write_str("runtime timer token space exhausted"),
         }
     }
@@ -119,8 +117,8 @@ pub trait GaryPlugin: 'static {
 
     const ID: &'static str;
     const NAME: &'static str;
-    const CAPABILITIES: &'static [CapabilityName];
-    const SUBSCRIBES: &'static [TopicCapability];
+    const CAPABILITIES: &'static [CapabilityName] = &[];
+    const SUBSCRIBES: &'static [TopicCapability] = &[];
     const PRESENCE: PluginPresence;
     const MEDIA_KEYS: &'static [MediaKey] = &[];
 
@@ -128,7 +126,9 @@ pub trait GaryPlugin: 'static {
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>);
 
     /// Verifies plugin-specific state invariants after boot and every transition.
-    fn check_invariants(state: &Self::State) -> Result<(), InvariantViolation>;
+    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
+        Ok(())
+    }
 
     /// Total state transition handling every plugin input variant.
     fn step(
@@ -380,17 +380,14 @@ impl<P: GaryPlugin> Runtime<P> {
         }
     }
 
-    /// Renders `surface` after checking declaration and validates the emitted [`UiTree`].
+    /// Renders `surface` after checking declaration.
     pub fn render(&mut self, surface: Surface) -> Result<Option<UiTree>, RuntimeError> {
         if !P::PRESENCE.surfaces().contains(&surface) {
             return Err(RuntimeError::UndeclaredSurface(surface));
         }
         let mut ui = Ui::for_surface(surface);
         P::render(&self.state, surface, &self.topics, &mut ui);
-        let (maybe_tree, action_map) = ui.finish().map_err(RuntimeError::InvalidUiTree)?;
-        if let Some(ref tree) = maybe_tree {
-            tree.validate().map_err(RuntimeError::InvalidUiTree)?;
-        }
+        let (maybe_tree, action_map) = ui.finish();
         self.actions_by_surface.insert(surface, action_map);
         Ok(maybe_tree)
     }
@@ -427,11 +424,9 @@ impl<P: GaryPlugin> Runtime<P> {
     ) -> Result<Vec<HostEffect>, RuntimeError> {
         let mut out = Vec::with_capacity(effects.len());
         for effect in effects {
-            match effect {
-                Effect::SurfaceSummon(s) => out.push(HostEffect::SurfaceSummon(s)),
-                Effect::SurfaceHide(s) => out.push(HostEffect::SurfaceHide(s)),
-                Effect::SurfaceToggle(s) => out.push(HostEffect::SurfaceToggle(s)),
-                Effect::TimerSet { key, delay } => {
+            match effect.split_timer() {
+                Ok(host_effect) => out.push(host_effect),
+                Err(TimerOp::Set { key, delay }) => {
                     if let Some(old_token) = self.active_timers.remove(&key) {
                         self.token_to_timer.remove(&old_token);
                         out.push(HostEffect::TimerCancel(old_token));
@@ -439,59 +434,14 @@ impl<P: GaryPlugin> Runtime<P> {
                     let token = self.alloc_timer_token()?;
                     self.active_timers.insert(key, token);
                     self.token_to_timer.insert(token, key);
-                    out.push(HostEffect::TimerSet { token, delay });
+                    out.push(HostEffect::TimerSet { key: token, delay });
                 }
-                Effect::TimerCancel(key) => {
+                Err(TimerOp::Cancel(key)) => {
                     if let Some(old_token) = self.active_timers.remove(&key) {
                         self.token_to_timer.remove(&old_token);
                         out.push(HostEffect::TimerCancel(old_token));
                     }
                 }
-                Effect::AudioSetVolume { volume, scope } => {
-                    out.push(HostEffect::AudioSetVolume { volume, scope });
-                }
-                Effect::AudioSetMuted { muted, scope } => {
-                    out.push(HostEffect::AudioSetMuted { muted, scope });
-                }
-                Effect::AudioSetDefaultDevice { id, scope } => {
-                    out.push(HostEffect::AudioSetDefaultDevice { id, scope });
-                }
-                Effect::AudioLoadAirplay(id) => out.push(HostEffect::AudioLoadAirplay(id)),
-                Effect::AudioSelectAirplay { id, name } => {
-                    out.push(HostEffect::AudioSelectAirplay { id, name });
-                }
-                Effect::BrightnessSet { level, display } => {
-                    out.push(HostEffect::BrightnessSet { level, display });
-                }
-                Effect::BluetoothSetPower(b) => out.push(HostEffect::BluetoothSetPower(b)),
-                Effect::BluetoothDiscover(b) => out.push(HostEffect::BluetoothDiscover(b)),
-                Effect::BluetoothConnect { id, address } => {
-                    out.push(HostEffect::BluetoothConnect { id, address });
-                }
-                Effect::BluetoothDisconnect { id, address } => {
-                    out.push(HostEffect::BluetoothDisconnect { id, address });
-                }
-                Effect::BluetoothPair { id, address } => {
-                    out.push(HostEffect::BluetoothPair { id, address });
-                }
-                Effect::BluetoothRequestAccess => out.push(HostEffect::BluetoothRequestAccess),
-                Effect::NowPlayingControl(c) => out.push(HostEffect::NowPlayingControl(c)),
-                Effect::NowPlayingSeek(s) => out.push(HostEffect::NowPlayingSeek(s)),
-                Effect::WifiSetPower(b) => out.push(HostEffect::WifiSetPower(b)),
-                Effect::WifiScan(id) => out.push(HostEffect::WifiScan(id)),
-                Effect::WifiJoin { id, ssid, password } => {
-                    out.push(HostEffect::WifiJoin { id, ssid, password });
-                }
-                Effect::WifiForget { id, ssid } => out.push(HostEffect::WifiForget { id, ssid }),
-                Effect::WifiRequestLocation => out.push(HostEffect::WifiRequestLocation),
-                Effect::PowerSetAwake(m) => out.push(HostEffect::PowerSetAwake(m)),
-                Effect::PowerExecute(action) => {
-                    out.push(HostEffect::PowerExecute(action));
-                }
-                Effect::LogInfo(m) => out.push(HostEffect::LogInfo(m)),
-                Effect::LogWarn(m) => out.push(HostEffect::LogWarn(m)),
-                Effect::LogError(m) => out.push(HostEffect::LogError(m)),
-                Effect::ReloadConfig => out.push(HostEffect::ReloadConfig),
             }
         }
         Ok(out)

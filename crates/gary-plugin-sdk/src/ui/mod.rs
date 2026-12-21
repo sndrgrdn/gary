@@ -1,4 +1,4 @@
-//! Declarative flat-arena UI tree, validation, and ergonomic builders.
+//! Declarative recursive UI tree and ergonomic builders.
 
 mod nodes;
 
@@ -7,14 +7,12 @@ use std::rc::Rc;
 pub(crate) use nodes::ActionBinding;
 pub use nodes::{
     ActionId, ActionMap, ArtworkProps, ColProps, DragPhase, EmptyAction, EmptyStateProps,
-    IconButtonProps, Label, ListRowProps, MAX_SEGMENTED_OPTIONS, MAX_TREE_DEPTH, MAX_TREE_NODES,
-    MenuBarItemProps, NodeId, OsdProps, PanelHeaderProps, PanelProps, PanelTrailing, ProgressTrack,
-    SegmentedProps, SliderProps, StackProps, SwitchProps, Symbol, UiEvent, UiNode, UiTree,
+    IconButtonProps, Label, ListRowProps, MAX_TREE_DEPTH, MenuBarItemProps, OsdProps,
+    PanelHeaderProps, PanelProps, PanelTrailing, ProgressTrack, SegmentedProps, SliderProps,
+    StackProps, SwitchProps, Symbol, UiEvent, UiNode, UiTree,
 };
 
 use crate::scalars::{Align, Icon, Justify, Percent, Surface, Tone};
-
-const MAX_ACTIONS_PER_SURFACE: u32 = 999_999;
 
 /// Builder properties for a menu bar item container.
 pub struct MenuBarItem<E> {
@@ -354,15 +352,13 @@ impl<E> Segmented<E> {
     }
 }
 
-/// Arena builder accumulating [`UiNode`]s and action bindings during `GaryPlugin::render`.
+/// Tree builder accumulating [`UiNode`]s and action bindings during `GaryPlugin::render`.
 pub struct Ui<E> {
-    nodes: Vec<UiNode>,
-    root: Option<NodeId>,
-    scopes: Vec<Vec<NodeId>>,
+    root: Option<UiNode>,
+    scopes: Vec<Vec<UiNode>>,
     actions: ActionMap<E>,
     action_base: u32,
     next_local_action: u32,
-    action_overflowed: bool,
 }
 
 impl<E: Clone> Default for Ui<E> {
@@ -386,32 +382,19 @@ impl<E: Clone> Ui<E> {
 
     fn with_base(action_base: u32) -> Self {
         Self {
-            nodes: Vec::new(),
             root: None,
             scopes: Vec::new(),
             actions: ActionMap::default(),
             action_base,
             next_local_action: 1,
-            action_overflowed: false,
         }
     }
 
-    pub(crate) fn finish(self) -> Result<(Option<UiTree>, ActionMap<E>), String> {
-        if self.action_overflowed {
-            return Err("surface action id space exhausted".to_owned());
-        }
-        let tree = self.root.map(|root| UiTree {
-            nodes: self.nodes,
-            root,
-        });
-        Ok((tree, self.actions))
+    pub(crate) fn finish(self) -> (Option<UiTree>, ActionMap<E>) {
+        (self.root, self.actions)
     }
 
     fn alloc_action(&mut self, binding: ActionBinding<E>) -> ActionId {
-        if self.next_local_action > MAX_ACTIONS_PER_SURFACE {
-            self.action_overflowed = true;
-            return 0;
-        }
         let local = self.next_local_action;
         self.next_local_action = self.next_local_action.saturating_add(1);
         let id = self.action_base.saturating_add(local);
@@ -419,25 +402,22 @@ impl<E: Clone> Ui<E> {
         id
     }
 
-    fn push_node(&mut self, node: UiNode) -> NodeId {
-        let id = u32::try_from(self.nodes.len()).unwrap_or(u32::MAX);
-        self.nodes.push(node);
+    fn push_node(&mut self, node: UiNode) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.push(id);
+            scope.push(node);
         } else {
-            self.root = Some(id);
+            self.root = Some(node);
         }
-        id
     }
 
-    fn capture_children(&mut self, f: impl FnOnce(&mut Self)) -> Vec<NodeId> {
+    fn capture_children(&mut self, f: impl FnOnce(&mut Self)) -> Vec<UiNode> {
         self.scopes.push(Vec::new());
         f(self);
         self.scopes.pop().unwrap_or_default()
     }
 
-    fn capture_optional(&mut self, f: impl FnOnce(&mut Self)) -> Option<NodeId> {
-        self.capture_children(f).last().copied()
+    fn capture_optional(&mut self, f: impl FnOnce(&mut Self)) -> Option<Box<UiNode>> {
+        self.capture_children(f).pop().map(Box::new)
     }
 
     /// Emits a menu bar item container wrapping child nodes emitted by `f`.
@@ -515,7 +495,7 @@ impl<E: Clone> Ui<E> {
         self.push_node(UiNode::Hairline);
     }
 
-    fn push_list_row(&mut self, props: ListRow<E>, trailing: Option<NodeId>) {
+    fn push_list_row(&mut self, props: ListRow<E>, trailing: Option<Box<UiNode>>) {
         let on_press = props
             .on_press
             .map(|e| self.alloc_action(ActionBinding::Press(e)));

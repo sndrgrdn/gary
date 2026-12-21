@@ -1,20 +1,15 @@
-//! Hermetic in-memory test harness, capability-checking mock host, and `tear-pbt` fuzzer.
+//! Minimal in-memory plugin test harness.
 
-mod fuzz;
 mod harness;
-mod mock;
 
-pub use fuzz::{FuzzConfig, FuzzFailure, FuzzReport, FuzzStep, fuzz_plugin};
 pub use harness::Harness;
-pub use mock::MockHost;
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use gary_types::{
-        AirPlayTarget, CapabilityName, ClockSnapshot, InvariantViolation, MediaKeyEvent,
-        TopicCapability, TopicPayload, WifiNetwork,
+        CapabilityName, ClockSnapshot, InvariantViolation, TopicCapability, TopicPayload,
     };
 
     const CLOCK_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Clock) {
@@ -22,13 +17,11 @@ mod tests {
         None => panic!("clock publishes a topic"),
     };
 
-    use super::*;
     use crate::effects::{Effect, HostEffect};
     use crate::plugin::{
-        AsyncResult, DynPluginSlot, GaryPlugin, Input, Never, Runtime, RuntimeError, Topics,
-        manifest_for,
+        DynPluginSlot, GaryPlugin, Input, Never, Runtime, RuntimeError, Topics, manifest_for,
     };
-    use crate::scalars::{Icon, Millis, Percent, PluginPresence, RequestId, Surface, SurfaceEvent};
+    use crate::scalars::{Icon, Millis, Percent, PluginPresence, RequestId, Surface};
     use crate::ui::{ListRow, MenuBarItem, Slider, Symbol, Ui, UiEvent};
 
     #[test]
@@ -183,12 +176,6 @@ mod tests {
             rt.render(Surface::Panel),
             Err(RuntimeError::UndeclaredSurface(Surface::Panel))
         );
-
-        let mut host = MockHost::new();
-        assert_eq!(
-            host.ingest(vec![HostEffect::WifiScan(RequestId(2))]),
-            Err(RuntimeError::UndeclaredCapability(CapabilityName::WiFi))
-        );
     }
 
     #[test]
@@ -252,7 +239,7 @@ mod tests {
         assert_eq!(
             first,
             vec![HostEffect::TimerSet {
-                token: 1,
+                key: 1,
                 delay: Millis::from_clamped(100),
             }]
         );
@@ -263,7 +250,7 @@ mod tests {
             vec![
                 HostEffect::TimerCancel(1),
                 HostEffect::TimerSet {
-                    token: 2,
+                    key: 2,
                     delay: Millis::from_clamped(250),
                 },
             ]
@@ -280,7 +267,7 @@ mod tests {
         let third = rt.dispatch(Input::Action(Ev::Arm(50))).expect("arm 3");
         assert!(matches!(
             third.as_slice(),
-            [HostEffect::TimerSet { token: 3, .. }]
+            [HostEffect::TimerSet { key: 3, .. }]
         ));
         assert_eq!(
             rt.dispatch(Input::Action(Ev::Cancel)).expect("cancel"),
@@ -288,99 +275,6 @@ mod tests {
         );
         assert!(rt.dispatch_timer(3).expect("cancelled ignored").is_empty());
         assert_eq!(rt.state().len(), 1);
-    }
-
-    #[test]
-    fn mock_host_queues_and_delivers_async_ok_and_err_out_of_order() {
-        #[derive(Clone, Debug)]
-        enum Ev {
-            LoadBoth,
-        }
-
-        struct AsyncPlugin;
-        impl GaryPlugin for AsyncPlugin {
-            type State = Vec<(RequestId, String)>;
-            type Event = Ev;
-            type Timer = Never;
-            const ID: &'static str = "test.async";
-            const NAME: &'static str = "Async";
-            const CAPABILITIES: &'static [CapabilityName] =
-                &[CapabilityName::Audio, CapabilityName::WiFi];
-            const SUBSCRIBES: &'static [TopicCapability] = &[];
-            const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
-
-            fn init() -> (Vec<(RequestId, String)>, Vec<Effect<Never>>) {
-                (Vec::new(), Vec::new())
-            }
-            fn check_invariants(_: &Vec<(RequestId, String)>) -> Result<(), InvariantViolation> {
-                Ok(())
-            }
-            fn step(
-                mut log: Vec<(RequestId, String)>,
-                input: Input<Ev, Never>,
-                _: &Topics,
-            ) -> (Vec<(RequestId, String)>, Vec<Effect<Never>>) {
-                match input {
-                    Input::Action(Ev::LoadBoth) => (
-                        log,
-                        vec![
-                            Effect::AudioLoadAirplay(RequestId(10)),
-                            Effect::WifiScan(RequestId(20)),
-                        ],
-                    ),
-                    Input::AsyncCompleted { id, result } => {
-                        let note = match result {
-                            Ok(AsyncResult::AirplayTargets(t)) => format!("airplay:{}", t.len()),
-                            Ok(AsyncResult::WifiScan(w)) => format!("wifi:{}", w.len()),
-                            Ok(AsyncResult::Unit) => "unit".to_owned(),
-                            Err(msg) => format!("err:{msg}"),
-                        };
-                        log.push((id, note));
-                        (log, Vec::new())
-                    }
-                    Input::Topic(_) | Input::MediaKey(_) | Input::Surface(_) => (log, Vec::new()),
-                    Input::TimerFired(never) => match never {},
-                }
-            }
-            fn render(_: &Vec<(RequestId, String)>, _: Surface, _: &Topics, _: &mut Ui<Ev>) {}
-        }
-
-        let mut h = Harness::<AsyncPlugin>::new()
-            .with_airplay(vec![AirPlayTarget {
-                name: "Studio".to_owned(),
-                selected: false,
-            }])
-            .with_wifi_networks(vec![WifiNetwork {
-                ssid: Some("Lab".to_owned()),
-                bssid: None,
-                rssi: -45,
-                noise: -90,
-                channel: Some(36),
-                secure: true,
-                known: true,
-            }]);
-
-        h.send(Input::Action(Ev::LoadBoth));
-        assert!(h.state().is_empty(), "async must NOT deliver synchronously");
-        assert_eq!(
-            h.host.pending_async_ids(),
-            vec![RequestId(10), RequestId(20)]
-        );
-
-        assert!(
-            h.complete_async_err(RequestId(20), "timeout")
-                .expect("err 20")
-        );
-        assert!(h.complete_async_ok(RequestId(10)).expect("ok 10"));
-        assert!(!h.complete_async_ok(RequestId(10)).expect("already popped"));
-        assert_eq!(
-            h.state(),
-            &vec![
-                (RequestId(20), "err:timeout".to_owned()),
-                (RequestId(10), "airplay:1".to_owned()),
-            ]
-        );
-        h.check_invariants().expect("invariants");
     }
 
     #[test]
@@ -490,8 +384,8 @@ mod tests {
             slot.render(Surface::Osd),
             Err(RuntimeError::UndeclaredSurface(Surface::Osd))
         );
-        assert!(!bar.nodes.is_empty());
-        assert!(!panel.nodes.is_empty());
+        assert!(matches!(bar, crate::ui::UiNode::MenuBarItem(_)));
+        assert!(matches!(panel, crate::ui::UiNode::Panel(_)));
         let bar_re = slot
             .render(Surface::MenuBarItem)
             .expect("menu bar item 2")
@@ -500,16 +394,14 @@ mod tests {
 
         let mut osd_slot = Runtime::<OsdOnly>::new_slot().expect("osd slot");
         let osd = osd_slot.render(Surface::Osd).expect("osd").expect("tree");
-        assert!(!osd.nodes.is_empty());
+        assert!(matches!(osd, crate::ui::UiNode::Osd(_)));
         assert_eq!(
             osd_slot.render(Surface::MenuBarItem),
             Err(RuntimeError::UndeclaredSurface(Surface::MenuBarItem))
         );
 
         let ev = bar
-            .nodes
-            .iter()
-            .find_map(|n| {
+            .find_map(&mut |n| {
                 if let crate::ui::UiNode::MenuBarItem(p) = n {
                     p.on_press.map(UiEvent::Press)
                 } else {
@@ -519,65 +411,6 @@ mod tests {
             .expect("menu bar item press");
         assert!(slot.dispatch_ui_event(ev).expect("ui").is_empty());
         slot.check_invariants().expect("slot invariants");
-    }
-
-    #[test]
-    fn fuzz_plugin_catches_two_step_bug_via_tear_pbt() {
-        #[derive(Clone, Debug, PartialEq, Eq)]
-        enum Bug {
-            Idle,
-            Opened,
-            Broken,
-        }
-        struct Buggy;
-        impl GaryPlugin for Buggy {
-            type State = Bug;
-            type Event = Never;
-            type Timer = Never;
-            const ID: &'static str = "test.buggy";
-            const NAME: &'static str = "Buggy";
-            const CAPABILITIES: &'static [CapabilityName] = &[];
-            const SUBSCRIBES: &'static [TopicCapability] = &[];
-            const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
-
-            fn init() -> (Bug, Vec<Effect<Never>>) {
-                (Bug::Idle, Vec::new())
-            }
-            fn check_invariants(state: &Bug) -> Result<(), InvariantViolation> {
-                match state {
-                    Bug::Idle | Bug::Opened => Ok(()),
-                    Bug::Broken => Err(InvariantViolation::new("Buggy", "open then media key")),
-                }
-            }
-            fn step(
-                state: Bug,
-                input: Input<Never, Never>,
-                _: &Topics,
-            ) -> (Bug, Vec<Effect<Never>>) {
-                let next = match (state, input) {
-                    (
-                        Bug::Idle | Bug::Opened | Bug::Broken,
-                        Input::Surface(SurfaceEvent::Opened(_)),
-                    ) => Bug::Opened,
-                    (Bug::Opened, Input::MediaKey(MediaKeyEvent { .. })) => Bug::Broken,
-                    (s, Input::Surface(SurfaceEvent::Closed(_)))
-                    | (s, Input::Topic(_))
-                    | (s, Input::AsyncCompleted { .. })
-                    | (s @ (Bug::Idle | Bug::Broken), Input::MediaKey(_)) => s,
-                    (_, Input::Action(never) | Input::TimerFired(never)) => match never {},
-                };
-                (next, Vec::new())
-            }
-            fn render(_: &Bug, _: Surface, _: &Topics, _: &mut Ui<Never>) {}
-        }
-
-        let err = fuzz_plugin::<Buggy>(FuzzConfig {
-            seed: 42,
-            runs: 300,
-            max_steps: 16,
-        })
-        .expect_err("fuzzer must catch Buggy");
-        assert!(err.message.contains("open then media key"), "got: {err}");
     }
 
     #[test]

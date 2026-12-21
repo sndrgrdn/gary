@@ -13,7 +13,7 @@ depend on `gary-macos` (`gary` injects `Arc<dyn Platform>` downward).
 | 5 | `gary-core` | Pure shell coordinator (`Shell`), `StateHub`, explicit state machines, `sim::SimHost` | pure Rust |
 | 6 | `garyd-core` | Pure deterministic state machine, `keys.toml` parser, and NDJSON wire protocol for `garyd` | pure Rust |
 | 7 | `gary-client` | Persistent NDJSON Unix-socket client for `garyd` with standalone `palette.toml` fallback | unix |
-| 8 | `gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins: re-exports `gary-types`, single exhaustive `GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, `UiTree` with `UiTree::validate()`, `DynPluginSlot`, `testing` with `tear-pbt` `fuzz_plugin` behind `test-support`, strict `clippy.toml` | pure Rust |
+| 8 | `gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins: re-exports `gary-types`, single exhaustive `GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, recursive `UiTree`, `DynPluginSlot`, `testing::Harness` behind `test-support`, strict `clippy.toml` | pure Rust |
 | 9 | `gary-plugins` | Strict built-in plugin registry (`gary.menu`; `BuiltinPlugin::of::<P>()` validates and registers plugins in one line), enforced by strict crate-local `clippy.toml` | pure Rust |
 | 10 | `gary-ui` | Shared Tinted Glass Rune UI kit for native Rust clients (`gary-shell` and future overlays) | pure Rust |
 | 11 | `gary-shell` | Rune host driver: 5-section notched bar, compiled-in `GaryPlugin` hosting, `run_live_shell_with_overlays` hook for future overlays, `src/ui_lower/` `UiTree` lowering, zero-alloc symbol cache, `TopicFeedScheduler`, IPC bridge, `headless` layout and CPU PNG subsystem against `Platform` | pure Rust |

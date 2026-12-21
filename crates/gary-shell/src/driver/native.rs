@@ -276,7 +276,7 @@ impl ShellDriver {
                         next.push_back(Event::HideSurface { address: addr });
                     }
                 }
-                HostEffect::TimerSet { token, delay } => {
+                HostEffect::TimerSet { key: token, delay } => {
                     if token == 0 {
                         continue;
                     }
@@ -392,7 +392,11 @@ impl ShellDriver {
                         id,
                         "wifi_join",
                         Some(CapabilityName::WiFi),
-                        move |platform| platform.wifi_join(&ssid, password.as_deref()).map(|_| ()),
+                        move |platform| {
+                            platform
+                                .wifi_join(&ssid, password.as_ref().map(|p| p.as_str()))
+                                .map(|_| ())
+                        },
                     );
                 }
                 HostEffect::WifiForget { id, ssid } => {

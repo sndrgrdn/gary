@@ -10,7 +10,7 @@ for the onboarding/permissions flow, which now lives in `PermissionsPort` (`gary
 | ID | Machine | Responsibility |
 |---|---|---|
 | M0 | `Shell` | Root lifecycle (`Booting`, `Running`, `ShuttingDown`), single source of truth for config/theme/catalog, request routing, cross-machine invariant gate |
-| M1 | `PluginSlots` | Per-`(PluginId, PluginKind)` slot lifecycle (`Stopped`, `Loading { vm }`, `Running { vm, reloading }`, `Failed { reason, restart_timer: Token }`, `Disabled { reason }`), keep-last-good hot reload, 1s restart timer, `RestartBudget(5, 60s)` |
+| M1 | _(removed)_ | Deleted with fake VM lifecycle; each enabled `PluginId` owns one compiled-in `SlotRuntime` instantiated directly by `ShellDriver::sync_active_plugins` |
 | M2 | `SurfaceManager` | Per-`(SlotKey, SurfaceName, DisplayId)` `Mounted`/`Parked { token }` lifecycle, 60s park TTL, menu click-outside monitoring, previous-app focus restore |
 | M3 | `BarController` | Builtin 5-section notch-aware bar enablement (yields to custom `bar` plugin), bar height sync, clear-bar WCAG AAA 7:1 contrast tinting and wallpaper resample schedule |
 | M4 | `MenuBarReveal` | Per-display logical `Aside { native_was_shown }` reveal state on top-edge hover; purely event-driven from `TopEdgeEntered` and `MenuBarRevealSampled` (no poll timer) |

@@ -16,7 +16,7 @@ pub use gary_types::{
     NowPlayingSnapshot, PowerAction, TopicCapability, TopicPayload, WifiNetwork, WifiSnapshot,
 };
 
-pub use effects::{Effect, HostEffect};
+pub use effects::{Effect, HostEffect, RedactedString};
 pub use plugin::{
     AsyncResult, DynPluginSlot, GaryPlugin, Input, Never, Runtime, RuntimeError, Topics,
     manifest_for,
@@ -26,7 +26,6 @@ pub use scalars::{
     SurfaceEvent, Tone, Weight,
 };
 pub use ui::{
-    ActionId, DragPhase, EmptyAction, IconButton, Label, ListRow, MenuBarItem, NodeId,
-    PanelTrailing, ProgressTrack, Segmented, Slider, Stack, Switch, Symbol, Ui, UiEvent, UiNode,
-    UiTree,
+    ActionId, DragPhase, EmptyAction, IconButton, Label, ListRow, MenuBarItem, PanelTrailing,
+    ProgressTrack, Segmented, Slider, Stack, Switch, Symbol, Ui, UiEvent, UiNode, UiTree,
 };

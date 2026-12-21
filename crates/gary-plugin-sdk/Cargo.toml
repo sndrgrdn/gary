@@ -8,12 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-test-support = ["dep:tear-pbt"]
+test-support = []
 
 [dependencies]
 gary-config = { workspace = true }
 gary-types = { workspace = true }
-tear-pbt = { workspace = true, optional = true }
 
 [dev-dependencies]
 tear-pbt = { workspace = true }

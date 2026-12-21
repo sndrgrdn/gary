@@ -4,7 +4,6 @@
 //! and `gary-socket` through `gary_types::Platform`.
 
 mod bar_layout;
-pub mod builtins;
 pub mod daemon_bridge;
 mod disk;
 pub mod driver;
@@ -18,13 +17,13 @@ mod scheduler;
 pub mod symbols;
 pub mod ui_lower;
 
-pub use builtins::{BuiltinPlugin, builtin_plugins};
 pub use daemon_bridge::{DaemonBridge, DaemonBridgeMode};
 pub use driver::{
     DirtyOverlays, IpcInbox, OverlayCommand, ShellDriver, ShellDriverConfig, ShellDriverError,
     ToastItem, start_ipc_server, start_ipc_server_with_wake,
 };
 pub use feeds::TopicFeedScheduler;
+pub use gary_plugins::{BuiltinPlugin, builtin_plugins};
 pub use live::{
     LiveAppState, monotonic_since, now_wall, run_live_shell, run_live_shell_with_daemon,
     run_live_shell_with_overlays,

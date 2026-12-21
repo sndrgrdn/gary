@@ -1,8 +1,8 @@
 //! Built-in `gary.menu` plugin: menu bar item and panel for reload and power actions.
 
 use gary_plugin_sdk::{
-    CapabilityName, Effect, GaryPlugin, Icon, Input, InvariantViolation, ListRow, MenuBarItem,
-    Never, PluginPresence, PowerAction, Surface, Symbol, TopicCapability, Topics, Ui,
+    CapabilityName, Effect, GaryPlugin, Icon, Input, ListRow, MenuBarItem, Never, PluginPresence,
+    PowerAction, Surface, Symbol, Topics, Ui,
 };
 
 /// UI actions emitted by [`MenuPlugin`].
@@ -24,15 +24,10 @@ impl GaryPlugin for MenuPlugin {
     const ID: &'static str = "gary.menu";
     const NAME: &'static str = "Gary Menu";
     const CAPABILITIES: &'static [CapabilityName] = &[CapabilityName::Power];
-    const SUBSCRIBES: &'static [TopicCapability] = &[];
     const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         ((), Vec::new())
-    }
-
-    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
-        Ok(())
     }
 
     fn step(
@@ -100,7 +95,7 @@ impl GaryPlugin for MenuPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gary_plugin_sdk::testing::{FuzzConfig, Harness, fuzz_plugin};
+    use gary_plugin_sdk::testing::Harness;
     use gary_plugin_sdk::{HostEffect, UiEvent, UiNode};
 
     #[test]
@@ -108,11 +103,12 @@ mod tests {
         let mut h = Harness::<MenuPlugin>::new();
         let bar = h.render(Surface::MenuBarItem).expect("bar tree");
         assert!(
-            bar.nodes
-                .iter()
-                .any(|n| matches!(n, UiNode::Symbol(s) if s.icon == Icon::Cat))
+            bar.find_map(
+                &mut |n| matches!(n, UiNode::Symbol(s) if s.icon == Icon::Cat).then_some(())
+            )
+            .is_some()
         );
-        let press = bar.nodes.iter().find_map(|n| {
+        let press = bar.find_map(&mut |n| {
             if let UiNode::MenuBarItem(p) = n {
                 p.on_press
             } else {
@@ -139,16 +135,5 @@ mod tests {
             HostEffect::SurfaceHide(Surface::Panel),
             HostEffect::PowerExecute(PowerAction::Sleep),
         ]);
-    }
-
-    #[test]
-    fn menu_plugin_passes_fuzz_plugin() {
-        let report = fuzz_plugin::<MenuPlugin>(FuzzConfig {
-            seed: 42,
-            runs: 128,
-            max_steps: 24,
-        })
-        .expect("menu plugin passes fuzz");
-        assert_eq!(report.runs, 128);
     }
 }

@@ -125,7 +125,7 @@ pub struct ShellDriver {
 impl ShellDriver {
     /// Boots a [`ShellDriver`] from `cfg`, loading config, palette, theme, and compiled-in plugins.
     pub fn boot(cfg: ShellDriverConfig) -> Result<Self, ShellDriverError> {
-        let mut builtins = crate::builtins::builtin_plugins();
+        let mut builtins = gary_plugins::builtin_plugins();
         builtins.extend(cfg.extra_builtins);
         let disk = load_disk_state(&cfg.paths, &builtins)?;
         let bar_plugins = build_bar_plugins(&disk.config);

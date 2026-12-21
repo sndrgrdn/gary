@@ -25,7 +25,7 @@ Layers run downward. A crate depends only on crates below it.
 | `crates/garyd` | Headless Hyper key, global hotkey, and live theme bus daemon (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
 | `crates/gary-shell` | Rune host driver: multi-display bar, compiled-in `GaryPlugin` hosting, `run_live_shell_with_overlays` hook, `src/ui_lower/` `UiTree` lowering, zero-alloc symbol cache, timer scheduler, IPC bridge, `headless` layout and CPU PNG rasterization against `Platform` (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-plugins` | Strict built-in plugin registry (`gary.menu`; `BuiltinPlugin::of::<P>()` for 1-line registration), enforced by strict crate-local `clippy.toml` (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins (`GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, `UiTree` with `UiTree::validate()`, `DynPluginSlot`; `testing` with `tear-pbt` `fuzz_plugin` behind `test-support`; strict crate-local `clippy.toml`) (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins (`GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, recursive `UiTree`, `DynPluginSlot`; `testing::Harness` behind `test-support`; strict crate-local `clippy.toml`) (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-ui` | Shared Tinted Glass Rune UI kit for native Rust clients (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-macos` | Sole macOS 27.3 Apple Silicon translation mapper implementing `Platform` and `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 27 arm64 |
 | `crates/gary-core` | Pure shell coordinator, `StateHub`, and explicit state machines (`M0..M7, M10..M11`), plus `sim::SimHost` (`#![forbid(unsafe_code)]`) | pure Rust |
@@ -33,7 +33,7 @@ Layers run downward. A crate depends only on crates below it.
 | `crates/gary-client` | Persistent NDJSON Unix-socket client for `garyd` with standalone `palette.toml` fallback (`#![forbid(unsafe_code)]`) | unix |
 | `crates/gary-socket` | The CLI Unix socket: `rustix` `poll` server and client (`#![forbid(unsafe_code)]`) | unix |
 | `crates/gary-protocol` | NDJSON IPC protocol, CLI command vocabulary, replay records, bounded `LineBuffer` (`#![forbid(unsafe_code)]`) | any |
-| `crates/gary-config` | `manifest.json` (v2), `shell.json`, `theme.json`, `palette.toml`, paths (`#![forbid(unsafe_code)]`) | any |
+| `crates/gary-config` | Lean `PluginManifest`, `shell.json`, `theme.json`, `palette.toml`, paths (`#![forbid(unsafe_code)]`) | any |
 | `crates/gary-types` | Newtypes, geometry, color/WCAG contrast, hotkeys, media/hyper keys, `RestartBudget`, time, `InvariantViolation` (`#![forbid(unsafe_code)]`) | any |
 
 - Every crate except `gary-macos` is `#![forbid(unsafe_code)]`. Only `crates/gary` and `crates/garyd`

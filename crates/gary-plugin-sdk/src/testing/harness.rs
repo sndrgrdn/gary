@@ -1,26 +1,26 @@
-//! High-level plugin test harness owning a [`Runtime`] and [`MockHost`].
+//! Minimal in-memory plugin test harness owning a [`Runtime`] and recorded effects.
 
-use gary_types::{AirPlayTarget, InvariantViolation, MediaKeyEvent, TopicPayload, WifiNetwork};
+use gary_types::{InvariantViolation, MediaKeyEvent, TopicPayload};
 
 use crate::effects::HostEffect;
 use crate::plugin::{AsyncResult, GaryPlugin, Input, Runtime, RuntimeError};
 use crate::scalars::{Percent, RequestId, Surface, SurfaceEvent};
-use crate::testing::MockHost;
 use crate::ui::{DragPhase, UiEvent, UiNode, UiTree};
 
-/// Test harness driving a [`Runtime<P>`] against a capability-checking [`MockHost`].
+/// Test harness driving a [`Runtime<P>`] and recording emitted [`HostEffect`]s.
 pub struct Harness<P: GaryPlugin> {
     runtime: Runtime<P>,
-    pub host: MockHost,
+    pub recorded_effects: Vec<HostEffect>,
 }
 
 impl<P: GaryPlugin> Harness<P> {
-    /// Initializes `P`, checks boot invariants, and ingests initial effects into [`MockHost`].
+    /// Initializes `P`, checks boot invariants, and records initial effects.
     pub fn try_new() -> Result<Self, RuntimeError> {
         let (runtime, initial) = Runtime::<P>::new()?;
-        let mut host = MockHost::for_plugin::<P>();
-        host.ingest(initial)?;
-        Ok(Self { runtime, host })
+        Ok(Self {
+            runtime,
+            recorded_effects: initial,
+        })
     }
 
     /// Initializes `P` and panics if boot invariants or boot effects fail validation.
@@ -34,27 +34,13 @@ impl<P: GaryPlugin> Harness<P> {
         }
     }
 
-    /// Seeds the mock host's AirPlay target fixture list.
-    #[must_use]
-    pub fn with_airplay(mut self, targets: Vec<AirPlayTarget>) -> Self {
-        self.host.airplay_targets = targets;
-        self
-    }
-
-    /// Seeds the mock host's Wi-Fi scan result fixture list.
-    #[must_use]
-    pub fn with_wifi_networks(mut self, networks: Vec<WifiNetwork>) -> Self {
-        self.host.wifi_networks = networks;
-        self
-    }
-
     /// Borrows the current plugin state.
     #[must_use]
     pub const fn state(&self) -> &P::State {
         self.runtime.state()
     }
 
-    /// Borrows the active timer map inside the runtime.
+    /// Returns the active `(timer_key, host_token)` pairs inside the runtime.
     #[must_use]
     pub fn active_timers(&self) -> Vec<(P::Timer, u64)> {
         self.runtime
@@ -64,29 +50,16 @@ impl<P: GaryPlugin> Harness<P> {
             .collect()
     }
 
-    /// Verifies runtime, plugin state, mock host, and cross-side timer sync invariants.
+    /// Verifies runtime timer-map and plugin state invariants.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        self.runtime.check_invariants()?;
-        self.host.check_invariants()?;
-        let rt_tokens: std::collections::BTreeSet<u64> =
-            self.runtime.active_timers().values().copied().collect();
-        let host_tokens: std::collections::BTreeSet<u64> =
-            self.host.active_timers.keys().copied().collect();
-        if rt_tokens != host_tokens {
-            return Err(InvariantViolation::new(
-                "Harness",
-                format!(
-                    "runtime/host active timer mismatch: runtime={rt_tokens:?}, host={host_tokens:?}"
-                ),
-            ));
-        }
-        Ok(())
+        self.runtime.check_invariants()
     }
 
-    /// Dispatches `input` and ingests resulting host effects into [`MockHost`].
+    /// Dispatches `input` and appends resulting host effects to `recorded_effects`.
     pub fn try_send(&mut self, input: Input<P::Event, P::Timer>) -> Result<(), RuntimeError> {
         let effects = self.runtime.dispatch(input)?;
-        self.host.ingest(effects)
+        self.recorded_effects.extend(effects);
+        Ok(())
     }
 
     /// Dispatches `input` and panics on any runtime error.
@@ -113,11 +86,11 @@ impl<P: GaryPlugin> Harness<P> {
         self.try_send(Input::Surface(ev))
     }
 
-    /// Fires a host timer token, removing it from `host.active_timers` once runtime accepts it.
+    /// Fires a host timer token and records resulting effects.
     pub fn try_fire_timer(&mut self, token: u64) -> Result<(), RuntimeError> {
         let effects = self.runtime.dispatch_timer(token)?;
-        self.host.active_timers.remove(&token);
-        self.host.ingest(effects)
+        self.recorded_effects.extend(effects);
+        Ok(())
     }
 
     /// Delivers an async completion directly to the plugin.
@@ -129,39 +102,7 @@ impl<P: GaryPlugin> Harness<P> {
         self.try_send(Input::AsyncCompleted { id, result })
     }
 
-    /// Pops queued async request `id` and delivers its fixture `Ok(AsyncResult)` on success.
-    pub fn complete_async_ok(&mut self, id: RequestId) -> Result<bool, RuntimeError> {
-        let Some(result) = self.host.peek_async_ok(id) else {
-            return Ok(false);
-        };
-        let effects = self.runtime.dispatch(Input::AsyncCompleted {
-            id,
-            result: Ok(result),
-        })?;
-        self.host.commit_async_ok(id);
-        self.host.ingest(effects)?;
-        Ok(true)
-    }
-
-    /// Pops queued async request `id` and delivers `Err(message)` on success.
-    pub fn complete_async_err(
-        &mut self,
-        id: RequestId,
-        message: impl Into<String>,
-    ) -> Result<bool, RuntimeError> {
-        if !self.host.pending_async.contains_key(&id) {
-            return Ok(false);
-        }
-        let effects = self.runtime.dispatch(Input::AsyncCompleted {
-            id,
-            result: Err(message.into()),
-        })?;
-        self.host.pending_async.remove(&id);
-        self.host.ingest(effects)?;
-        Ok(true)
-    }
-
-    /// Renders `surface`, returning any validation or declaration error.
+    /// Renders `surface`, returning any declaration error.
     pub fn try_render(&mut self, surface: Surface) -> Result<Option<UiTree>, RuntimeError> {
         self.runtime.render(surface)
     }
@@ -179,7 +120,8 @@ impl<P: GaryPlugin> Harness<P> {
     /// Dispatches a raw [`UiEvent`], returning any runtime or invariant error.
     pub fn try_dispatch_ui(&mut self, ev: UiEvent) -> Result<(), RuntimeError> {
         let effects = self.runtime.dispatch_ui_event(ev)?;
-        self.host.ingest(effects)
+        self.recorded_effects.extend(effects);
+        Ok(())
     }
 
     /// Dispatches a raw [`UiEvent`] and panics on error.
@@ -205,7 +147,7 @@ impl<P: GaryPlugin> Harness<P> {
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn click_row(&mut self, surface: Surface, label: &str) {
         let tree = self.render_tree(surface);
-        let Some(action) = tree.nodes.iter().find_map(|node| {
+        let Some(action) = tree.find_map(&mut |node| {
             if let UiNode::ListRow(p) = node
                 && p.label == label
                 && !p.disabled
@@ -225,7 +167,7 @@ impl<P: GaryPlugin> Harness<P> {
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn drag(&mut self, surface: Surface, label: &str, value: Percent, phase: DragPhase) {
         let tree = self.render_tree(surface);
-        let Some(action) = tree.nodes.iter().find_map(|node| {
+        let Some(action) = tree.find_map(&mut |node| {
             if let UiNode::Slider(p) = node
                 && p.label == label
                 && !p.disabled
@@ -249,7 +191,7 @@ impl<P: GaryPlugin> Harness<P> {
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn select_segmented(&mut self, surface: Surface, index: u32) {
         let tree = self.render_tree(surface);
-        let Some(action) = tree.nodes.iter().find_map(|node| {
+        let Some(action) = tree.find_map(&mut |node| {
             if let UiNode::Segmented(p) = node
                 && !p.disabled
                 && (index as usize) < p.options.len()
@@ -268,14 +210,14 @@ impl<P: GaryPlugin> Harness<P> {
 
     /// Clears recorded host effects without asserting them.
     pub fn clear_effects(&mut self) {
-        self.host.recorded_effects.clear();
+        self.recorded_effects.clear();
     }
 
     /// Drains recorded effects and asserts they match `expected` exactly.
     #[track_caller]
     #[expect(clippy::panic, reason = "test harness assertion helper")]
     pub fn observe(&mut self, expected: &[HostEffect]) {
-        let actual = std::mem::take(&mut self.host.recorded_effects);
+        let actual = std::mem::take(&mut self.recorded_effects);
         if actual != expected {
             panic!("observed effects mismatch\nexpected: {expected:#?}\n  actual: {actual:#?}");
         }

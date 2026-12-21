@@ -1,21 +1,12 @@
-//! Flat-arena UI node types, validation, events, and action maps.
+//! Recursive UI node types, events, and action maps.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::scalars::{Align, Icon, Justify, Percent, Tone, Weight};
 
-/// Maximum allowed nesting depth from the root node.
+/// Maximum allowed nesting depth from the root node when lowering.
 pub const MAX_TREE_DEPTH: usize = 64;
-
-/// Maximum allowed node count in a single [`UiTree`].
-pub const MAX_TREE_NODES: usize = 1024;
-
-/// Maximum allowed option count in a [`SegmentedProps`] control.
-pub const MAX_SEGMENTED_OPTIONS: usize = 32;
-
-/// Index into [`UiTree::nodes`].
-pub type NodeId = u32;
 
 /// Identifier linking a UI control to a callback in [`ActionMap`].
 pub type ActionId = u32;
@@ -142,7 +133,7 @@ impl Label {
     }
 }
 
-/// Wire properties for a menu bar item container.
+/// Properties for a menu bar item container.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MenuBarItemProps {
     pub label: String,
@@ -152,51 +143,51 @@ pub struct MenuBarItemProps {
     pub on_press: Option<ActionId>,
     pub on_middle_press: Option<ActionId>,
     pub on_scroll: Option<ActionId>,
-    pub children: Vec<NodeId>,
+    pub children: Vec<UiNode>,
 }
 
-/// Wire properties for a panel surface container.
+/// Properties for a panel surface container.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PanelProps {
     pub width: f32,
-    pub children: Vec<NodeId>,
+    pub children: Vec<UiNode>,
 }
 
-/// Wire properties for an on-screen display container.
+/// Properties for an on-screen display container.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OsdProps {
     pub width: f32,
-    pub children: Vec<NodeId>,
+    pub children: Vec<UiNode>,
 }
 
 /// Mutually exclusive trailing content in a [`PanelHeaderProps`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PanelTrailing {
     Subtitle(String),
-    Node(NodeId),
+    Node(Box<UiNode>),
 }
 
-/// Wire properties for a panel header row.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Properties for a panel header row.
+#[derive(Clone, Debug, PartialEq)]
 pub struct PanelHeaderProps {
     pub title: String,
     pub trailing: Option<PanelTrailing>,
 }
 
-/// Wire properties for an interactive panel list row.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Properties for an interactive panel list row.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ListRowProps {
     pub label: String,
     pub icon: Option<Icon>,
     pub icon_tone: Option<Tone>,
     pub meta: Option<String>,
-    pub trailing: Option<NodeId>,
+    pub trailing: Option<Box<UiNode>>,
     pub selected: bool,
     pub disabled: bool,
     pub on_press: Option<ActionId>,
 }
 
-/// Wire properties for a continuous slider control.
+/// Properties for a continuous slider control.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SliderProps {
     pub value: Percent,
@@ -206,7 +197,7 @@ pub struct SliderProps {
     pub on_change: Option<ActionId>,
 }
 
-/// Wire properties for a boolean toggle switch.
+/// Properties for a boolean toggle switch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SwitchProps {
     pub checked: bool,
@@ -215,7 +206,7 @@ pub struct SwitchProps {
     pub on_toggle: Option<ActionId>,
 }
 
-/// Wire properties for a square or circular icon button.
+/// Properties for a square or circular icon button.
 #[derive(Clone, Debug, PartialEq)]
 pub struct IconButtonProps {
     pub icon: Icon,
@@ -278,7 +269,7 @@ pub struct EmptyAction {
     pub on_action: ActionId,
 }
 
-/// Wire properties for an empty-state placeholder view.
+/// Properties for an empty-state placeholder view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EmptyStateProps {
     pub icon: Icon,
@@ -286,26 +277,26 @@ pub struct EmptyStateProps {
     pub action: Option<EmptyAction>,
 }
 
-/// Wire properties for a horizontal flex stack.
+/// Properties for a horizontal flex stack.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StackProps {
     pub gap: f32,
     pub align: Option<Align>,
     pub justify: Option<Justify>,
-    pub children: Vec<NodeId>,
+    pub children: Vec<UiNode>,
 }
 
-/// Wire properties for a vertical flex stack with optional vertical scroll cap.
+/// Properties for a vertical flex stack with optional vertical scroll cap.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ColProps {
     pub gap: f32,
     pub align: Option<Align>,
     pub justify: Option<Justify>,
     pub max_height: Option<f32>,
-    pub children: Vec<NodeId>,
+    pub children: Vec<UiNode>,
 }
 
-/// Wire properties for a mutually exclusive segmented control.
+/// Properties for a mutually exclusive segmented control.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SegmentedProps {
     pub options: Vec<String>,
@@ -314,14 +305,14 @@ pub struct SegmentedProps {
     pub on_select: Option<ActionId>,
 }
 
-/// Wire properties for a Now Playing album artwork placeholder.
+/// Properties for a Now Playing album artwork placeholder.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ArtworkProps {
     pub size: f32,
     pub radius: Option<f32>,
 }
 
-/// One node in a flat-arena [`UiTree`].
+/// One node in a recursive [`UiTree`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiNode {
     MenuBarItem(MenuBarItemProps),
@@ -345,195 +336,39 @@ pub enum UiNode {
     Spacer,
 }
 
-/// Validated flat-arena UI tree emitted by a plugin surface render.
-#[derive(Clone, Debug, PartialEq)]
-pub struct UiTree {
-    pub nodes: Vec<UiNode>,
-    pub root: NodeId,
-}
+/// Root node of a rendered plugin surface tree.
+pub type UiTree = UiNode;
 
-fn validate_non_neg_f32(field: &str, value: f32) -> Result<(), String> {
-    if !value.is_finite() || value < 0.0 {
-        return Err(format!("{field} must be finite and >= 0.0, got {value}"));
-    }
-    Ok(())
-}
-
-fn validate_opt_non_neg_f32(field: &str, value: Option<f32>) -> Result<(), String> {
-    if let Some(v) = value {
-        validate_non_neg_f32(field, v)?;
-    }
-    Ok(())
-}
-
-fn validate_opt_pos_f32(field: &str, value: Option<f32>) -> Result<(), String> {
-    if let Some(v) = value
-        && (!v.is_finite() || v <= 0.0)
-    {
-        return Err(format!("{field} must be finite and > 0.0, got {v}"));
-    }
-    Ok(())
-}
-
-impl UiTree {
-    /// Validates structural tree invariants, bounds, floats, accessibility labels, and controls.
-    pub fn validate(&self) -> Result<(), String> {
-        let len = self.nodes.len();
-        if len == 0 {
-            return Err("ui tree has no nodes".to_owned());
+impl UiNode {
+    /// Walks this node and its descendants in pre-order, returning the first `Some` result.
+    pub fn find_map<R>(&self, f: &mut impl FnMut(&Self) -> Option<R>) -> Option<R> {
+        if let Some(hit) = f(self) {
+            return Some(hit);
         }
-        if len > MAX_TREE_NODES {
-            return Err(format!(
-                "ui tree node count {len} exceeded limit ({MAX_TREE_NODES})"
-            ));
+        match self {
+            Self::MenuBarItem(p) => p.children.iter().find_map(|c| c.find_map(f)),
+            Self::Panel(p) => p.children.iter().find_map(|c| c.find_map(f)),
+            Self::Osd(p) => p.children.iter().find_map(|c| c.find_map(f)),
+            Self::Row(p) => p.children.iter().find_map(|c| c.find_map(f)),
+            Self::Col(p) => p.children.iter().find_map(|c| c.find_map(f)),
+            Self::PanelHeader(p) => match &p.trailing {
+                Some(PanelTrailing::Node(child)) => child.find_map(f),
+                Some(PanelTrailing::Subtitle(_)) | None => None,
+            },
+            Self::ListRow(p) => p.trailing.as_deref().and_then(|child| child.find_map(f)),
+            Self::SectionLabel(_)
+            | Self::Hairline
+            | Self::Slider(_)
+            | Self::ToggleSwitch(_)
+            | Self::IconButton(_)
+            | Self::ProgressTrack(_)
+            | Self::EmptyState(_)
+            | Self::Segmented(_)
+            | Self::NowPlayingArtwork(_)
+            | Self::Symbol(_)
+            | Self::Label(_)
+            | Self::Spacer => None,
         }
-        if (self.root as usize) >= len {
-            return Err(format!("root node {} out of bounds (len={len})", self.root));
-        }
-
-        let mut marks = vec![0u8; len];
-        self.validate_node(self.root, 0, &mut marks)
-    }
-
-    fn validate_node(&self, id: NodeId, depth: usize, marks: &mut [u8]) -> Result<(), String> {
-        if depth > MAX_TREE_DEPTH {
-            return Err(format!(
-                "ui tree nesting exceeded depth limit ({MAX_TREE_DEPTH})"
-            ));
-        }
-        let (Some(node), Some(mark)) = (self.nodes.get(id as usize), marks.get_mut(id as usize))
-        else {
-            return Err(format!(
-                "child node {id} out of bounds (len={})",
-                self.nodes.len()
-            ));
-        };
-        match *mark {
-            1 => return Err(format!("cycle detected at node {id}")),
-            2.. => {
-                return Err(format!("shared node {id} violates strict tree invariant"));
-            }
-            0 => *mark = 1,
-        }
-
-        let next_depth = depth.saturating_add(1);
-        let children: &[NodeId] = match node {
-            UiNode::MenuBarItem(p) => {
-                if p.label.trim().is_empty() {
-                    return Err("menu bar item requires non-empty accessibility label".to_owned());
-                }
-                validate_opt_non_neg_f32("menu_bar_item.gap", p.gap)?;
-                validate_opt_non_neg_f32("menu_bar_item.px", p.px)?;
-                &p.children
-            }
-            UiNode::Panel(p) => {
-                validate_non_neg_f32("panel.width", p.width)?;
-                &p.children
-            }
-            UiNode::Osd(p) => {
-                validate_non_neg_f32("osd.width", p.width)?;
-                &p.children
-            }
-            UiNode::PanelHeader(p) => {
-                if let Some(PanelTrailing::Node(trailing)) = p.trailing {
-                    self.validate_node(trailing, next_depth, marks)?;
-                }
-                &[]
-            }
-            UiNode::ListRow(p) => {
-                if let Some(trailing) = p.trailing {
-                    self.validate_node(trailing, next_depth, marks)?;
-                }
-                &[]
-            }
-            UiNode::Slider(p) => {
-                if p.label.trim().is_empty() {
-                    return Err("slider requires non-empty accessibility label".to_owned());
-                }
-                &[]
-            }
-            UiNode::ToggleSwitch(p) => {
-                if p.label.trim().is_empty() {
-                    return Err("toggle switch requires non-empty accessibility label".to_owned());
-                }
-                &[]
-            }
-            UiNode::IconButton(p) => {
-                if p.label.trim().is_empty() {
-                    return Err("icon button requires non-empty accessibility label".to_owned());
-                }
-                validate_opt_non_neg_f32("icon_button.size", p.size)?;
-                validate_opt_non_neg_f32("icon_button.icon_size", p.icon_size)?;
-                &[]
-            }
-            UiNode::ProgressTrack(p) => {
-                validate_opt_non_neg_f32("progress_track.width", p.width)?;
-                &[]
-            }
-            UiNode::EmptyState(p) => {
-                if let Some(action) = &p.action
-                    && action.label.trim().is_empty()
-                {
-                    return Err("empty state action requires non-empty label".to_owned());
-                }
-                &[]
-            }
-            UiNode::Segmented(p) => {
-                if p.options.is_empty() {
-                    return Err("segmented control requires at least one option".to_owned());
-                }
-                if p.options.len() > MAX_SEGMENTED_OPTIONS {
-                    return Err(format!(
-                        "segmented control option count {} exceeded limit ({MAX_SEGMENTED_OPTIONS})",
-                        p.options.len()
-                    ));
-                }
-                if p.options.iter().any(|opt| opt.trim().is_empty()) {
-                    return Err("segmented control options must be non-blank".to_owned());
-                }
-                if (p.selected as usize) >= p.options.len() {
-                    return Err(format!(
-                        "segmented control selected index {} out of bounds (len={})",
-                        p.selected,
-                        p.options.len()
-                    ));
-                }
-                &[]
-            }
-            UiNode::NowPlayingArtwork(p) => {
-                validate_non_neg_f32("artwork.size", p.size)?;
-                validate_opt_non_neg_f32("artwork.radius", p.radius)?;
-                &[]
-            }
-            UiNode::Symbol(p) => {
-                validate_opt_non_neg_f32("symbol.size", p.size)?;
-                &[]
-            }
-            UiNode::Label(p) => {
-                validate_opt_non_neg_f32("label.size", p.size)?;
-                validate_opt_non_neg_f32("label.width", p.width)?;
-                validate_opt_pos_f32("label.max_width", p.max_width)?;
-                &[]
-            }
-            UiNode::Row(p) => {
-                validate_non_neg_f32("stack.gap", p.gap)?;
-                &p.children
-            }
-            UiNode::Col(p) => {
-                validate_non_neg_f32("col.gap", p.gap)?;
-                validate_opt_pos_f32("col.max_height", p.max_height)?;
-                &p.children
-            }
-            UiNode::SectionLabel(_) | UiNode::Hairline | UiNode::Spacer => &[],
-        };
-        for child in children {
-            self.validate_node(*child, next_depth, marks)?;
-        }
-
-        if let Some(mark) = marks.get_mut(id as usize) {
-            *mark = 2;
-        }
-        Ok(())
     }
 }
 

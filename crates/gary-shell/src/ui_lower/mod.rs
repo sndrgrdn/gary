@@ -1,4 +1,4 @@
-//! Lowers validated `gary_plugin_sdk::UiTree` arenas onto `gary-ui` Tinted Glass Rune elements.
+//! Lowers `gary_plugin_sdk::UiTree` nodes onto `gary-ui` Tinted Glass Rune elements.
 
 mod artwork;
 mod controls;
@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gary_plugin_sdk::ui::{
-    ActionId, MAX_TREE_DEPTH, NodeId, PanelTrailing, StackProps, UiEvent, UiNode, UiTree,
+    ActionId, MAX_TREE_DEPTH, PanelTrailing, StackProps, UiEvent, UiNode, UiTree,
 };
 use gary_plugin_sdk::{Align, Icon, Justify, Tone, Weight};
 use gary_ui::{GlassKind, ListRowProps, ThemeTokens};
@@ -93,7 +93,6 @@ impl<'a> RenderOptions<'a> {
 
 pub(super) struct LowerCtx<'a> {
     pub(super) tokens: &'a ThemeTokens,
-    tree: &'a UiTree,
     pub(super) on_event: Option<&'a UiEventSink>,
     pub(super) assets: RenderAssets<'a>,
     pub(super) panel_open: bool,
@@ -190,29 +189,29 @@ fn map_weight(weight: Option<Weight>) -> f32 {
     }
 }
 
-/// Lowers a validated [`UiTree`] into a Rune [`El`] styled with `tokens`.
+/// Lowers a [`UiTree`] into a Rune [`El`] styled with `tokens`.
 #[must_use]
 pub fn render_tree_to_el(tokens: &ThemeTokens, tree: &UiTree, opts: RenderOptions<'_>) -> El {
     let mut cx = LowerCtx {
         tokens,
-        tree,
         on_event: opts.on_event.as_ref(),
         assets: opts.assets,
         panel_open: opts.panel_open,
         local_icons: IconCache::new(),
         control_counts: BTreeMap::new(),
     };
-    render_node(&mut cx, tree.root, 0, false)
+    render_node(&mut cx, tree, 0, false)
 }
 
 pub(super) fn render_children(
     cx: &mut LowerCtx<'_>,
-    ids: &[NodeId],
+    nodes: &[UiNode],
     depth: usize,
     in_row: bool,
 ) -> Vec<El> {
-    ids.iter()
-        .map(|&child| render_node(cx, child, depth + 1, in_row))
+    nodes
+        .iter()
+        .map(|child| render_node(cx, child, depth + 1, in_row))
         .collect()
 }
 
@@ -227,7 +226,7 @@ pub(super) fn wire_press(elem: El, on_event: Option<&UiEventSink>, action: Optio
     }
 }
 
-fn row_needs_full_width(tree: &UiTree, props: &StackProps, depth: usize) -> bool {
+fn row_needs_full_width(props: &StackProps, depth: usize) -> bool {
     if depth > MAX_TREE_DEPTH {
         return false;
     }
@@ -237,32 +236,24 @@ fn row_needs_full_width(tree: &UiTree, props: &StackProps, depth: usize) -> bool
     ) {
         return true;
     }
-    props
-        .children
-        .iter()
-        .any(|&cid| match tree.nodes.get(cid as usize) {
-            Some(
-                UiNode::Slider(_)
-                | UiNode::Spacer
-                | UiNode::Col(_)
-                | UiNode::ListRow(_)
-                | UiNode::Segmented(_)
-                | UiNode::Hairline
-                | UiNode::ProgressTrack(_),
-            ) => true,
-            Some(UiNode::Label(l)) => l.truncate,
-            Some(UiNode::Row(nested)) => row_needs_full_width(tree, nested, depth + 1),
-            _ => false,
-        })
+    props.children.iter().any(|child| match child {
+        UiNode::Slider(_)
+        | UiNode::Spacer
+        | UiNode::Col(_)
+        | UiNode::ListRow(_)
+        | UiNode::Segmented(_)
+        | UiNode::Hairline
+        | UiNode::ProgressTrack(_) => true,
+        UiNode::Label(l) => l.truncate,
+        UiNode::Row(nested) => row_needs_full_width(nested, depth + 1),
+        _ => false,
+    })
 }
 
-fn render_node(cx: &mut LowerCtx<'_>, id: NodeId, depth: usize, in_row: bool) -> El {
+fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool) -> El {
     if depth > MAX_TREE_DEPTH {
         return el();
     }
-    let Some(node) = cx.tree.nodes.get(id as usize) else {
-        return el();
-    };
 
     let tokens = cx.tokens;
     match node {
@@ -307,7 +298,7 @@ fn render_node(cx: &mut LowerCtx<'_>, id: NodeId, depth: usize, in_row: bool) ->
                         .nowrap()
                         .truncate(),
                 ),
-                Some(PanelTrailing::Node(nid)) => Some(render_node(cx, *nid, depth + 1, false)),
+                Some(PanelTrailing::Node(child)) => Some(render_node(cx, child, depth + 1, false)),
                 None => None,
             };
             gary_ui::panel_header(tokens, &p.title, trailing)
@@ -324,7 +315,10 @@ fn render_node(cx: &mut LowerCtx<'_>, id: NodeId, depth: usize, in_row: bool) ->
                 };
                 cx.render_icon(ic, DEFAULT_ICON_SIZE, color)
             });
-            let trailing = p.trailing.map(|nid| render_node(cx, nid, depth + 1, false));
+            let trailing = p
+                .trailing
+                .as_deref()
+                .map(|child| render_node(cx, child, depth + 1, false));
             let interactive = !p.disabled && p.on_press.is_some();
             let row_el = gary_ui::list_row_with_interactive(
                 tokens,
@@ -404,7 +398,7 @@ fn render_node(cx: &mut LowerCtx<'_>, id: NodeId, depth: usize, in_row: bool) ->
             lbl
         }
         UiNode::Row(p) => {
-            let needs_full_w = row_needs_full_width(cx.tree, p, depth);
+            let needs_full_w = row_needs_full_width(p, depth);
             let children = render_children(cx, &p.children, depth, true);
             let r = apply_justify(apply_items(row().gap(p.gap), p.align), p.justify);
             let r = if needs_full_w {
@@ -462,8 +456,9 @@ mod tests {
     fn lowers_valid_panel_and_stable_slider_keys_without_action_id() {
         let tokens = ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()));
         let make_tree = |action_id: u32, value: f32| {
-            let tree = UiTree {
-                nodes: vec![
+            UiNode::Panel(PanelProps {
+                width: 304.0,
+                children: vec![
                     UiNode::PanelHeader(PanelHeaderProps {
                         title: "Sound".to_owned(),
                         trailing: Some(PanelTrailing::Subtitle("50%".to_owned())),
@@ -475,15 +470,8 @@ mod tests {
                         tone: None,
                         on_change: Some(action_id),
                     }),
-                    UiNode::Panel(PanelProps {
-                        width: 304.0,
-                        children: vec![0, 1],
-                    }),
                 ],
-                root: 2,
-            };
-            tree.validate().expect("valid tree");
-            tree
+            })
         };
 
         let els_a = layout_elements(
@@ -510,47 +498,42 @@ mod tests {
     fn now_playing_row_col_truncating_label_constrains_layout_width() {
         let tokens = ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()));
         let long_title = "A Very Long Track Title That Must Truncate Within The Panel Bounds Without Overflowing";
-        let tree = UiTree {
-            nodes: vec![
-                UiNode::NowPlayingArtwork(ArtworkProps {
-                    size: 54.0,
-                    radius: Some(9.0),
-                }),
-                UiNode::Label(
-                    Label::new(long_title)
-                        .size(13.0)
-                        .weight(Weight::Semibold)
-                        .tone(Tone::Fg)
-                        .truncate(),
-                ),
-                UiNode::Label(
-                    Label::new("Artist Name")
-                        .size(11.5)
-                        .weight(Weight::Regular)
-                        .tone(Tone::FgSecondary)
-                        .truncate(),
-                ),
-                UiNode::Col(ColProps {
-                    gap: 3.0,
-                    align: None,
-                    justify: None,
-                    max_height: None,
-                    children: vec![1, 2],
-                }),
-                UiNode::Row(StackProps {
-                    gap: 12.0,
-                    align: Some(Align::Center),
-                    justify: None,
-                    children: vec![0, 3],
-                }),
-                UiNode::Panel(PanelProps {
-                    width: 304.0,
-                    children: vec![4],
-                }),
-            ],
-            root: 5,
-        };
-        tree.validate().expect("valid now-playing row tree");
+        let tree = UiNode::Panel(PanelProps {
+            width: 304.0,
+            children: vec![UiNode::Row(StackProps {
+                gap: 12.0,
+                align: Some(Align::Center),
+                justify: None,
+                children: vec![
+                    UiNode::NowPlayingArtwork(ArtworkProps {
+                        size: 54.0,
+                        radius: Some(9.0),
+                    }),
+                    UiNode::Col(ColProps {
+                        gap: 3.0,
+                        align: None,
+                        justify: None,
+                        max_height: None,
+                        children: vec![
+                            UiNode::Label(
+                                Label::new(long_title)
+                                    .size(13.0)
+                                    .weight(Weight::Semibold)
+                                    .tone(Tone::Fg)
+                                    .truncate(),
+                            ),
+                            UiNode::Label(
+                                Label::new("Artist Name")
+                                    .size(11.5)
+                                    .weight(Weight::Regular)
+                                    .tone(Tone::FgSecondary)
+                                    .truncate(),
+                            ),
+                        ],
+                    }),
+                ],
+            })],
+        });
 
         let els = layout_elements(
             render_tree_to_el(&tokens, &tree, RenderOptions::default()),
@@ -600,59 +583,55 @@ mod tests {
     #[test]
     fn lowers_controls_with_keys_disabled_states_scrollable_col_and_fluid_progress() {
         let tokens = ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()));
-        let tree = UiTree {
-            nodes: vec![
-                UiNode::ListRow(ListRowProps {
-                    label: "Disabled Row".to_owned(),
-                    icon: Some(Icon::Wifi),
-                    icon_tone: None,
-                    meta: Some("meta".to_owned()),
-                    trailing: None,
-                    selected: false,
-                    disabled: true,
-                    on_press: Some(1),
-                }),
-                UiNode::ToggleSwitch(SwitchProps {
-                    checked: true,
-                    label: "Bluetooth".to_owned(),
-                    disabled: true,
-                    on_toggle: Some(2),
-                }),
-                UiNode::Segmented(SegmentedProps {
-                    options: vec!["Off".to_owned(), "On".to_owned()],
-                    selected: 1,
-                    disabled: true,
-                    on_select: Some(3),
-                }),
-                UiNode::ProgressTrack(ProgressTrack::new(Percent::clamped(0.65))),
-                UiNode::EmptyState(EmptyStateProps {
-                    icon: Icon::WifiSlash,
-                    message: "Location access is required to scan nearby networks".to_owned(),
-                    action: Some(EmptyAction {
-                        label: "Allow Location".to_owned(),
-                        on_action: 4,
+        let tree = UiNode::Panel(PanelProps {
+            width: 304.0,
+            children: vec![UiNode::Col(ColProps {
+                gap: 6.0,
+                align: None,
+                justify: None,
+                max_height: Some(160.0),
+                children: vec![
+                    UiNode::ListRow(ListRowProps {
+                        label: "Disabled Row".to_owned(),
+                        icon: Some(Icon::Wifi),
+                        icon_tone: None,
+                        meta: Some("meta".to_owned()),
+                        trailing: None,
+                        selected: false,
+                        disabled: true,
+                        on_press: Some(1),
                     }),
-                }),
-                UiNode::Label(
-                    Label::new("A long status hint that wraps cleanly instead of hard clipping")
+                    UiNode::ToggleSwitch(SwitchProps {
+                        checked: true,
+                        label: "Bluetooth".to_owned(),
+                        disabled: true,
+                        on_toggle: Some(2),
+                    }),
+                    UiNode::Segmented(SegmentedProps {
+                        options: vec!["Off".to_owned(), "On".to_owned()],
+                        selected: 1,
+                        disabled: true,
+                        on_select: Some(3),
+                    }),
+                    UiNode::ProgressTrack(ProgressTrack::new(Percent::clamped(0.65))),
+                    UiNode::EmptyState(EmptyStateProps {
+                        icon: Icon::WifiSlash,
+                        message: "Location access is required to scan nearby networks".to_owned(),
+                        action: Some(EmptyAction {
+                            label: "Allow Location".to_owned(),
+                            on_action: 4,
+                        }),
+                    }),
+                    UiNode::Label(
+                        Label::new(
+                            "A long status hint that wraps cleanly instead of hard clipping",
+                        )
                         .size(11.5)
                         .tone(Tone::FgMuted),
-                ),
-                UiNode::Col(ColProps {
-                    gap: 6.0,
-                    align: None,
-                    justify: None,
-                    max_height: Some(160.0),
-                    children: vec![0, 1, 2, 3, 4, 5],
-                }),
-                UiNode::Panel(PanelProps {
-                    width: 304.0,
-                    children: vec![6],
-                }),
-            ],
-            root: 7,
-        };
-        tree.validate().expect("valid controls tree");
+                    ),
+                ],
+            })],
+        });
 
         let els = layout_elements(
             render_tree_to_el(&tokens, &tree, RenderOptions::default()),
