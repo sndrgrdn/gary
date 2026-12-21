@@ -75,7 +75,7 @@ impl GaryPlugin for IndicatorsPlugin {
                         ui.symbol(Symbol::new(Icon::Mic).size(13.0).tone(Tone::Warn));
                     }
                     if awake_active {
-                        ui.symbol(Symbol::new(Icon::CupSaucer).size(13.0).tone(Tone::Warn));
+                        ui.symbol(Symbol::new(Icon::CupSaucer).size(13.0).tone(Tone::Fg));
                     }
                 });
             }
@@ -194,7 +194,7 @@ mod tests {
                     expected.push((Icon::Mic, Some(13.0), Some(Tone::Warn)));
                 }
                 if awake_active {
-                    expected.push((Icon::CupSaucer, Some(13.0), Some(Tone::Warn)));
+                    expected.push((Icon::CupSaucer, Some(13.0), Some(Tone::Fg)));
                 }
                 prop_assert_eq!(icons, expected);
             },
