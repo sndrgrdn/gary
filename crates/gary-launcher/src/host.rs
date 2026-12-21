@@ -1,5 +1,6 @@
 //! Embeddable and standalone Rune overlay host for `gary-launcher`.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -12,7 +13,7 @@ use gary_client::{
     ClientSender, ClientSupervisor, SupervisorConfig, SupervisorEvent, load_standalone_theme,
 };
 use gary_config::GaryPaths;
-use gary_types::Hotkey;
+use gary_types::{Hotkey, Platform, RasterImage};
 use gary_ui::{
     OverlayAnchor, OverlayApp, OverlayDelegate, OverlayKey, OverlayOutcome, OverlaySpec,
     OverlayWake, ThemeTokens,
@@ -21,9 +22,10 @@ use garyd_core::{BusMessage, BusTopic, HotkeyBinding};
 use rune::{App, El};
 
 use crate::catalog::{AppEntry, CatalogCache, scan_app_dirs_cached};
+use crate::icons::{AppIconCache, IconLoader, collect_missing_icons};
 use crate::ranker::{FrecencyIoError, FrecencyStore};
-use crate::state::{LauncherEffect, LauncherEvent, LauncherState};
-use crate::view::{ActivateRowFn, LAUNCHER_WIDTH, render_launcher, render_launcher_interactive};
+use crate::state::{LauncherEffect, LauncherEvent, LauncherPhase, LauncherState, ResultItem};
+use crate::view::{ActivateRowFn, LAUNCHER_WIDTH, render_launcher, render_launcher_with_icons};
 use crate::{
     LaunchDispatch, TOGGLE_ACTION, handle_bus_message, handle_overlay_key, plan_or_send_app_launch,
 };
@@ -37,7 +39,7 @@ const FRECENCY_FILENAME: &str = "launcher-frecency.json";
 const MAX_PASTE_CHARS: usize = 512;
 
 /// Configuration for hosting the launcher overlay inside an existing `rune::App` or standalone.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EmbeddedLauncherConfig {
     /// `garyd` Unix socket path.
     pub socket_path: PathBuf,
@@ -49,8 +51,24 @@ pub struct EmbeddedLauncherConfig {
     pub frecency_path: Option<PathBuf>,
     /// Optional override for application directories to scan.
     pub app_dirs: Option<Vec<PathBuf>>,
+    /// Optional platform implementation used to rasterize real `.app` bundle icons.
+    pub platform: Option<Arc<dyn Platform>>,
     /// Whether to show the floating launcher panel immediately on startup.
     pub open: bool,
+}
+
+impl std::fmt::Debug for EmbeddedLauncherConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmbeddedLauncherConfig")
+            .field("socket_path", &self.socket_path)
+            .field("hotkey", &self.hotkey)
+            .field("palette_path", &self.palette_path)
+            .field("frecency_path", &self.frecency_path)
+            .field("app_dirs", &self.app_dirs)
+            .field("has_platform", &self.platform.is_some())
+            .field("open", &self.open)
+            .finish()
+    }
 }
 
 impl EmbeddedLauncherConfig {
@@ -63,12 +81,14 @@ impl EmbeddedLauncherConfig {
             palette_path: None,
             frecency_path: None,
             app_dirs: None,
+            platform: None,
             open: false,
         }
     }
 }
 
 type FrecencyTx = Arc<Mutex<Option<mpsc::Sender<FrecencyStore>>>>;
+type IconLoaderSlot = Arc<Mutex<Option<IconLoader>>>;
 
 /// Guard keeping the embedded launcher's `ClientSupervisor` and background threads alive.
 ///
@@ -79,6 +99,7 @@ pub struct EmbeddedOverlayGuard {
     supervisor: Option<ClientSupervisor>,
     frecency_tx: FrecencyTx,
     frecency_thread: Option<JoinHandle<()>>,
+    icon_loader: IconLoaderSlot,
 }
 
 impl Drop for EmbeddedOverlayGuard {
@@ -86,6 +107,8 @@ impl Drop for EmbeddedOverlayGuard {
         if let Some(mut supervisor) = self.supervisor.take() {
             supervisor.stop();
         }
+        let loader = self.icon_loader.lock().ok().and_then(|mut g| g.take());
+        drop(loader);
         let tx = self.frecency_tx.lock().ok().and_then(|mut g| g.take());
         drop(tx);
         if let Some(thread) = self.frecency_thread.take() {
@@ -366,6 +389,7 @@ fn execute_side_effects(effects: &[LauncherEffect], cx: &EffectContext<'_>) {
 enum BusEvent {
     Supervisor(SupervisorEvent),
     CatalogUpdated(Vec<AppEntry>),
+    IconsLoaded(Vec<(PathBuf, Option<RasterImage>)>),
     ClipboardText(String),
     ActivateRow(usize),
 }
@@ -379,6 +403,9 @@ struct LauncherHost {
     rescan_dirs: Vec<PathBuf>,
     catalog_cache: Arc<Mutex<CatalogCache>>,
     rescan_in_flight: Arc<AtomicBool>,
+    icon_cache: AppIconCache,
+    icons_in_flight: BTreeSet<PathBuf>,
+    icon_loader: IconLoaderSlot,
     on_activate: ActivateRowFn,
 }
 
@@ -394,6 +421,28 @@ impl LauncherHost {
             wake: self.wake_slot.get(),
         };
         execute_side_effects(effects, &cx);
+    }
+
+    fn enqueue_missing_icons(&mut self) {
+        let visible = match self.state.phase() {
+            LauncherPhase::Open { results, .. } => results.as_slice(),
+            LauncherPhase::Hidden => &[],
+        };
+        let ordered = collect_missing_icons(
+            &self.icon_cache,
+            &mut self.icons_in_flight,
+            visible.iter().filter_map(|item| match item {
+                ResultItem::App(app) => Some(app.path.as_path()),
+                ResultItem::Calc(_) => None,
+            }),
+            self.state.catalog().iter().map(|app| app.path.as_path()),
+        );
+        if !ordered.is_empty()
+            && let Ok(guard) = self.icon_loader.lock()
+            && let Some(loader) = guard.as_ref()
+        {
+            loader.enqueue(ordered);
+        }
     }
 }
 
@@ -414,6 +463,9 @@ impl OverlayDelegate for LauncherHost {
                 let effects =
                     handle_bus_message(&mut self.state, &mut self.tokens, bus_msg, now_secs());
                 self.run_effects(&effects);
+                if self.state.is_open() {
+                    self.enqueue_missing_icons();
+                }
             }
             BusEvent::Supervisor(SupervisorEvent::Disconnected) => {
                 let effects = self.state.step(LauncherEvent::Dismiss, now_secs());
@@ -424,11 +476,21 @@ impl OverlayDelegate for LauncherHost {
                     .state
                     .step(LauncherEvent::CatalogUpdated(apps), now_secs());
                 self.run_effects(&effects);
+                self.enqueue_missing_icons();
+            }
+            BusEvent::IconsLoaded(batch) => {
+                for (path, raster) in batch {
+                    self.icons_in_flight.remove(&path);
+                    self.icon_cache.insert_raster(path, raster);
+                }
             }
             BusEvent::ClipboardText(text) => {
                 let effects =
                     handle_overlay_key(&mut self.state, OverlayKey::Text(text), now_secs());
                 self.run_effects(&effects);
+                if self.state.is_open() {
+                    self.enqueue_missing_icons();
+                }
             }
             BusEvent::ActivateRow(idx) => {
                 let effects = self
@@ -451,6 +513,9 @@ impl OverlayDelegate for LauncherHost {
         }
         let effects = handle_overlay_key(&mut self.state, key, now_secs());
         self.run_effects(&effects);
+        if self.state.is_open() {
+            self.enqueue_missing_icons();
+        }
         OverlayOutcome::Continue
     }
 
@@ -461,7 +526,12 @@ impl OverlayDelegate for LauncherHost {
     }
 
     fn view(&self) -> El {
-        render_launcher_interactive(&self.state, &self.tokens, Some(&self.on_activate))
+        render_launcher_with_icons(
+            &self.state,
+            &self.tokens,
+            Some(&self.icon_cache),
+            Some(&self.on_activate),
+        )
     }
 
     fn scroll_into_view_key(&self) -> Option<String> {
@@ -488,6 +558,8 @@ struct PreparedLauncher {
     rescan_in_flight: Arc<AtomicBool>,
     frecency_tx: FrecencyTx,
     frecency_thread: Option<JoinHandle<()>>,
+    platform: Option<Arc<dyn Platform>>,
+    icon_loader: IconLoaderSlot,
 }
 
 fn prepare_launcher(config: EmbeddedLauncherConfig) -> PreparedLauncher {
@@ -505,6 +577,7 @@ fn prepare_launcher(config: EmbeddedLauncherConfig) -> PreparedLauncher {
     let sender_slot = Arc::new(OnceLock::new());
     let wake_slot: Arc<OnceLock<OverlayWake<BusEvent>>> = Arc::new(OnceLock::new());
     let rescan_in_flight = Arc::new(AtomicBool::new(false));
+    let icon_loader: IconLoaderSlot = Arc::new(Mutex::new(None));
 
     let wake_for_activate = Arc::clone(&wake_slot);
     let on_activate: ActivateRowFn = Arc::new(move |idx| {
@@ -522,6 +595,9 @@ fn prepare_launcher(config: EmbeddedLauncherConfig) -> PreparedLauncher {
         rescan_dirs: resolved.app_dirs.clone(),
         catalog_cache: Arc::clone(&catalog_cache),
         rescan_in_flight: Arc::clone(&rescan_in_flight),
+        icon_cache: AppIconCache::new(),
+        icons_in_flight: BTreeSet::new(),
+        icon_loader: Arc::clone(&icon_loader),
         on_activate,
     };
 
@@ -539,6 +615,8 @@ fn prepare_launcher(config: EmbeddedLauncherConfig) -> PreparedLauncher {
         rescan_in_flight,
         frecency_tx,
         frecency_thread,
+        platform: config.platform,
+        icon_loader,
     }
 }
 
@@ -548,6 +626,7 @@ impl PreparedLauncher {
             supervisor: None,
             frecency_tx: Arc::clone(&self.frecency_tx),
             frecency_thread: self.frecency_thread,
+            icon_loader: Arc::clone(&self.icon_loader),
         };
         let bg = LauncherBg {
             sup_config: self.sup_config,
@@ -556,6 +635,8 @@ impl PreparedLauncher {
             rescan_dirs: self.rescan_dirs,
             catalog_cache: self.catalog_cache,
             rescan_in_flight: self.rescan_in_flight,
+            platform: self.platform,
+            icon_loader: self.icon_loader,
         };
         (self.overlay_app, bg, guard)
     }
@@ -568,11 +649,28 @@ struct LauncherBg {
     rescan_dirs: Vec<PathBuf>,
     catalog_cache: Arc<Mutex<CatalogCache>>,
     rescan_in_flight: Arc<AtomicBool>,
+    platform: Option<Arc<dyn Platform>>,
+    icon_loader: IconLoaderSlot,
 }
 
 impl LauncherBg {
     fn start(self, wake: OverlayWake<BusEvent>) -> ClientSupervisor {
         drop(self.wake_slot.set(wake.clone()));
+        if let Some(platform) = self.platform {
+            let wake_icons = wake.clone();
+            match IconLoader::spawn(platform, move |batch| {
+                let _ = wake_icons.send(BusEvent::IconsLoaded(batch));
+            }) {
+                Ok(loader) => {
+                    if let Ok(mut guard) = self.icon_loader.lock() {
+                        *guard = Some(loader);
+                    }
+                }
+                Err(err) => {
+                    eprintln!("gary-launcher: failed to spawn icon loader thread: {err}");
+                }
+            }
+        }
         spawn_catalog_rescan(
             self.rescan_dirs,
             self.catalog_cache,

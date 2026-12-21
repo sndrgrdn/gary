@@ -298,6 +298,7 @@ fn run_app(
     if !headless {
         let daemon_socket_for_overlays = daemon_socket.clone();
         let paths_for_overlays = paths.clone();
+        let platform_for_overlays = Arc::clone(&platform);
         return match gary_shell::run_live_shell_with_overlays(
             ShellDriverConfig {
                 platform,
@@ -316,6 +317,7 @@ fn run_app(
                         .support_dir
                         .join("launcher-frecency.json"),
                 );
+                launcher_cfg.platform = Some(platform_for_overlays);
                 let launcher_guard = gary_launcher::attach_embedded_launcher(app, launcher_cfg);
 
                 let mut theme_cfg =

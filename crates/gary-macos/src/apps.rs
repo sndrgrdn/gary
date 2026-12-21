@@ -10,12 +10,12 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use block2::RcBlock;
-use gary_types::{AppInfo, AppsSnapshot, InstalledApp, Pid};
+use gary_types::{AppInfo, AppsSnapshot, InstalledApp, Pid, RasterImage};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration,
 };
-use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID};
 use objc2_foundation::{NSError, NSString, NSURL};
 
@@ -400,6 +400,37 @@ pub fn quit_app(target: &str) -> usize {
             }
         }
         count
+    })
+}
+
+/// Rasterizes the macOS icon for the `.app` bundle at `app_path` into premultiplied RGBA8 pixels.
+#[must_use]
+pub fn rasterize_app_icon(app_path: &Path, point_size: f64, scale: usize) -> Option<RasterImage> {
+    if app_path.as_os_str().is_empty()
+        || !point_size.is_finite()
+        || point_size <= 0.0
+        || scale == 0
+        || !app_path.exists()
+    {
+        return None;
+    }
+    let side = ((point_size * scale as f64).ceil() as usize).clamp(1, 512);
+    autoreleasepool(|_| {
+        let ws = NSWorkspace::sharedWorkspace();
+        let ns_path = NSString::from_str(&app_path.to_string_lossy());
+        let img = ws.iconForFile(&ns_path);
+        let mut proposed = CGRect::new(
+            CGPoint::new(0.0, 0.0),
+            CGSize::new(side as f64, side as f64),
+        );
+        // SAFETY: `proposed` is a valid initialized `CGRect` (matching `NSRect`) for the call.
+        let cg_img =
+            unsafe { img.CGImageForProposedRect_context_hints(&raw mut proposed, None, None) }
+                // SAFETY: Null rect/context/hints requests the default `CGImage` representation.
+                .or_else(|| unsafe {
+                    img.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None)
+                })?;
+        crate::symbols::rasterize_cg_image(&cg_img, side, side)
     })
 }
 

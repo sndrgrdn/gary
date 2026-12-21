@@ -104,6 +104,16 @@ pub trait Platform: Send + Sync + 'static {
     /// Rasterizes a named vector symbol (SF Symbol on macOS) into premultiplied RGBA8 pixels.
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage>;
 
+    /// Rasterizes the OS icon for the application bundle at `app_path` into premultiplied RGBA8 pixels.
+    fn rasterize_app_icon(
+        &self,
+        _app_path: &std::path::Path,
+        _point_size: f64,
+        _scale: usize,
+    ) -> Option<RasterImage> {
+        None
+    }
+
     /// Samples read-only CPU load averages and logical core count.
     fn system_snapshot(&self) -> SystemSnapshot;
 

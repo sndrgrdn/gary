@@ -7,6 +7,7 @@ pub mod calc;
 pub mod catalog;
 mod frecency_io;
 pub mod host;
+pub mod icons;
 pub mod ranker;
 pub mod state;
 pub mod view;
@@ -25,6 +26,9 @@ pub use host::{
     DEFAULT_HOTKEY, EmbeddedLauncherConfig, EmbeddedOverlayGuard, attach_embedded_launcher,
     run_headless_launcher, run_standalone_launcher,
 };
+pub use icons::{
+    APP_ICON_POINT_SIZE, APP_ICON_SCALE, AppIconCache, ICON_BATCH_SIZE, MAX_CACHED_APP_ICONS,
+};
 pub use ranker::{
     DEFAULT_HALF_LIFE_SECS, FrecencyIoError, FrecencyRecord, FrecencyStore, RankedApp, fuzzy_score,
     rank_apps,
@@ -35,7 +39,8 @@ pub use state::{
     LauncherState, QuerySelection, ResultItem, app_row_key,
 };
 pub use view::{
-    ActivateRowFn, LAUNCHER_WIDTH, RESULTS_MAX_HEIGHT, render_launcher, render_launcher_interactive,
+    ActivateRowFn, LAUNCHER_WIDTH, RESULTS_MAX_HEIGHT, render_launcher,
+    render_launcher_interactive, render_launcher_with_icons,
 };
 
 /// Canonical `garyd` action and hotkey binding identifier for toggling the launcher.

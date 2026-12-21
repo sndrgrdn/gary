@@ -104,6 +104,15 @@ impl Platform for MacosPlatform {
         symbols::rasterize_sf_symbol(name, point_size, scale)
     }
 
+    fn rasterize_app_icon(
+        &self,
+        app_path: &std::path::Path,
+        point_size: f64,
+        scale: usize,
+    ) -> Option<RasterImage> {
+        apps::rasterize_app_icon(app_path, point_size, scale)
+    }
+
     fn system_snapshot(&self) -> SystemSnapshot {
         system::system_snapshot()
     }

@@ -6,8 +6,9 @@ use gary_ui::{
     ActionHint, GlassKind, ListRowProps, ThemeTokens, action_footer, empty_state,
     glass_surface_with_kind, hairline, inset, list_row, section_label,
 };
-use rune::{El, ScrollSpec, TextStyle, TxHandler, col, el, row, text};
+use rune::{El, ScrollSpec, SurfaceFit, TextStyle, TxHandler, col, el, row, text};
 
+use crate::icons::AppIconCache;
 use crate::state::{
     CALC_ROW_KEY, LauncherPhase, LauncherState, QuerySelection, ResultItem, app_row_key,
     clamp_char_boundary,
@@ -28,7 +29,7 @@ pub type ActivateRowFn = Arc<dyn Fn(usize) + Send + Sync>;
 /// Renders the launcher state into a Tinted Glass Rune [`El`] tree without click handlers.
 #[must_use]
 pub fn render_launcher(state: &LauncherState, tokens: &ThemeTokens) -> El {
-    render_launcher_interactive(state, tokens, None)
+    render_launcher_with_icons(state, tokens, None, None)
 }
 
 /// Renders the launcher state into a Tinted Glass Rune [`El`] tree with optional click-to-launch
@@ -37,6 +38,18 @@ pub fn render_launcher(state: &LauncherState, tokens: &ThemeTokens) -> El {
 pub fn render_launcher_interactive(
     state: &LauncherState,
     tokens: &ThemeTokens,
+    on_activate: Option<&ActivateRowFn>,
+) -> El {
+    render_launcher_with_icons(state, tokens, None, on_activate)
+}
+
+/// Renders the launcher state into a Tinted Glass Rune [`El`] tree with optional cached `.app`
+/// icons and click-to-launch handlers.
+#[must_use]
+pub fn render_launcher_with_icons(
+    state: &LauncherState,
+    tokens: &ThemeTokens,
+    icons: Option<&AppIconCache>,
     on_activate: Option<&ActivateRowFn>,
 ) -> El {
     match state.phase() {
@@ -50,7 +63,7 @@ pub fn render_launcher_interactive(
             let sections = vec![
                 render_search_bar(query, *selection, tokens),
                 hairline(tokens).key("launcher.search.hairline"),
-                render_results(results, *selected, tokens, on_activate),
+                render_results(results, *selected, tokens, icons, on_activate),
                 action_footer(
                     tokens,
                     &[
@@ -183,6 +196,7 @@ fn render_results(
     results: &[ResultItem],
     selected: usize,
     tokens: &ThemeTokens,
+    icons: Option<&AppIconCache>,
     on_activate: Option<&ActivateRowFn>,
 ) -> El {
     if results.is_empty() {
@@ -232,13 +246,21 @@ fn render_results(
             .map(|&(idx, app)| {
                 let row_key = app_row_key(idx);
                 let is_selected = idx == selected;
-                let monogram = app_monogram(&app.name);
+                let icon = if let Some(img) = icons.and_then(|cache| cache.get(&app.path)) {
+                    el().size(18.0, 18.0)
+                        .radius(4.0)
+                        .clip_rounded(4.0)
+                        .pixels_fit(img.pixels(), SurfaceFit::Fit)
+                } else {
+                    let monogram = app_monogram(&app.name);
+                    render_badge(&monogram, is_selected, tokens)
+                };
                 attach_activate(
                     list_row(
                         tokens,
                         ListRowProps {
                             label: &app.name,
-                            icon: Some(render_badge(&monogram, is_selected, tokens)),
+                            icon: Some(icon),
                             meta: Some("Application"),
                             selected: is_selected,
                             key: Some(&row_key),

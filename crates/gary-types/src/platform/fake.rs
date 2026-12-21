@@ -291,15 +291,22 @@ impl Platform for FakePlatform {
     }
 
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
-        if name.is_empty() || !point_size.is_finite() || point_size <= 0.0 || scale == 0 {
-            return None;
-        }
-        let side = ((point_size * scale as f64).ceil() as u32).clamp(1, 128);
-        Some(RasterImage {
-            width: side,
-            height: side,
-            rgba: vec![255u8; (side * side * 4) as usize],
-        })
+        fake_raster(!name.is_empty(), point_size, scale, 128, 255)
+    }
+
+    fn rasterize_app_icon(
+        &self,
+        app_path: &std::path::Path,
+        point_size: f64,
+        scale: usize,
+    ) -> Option<RasterImage> {
+        fake_raster(
+            !app_path.as_os_str().is_empty(),
+            point_size,
+            scale,
+            512,
+            200,
+        )
     }
 
     fn system_snapshot(&self) -> SystemSnapshot {
@@ -817,4 +824,22 @@ impl Platform for FakePlatform {
         ));
         Ok(count)
     }
+}
+
+fn fake_raster(
+    valid: bool,
+    point_size: f64,
+    scale: usize,
+    max_side: u32,
+    shade: u8,
+) -> Option<RasterImage> {
+    if !valid || !point_size.is_finite() || point_size <= 0.0 || scale == 0 {
+        return None;
+    }
+    let side = ((point_size * scale as f64).ceil() as u32).clamp(1, max_side);
+    Some(RasterImage {
+        width: side,
+        height: side,
+        rgba: vec![shade; (side * side * 4) as usize],
+    })
 }
