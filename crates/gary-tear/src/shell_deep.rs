@@ -5,10 +5,10 @@ use std::time::Duration;
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::sim::SimHost;
 use gary_core::{Event, Shell, ShellPhase, SlotPhase, Tokens};
-use gary_protocol::{ProcessExit, Request, TopicRecord};
+use gary_protocol::{ProcessExit, Request};
 use gary_types::{
-    CapabilityName, DisplayId, DisplayInfo, DockEdge, Pid, PluginId, PluginKind, PluginOrigin,
-    Rect, Rgba, SlotKey, SurfaceAddress, Topic, TopicCapability, TopicPayload,
+    CapabilityName, DisplayId, DisplayInfo, Pid, PluginId, PluginKind, PluginOrigin, Rect, Rgba,
+    SlotKey, SurfaceAddress, Topic, TopicCapability, TopicPayload,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -40,19 +40,6 @@ pub enum DeepAction {
         plugin: String,
         surface: String,
     },
-    ClaimMenuBar {
-        plugin: String,
-    },
-    ReleaseMenuBar {
-        plugin: String,
-    },
-    ClaimDock {
-        plugin: String,
-        edge: String,
-    },
-    ReleaseDock {
-        plugin: String,
-    },
     TopEdgeEnter {
         display: String,
         native_shown: bool,
@@ -65,7 +52,6 @@ pub enum DeepAction {
     ApplyTheme {
         bg: String,
     },
-    WallpaperChanged,
     WallpaperSampled {
         display: String,
     },
@@ -73,10 +59,6 @@ pub enum DeepAction {
         topic: String,
         seq: u64,
     },
-    BeginReplay {
-        scoped: bool,
-    },
-    EndReplay,
     SetDisplays {
         ids: Vec<String>,
     },
@@ -307,45 +289,6 @@ impl DeepApp {
                     },
                 );
             }
-            DeepAction::ClaimMenuBar { plugin } => {
-                let owner = SlotKey::new(
-                    PluginId::parse(&plugin).map_err(|e| Failure::assert("id", e.to_string()))?,
-                    PluginKind::Service,
-                );
-                self.sim
-                    .drive(&mut self.shell, Event::ClaimMenuBarHide { owner });
-            }
-            DeepAction::ReleaseMenuBar { plugin } => {
-                let owner = SlotKey::new(
-                    PluginId::parse(&plugin).map_err(|e| Failure::assert("id", e.to_string()))?,
-                    PluginKind::Service,
-                );
-                self.sim
-                    .drive(&mut self.shell, Event::ReleaseMenuBarHide { owner });
-            }
-            DeepAction::ClaimDock { plugin, edge } => {
-                let owner = SlotKey::new(
-                    PluginId::parse(&plugin).map_err(|e| Failure::assert("id", e.to_string()))?,
-                    PluginKind::Service,
-                );
-                let e = DockEdge::parse(&edge).unwrap_or(DockEdge::Bottom);
-                self.sim.drive(
-                    &mut self.shell,
-                    Event::ClaimDockReserve {
-                        owner,
-                        edge: e,
-                        size: 48.0,
-                    },
-                );
-            }
-            DeepAction::ReleaseDock { plugin } => {
-                let owner = SlotKey::new(
-                    PluginId::parse(&plugin).map_err(|e| Failure::assert("id", e.to_string()))?,
-                    PluginKind::Service,
-                );
-                self.sim
-                    .drive(&mut self.shell, Event::ReleaseDockReserve { owner });
-            }
             DeepAction::TopEdgeEnter {
                 display,
                 native_shown,
@@ -392,9 +335,6 @@ impl DeepApp {
                     },
                 );
             }
-            DeepAction::WallpaperChanged => {
-                self.sim.drive(&mut self.shell, Event::WallpaperChanged);
-            }
             DeepAction::WallpaperSampled { display } => {
                 let d =
                     DisplayId::parse(&display).map_err(|e| Failure::assert("id", e.to_string()))?;
@@ -423,34 +363,6 @@ impl DeepApp {
                         value: TopicPayload::Json(Arc::new(json!({ "seq": seq }))),
                     },
                 );
-            }
-            DeepAction::BeginReplay { scoped } => {
-                let t = Topic::Capability(
-                    TopicCapability::new(CapabilityName::Clock)
-                        .map_err(|e| Failure::assert("topic", e.to_string()))?,
-                );
-                let scoped_plugin = if scoped {
-                    Some(
-                        PluginId::parse("p.svc")
-                            .map_err(|e| Failure::assert("id", e.to_string()))?,
-                    )
-                } else {
-                    None
-                };
-                self.sim.drive(
-                    &mut self.shell,
-                    Event::BeginReplay {
-                        records: vec![TopicRecord {
-                            topic: t,
-                            value: json!({ "replayed": true }),
-                            at_ms: 10,
-                        }],
-                        scoped_plugin,
-                    },
-                );
-            }
-            DeepAction::EndReplay => {
-                self.sim.drive(&mut self.shell, Event::EndReplay);
             }
             DeepAction::SetDisplays { ids } => {
                 let mut displays = Vec::with_capacity(ids.len());
@@ -507,7 +419,6 @@ impl Host for DeepHost {
             "feeds": app.shell.hub().running_feeds().len(),
             "sim_feeds": app.sim.running_feeds.len(),
             "sim_timers": app.sim.armed_timers.len(),
-            "menubar_hidden": app.sim.menubar_hidden,
         }))
     }
 }
@@ -590,20 +501,6 @@ impl Test for ShellDeepTest {
                 surface: "main".to_owned(),
             })
             .weight(3),
-            Choice::exact(DeepAction::ClaimMenuBar {
-                plugin: "p.svc".to_owned(),
-            })
-            .weight(2),
-            Choice::exact(DeepAction::ReleaseMenuBar {
-                plugin: "p.svc".to_owned(),
-            }),
-            Choice::exact(DeepAction::ClaimDock {
-                plugin: "p.svc".to_owned(),
-                edge: "bottom".to_owned(),
-            }),
-            Choice::exact(DeepAction::ReleaseDock {
-                plugin: "p.svc".to_owned(),
-            }),
             Choice::exact(DeepAction::TopEdgeEnter {
                 display: "d1".to_owned(),
                 native_shown: false,
@@ -620,7 +517,6 @@ impl Test for ShellDeepTest {
             Choice::exact(DeepAction::ApplyTheme {
                 bg: "solid".to_owned(),
             }),
-            Choice::exact(DeepAction::WallpaperChanged),
             Choice::exact(DeepAction::WallpaperSampled {
                 display: "d1".to_owned(),
             }),
@@ -632,9 +528,6 @@ impl Test for ShellDeepTest {
                 topic: "battery".to_owned(),
                 seq: 2,
             }),
-            Choice::exact(DeepAction::BeginReplay { scoped: false }),
-            Choice::exact(DeepAction::BeginReplay { scoped: true }),
-            Choice::exact(DeepAction::EndReplay),
             Choice::exact(DeepAction::SetDisplays {
                 ids: vec!["d2".to_owned()],
             }),
@@ -713,23 +606,7 @@ impl Test for ShellDeepTest {
             ));
         }
 
-        // 4. Every claim owner must be a currently running slot, and menubar claim forbids reveal.
-        for owner in app.shell.claims().all_owners() {
-            if !app.shell.slots().is_running(&owner) {
-                return Err(Failure::assert(
-                    "claim-owner-running",
-                    format!("claim held by non-running slot {owner}"),
-                ));
-            }
-        }
-        if app.shell.claims().menubar_hidden() && !app.shell.reveal().is_empty() {
-            return Err(Failure::assert(
-                "no-reveal-while-menubar-hidden",
-                "MenuBarReveal has aside displays while menubar is hidden by claim",
-            ));
-        }
-
-        // 5. Once ShuttingDown, SimHost must stay completely clean (no resurrected VMs/surfaces/timers/claims).
+        // 4. Once ShuttingDown, SimHost must stay completely clean (no resurrected VMs/surfaces/timers).
         if matches!(app.shell.phase(), ShellPhase::ShuttingDown) {
             let sim_surfaces = app.sim.mounted_surfaces.len() + app.sim.parked_surfaces.len();
             let sim_vms: usize = app.sim.running_vms.values().map(BTreeSet::len).sum();
@@ -740,13 +617,6 @@ impl Test for ShellDeepTest {
                         "dirty state after shutdown: surfaces={sim_surfaces}, vms={sim_vms}, timers={}",
                         app.sim.armed_timers.len()
                     ),
-                ));
-            }
-            if app.sim.menubar_hidden || app.sim.dock_reserve.is_some() || app.sim.restore_persisted
-            {
-                return Err(Failure::assert(
-                    "post-shutdown-claims-released",
-                    "system claims still active after shutdown",
                 ));
             }
         }

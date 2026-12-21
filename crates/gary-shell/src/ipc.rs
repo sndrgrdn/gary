@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use gary_protocol::Response;
 use gary_socket::ReplyHandle;
 use gary_types::{
-    BarBackground, DisplayId, Hotkey, Instant, MediaKey, Rect, SlotKey, SurfaceLayer, SurfaceName,
+    BarBackground, DisplayId, Instant, MediaKey, Rect, SlotKey, SurfaceLayer, SurfaceName,
 };
 
 /// Pending IPC line received on the background `gary-socket` thread awaiting UI-thread dispatch.
@@ -78,15 +78,6 @@ pub enum OverlayCommand {
         slot: SlotKey,
         surface: SurfaceName,
         display: DisplayId,
-    },
-    RegisterHotkey {
-        slot: SlotKey,
-        id: String,
-        hotkey: Hotkey,
-    },
-    UnregisterHotkey {
-        slot: SlotKey,
-        id: String,
     },
     SyncMediaKeys {
         keys: BTreeSet<MediaKey>,

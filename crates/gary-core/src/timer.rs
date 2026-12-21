@@ -81,7 +81,6 @@ pub enum TimerKind {
         display: DisplayId,
     },
     WallpaperResample(DisplayId),
-    ReplayStep,
 }
 
 /// Concrete armed timer instance carrying a unique monotonic token.

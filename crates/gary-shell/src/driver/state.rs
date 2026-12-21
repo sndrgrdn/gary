@@ -183,25 +183,6 @@ pub(crate) enum SyncState<T> {
     Failed { desired: T, error: String },
 }
 
-/// Ownership of the Dock auto-hide preference Gary may temporarily mutate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum DockAutohide {
-    #[default]
-    NotOwned,
-    Owned {
-        prior: Option<bool>,
-    },
-}
-
-impl DockAutohide {
-    pub const fn prior(self) -> Option<bool> {
-        match self {
-            Self::NotOwned => None,
-            Self::Owned { prior } => prior,
-        }
-    }
-}
-
 /// Lifecycle phase of the shell driver process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ProcessPhase {

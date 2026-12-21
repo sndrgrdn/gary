@@ -52,7 +52,7 @@ fn cli_help_doctor_permissions_and_restore_after_are_hermetic() {
     assert_eq!(parsed["capabilities"], 32);
     assert_eq!(parsed["platform"]["featuresAvailable"], 17);
     assert_eq!(parsed["platform"]["featuresTotal"], 17);
-    assert_eq!(parsed["platform"]["visionAvailable"], true);
+    assert_eq!(parsed["platform"]["symbolsAvailable"], true);
     assert_eq!(parsed["platform"]["symbolsAvailable"], true);
 
     let restore = Command::new(bin)

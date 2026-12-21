@@ -71,7 +71,6 @@ pub fn run_doctor(
             "featuresAvailable": available,
             "featuresTotal": diag.features.len(),
             "degradedFeatures": degraded,
-            "visionAvailable": diag.vision_available,
             "symbolsAvailable": diag.symbols_available,
             "displays": diag.display_count,
         },

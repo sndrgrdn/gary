@@ -1,16 +1,14 @@
-//! Clipboard, input, permissions, apps, calendar, focus, diagnostics, and system fake state.
+//! Clipboard, input, permissions, apps, focus, diagnostics, and system fake state.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::input::Hotkey;
 use crate::invariant::{InvariantViolation, ensure};
 use crate::permissions::{Permission, PermissionState};
 use crate::platform::{
-    AppInfo, AppsSnapshot, BatterySnapshot, CalendarEvent, CalendarInfo, CalendarSnapshot,
-    CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, FocusSnapshot, InstalledApp,
-    PasteResult, SystemSnapshot,
+    AppInfo, AppsSnapshot, BatterySnapshot, CapabilityProbe, ClipboardSnapshot,
+    DiagnosticsSnapshot, FocusSnapshot, SystemSnapshot,
 };
 
 use super::FakeMutation;
@@ -36,20 +34,6 @@ impl ClipboardState {
         self.text = Some(text.to_owned());
         self.count = self.count.saturating_add(1);
         FakeMutation::WriteClipboard(text.to_owned())
-    }
-
-    pub(super) fn write_image(&mut self, path: &Path) -> (isize, FakeMutation) {
-        self.count = self.count.saturating_add(1);
-        (
-            self.count,
-            FakeMutation::WriteClipboardImage(path.display().to_string()),
-        )
-    }
-
-    pub(super) fn write_files(&mut self, paths: &[PathBuf]) -> (isize, FakeMutation) {
-        self.count = self.count.saturating_add(1);
-        let list = paths.iter().map(|p| p.display().to_string()).collect();
-        (self.count, FakeMutation::WriteClipboardFiles(list))
     }
 
     pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {
@@ -172,7 +156,6 @@ pub(super) fn diagnostics(display_count: usize) -> DiagnosticsSnapshot {
             feature: "fake-platform".to_owned(),
             available: true,
         }],
-        vision_available: true,
         symbols_available: true,
         display_count,
     }
@@ -193,14 +176,6 @@ pub(super) fn apps_snapshot() -> AppsSnapshot {
     }
 }
 
-pub(super) fn installed_apps() -> Vec<InstalledApp> {
-    vec![InstalledApp {
-        name: "Finder".to_owned(),
-        path: "/System/Library/CoreServices/Finder.app".to_owned(),
-        app: Some("com.apple.finder".to_owned()),
-    }]
-}
-
 pub(super) fn fake_app(app: &str) -> AppInfo {
     AppInfo {
         app: Some(app.to_owned()),
@@ -219,46 +194,6 @@ pub(super) fn focus_snapshot() -> FocusSnapshot {
         mode: None,
         name: None,
     }
-}
-
-pub(super) fn paste_result() -> PasteResult {
-    PasteResult {
-        app: Some("com.apple.finder".to_owned()),
-        name: Some("Finder".to_owned()),
-    }
-}
-
-pub(super) fn calendar_snapshot() -> CalendarSnapshot {
-    CalendarSnapshot {
-        available: true,
-        reason: None,
-        count: 1,
-    }
-}
-
-pub(super) fn calendar_list() -> Result<Vec<CalendarInfo>, String> {
-    Ok(vec![CalendarInfo {
-        id: "fake-cal".to_owned(),
-        title: "Work".to_owned(),
-        color: "#3b82f6".to_owned(),
-        source: "Local".to_owned(),
-    }])
-}
-
-pub(super) fn calendar_events(start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>, String> {
-    if end_ms < start_ms {
-        return Ok(Vec::new());
-    }
-    Ok(vec![CalendarEvent {
-        id: "evt-1".to_owned(),
-        calendar: "fake-cal".to_owned(),
-        title: "Standup".to_owned(),
-        start_ms,
-        end_ms: start_ms.saturating_add(1_800_000).min(end_ms),
-        all_day: false,
-        location: None,
-        color: "#3b82f6".to_owned(),
-    }])
 }
 
 #[cfg(test)]

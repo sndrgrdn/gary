@@ -114,15 +114,9 @@ impl Shell {
                 });
             }
             Request::Stats => {
-                let st = self.diagnostics.frame_stats();
                 effects.push(Effect::IpcReply {
                     id,
                     response: Response::ok_json(serde_json::json!({
-                        "frames": st.count,
-                        "p50Ns": st.p50_ns,
-                        "p95Ns": st.p95_ns,
-                        "p99Ns": st.p99_ns,
-                        "maxNs": st.max_ns,
                         "slots": self.slots.slots().len(),
                         "mounts": self.surfaces.mounts().len(),
                     })),
@@ -145,23 +139,6 @@ impl Shell {
                     id,
                     response: Response::ok_json(serde_json::Value::Array(entries)),
                 });
-            }
-            Request::Replay { jsonl, plugin, .. } => {
-                match gary_protocol::parse_replay_jsonl(&jsonl) {
-                    Ok(records) => {
-                        self.run_replay(records, plugin, true, effects);
-                        effects.push(Effect::IpcReply {
-                            id,
-                            response: Response::ok_text("replayed"),
-                        });
-                    }
-                    Err(error) => {
-                        effects.push(Effect::IpcReply {
-                            id,
-                            response: Response::err(error.to_string()),
-                        });
-                    }
-                }
             }
             Request::ApplyTheme { theme_json } => {
                 match Theme::parse_json(&theme_json, &self.palette) {

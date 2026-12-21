@@ -10,8 +10,8 @@ use objc2_app_kit::{
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
-    CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo,
-    CGImageByteOrderInfo, CGInterpolationQuality,
+    CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
+    CGInterpolationQuality,
 };
 use objc2_foundation::NSString;
 
@@ -139,20 +139,6 @@ fn compute_symbol_layout(width_pt: f64, height_pt: f64, scale: usize) -> Option<
         draw_scale,
         dst_rect,
     })
-}
-
-pub(crate) fn rasterize_cg_image(
-    cg_img: &CGImage,
-    width: usize,
-    height: usize,
-) -> Option<RasterImage> {
-    let bitmap = RgbaBitmapContext::new(width, height)?;
-    let rect = CGRect::new(
-        CGPoint::new(0.0, 0.0),
-        CGSize::new(width as f64, height as f64),
-    );
-    CGContext::draw_image(Some(bitmap.cg_context()), rect, Some(cg_img));
-    Some(bitmap.into_raster_image())
 }
 
 /// Rasterizes a macOS SF Symbol at `point_size` and display `scale` into premultiplied RGBA8.

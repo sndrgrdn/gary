@@ -6,7 +6,7 @@
 use std::process::Command;
 use std::sync::Mutex;
 
-use gary_types::{AwakeMode, PasteResult, PowerAction};
+use gary_types::{AwakeMode, PowerAction};
 use objc2_core_foundation::CFString;
 use objc2_core_graphics::{
     CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
@@ -40,7 +40,6 @@ impl AwakeAssertion {
 
 static AWAKE_ASSERTION: Mutex<AwakeAssertion> = Mutex::new(AwakeAssertion::Off);
 
-const K_VK_ANSI_V: u16 = 9;
 const K_VK_ANSI_Q: u16 = 12;
 
 /// Returns the currently active sleep-prevention assertion mode.
@@ -165,26 +164,6 @@ fn loginwindow_event(verb: &str) -> Result<(), String> {
     } else {
         Err(format!("System Events refused {verb} ({status})"))
     }
-}
-
-/// Synthesizes Cmd+V into the currently frontmost application.
-pub fn paste_into_frontmost() -> Result<PasteResult, String> {
-    if !spi::cg_preflight_post_event() {
-        return Err("Accessibility permission required for paste".to_owned());
-    }
-    let front = crate::apps::apps_snapshot().frontmost;
-    let src = CGEventSource::new(CGEventSourceStateID::CombinedSessionState);
-    for down in [true, false] {
-        let Some(ev) = CGEvent::new_keyboard_event(src.as_deref(), K_VK_ANSI_V, down) else {
-            return Err("failed to synthesize paste key event".to_owned());
-        };
-        CGEvent::set_flags(Some(&ev), CGEventFlags::MaskCommand);
-        CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&ev));
-    }
-    Ok(PasteResult {
-        app: front.as_ref().and_then(|f| f.app.clone()),
-        name: front.map(|f| f.name),
-    })
 }
 
 #[cfg(test)]

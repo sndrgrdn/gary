@@ -11,7 +11,7 @@ fn diagnostics_and_symbols_and_window_level() {
     let diag = platform.diagnostics();
     assert_eq!(diag.features.len(), 17);
     assert!(diag.features.iter().all(|f| f.available));
-    assert!(diag.vision_available);
+    assert!(diag.symbols_available);
     assert!(diag.symbols_available);
     let img = platform
         .rasterize_symbol("battery.100", 14.0, 2)

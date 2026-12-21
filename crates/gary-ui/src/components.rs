@@ -1,7 +1,7 @@
 //! Core Tinted Glass Rune element builders.
 
 use rune::{
-    Align, Color, Cursor, Curve, Easing, El, Shadow, SystemMaterial, TextStyle, col, el, row, text,
+    Color, Cursor, Curve, Easing, El, Shadow, SystemMaterial, TextStyle, col, el, row, text,
 };
 
 use crate::tokens::ThemeTokens;
@@ -24,36 +24,11 @@ impl GlassKind {
     }
 }
 
-/// Builds a Tinted Glass popover surface with a theme-tinted vertical gradient (`0.72..0.78` dark,
-/// `0.82..0.88` light), `1px` `tokens.border` rim, top specular highlight, and outer elevation
-/// shadow with no inner bleed.
-#[must_use]
-pub fn glass_surface(
-    tokens: &ThemeTokens,
-    width: f32,
-    radius: f32,
-    px: f32,
-    py: f32,
-    gap: f32,
-    children: impl IntoIterator<Item = El>,
-) -> El {
-    glass_surface_with_kind(
-        tokens,
-        GlassKind::Popover,
-        width,
-        radius,
-        px,
-        py,
-        gap,
-        children,
-    )
-}
-
 /// Builds a Tinted Glass surface with an explicit [`GlassKind`] (`Popover` or `Glass`).
 #[must_use]
 #[expect(
     clippy::too_many_arguments,
-    reason = "mirrors glass_surface geometry parameters with an explicit GlassKind"
+    reason = "explicit geometry and material parameters for Tinted Glass surfaces"
 )]
 pub fn glass_surface_with_kind(
     tokens: &ThemeTokens,
@@ -103,13 +78,6 @@ pub fn glass_surface_with_kind(
         )
 }
 
-/// Horizontal inset container used to keep headers, section labels, hairlines, and row content
-/// aligned on a single `x=16` vertical axis.
-#[must_use]
-pub fn inset(px: f32, gap: f32, children: impl IntoIterator<Item = El>) -> El {
-    col().w_full().px(px).gap(gap).children(children)
-}
-
 /// Panel header row with a `13.5pt` semibold title and an optional trailing element.
 #[must_use]
 pub fn panel_header(tokens: &ThemeTokens, title: &str, right: Option<El>) -> El {
@@ -146,7 +114,7 @@ pub fn hairline(tokens: &ThemeTokens) -> El {
     el().w_full().h(1.0).fill(tokens.border_subtle)
 }
 
-/// Properties for [`list_row`] and [`list_row_with_interactive`].
+/// Properties for [`list_row_with_interactive`].
 #[derive(Default)]
 pub struct ListRowProps<'a> {
     /// Primary row label text.
@@ -163,14 +131,6 @@ pub struct ListRowProps<'a> {
     pub disabled: bool,
     /// Optional stable Rune key.
     pub key: Option<&'a str>,
-}
-
-/// Taut `30pt` interactive list row (`px=8`, `radius=7`, optional `18x18` icon slot, `12.5pt` label,
-/// optional metadata or trailing element, monochrome `fg` when selected).
-#[must_use]
-pub fn list_row(tokens: &ThemeTokens, props: ListRowProps<'_>) -> El {
-    let interactive = !props.disabled;
-    list_row_with_interactive(tokens, props, interactive)
 }
 
 /// Taut `30pt` list row with explicit interactivity control.
@@ -249,79 +209,4 @@ pub fn list_row_with_interactive(
     }
 
     r
-}
-
-/// Keycap pill (`5pt` radius, `1px` `tokens.border_subtle`).
-#[must_use]
-pub fn kbd(tokens: &ThemeTokens, label: &str) -> El {
-    el().px(5.0)
-        .py(1.5)
-        .min_w(18.0)
-        .radius(5.0)
-        .fill(tokens.hover)
-        .border(1.0, tokens.border_subtle)
-        .center()
-        .child(
-            text(label)
-                .font(TextStyle::new(10.0, 500.0))
-                .color(tokens.fg_secondary)
-                .nowrap(),
-        )
-}
-
-/// One keyboard shortcut hint rendered inside [`action_footer`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ActionHint<'a> {
-    /// Keycap label (for example `"↩"` or `"esc"`).
-    pub key: &'a str,
-    /// Action description shown beside the keycap.
-    pub label: &'a str,
-}
-
-impl<'a> ActionHint<'a> {
-    /// Creates a new action hint pair.
-    #[must_use]
-    pub const fn new(key: &'a str, label: &'a str) -> Self {
-        Self { key, label }
-    }
-}
-
-/// Top hairline plus `32pt` footer row of [`kbd`] pills and `11pt` muted hint labels.
-#[must_use]
-pub fn action_footer(tokens: &ThemeTokens, hints: &[ActionHint<'_>]) -> El {
-    let items = hints.iter().map(|hint| {
-        row()
-            .gap(5.0)
-            .items_center()
-            .child(kbd(tokens, hint.key))
-            .child(
-                text(hint.label)
-                    .font(TextStyle::new(11.0, 400.0))
-                    .color(tokens.fg_muted)
-                    .nowrap(),
-            )
-    });
-
-    col().w_full().child(hairline(tokens)).child(
-        row()
-            .w_full()
-            .h(32.0)
-            .px(16.0)
-            .gap(14.0)
-            .items_center()
-            .children(items),
-    )
-}
-
-/// Centered empty-state message.
-#[must_use]
-pub fn empty_state(tokens: &ThemeTokens, message: &str) -> El {
-    col().w_full().py(16.0).gap(8.0).items_center().child(
-        text(message)
-            .w_full()
-            .font(TextStyle::new(12.0, 400.0))
-            .color(tokens.fg_secondary)
-            .align(Align::Center)
-            .wrap(),
-    )
 }

@@ -272,24 +272,6 @@ fn sample_topic_if_changed(
             },
             TopicPayload::Wifi,
         ),
-        CapabilityName::Calendar => update_arc_variant(
-            slot,
-            platform.calendar_snapshot(),
-            |p| match p {
-                TopicPayload::Calendar(v) => Some(v.as_ref()),
-                _ => None,
-            },
-            TopicPayload::Calendar,
-        ),
-        CapabilityName::Tray => update_arc_variant(
-            slot,
-            platform.tray_snapshot(),
-            |p| match p {
-                TopicPayload::Tray(v) => Some(v.as_ref()),
-                _ => None,
-            },
-            TopicPayload::Tray,
-        ),
         CapabilityName::Notifications => {
             if matches!(slot.as_ref(), Some(TopicPayload::NotificationsEmpty)) {
                 return None;
@@ -297,7 +279,8 @@ fn sample_topic_if_changed(
             *slot = Some(TopicPayload::NotificationsEmpty);
             Some(TopicPayload::NotificationsEmpty)
         }
-        CapabilityName::ColorPicker
+        CapabilityName::Calendar
+        | CapabilityName::ColorPicker
         | CapabilityName::Exec
         | CapabilityName::Files
         | CapabilityName::Hotkeys
@@ -310,6 +293,7 @@ fn sample_topic_if_changed(
         | CapabilityName::Permissions
         | CapabilityName::Power
         | CapabilityName::Toast
+        | CapabilityName::Tray
         | CapabilityName::Vision
         | CapabilityName::Wallpaper => None,
     }

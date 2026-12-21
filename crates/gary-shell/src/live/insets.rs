@@ -215,7 +215,7 @@ pub(super) fn sync_live_insets(state: &mut LiveAppState) {
             &builtin_refs,
             |d| drv.bar_height_for(d),
             &custom_bars,
-            shell.claims().active_dock_reserve(),
+            None,
         )
     };
     let bus_insets: BTreeMap<DisplayId, garyd_core::DisplayInsets> = insets

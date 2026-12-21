@@ -10,7 +10,6 @@ use rune::{
 };
 
 use crate::driver::{DirtyOverlays, OverlayCommand, SyncState};
-use crate::scheduler::hotkey_to_rune_shortcut;
 
 use super::{
     BackgroundSignal, BarOverlay, BarOverlayState, BuiltinBar, LiveAppState, SurfaceOverlay,
@@ -273,37 +272,6 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
             };
             if let Some(overlay) = state.surface_overlays.remove(&key) {
                 overlay.handle().close();
-            }
-        }
-        OverlayCommand::RegisterHotkey { slot, id, hotkey } => {
-            let key = (slot.clone(), id.clone());
-            if let Some(prev) = state.registered_shortcuts.remove(&key) {
-                drop(app_h.unregister_shortcut(prev));
-            }
-            match hotkey_to_rune_shortcut(hotkey) {
-                Ok(shortcut) => {
-                    let bg_tx = state.bg_tx.clone();
-                    let wake_h = app_h.clone();
-                    match app_h.register_shortcut(shortcut, move |_st, _tx| {
-                        drop(bg_tx.send(BackgroundSignal::HotkeyPressed { hotkey }));
-                        wake_h.wake();
-                    }) {
-                        Ok(sid) => {
-                            state.registered_shortcuts.insert(key, sid);
-                        }
-                        Err(err) => {
-                            eprintln!("gary: hotkey {hotkey} ({slot}/{id}): {err}");
-                        }
-                    }
-                }
-                Err(err) => {
-                    eprintln!("gary: hotkey {hotkey} ({slot}/{id}): {err}");
-                }
-            }
-        }
-        OverlayCommand::UnregisterHotkey { slot, id } => {
-            if let Some(sid) = state.registered_shortcuts.remove(&(slot, id)) {
-                drop(app_h.unregister_shortcut(sid));
             }
         }
         OverlayCommand::SyncMediaKeys { keys } => {

@@ -15,8 +15,8 @@ use gary_protocol::{Request, Response};
 use gary_shell::{BuiltinPlugin, OverlayCommand, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
 use gary_types::{
-    DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, PluginId, PluginKind, Rect,
-    SlotKey, SurfaceAddress, SurfaceLayer, TopicCapability, TopicPayload, WallTime,
+    DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, Rect, SurfaceAddress, SurfaceLayer,
+    TopicCapability, TopicPayload, WallTime,
 };
 
 static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
@@ -300,26 +300,6 @@ fn symbol_cache_rejects_non_finite_and_bounds_entries_and_dock_restores_prior_au
     assert!(!clean.bar_dirty);
     assert!(!clean.toasts_dirty);
     assert!(clean.dirty_surfaces.is_empty());
-
-    let owner = SlotKey::new(
-        PluginId::parse("user.dock").expect("id"),
-        PluginKind::Service,
-    );
-    driver.dispatch(
-        Instant::from_millis(3_000),
-        WallTime::EPOCH,
-        Event::ClaimDockReserve {
-            owner: owner.clone(),
-            edge: gary_types::DockEdge::Bottom,
-            size: 48.0,
-        },
-    );
-    driver.dispatch(
-        Instant::from_millis(4_000),
-        WallTime::EPOCH,
-        Event::ReleaseDockReserve { owner },
-    );
-    assert_eq!(fake.get_dock_autohide(), Some(true));
 
     drop(fs::remove_dir_all(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),

@@ -664,12 +664,6 @@ impl Test for ShellDriverTest {
                     app.driver.loaded_vm_count(),
                 ));
             }
-            if app.driver.shell().claims().has_any_applied_claim() {
-                return Err(Failure::assert(
-                    "disabled-zero-claims",
-                    "system claims remained after disabling sole plugin",
-                ));
-            }
             if app.driver.active_feed_count() != 0 {
                 return Err(Failure::mismatch(
                     "disabled-zero-feeds",

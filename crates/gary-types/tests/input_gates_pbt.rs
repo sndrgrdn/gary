@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gary_types::platform::{
     AppsSnapshot, AudioSnapshot, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
-    CalendarSnapshot, ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot,
-    SessionSnapshot, SystemSnapshot, TraySnapshot, WifiSnapshot,
+    ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot, SessionSnapshot,
+    SystemSnapshot, WifiSnapshot,
 };
 use gary_types::{
     CAPS_LOCK_KEYCODE, ClockSnapshot, DisplayId, DisplayInfo, HID_USAGE_CAPS_LOCK, HID_USAGE_F18,
@@ -411,12 +411,7 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
                 })),
                 3 => TopicPayload::Bluetooth(Arc::new(BluetoothSnapshot::default())),
                 4 => TopicPayload::Brightness(Arc::new(BrightnessSnapshot::default())),
-                5 => TopicPayload::Calendar(Arc::new(CalendarSnapshot {
-                    available: flag,
-                    reason: None,
-                    count: u64::from(n),
-                })),
-                6 => TopicPayload::Clipboard(Arc::new(ClipboardSnapshot {
+                5 => TopicPayload::Clipboard(Arc::new(ClipboardSnapshot {
                     count: n as isize,
                     has_text: flag,
                     ..Default::default()
@@ -463,8 +458,7 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
                     load_15m: 0.1,
                     cpu_count: (n as usize) + 1,
                 })),
-                15 => TopicPayload::Tray(Arc::new(TraySnapshot::default())),
-                16 => TopicPayload::Wifi(Arc::new(WifiSnapshot::default())),
+                15 => TopicPayload::Wifi(Arc::new(WifiSnapshot::default())),
                 _ => TopicPayload::from(json!({ "custom": s, "flag": flag })),
             };
             let to_json = p.to_json();

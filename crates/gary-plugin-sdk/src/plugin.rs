@@ -69,14 +69,12 @@ impl Topics {
             TopicPayload::NowPlaying(snap) => self.now_playing = Some(Arc::clone(snap)),
             TopicPayload::Wifi(snap) => self.wifi = Some(Arc::clone(snap)),
             TopicPayload::Apps(_)
-            | TopicPayload::Calendar(_)
             | TopicPayload::Clipboard(_)
             | TopicPayload::Dock(_)
             | TopicPayload::NotificationsEmpty
             | TopicPayload::Screen(_)
             | TopicPayload::Session(_)
             | TopicPayload::System(_)
-            | TopicPayload::Tray(_)
             | TopicPayload::Json(_) => {}
         }
     }

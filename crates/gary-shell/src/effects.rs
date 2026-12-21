@@ -3,12 +3,11 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use gary_config::SystemRestoreFile;
 use gary_core::{Effect, Event, TimerCommand};
 use gary_plugin_sdk::{MediaKeyEvent, Surface, SurfaceEvent, TopicPayload};
-use gary_types::{Instant, RestoreState, WallTime};
+use gary_types::{Instant, WallTime};
 
-use crate::driver::{DockAutohide, ProcessPhase, ShellDriver};
+use crate::driver::{ProcessPhase, ShellDriver};
 use crate::ipc::{OverlayCommand, ToastItem};
 
 const MAX_TOASTS: usize = 32;
@@ -63,41 +62,6 @@ impl ShellDriver {
                 let _ = self.invoke_native_slot(now, &slot, "topic", next, |rt| {
                     rt.dispatch(|s| s.dispatch_topic(value))
                 });
-            }
-            Effect::ApplyMenuBarHidden(hidden) => {
-                let _ok = self.platform.set_menubar_hidden(hidden);
-            }
-            Effect::ApplyDockReserve(reserve) => {
-                if let Some(reserve) = reserve {
-                    if matches!(self.dock_autohide, DockAutohide::NotOwned) {
-                        let prior = self.platform.get_dock_autohide();
-                        let _ok = self.platform.set_dock_reserve(Some(reserve));
-                        self.dock_autohide = DockAutohide::Owned { prior };
-                    } else {
-                        let _ok = self.platform.set_dock_reserve(Some(reserve));
-                    }
-                } else {
-                    let _ok = self.platform.set_dock_reserve(None);
-                    if let DockAutohide::Owned { prior } = self.dock_autohide {
-                        if let Some(prior) = prior {
-                            let _restored = self.platform.set_dock_autohide(prior);
-                        }
-                        self.dock_autohide = DockAutohide::NotOwned;
-                    }
-                }
-            }
-            Effect::PersistSystemRestore(active) => {
-                let path = self.paths.system_restore_file();
-                if active {
-                    let state = RestoreState {
-                        pid: self.own_pid.get(),
-                        menubar_hidden: self.shell.claims().menubar_hidden(),
-                        dock_autohide_prior: self.dock_autohide.prior(),
-                    };
-                    let _ignored = SystemRestoreFile::write(&path, &state);
-                } else {
-                    let _ignored = SystemRestoreFile::clear(&path);
-                }
             }
             Effect::IpcReply { response, .. } => {
                 self.last_ipc_reply = Some(response);
@@ -242,14 +206,6 @@ impl ShellDriver {
                         display,
                     });
             }
-            Effect::RegisterHotkey { slot, id, hotkey } => {
-                self.overlay_commands
-                    .push_back(OverlayCommand::RegisterHotkey { slot, id, hotkey });
-            }
-            Effect::UnregisterHotkey { slot, id } => {
-                self.overlay_commands
-                    .push_back(OverlayCommand::UnregisterHotkey { slot, id });
-            }
             Effect::SyncMediaKeys { keys } => {
                 self.overlay_commands
                     .push_back(OverlayCommand::SyncMediaKeys { keys });
@@ -274,9 +230,6 @@ impl ShellDriver {
             Effect::NotifyPluginDisabled { plugin, reason } => {
                 self.push_toast(format!("Disabled {plugin}"), Some(reason), now, 5_000);
             }
-            Effect::DispatchHotkey { .. }
-            | Effect::SetClickOutsideMonitor(_)
-            | Effect::Log { .. } => {}
         }
     }
 

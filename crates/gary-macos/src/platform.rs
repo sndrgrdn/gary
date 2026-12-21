@@ -1,19 +1,17 @@
 //! Single macOS 27.3 Apple Silicon implementation of [`gary_types::Platform`].
 
 use gary_types::{
-    AppInfo, AppsSnapshot, AudioScope, AudioSnapshot, AwakeMode, BarcodeResult, BatterySnapshot,
+    AppInfo, AppsSnapshot, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
     BluetoothSnapshot, BrightnessDisplay, BrightnessSnapshot, ClipboardSnapshot,
     DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, DockSnapshot, FocusSnapshot,
-    InstalledApp, MediaCommand, MediaKey, NotificationPost, NowPlayingSnapshot, PasteResult,
-    PermissionsPort, Pid, Platform, PowerAction, RasterImage, Rgba, SessionSnapshot, SurfaceLayer,
-    SystemSnapshot, WallpaperInfo, WifiSnapshot,
+    MediaCommand, MediaKey, NowPlayingSnapshot, PermissionsPort, Pid, Platform, PowerAction,
+    RasterImage, Rgba, SessionSnapshot, SurfaceLayer, SystemSnapshot, WifiSnapshot,
 };
 
 use crate::permissions::MacosPermissions;
 use crate::{
-    apps, audio, audio_taps, battery, bluetooth, calendar, clipboard, colorpicker, display,
-    hotkeys, hyperkey, mediakeys, nowplaying, power, screen_capture, spi, symbols, system,
-    telemetry, tray, vision, wallpaper, wifi,
+    apps, audio, audio_taps, battery, bluetooth, clipboard, display, hotkeys, hyperkey, mediakeys,
+    nowplaying, power, spi, symbols, system, telemetry, wallpaper, wifi,
 };
 
 /// The single macOS 27.3 translation adapter ("the mapper") implementing [`Platform`].
@@ -137,15 +135,6 @@ impl Platform for MacosPlatform {
         symbols::rasterize_sf_symbol(name, point_size, scale)
     }
 
-    fn rasterize_app_icon(
-        &self,
-        app_path: &std::path::Path,
-        point_size: f64,
-        scale: usize,
-    ) -> Option<RasterImage> {
-        apps::rasterize_app_icon(app_path, point_size, scale)
-    }
-
     fn system_snapshot(&self) -> SystemSnapshot {
         system::system_snapshot()
     }
@@ -157,7 +146,6 @@ impl Platform for MacosPlatform {
     fn diagnostics(&self) -> DiagnosticsSnapshot {
         DiagnosticsSnapshot {
             features: spi::probe_capabilities(),
-            vision_available: vision::vision_requests_available(),
             symbols_available: symbols::rasterize_sf_symbol("battery.100", 14.0, 2).is_some(),
             display_count: display::snapshot_displays().len(),
         }
@@ -171,20 +159,8 @@ impl Platform for MacosPlatform {
         apps::apps_snapshot()
     }
 
-    fn installed_apps(&self) -> Vec<InstalledApp> {
-        apps::installed_apps()
-    }
-
-    fn launch_app(&self, app: &str) -> Result<AppInfo, String> {
-        apps::launch_app(app)
-    }
-
     fn activate_app(&self, app: &str) -> Result<AppInfo, String> {
         apps::activate_app(app)
-    }
-
-    fn quit_app(&self, app: &str) -> usize {
-        apps::quit_app(app)
     }
 
     fn restore_app_focus(&self, pid: Pid) -> bool {
@@ -239,34 +215,6 @@ impl Platform for MacosPlatform {
         nowplaying::seek_media(seconds)
     }
 
-    fn calendar_snapshot(&self) -> gary_types::CalendarSnapshot {
-        calendar::calendar_snapshot()
-    }
-
-    fn calendar_list(&self) -> Result<Vec<gary_types::CalendarInfo>, String> {
-        calendar::calendar_list()
-    }
-
-    fn calendar_events(
-        &self,
-        start_ms: i64,
-        end_ms: i64,
-    ) -> Result<Vec<gary_types::CalendarEvent>, String> {
-        calendar::calendar_events(start_ms, end_ms)
-    }
-
-    fn pick_color(&self) -> Result<Option<String>, String> {
-        colorpicker::pick_color()
-    }
-
-    fn tray_snapshot(&self) -> gary_types::TraySnapshot {
-        tray::tray_snapshot()
-    }
-
-    fn tray_press(&self, id: &str, opts: &gary_types::TrayPressOptions) -> Result<bool, String> {
-        tray::tray_press(id, opts)
-    }
-
     fn set_hyperkey(&self, spec: Option<gary_types::HyperKeySpec>) -> Result<(), String> {
         hyperkey::set_hyperkey(spec)
     }
@@ -299,40 +247,8 @@ impl Platform for MacosPlatform {
         power::set_stay_awake(mode)
     }
 
-    fn paste_into_frontmost(&self) -> Result<PasteResult, String> {
-        power::paste_into_frontmost()
-    }
-
-    fn post_notification(&self, post: &NotificationPost) -> Result<(), String> {
-        telemetry::post_notification(post)
-    }
-
-    fn get_wallpapers(&self) -> Vec<WallpaperInfo> {
-        wallpaper::get_wallpapers()
-    }
-
-    fn set_wallpaper(&self, path: &str, display: Option<&DisplayId>) -> Result<(), String> {
-        wallpaper::set_wallpaper(path, display)
-    }
-
     fn sample_wallpaper_band(&self, display: &DisplayId) -> Option<Rgba> {
         wallpaper::sample_wallpaper_band(display)
-    }
-
-    fn vision_read_text(&self, image_path: &str) -> Result<String, String> {
-        vision::read_text(image_path)
-    }
-
-    fn vision_read_codes(&self, image_path: &str) -> Result<Vec<BarcodeResult>, String> {
-        vision::read_codes(image_path)
-    }
-
-    fn set_app_volume(&self, pid: i32, volume: f32) -> Result<(), String> {
-        audio_taps::set_app_volume(pid, volume)
-    }
-
-    fn set_equalizer(&self, eq: Option<gary_types::Equalizer>) -> Result<(), String> {
-        audio_taps::set_equalizer(eq)
     }
 
     fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {
@@ -383,51 +299,8 @@ impl Platform for MacosPlatform {
         bluetooth::bluetooth_request_access()
     }
 
-    fn screen_select(&self) -> Result<Option<gary_types::ScreenArea>, String> {
-        screen_capture::screen_select()
-    }
-
-    fn screen_capture(
-        &self,
-        area: gary_types::ScreenArea,
-        opts: gary_types::ScreenCaptureOptions,
-    ) -> Result<String, String> {
-        screen_capture::screen_capture(area, opts)
-    }
-
-    fn screen_record(
-        &self,
-        holder: &str,
-        area: gary_types::ScreenArea,
-        path: String,
-        opts: gary_types::ScreenRecordOptions,
-    ) -> Result<String, String> {
-        screen_capture::screen_record(holder, area, path, opts)
-    }
-
-    fn screen_stop_recording(&self, holder: &str) -> Result<Option<String>, String> {
-        screen_capture::screen_stop_recording(holder)
-    }
-
     fn stop_plugin_resources(&self, holder: &str) {
         bluetooth::stop_discovery(holder);
-        screen_capture::stop_recording(holder);
-    }
-
-    fn read_clipboard(&self) -> gary_types::ClipboardContents {
-        clipboard::read_clipboard()
-    }
-
-    fn write_clipboard_text_concealed(&self, text: &str, concealed: bool) -> bool {
-        clipboard::write_text_concealed(text, concealed)
-    }
-
-    fn write_clipboard_image(&self, path: &std::path::Path) -> Result<isize, String> {
-        clipboard::write_image(path)
-    }
-
-    fn write_clipboard_files(&self, paths: &[std::path::PathBuf]) -> Result<isize, String> {
-        clipboard::write_files(paths)
     }
 }
 

@@ -326,12 +326,7 @@ impl SurfaceManager {
         });
     }
 
-    fn sync_click_monitor(&mut self, was: bool, effects: &mut Vec<Effect>) {
-        let is = self.has_mounted_menu();
-        if was != is {
-            effects.push(Effect::SetClickOutsideMonitor(is));
-        }
-    }
+    fn sync_click_monitor(&mut self, _was: bool, _effects: &mut Vec<Effect>) {}
 
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         let mut display_ids = BTreeSet::new();

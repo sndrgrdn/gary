@@ -3,7 +3,6 @@
 //! Pure deterministic shell coordinator, `StateHub`, and simulated host (`sim`).
 
 pub mod bar;
-pub mod claims;
 pub mod diagnostics;
 pub mod effect;
 pub mod event;
@@ -18,14 +17,13 @@ pub mod surfaces;
 pub mod timer;
 
 pub use bar::{BarController, MenuBarReveal};
-pub use claims::{DockReserve, SystemClaims};
-pub use diagnostics::{Diagnostics, FrameStats};
+pub use diagnostics::Diagnostics;
 pub use effect::Effect;
 pub use event::{Event, Input};
 pub use input_gates::InputGates;
 pub use plugin_slots::{PluginSlots, SlotPhase, SlotRecord};
 pub use shell::{Shell, ShellPhase};
-pub use state_hub::{ReplayState, StateHub};
+pub use state_hub::StateHub;
 pub use supervisor::{Supervisor, SupervisorAction, SupervisorState};
 pub use surfaces::{MountKey, MountState, SurfaceManager};
 pub use timer::{RequestId, TimerCommand, TimerId, TimerKind, Token, Tokens, VmId};

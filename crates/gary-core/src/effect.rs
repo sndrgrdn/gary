@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    BarBackground, DisplayId, DockEdge, Hotkey, MediaKey, Modifiers, Pid, PluginId, Rect, Rgba,
-    SlotKey, SurfaceLayer, SurfaceName, Topic, TopicPayload,
+    BarBackground, DisplayId, MediaKey, Modifiers, Pid, PluginId, Rect, Rgba, SlotKey,
+    SurfaceLayer, SurfaceName, Topic, TopicPayload,
 };
 
 use crate::timer::{RequestId, TimerCommand, VmId};
@@ -41,7 +41,6 @@ pub enum Effect {
         surface: SurfaceName,
         display: DisplayId,
     },
-    SetClickOutsideMonitor(bool),
     RestoreAppFocus(Pid),
     SyncBuiltinBar {
         enabled: bool,
@@ -67,25 +66,8 @@ pub enum Effect {
         topic: Topic,
         value: TopicPayload,
     },
-    ApplyMenuBarHidden(bool),
-    ApplyDockReserve(Option<(DockEdge, f64)>),
-    PersistSystemRestore(bool),
-    RegisterHotkey {
-        slot: SlotKey,
-        id: String,
-        hotkey: Hotkey,
-    },
-    UnregisterHotkey {
-        slot: SlotKey,
-        id: String,
-    },
     SyncMediaKeys {
         keys: BTreeSet<MediaKey>,
-    },
-    DispatchHotkey {
-        slot: SlotKey,
-        id: String,
-        hotkey: Hotkey,
     },
     DispatchMediaKey {
         slot: SlotKey,
@@ -97,10 +79,6 @@ pub enum Effect {
     IpcReply {
         id: RequestId,
         response: Response,
-    },
-    Log {
-        level: &'static str,
-        message: String,
     },
     NotifyPluginDisabled {
         plugin: PluginId,

@@ -218,23 +218,6 @@ fn bench_core() -> Vec<BenchResult> {
     }
 
     let mut tick = 10u64;
-    results.push(measure(
-        "core/shell_step_frame_recorded",
-        500,
-        10_000,
-        || {
-            tick += 1;
-            let effs = shell.step(Input {
-                now: Instant::from_millis(tick),
-                wall: WallTime::EPOCH,
-                event: Event::FrameRecorded {
-                    duration_ns: 120_000,
-                },
-            });
-            black_box(effs);
-        },
-    ));
-
     let clock_topic = Topic::Capability(CLOCK_TOPIC);
     let fixed_val = Arc::new(serde_json::json!({ "unix": 1000, "formatted": "12:00" }));
     drop(shell.step(Input {
@@ -389,22 +372,6 @@ fn bench_shell_driver() -> Vec<BenchResult> {
                 Event::TopicPublished {
                     topic: clock_topic.clone(),
                     value: TopicPayload::Json(val),
-                },
-            );
-        },
-    ));
-
-    results.push(measure(
-        "shell/driver_dispatch_frame_recorded",
-        200,
-        5_000,
-        || {
-            t_ms += 1;
-            driver.dispatch(
-                Instant::from_millis(t_ms),
-                WallTime::EPOCH,
-                Event::FrameRecorded {
-                    duration_ns: 100_000,
                 },
             );
         },

@@ -1,8 +1,8 @@
-//! Audio, Bluetooth, Wi-Fi, media control, and Vision fake state.
+//! Audio, Bluetooth, Wi-Fi, and media control fake state.
 
 use crate::invariant::{InvariantViolation, ensure};
 use crate::platform::{
-    AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot, BarcodeResult,
+    AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot,
     BluetoothDevice, BluetoothSnapshot, WifiNetwork, WifiSnapshot,
 };
 
@@ -183,22 +183,5 @@ pub(super) fn wifi_scan() -> Result<Vec<WifiNetwork>, String> {
         channel: Some(36),
         secure: true,
         known: true,
-    }])
-}
-
-pub(super) fn vision_read_text(image_path: &str) -> Result<String, String> {
-    if image_path.is_empty() {
-        return Err("empty image path".to_owned());
-    }
-    Ok("fake-ocr-text".to_owned())
-}
-
-pub(super) fn vision_read_codes(image_path: &str) -> Result<Vec<BarcodeResult>, String> {
-    if image_path.is_empty() {
-        return Err("empty image path".to_owned());
-    }
-    Ok(vec![BarcodeResult {
-        symbology: "QR".to_owned(),
-        payload: Some("https://gary.local".to_owned()),
     }])
 }

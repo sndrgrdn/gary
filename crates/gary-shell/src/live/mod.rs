@@ -18,7 +18,7 @@ use gary_core::Event;
 use gary_protocol::ProcessExit;
 use gary_socket::SocketError;
 use gary_types::{
-    DisplayId, Hotkey, Instant, MediaKey, Permission, PermissionState, Rect, SlotKey, SurfaceName,
+    DisplayId, Instant, MediaKey, Permission, PermissionState, Rect, SlotKey, SurfaceName,
 };
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, KeyPolicy, NativeDisplayId,
@@ -139,9 +139,6 @@ pub(super) enum BackgroundSignal {
         slot: SlotKey,
         key: String,
     },
-    HotkeyPressed {
-        hotkey: Hotkey,
-    },
     MediaKey(gary_types::MediaKeyEvent),
 }
 
@@ -171,7 +168,6 @@ pub struct LiveAppState {
     scheduler: Arc<SchedulerSignal>,
     builtin_bar: BuiltinBar,
     surface_overlays: BTreeMap<SurfaceOverlayKey, SurfaceOverlay>,
-    registered_shortcuts: BTreeMap<(SlotKey, String), rune::ShortcutId>,
     media_keys: SyncState<BTreeSet<MediaKey>>,
     toast_overlay: ToastOverlay,
     exit_slot: Arc<Mutex<Option<ProcessExit>>>,
@@ -409,10 +405,6 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
                 }
                 drv.flush_plugin_events(now, wall);
                 drv.mark_slot_dirty(&slot);
-                dirty = true;
-            }
-            BackgroundSignal::HotkeyPressed { hotkey } => {
-                drv.dispatch(now, wall, Event::HotkeyPressed { hotkey });
                 dirty = true;
             }
             BackgroundSignal::MediaKey(ev) => {
@@ -707,7 +699,6 @@ where
             scheduler: scheduler_for_init,
             builtin_bar: BuiltinBar::Disabled,
             surface_overlays: BTreeMap::new(),
-            registered_shortcuts: BTreeMap::new(),
             media_keys: SyncState::InSync {
                 applied: BTreeSet::new(),
             },

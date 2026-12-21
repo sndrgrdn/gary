@@ -16,7 +16,6 @@ objc2-app-kit = { workspace = true, features = ["NSColor", "NSColorSampler", "NS
 objc2-core-foundation = { workspace = true, features = ["CFArray", "CFCGTypes", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString"] }
 objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGWindow"] }
 objc2-foundation = { workspace = true, features = ["NSArray", "NSDate", "NSDictionary", "NSEnumerator", "NSGeometry", "NSString", "NSURL", "NSValue"] }
-objc2-vision = { workspace = true, features = ["VNDetectBarcodesRequest", "VNObservation", "VNRecognizeTextRequest", "VNRequest", "VNRequestHandler", "VNTypes"] }
 serde_json = { workspace = true }
 
 [dev-dependencies]

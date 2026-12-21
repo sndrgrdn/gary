@@ -75,10 +75,3 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     Ok(())
 }
-
-/// Resolves symlinks on `path` first, then writes `bytes` atomically to the resolved target so
-/// dotfiles symlinks stay intact.
-pub fn write_atomic_resolving_symlink(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let target = resolve_symlink_target(path);
-    write_atomic(&target, bytes)
-}

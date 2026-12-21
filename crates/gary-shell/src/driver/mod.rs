@@ -39,8 +39,8 @@ use crate::ui_lower::{ArtworkCache, IconCache, SymbolResolver};
 
 use reload::build_bar_slots;
 pub(crate) use state::{
-    BarDismiss, DockAutohide, LoadedVm, ManifestBindings, ProcessPhase, RenderCtx, RenderFailures,
-    SlotRuntime, SyncState, ThemeSource, WakeSlot,
+    BarDismiss, LoadedVm, ManifestBindings, ProcessPhase, RenderCtx, RenderFailures, SlotRuntime,
+    SyncState, ThemeSource, WakeSlot,
 };
 
 /// Configuration for booting [`ShellDriver`].
@@ -83,7 +83,6 @@ pub use crate::ipc::{
 pub struct ShellDriver {
     pub(crate) platform: Arc<dyn Platform>,
     pub(crate) paths: GaryPaths,
-    pub(crate) own_pid: Pid,
     pub(crate) shell: Shell,
     pub(crate) builtins: Vec<BuiltinPlugin>,
     pub(crate) bar_slots: BTreeMap<BarSection, Vec<SlotKey>>,
@@ -114,7 +113,6 @@ pub struct ShellDriver {
     pub(crate) dirty: DirtyOverlays,
     pub(crate) req_tokens: Tokens,
     pub(crate) last_ipc_reply: Option<Response>,
-    pub(crate) dock_autohide: DockAutohide,
     pub(crate) awake_owner: Option<PluginId>,
     pub(crate) last_broadcast_awake: gary_types::AwakeMode,
     pub(crate) last_wall: WallTime,
@@ -158,7 +156,6 @@ impl ShellDriver {
         let mut driver = Self {
             platform: cfg.platform,
             paths: cfg.paths,
-            own_pid: cfg.own_pid,
             shell,
             builtins,
             bar_slots,
@@ -193,7 +190,6 @@ impl ShellDriver {
             },
             req_tokens: Tokens::new(),
             last_ipc_reply: None,
-            dock_autohide: DockAutohide::NotOwned,
             awake_owner: None,
             last_broadcast_awake: initial_awake,
             last_wall: WallTime::EPOCH,

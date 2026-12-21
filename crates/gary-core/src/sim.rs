@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    DisplayId, DockEdge, Instant, Rect, Rgba, SlotKey, SurfaceLayer, SurfaceName, Topic,
-    TopicPayload, WallTime,
+    DisplayId, Instant, Rect, Rgba, SlotKey, SurfaceLayer, SurfaceName, Topic, TopicPayload,
+    WallTime,
 };
 
 use crate::effect::Effect;
@@ -25,12 +25,8 @@ pub struct SimHost {
     pub parked_surfaces: BTreeSet<(SlotKey, SurfaceName, DisplayId)>,
     pub running_feeds: BTreeSet<Topic>,
     pub delivered_topics: Vec<(SlotKey, Topic, TopicPayload)>,
-    pub menubar_hidden: bool,
-    pub dock_reserve: Option<(DockEdge, f64)>,
-    pub restore_persisted: bool,
     pub bar_aside: BTreeMap<DisplayId, bool>,
     pub bar_contrast: BTreeMap<DisplayId, Option<Rgba>>,
-    pub click_monitor_active: bool,
     pub ipc_replies: BTreeMap<RequestId, Response>,
     pub exited: Option<ProcessExit>,
 }
@@ -53,12 +49,8 @@ impl SimHost {
             parked_surfaces: BTreeSet::new(),
             running_feeds: BTreeSet::new(),
             delivered_topics: Vec::new(),
-            menubar_hidden: false,
-            dock_reserve: None,
-            restore_persisted: false,
             bar_aside: BTreeMap::new(),
             bar_contrast: BTreeMap::new(),
-            click_monitor_active: false,
             ipc_replies: BTreeMap::new(),
             exited: None,
         }
@@ -171,9 +163,6 @@ impl SimHost {
                     self.mounted_surfaces.remove(&key);
                     self.parked_surfaces.remove(&key);
                 }
-                Effect::SetClickOutsideMonitor(active) => {
-                    self.click_monitor_active = *active;
-                }
                 Effect::SetBarContrastForeground { display, color } => {
                     self.bar_contrast.insert(display.clone(), *color);
                 }
@@ -190,15 +179,6 @@ impl SimHost {
                     self.delivered_topics
                         .push((slot.clone(), topic.clone(), value.clone()));
                 }
-                Effect::ApplyMenuBarHidden(hidden) => {
-                    self.menubar_hidden = *hidden;
-                }
-                Effect::ApplyDockReserve(reserve) => {
-                    self.dock_reserve = *reserve;
-                }
-                Effect::PersistSystemRestore(persisted) => {
-                    self.restore_persisted = *persisted;
-                }
                 Effect::IpcReply { id, response } => {
                     self.ipc_replies.insert(*id, response.clone());
                 }
@@ -208,12 +188,8 @@ impl SimHost {
                 Effect::RestoreAppFocus(_)
                 | Effect::SyncBuiltinBar { .. }
                 | Effect::SampleWallpaperBand { .. }
-                | Effect::RegisterHotkey { .. }
-                | Effect::UnregisterHotkey { .. }
                 | Effect::SyncMediaKeys { .. }
-                | Effect::DispatchHotkey { .. }
                 | Effect::DispatchMediaKey { .. }
-                | Effect::Log { .. }
                 | Effect::NotifyPluginDisabled { .. } => {}
             }
         }

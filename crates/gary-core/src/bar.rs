@@ -38,13 +38,8 @@ impl BarController {
 
     /// Synchronizes builtin bar enablement, display list, background mode, and height without
     /// leaking timers.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "bar sync keeps all bar parameters explicit without a one-off wrapper struct"
-    )]
     pub fn sync(
         &mut self,
-        custom_bar_running: bool,
         background: BarBackground,
         theme_fg: Rgba,
         height: f64,
@@ -52,7 +47,7 @@ impl BarController {
         tokens: &mut Tokens,
         effects: &mut Vec<Effect>,
     ) {
-        let enabled = !custom_bar_running;
+        let enabled = true;
         let display_set: BTreeSet<DisplayId> = displays.into_iter().collect();
         if self.enabled == enabled
             && self.background == background
@@ -108,16 +103,6 @@ impl BarController {
                 effects.push(Effect::SampleWallpaperBand { display: d.clone() });
                 self.arm_resample_timer(d, Duration::from_secs(1), tokens, effects);
             }
-        }
-    }
-
-    pub fn on_wallpaper_changed(&mut self, tokens: &mut Tokens, effects: &mut Vec<Effect>) {
-        if !self.needs_contrast() {
-            return;
-        }
-        let targets: Vec<DisplayId> = self.displays.iter().cloned().collect();
-        for d in targets {
-            self.arm_resample_timer(d, Duration::from_millis(500), tokens, effects);
         }
     }
 

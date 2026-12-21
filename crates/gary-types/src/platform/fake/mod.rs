@@ -6,7 +6,6 @@ mod mutations;
 mod system;
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::color::Rgba;
@@ -16,12 +15,9 @@ use crate::input::{Hotkey, HyperKeySpec};
 use crate::invariant::InvariantViolation;
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
-    AirPlayTarget, AppInfo, AppsSnapshot, AudioScope, AudioSnapshot, AwakeMode, BarcodeResult,
-    BatterySnapshot, BluetoothSnapshot, CalendarEvent, CalendarInfo, CalendarSnapshot,
-    ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, Equalizer, FocusSnapshot, InstalledApp,
-    MediaCommand, NotificationPost, PasteResult, Platform, PowerAction, RasterImage, ScreenArea,
-    ScreenCaptureOptions, ScreenRecordOptions, SystemSnapshot, TrayPressOptions, TraySnapshot,
-    WallpaperInfo, WifiNetwork, WifiSnapshot,
+    AirPlayTarget, AppInfo, AppsSnapshot, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
+    BluetoothSnapshot, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, FocusSnapshot,
+    MediaCommand, Platform, PowerAction, RasterImage, SystemSnapshot, WifiNetwork, WifiSnapshot,
 };
 
 pub use mutations::FakeMutation;
@@ -220,20 +216,6 @@ impl Platform for FakePlatform {
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         desktop::fake_raster(!name.is_empty(), point_size, scale, 128, 255)
     }
-    fn rasterize_app_icon(
-        &self,
-        app_path: &Path,
-        point_size: f64,
-        scale: usize,
-    ) -> Option<RasterImage> {
-        desktop::fake_raster(
-            !app_path.as_os_str().is_empty(),
-            point_size,
-            scale,
-            512,
-            200,
-        )
-    }
     fn system_snapshot(&self) -> SystemSnapshot {
         system::system_snapshot()
     }
@@ -246,20 +228,9 @@ impl Platform for FakePlatform {
     fn apps_snapshot(&self) -> AppsSnapshot {
         system::apps_snapshot()
     }
-    fn installed_apps(&self) -> Vec<InstalledApp> {
-        system::installed_apps()
-    }
-    fn launch_app(&self, app: &str) -> Result<AppInfo, String> {
-        self.record(FakeMutation::LaunchApp(app.to_owned()));
-        Ok(system::fake_app(app))
-    }
     fn activate_app(&self, app: &str) -> Result<AppInfo, String> {
         self.record(FakeMutation::ActivateApp(app.to_owned()));
         Ok(system::fake_app(app))
-    }
-    fn quit_app(&self, app: &str) -> usize {
-        self.record(FakeMutation::QuitApp(app.to_owned()));
-        1
     }
     fn restore_app_focus(&self, pid: Pid) -> bool {
         self.record(FakeMutation::RestoreAppFocus(pid));
@@ -311,54 +282,12 @@ impl Platform for FakePlatform {
             Err("lock poisoned".to_owned())
         }
     }
-    fn paste_into_frontmost(&self) -> Result<PasteResult, String> {
-        self.record(FakeMutation::Paste);
-        Ok(system::paste_result())
-    }
-    fn post_notification(&self, post: &NotificationPost) -> Result<(), String> {
-        self.record(FakeMutation::PostNotification(post.clone()));
-        Ok(())
-    }
-    fn get_wallpapers(&self) -> Vec<WallpaperInfo> {
-        self.with_state(|g| g.desktop.wallpapers())
-            .unwrap_or_else(|| DesktopState::default().wallpapers())
-    }
-    fn set_wallpaper(&self, path: &str, display: Option<&DisplayId>) -> Result<(), String> {
-        let _ = self.mutate_record(|g| g.desktop.set_wallpaper(path, display));
-        Ok(())
-    }
     fn sample_wallpaper_band(&self, _display: &DisplayId) -> Option<Rgba> {
         self.with_state(|g| g.desktop.wallpaper_band_avg)
-    }
-    fn vision_read_text(&self, image_path: &str) -> Result<String, String> {
-        media::vision_read_text(image_path)
-    }
-    fn vision_read_codes(&self, image_path: &str) -> Result<Vec<BarcodeResult>, String> {
-        media::vision_read_codes(image_path)
     }
     fn seek_media(&self, seconds: f64) -> bool {
         self.record(FakeMutation::SeekMedia(seconds));
         seconds.is_finite() && seconds >= 0.0
-    }
-    fn calendar_snapshot(&self) -> CalendarSnapshot {
-        system::calendar_snapshot()
-    }
-    fn calendar_list(&self) -> Result<Vec<CalendarInfo>, String> {
-        system::calendar_list()
-    }
-    fn calendar_events(&self, start_ms: i64, end_ms: i64) -> Result<Vec<CalendarEvent>, String> {
-        system::calendar_events(start_ms, end_ms)
-    }
-    fn pick_color(&self) -> Result<Option<String>, String> {
-        self.record(FakeMutation::PickColor);
-        Ok(Some("#3b82f6".to_owned()))
-    }
-    fn tray_snapshot(&self) -> TraySnapshot {
-        desktop::tray_snapshot()
-    }
-    fn tray_press(&self, id: &str, opts: &TrayPressOptions) -> Result<bool, String> {
-        self.record(FakeMutation::TrayPress(id.to_owned(), opts.clone()));
-        Ok(id == "tray-1")
     }
     fn set_hyperkey(&self, spec: Option<HyperKeySpec>) -> Result<(), String> {
         self.record(FakeMutation::SetHyperKey(spec));
@@ -374,20 +303,6 @@ impl Platform for FakePlatform {
         } else {
             Err("lock poisoned".to_owned())
         }
-    }
-    fn set_app_volume(&self, pid: i32, volume: f32) -> Result<(), String> {
-        if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
-            return Err("volume must be a finite number between 0 and 1".to_owned());
-        }
-        self.record(FakeMutation::SetAppVolume(pid, volume));
-        Ok(())
-    }
-    fn set_equalizer(&self, eq: Option<Equalizer>) -> Result<(), String> {
-        if let Some(ref e) = eq {
-            e.validate()?;
-        }
-        self.record(FakeMutation::SetEqualizer(eq));
-        Ok(())
     }
     fn airplay_targets(&self) -> Result<Vec<AirPlayTarget>, String> {
         media::airplay_targets()
@@ -436,58 +351,14 @@ impl Platform for FakePlatform {
     fn bluetooth_request_access(&self) -> Result<String, String> {
         Ok("allowed".to_owned())
     }
-    fn screen_select(&self) -> Result<Option<ScreenArea>, String> {
-        desktop::screen_select()
-    }
-    fn screen_capture(
-        &self,
-        area: ScreenArea,
-        opts: ScreenCaptureOptions,
-    ) -> Result<String, String> {
-        let (out, m) = desktop::prepare_capture(area, opts)?;
-        self.record(m);
-        Ok(out)
-    }
-    fn screen_record(
-        &self,
-        holder: &str,
-        area: ScreenArea,
-        path: String,
-        opts: ScreenRecordOptions,
-    ) -> Result<String, String> {
-        let (out, m) = desktop::prepare_record(holder, area, path, opts)?;
-        self.record(m);
-        Ok(out)
-    }
-    fn screen_stop_recording(&self, holder: &str) -> Result<Option<String>, String> {
-        self.record(FakeMutation::ScreenStopRecording(holder.to_owned()));
-        Ok(Some("/tmp/fake-recording.mov".to_owned()))
-    }
     fn stop_plugin_resources(&self, holder: &str) {
         self.record(FakeMutation::StopPluginResources(holder.to_owned()));
-    }
-    fn write_clipboard_image(&self, path: &Path) -> Result<isize, String> {
-        self.mutate(|g| {
-            let (c, m) = g.clipboard.write_image(path);
-            g.mutations.push(m);
-            c
-        })
-        .ok_or_else(|| "lock poisoned".to_owned())
-    }
-    fn write_clipboard_files(&self, paths: &[PathBuf]) -> Result<isize, String> {
-        self.mutate(|g| {
-            let (c, m) = g.clipboard.write_files(paths);
-            g.mutations.push(m);
-            c
-        })
-        .ok_or_else(|| "lock poisoned".to_owned())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -537,22 +408,6 @@ mod tests {
         ])
     }
 
-    fn hostile_i64_gen() -> Gen<i64> {
-        gens::one_of([
-            gens::constant(i64::MIN),
-            gens::constant(i64::MIN + 1),
-            gens::constant(-1_800_000),
-            gens::constant(-1),
-            gens::constant(0),
-            gens::constant(1),
-            gens::constant(1_800_000),
-            gens::constant(i64::MAX - 1_800_000),
-            gens::constant(i64::MAX - 1),
-            gens::constant(i64::MAX),
-            gens::i64_range(i64::MIN..=i64::MAX),
-        ])
-    }
-
     fn awake_mode_gen() -> Gen<AwakeMode> {
         gens::constant_from([AwakeMode::Off, AwakeMode::System, AwakeMode::Display])
     }
@@ -583,12 +438,9 @@ mod tests {
         SetBrightness(f32),
         SetVolume(AudioScope, f32),
         SetMuted(AudioScope, bool),
-        SetAppVolume(i32, f32),
         SeekMedia(f64),
         SetStayAwake(AwakeMode),
         WriteClipboardText(String),
-        WriteClipboardImage(String),
-        WriteClipboardFiles(Vec<String>),
         CheckPerm(Permission),
         RequestPerm(Permission),
         OpenSettings(Option<Permission>),
@@ -612,13 +464,9 @@ mod tests {
             hostile_f32_gen().map(Op::SetBrightness),
             gens::tuple((scope.clone(), hostile_f32_gen())).map(|(s, v)| Op::SetVolume(s, v)),
             gens::tuple((scope, gens::bool())).map(|(s, m)| Op::SetMuted(s, m)),
-            gens::tuple((gens::i32_range(-10..=1000), hostile_f32_gen()))
-                .map(|(pid, v)| Op::SetAppVolume(pid, v)),
             hostile_f64_gen().map(Op::SeekMedia),
             awake_mode_gen().map(Op::SetStayAwake),
             gens::string().max_len(24).map(Op::WriteClipboardText),
-            gens::string().max_len(24).map(Op::WriteClipboardImage),
-            gens::vec(gens::string().max_len(12), 0..=4).map(Op::WriteClipboardFiles),
             perm.clone().map(Op::CheckPerm),
             perm.map(Op::RequestPerm),
             opt_perm.map(Op::OpenSettings),
@@ -851,34 +699,6 @@ mod tests {
     }
 
     #[tear_pbt::test]
-    fn calendar_events_handles_hostile_bounds() {
-        property(
-            gens::tuple((hostile_i64_gen(), hostile_i64_gen())),
-            |_cx, (start_ms, end_ms)| {
-                let fake = FakePlatform::new();
-                let events = fake
-                    .calendar_events(start_ms, end_ms)
-                    .expect("calendar_events ok");
-                if end_ms < start_ms {
-                    prop_assert!(events.is_empty());
-                } else {
-                    prop_assert!(!events.is_empty());
-                    let expected_end = start_ms.saturating_add(1_800_000).min(end_ms);
-                    for ev in &events {
-                        prop_assert_eq!(ev.start_ms, start_ms);
-                        prop_assert_eq!(ev.end_ms, expected_end);
-                        prop_assert!(ev.start_ms >= start_ms);
-                        prop_assert!(ev.end_ms >= ev.start_ms);
-                        prop_assert!(ev.end_ms <= end_ms);
-                    }
-                }
-                prop_assert!(fake.check_invariants().is_ok());
-            },
-        )
-        .check();
-    }
-
-    #[tear_pbt::test]
     fn seek_media_accepts_iff_finite_non_negative() {
         property(hostile_f64_gen(), |_cx, seconds| {
             let fake = FakePlatform::new();
@@ -895,36 +715,6 @@ mod tests {
             }
             prop_assert!(fake.check_invariants().is_ok());
         })
-        .check();
-    }
-
-    #[tear_pbt::test]
-    fn set_app_volume_accepts_iff_finite_unit_interval() {
-        let pid_gen = gens::one_of([
-            gens::constant(i32::MIN),
-            gens::constant(-1),
-            gens::constant(0),
-            gens::constant(1),
-            gens::constant(42),
-            gens::constant(i32::MAX),
-            gens::i32_range(i32::MIN..=i32::MAX),
-        ]);
-        property(
-            gens::tuple((pid_gen, hostile_f32_gen())),
-            |_cx, (pid, volume)| {
-                let fake = FakePlatform::new();
-                let res = fake.set_app_volume(pid, volume);
-                let valid = volume.is_finite() && (0.0..=1.0).contains(&volume);
-                prop_assert_eq!(res.is_ok(), valid);
-                let mutations = fake.take_mutations();
-                if valid {
-                    prop_assert_eq!(mutations, vec![FakeMutation::SetAppVolume(pid, volume)]);
-                } else {
-                    prop_assert!(mutations.is_empty());
-                }
-                prop_assert!(fake.check_invariants().is_ok());
-            },
-        )
         .check();
     }
 
@@ -979,10 +769,6 @@ mod tests {
                             }
                         }
                     }
-                    Op::SetAppVolume(pid, v) => {
-                        let res = fake.set_app_volume(pid, v);
-                        prop_assert_eq!(res.is_ok(), v.is_finite() && (0.0..=1.0).contains(&v));
-                    }
                     Op::SeekMedia(secs) => {
                         prop_assert_eq!(fake.seek_media(secs), secs.is_finite() && secs >= 0.0);
                     }
@@ -994,19 +780,6 @@ mod tests {
                         prop_assert!(fake.write_clipboard_text(&text));
                         expected_clip_count = expected_clip_count.saturating_add(1);
                         prop_assert_eq!(fake.clipboard_snapshot().count, expected_clip_count);
-                    }
-                    Op::WriteClipboardImage(path) => {
-                        let count = fake
-                            .write_clipboard_image(Path::new(&path))
-                            .expect("image write ok");
-                        expected_clip_count = expected_clip_count.saturating_add(1);
-                        prop_assert_eq!(count, expected_clip_count);
-                    }
-                    Op::WriteClipboardFiles(paths) => {
-                        let bufs: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-                        let count = fake.write_clipboard_files(&bufs).expect("files write ok");
-                        expected_clip_count = expected_clip_count.saturating_add(1);
-                        prop_assert_eq!(count, expected_clip_count);
                     }
                     Op::CheckPerm(perm) => {
                         let _ = fake.permissions().check(perm);

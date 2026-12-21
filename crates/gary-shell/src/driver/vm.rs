@@ -89,7 +89,6 @@ impl ShellDriver {
         );
         if previous.is_some() {
             self.platform.stop_plugin_resources(&slot.to_string());
-            self.queue_clear_slot_hotkeys(&slot, next);
         }
         self.mark_slot_dirty(&slot);
         next.push_back(Event::VmLoaded {
@@ -105,7 +104,7 @@ impl ShellDriver {
         &mut self,
         now: Instant,
         slot: &SlotKey,
-        clear_hotkeys: bool,
+        _clear_hotkeys: bool,
         next: &mut VecDeque<Event>,
     ) {
         if self.vms.remove(slot).is_some() {
@@ -113,9 +112,6 @@ impl ShellDriver {
             self.native_async.purge_slot(slot);
             self.open_surfaces.retain(|(owner, _)| owner != slot);
             self.platform.stop_plugin_resources(&slot.to_string());
-            if clear_hotkeys {
-                self.queue_clear_slot_hotkeys(slot, next);
-            }
             if !self.has_plugin_vm(&slot.plugin) {
                 self.platform
                     .stop_plugin_resources(&slot.plugin.to_string());
@@ -132,22 +128,5 @@ impl ShellDriver {
         next: &mut VecDeque<Event>,
     ) {
         self.remove_loaded_slot(now, slot, true, next);
-    }
-
-    pub(crate) fn queue_clear_slot_hotkeys(&self, slot: &SlotKey, next: &mut VecDeque<Event>) {
-        let ids: Vec<String> = self
-            .shell
-            .input_gates()
-            .emitted_hotkeys()
-            .keys()
-            .filter(|(owner, _)| owner == slot)
-            .map(|(_, id)| id.clone())
-            .collect();
-        for id in ids {
-            next.push_back(Event::UnregisterPluginHotkey {
-                slot: slot.clone(),
-                id,
-            });
-        }
     }
 }

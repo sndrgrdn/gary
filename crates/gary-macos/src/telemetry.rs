@@ -6,11 +6,10 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use gary_types::{FocusSnapshot, NotificationPost, SessionSnapshot};
+use gary_types::{FocusSnapshot, SessionSnapshot};
 use objc2_core_foundation::{CFBoolean, CFString};
 
 use crate::cache::TtlCache;
@@ -301,41 +300,6 @@ pub fn local_utc_offset_secs() -> i32 {
     // SAFETY: `localtime_r` returned non-null, initializing `tm`.
     let tm = unsafe { tm.assume_init() };
     tm.tm_gmtoff as i32
-}
-
-/// Posts a user notification via `osascript display notification` with control-char sanitization.
-pub fn post_notification(post: &NotificationPost) -> Result<(), String> {
-    let esc = |s: &str| {
-        s.chars()
-            .filter(|c| !c.is_control() || *c == ' ')
-            .collect::<String>()
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-    };
-    let body = post.body.as_deref().unwrap_or("");
-    let mut script = format!(
-        "display notification \"{}\" with title \"{}\"",
-        esc(body),
-        esc(&post.title)
-    );
-    if let Some(ref sub) = post.subtitle
-        && !sub.is_empty()
-    {
-        script.push_str(&format!(" subtitle \"{}\"", esc(sub)));
-    }
-    if post.sound {
-        script.push_str(" sound name \"default\"");
-    }
-    let status = Command::new("/usr/bin/osascript")
-        .arg("-e")
-        .arg(&script)
-        .status()
-        .map_err(|e| format!("notification failed: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("osascript notification exited with {status}"))
-    }
 }
 
 #[cfg(test)]

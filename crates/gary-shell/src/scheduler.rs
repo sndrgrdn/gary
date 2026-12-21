@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use gary_types::{Hotkey, Instant, WallTime};
+use gary_types::{Instant, WallTime};
 
 /// Explicit scheduler phase; once `Shutdown`, deadlines are never mutated again.
 pub(crate) enum SchedulerState {
@@ -88,60 +88,4 @@ pub(crate) fn config_dir_fingerprint(dir: &Path) -> u64 {
         }
     }
     hash
-}
-
-pub(crate) fn hotkey_to_rune_shortcut(
-    hotkey: Hotkey,
-) -> Result<rune::Shortcut, rune::ShortcutError> {
-    let key = match hotkey.key().as_str() {
-        "leftbracket" => "bracketleft",
-        "rightbracket" => "bracketright",
-        "grave" => "backquote",
-        "forwarddelete" => "delete",
-        "return" => "enter",
-        other => other,
-    };
-    let accel = format!("{}+{key}", hotkey.modifiers());
-    rune::Shortcut::parse_on(&accel, rune::KeyPlatform::Mac)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::hotkey_to_rune_shortcut;
-    use gary_types::{Hotkey, KeyName};
-
-    #[test]
-    fn hotkey_to_rune_shortcut_accepts_every_key_name_and_punctuation_chord() {
-        for raw in [
-            "hyper+m",
-            "hyper+return",
-            "hyper+shift+\\",
-            "hyper+shift+[",
-            "hyper+shift+]",
-            "hyper+`",
-            "hyper+;",
-            "hyper+/",
-            "hyper+shift+space",
-            "cmd+k",
-            "ctrl+alt+return",
-            "cmd+escape",
-            "cmd+backspace",
-            "cmd+forwarddelete",
-            "cmd+left",
-            "cmd+f1",
-        ] {
-            let hk = Hotkey::parse(raw).expect("valid hotkey");
-            assert!(
-                hotkey_to_rune_shortcut(hk).is_ok(),
-                "Rune should parse translated hotkey {raw} -> {hk}"
-            );
-        }
-        for &name in KeyName::ALL_NAMES {
-            let hk = Hotkey::parse(&format!("hyper+{name}")).expect("valid key name");
-            assert!(
-                hotkey_to_rune_shortcut(hk).is_ok(),
-                "Rune should parse hyper+{name} -> {hk}"
-            );
-        }
-    }
 }

@@ -36,14 +36,12 @@ pub use invariant::{InvariantViolation, ensure};
 pub use permissions::{Permission, PermissionReport, PermissionState, PermissionsPort};
 pub use platform::{
     AirPlayTarget, AppInfo, AppsSnapshot, AudioApp, AudioDeviceState, AudioDeviceSummary,
-    AudioMicUser, AudioScope, AudioSnapshot, AwakeMode, BarcodeResult, BatterySnapshot,
-    BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot, BrightnessDisplay,
-    BrightnessSnapshot, CalendarEvent, CalendarInfo, CalendarSnapshot, CapabilityProbe,
-    ClipboardContents, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
-    EqualizerBand, EqualizerBandType, FocusSnapshot, InstalledApp, MediaCommand, NotificationPost,
-    NowPlayingSnapshot, PasteResult, Platform, PowerAction, RasterImage, RestoreState, ScreenArea,
-    ScreenCaptureOptions, ScreenRecordOptions, SessionSnapshot, SystemSnapshot, TrayItem,
-    TrayPressButton, TrayPressOptions, TraySnapshot, WallpaperInfo, WifiNetwork, WifiSnapshot,
+    AudioMicUser, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothDevice,
+    BluetoothNearbyDevice, BluetoothSnapshot, BrightnessDisplay, BrightnessSnapshot,
+    CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
+    EqualizerBand, EqualizerBandType, FocusSnapshot, MediaCommand, NowPlayingSnapshot, Platform,
+    PowerAction, RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, WifiNetwork,
+    WifiSnapshot,
 };
 pub use time::{Instant, WallTime, nanos};
 pub use topic_payload::{ClockSnapshot, TopicPayload};

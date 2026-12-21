@@ -1,4 +1,4 @@
-//! Desktop, display, dock, menu bar, wallpaper, tray, raster, and screen-capture fake state.
+//! Desktop, display, dock, menu bar, wallpaper, and raster fake state.
 
 use std::collections::BTreeSet;
 
@@ -6,10 +6,7 @@ use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
 use crate::id::DisplayId;
 use crate::invariant::{InvariantViolation, ensure};
-use crate::platform::{
-    RasterImage, ScreenArea, ScreenCaptureOptions, ScreenRecordOptions, TrayItem, TraySnapshot,
-    WallpaperInfo,
-};
+use crate::platform::RasterImage;
 
 use super::{FakeMutation, clamp_unit, is_canonical_unit};
 
@@ -17,7 +14,6 @@ pub(super) struct DesktopState {
     pub(super) displays: Vec<DisplayInfo>,
     pub(super) brightness: f32,
     pub(super) dock_autohide: bool,
-    wallpaper_path: Option<String>,
     pub(super) wallpaper_band_avg: Rgba,
 }
 
@@ -27,7 +23,6 @@ impl Default for DesktopState {
             displays: Vec::new(),
             brightness: 0.75,
             dock_autohide: false,
-            wallpaper_path: Some("/System/Library/Desktop Pictures/Solid.png".to_owned()),
             wallpaper_band_avg: Rgba::from_u8(24, 24, 28, 255),
         }
     }
@@ -47,22 +42,6 @@ impl DesktopState {
     pub(super) fn set_dock_autohide(&mut self, enabled: bool) -> FakeMutation {
         self.dock_autohide = enabled;
         FakeMutation::SetDockAutoHide(enabled)
-    }
-
-    pub(super) fn wallpapers(&self) -> Vec<WallpaperInfo> {
-        vec![WallpaperInfo {
-            display: "display-0".to_owned(),
-            path: self.wallpaper_path.clone(),
-        }]
-    }
-
-    pub(super) fn set_wallpaper(
-        &mut self,
-        path: &str,
-        display: Option<&DisplayId>,
-    ) -> FakeMutation {
-        self.wallpaper_path = Some(path.to_owned());
-        FakeMutation::SetWallpaper(path.to_owned(), display.cloned())
     }
 
     pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {
@@ -100,58 +79,6 @@ pub(super) fn window_level(layer: SurfaceLayer) -> isize {
         SurfaceLayer::Overlay => 25,
         SurfaceLayer::Notch => 26,
     }
-}
-
-pub(super) fn tray_snapshot() -> TraySnapshot {
-    TraySnapshot {
-        available: true,
-        reason: None,
-        items: vec![TrayItem {
-            id: "tray-1".to_owned(),
-            app: "com.apple.controlcenter".to_owned(),
-            name: "Control Center".to_owned(),
-            pid: 100,
-            title: Some("Control Center".to_owned()),
-            description: None,
-            x: 1200.0,
-            y: 0.0,
-            width: 24.0,
-            height: 24.0,
-            icon: None,
-        }],
-    }
-}
-
-pub(super) fn screen_select() -> Result<Option<ScreenArea>, String> {
-    Ok(Some(ScreenArea::Region {
-        x: 10.0,
-        y: 20.0,
-        width: 200.0,
-        height: 150.0,
-    }))
-}
-
-pub(super) fn prepare_capture(
-    area: ScreenArea,
-    opts: ScreenCaptureOptions,
-) -> Result<(String, FakeMutation), String> {
-    area.validate()?;
-    let out = opts
-        .path
-        .clone()
-        .unwrap_or_else(|| "/tmp/fake-capture.png".to_owned());
-    Ok((out, FakeMutation::ScreenCapture(area, opts)))
-}
-
-pub(super) fn prepare_record(
-    holder: &str,
-    area: ScreenArea,
-    path: String,
-    opts: ScreenRecordOptions,
-) -> Result<(String, FakeMutation), String> {
-    area.validate()?;
-    let mutation = FakeMutation::ScreenRecord(holder.to_owned(), area, path.clone(), opts);
-    Ok((path, mutation))
 }
 
 pub(super) fn fake_raster(

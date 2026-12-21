@@ -7,14 +7,14 @@ use std::time::Duration;
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::sim::SimHost;
 use gary_core::{
-    Effect, Event, Input, ReplayState, Shell, ShellPhase, SlotPhase, StateHub, Supervisor,
-    SupervisorAction, SupervisorState, Tokens,
+    Effect, Event, Input, Shell, ShellPhase, SlotPhase, StateHub, Supervisor, SupervisorAction,
+    SupervisorState, Tokens,
 };
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_types::{
-    BarBackground, CapabilityName, DisplayId, DisplayInfo, DockEdge, Instant, Pid, PluginId,
-    PluginKind, PluginOrigin, Rect, Rgba, SlotKey, SurfaceAddress, SurfaceLayer, Topic,
-    TopicCapability, TopicPayload, WallTime,
+    BarBackground, CapabilityName, DisplayId, DisplayInfo, Instant, Pid, PluginId, PluginKind,
+    PluginOrigin, Rect, Rgba, SlotKey, SurfaceAddress, SurfaceLayer, Topic, TopicCapability,
+    TopicPayload, WallTime,
 };
 use tear_pbt::prelude::*;
 
@@ -136,28 +136,6 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
         .check_invariants()
         .expect("focusable toggle invariant");
 
-    let req_id = toks.issue_request().expect("req");
-    let _ = sim.drive(
-        &mut shell,
-        Event::IpcRequest {
-            id: req_id,
-            request: Request::Replay {
-                jsonl: r#"{"atMs":0,"topic":"clock","value":{"t":1}}"#.to_owned(),
-                plugin: None,
-                span_ms: 100,
-            },
-        },
-    );
-    assert_eq!(shell.hub().replay_state(), &ReplayState::Idle);
-    assert_eq!(&sim.running_feeds, shell.hub().running_feeds());
-
-    let _ = sim.drive(
-        &mut shell,
-        Event::ClaimMenuBarHide {
-            owner: bw_slot.clone(),
-        },
-    );
-    assert!(sim.menubar_hidden);
     let _ = sim.drive(
         &mut shell,
         Event::TopEdgeEntered {
@@ -165,17 +143,6 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
             native_menu_bar_shown: false,
         },
     );
-    assert!(shell.reveal().is_empty());
-
-    for _ in 0..5 {
-        let _ = sim.drive(&mut shell, Event::WallpaperChanged);
-    }
-    let bar_timers = sim
-        .armed_timers
-        .keys()
-        .filter(|t| matches!(t.kind, gary_core::TimerKind::WallpaperResample(_)))
-        .count();
-    assert_eq!(bar_timers, 1);
 
     let _ = sim.drive(
         &mut shell,
@@ -189,9 +156,6 @@ fn adversarial_regressions_focus_vm_loaded_replay_claims_and_shutdown_cleanlines
     assert!(sim.parked_surfaces.is_empty());
     assert!(sim.running_feeds.is_empty());
     assert!(sim.armed_timers.is_empty());
-    assert!(!sim.menubar_hidden);
-    assert!(sim.dock_reserve.is_none());
-    assert!(!sim.restore_persisted);
     shell.check_invariants().expect("post-shutdown invariants");
 }
 
@@ -226,7 +190,7 @@ fn supervisor_terminal_state_is_absorbing() {
 
 #[tear_pbt::test]
 fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams() {
-    let op_gen = gens::tuple((gens::u8_range(0..=13), gens::u64_range(0..=5_000)));
+    let op_gen = gens::tuple((gens::u8_range(0..=9), gens::u64_range(0..=5_000)));
     property(
         gens::tuple((gens::bool(), gens::vec(op_gen, 5..=25))),
         |_cx, (drives_system, ops)| {
@@ -255,7 +219,6 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
             };
 
             let slot_a = SlotKey::new(m1.id.clone(), PluginKind::BarWidget);
-            let slot_b = SlotKey::new(m2.id.clone(), PluginKind::Service);
             let addr_a = SurfaceAddress::main(m1.id.clone());
             let addr_b = SurfaceAddress::main(m2.id.clone());
             let clock_topic =
@@ -291,34 +254,20 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
                             focusable: true,
                         },
                         4 => Event::ClickOutside,
-                        5 => Event::ClaimMenuBarHide {
-                            owner: slot_a.clone(),
-                        },
-                        6 => Event::ReleaseMenuBarHide {
-                            owner: slot_a.clone(),
-                        },
-                        7 => Event::TopEdgeEntered {
+                        5 => Event::TopEdgeEntered {
                             display: d0.id.clone(),
                             native_menu_bar_shown: false,
                         },
-                        8 => Event::MenuBarRevealSampled {
+                        6 => Event::MenuBarRevealSampled {
                             display: d0.id.clone(),
                             pointer_in_band: false,
                             native_menu_bar_revealed: false,
                         },
-                        9 => Event::TopicPublished {
+                        7 => Event::TopicPublished {
                             topic: clock_topic.clone(),
                             value: TopicPayload::from(serde_json::json!({ "tick": dt_ms })),
                         },
-                        10 => Event::ClaimDockReserve {
-                            owner: slot_b.clone(),
-                            edge: DockEdge::Bottom,
-                            size: 48.0,
-                        },
-                        11 => Event::ReleaseDockReserve {
-                            owner: slot_b.clone(),
-                        },
-                        12 => Event::DisplaysChanged {
+                        8 => Event::DisplaysChanged {
                             displays: vec![d0.clone()],
                             focused: Some(d0.id.clone()),
                         },
@@ -331,7 +280,10 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
                                     vm: *vm,
                                 }
                             } else {
-                                Event::WallpaperChanged
+                                Event::DisplaysChanged {
+                                    displays: vec![d0.clone(), d1.clone()],
+                                    focused: Some(d1.id.clone()),
+                                }
                             }
                         }
                     };
@@ -356,7 +308,6 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
             let (s2, h2) = run();
             prop_assert_eq!(s1, s2);
             prop_assert_eq!(h1.running_feeds, h2.running_feeds);
-            prop_assert_eq!(h1.menubar_hidden, h2.menubar_hidden);
             prop_assert_eq!(h1.mounted_surfaces, h2.mounted_surfaces);
         },
     )
@@ -568,22 +519,9 @@ fn state_hub_refcount_replay_isolation_and_dedup_invariants() {
                     );
                     effects = first;
                 }
-                3 => {
-                    let replay_topics: BTreeSet<Topic> =
-                        [topics[t_idx].clone()].into_iter().collect();
-                    let scoped = if s_idx == 0 {
-                        None
-                    } else {
-                        Some(slots[1].plugin.clone())
-                    };
-                    hub.begin_replay(replay_topics, scoped, &mut effects);
-                }
-                4 => {
-                    let payload = TopicPayload::from(serde_json::json!({ "replay": val_num }));
-                    hub.publish_replay(topics[t_idx].clone(), payload, &mut effects);
-                }
                 _ => {
-                    hub.end_replay(&mut effects);
+                    let payload = TopicPayload::from(serde_json::json!({ "v": val_num }));
+                    hub.publish_live(topics[t_idx].clone(), payload, &mut effects);
                 }
             }
             drop(effects);

@@ -82,7 +82,6 @@ pub struct CapabilityProbe {
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticsSnapshot {
     pub features: Vec<CapabilityProbe>,
-    pub vision_available: bool,
     pub symbols_available: bool,
     pub display_count: usize,
 }
@@ -118,15 +117,6 @@ pub struct AppInfo {
     pub path: Option<String>,
     pub active: bool,
     pub hidden: bool,
-}
-
-/// One installed desktop application bundle.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct InstalledApp {
-    pub name: String,
-    pub path: String,
-    pub app: Option<String>,
 }
 
 /// Snapshot of frontmost and running applications (`apps` topic).
@@ -369,22 +359,6 @@ pub struct NowPlayingSnapshot {
     pub artwork: Option<String>,
 }
 
-/// Wallpaper entry for one display.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WallpaperInfo {
-    pub display: String,
-    pub path: Option<String>,
-}
-
-/// Detected barcode / QR code returned by Vision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BarcodeResult {
-    pub symbology: String,
-    pub payload: Option<String>,
-}
-
 /// System power lifecycle action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -441,100 +415,6 @@ impl MediaCommand {
             _ => None,
         }
     }
-}
-
-/// Payload for posting a native OS notification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NotificationPost {
-    pub title: String,
-    pub subtitle: Option<String>,
-    pub body: Option<String>,
-    pub sound: bool,
-}
-
-/// Result of pasting into the frontmost application.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PasteResult {
-    pub app: Option<String>,
-    pub name: Option<String>,
-}
-
-/// Summary of one macOS Calendar source (`calendar.calendars()`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarInfo {
-    pub id: String,
-    pub title: String,
-    pub color: String,
-    pub source: String,
-}
-
-/// One calendar event in a date range (`calendar.events(startMs, endMs)`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarEvent {
-    pub id: String,
-    pub calendar: String,
-    pub title: String,
-    pub start_ms: i64,
-    pub end_ms: i64,
-    pub all_day: bool,
-    pub location: Option<String>,
-    pub color: String,
-}
-
-/// Snapshot of calendar availability & change revision (`calendar` topic).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CalendarSnapshot {
-    pub available: bool,
-    pub reason: Option<String>,
-    pub count: u64,
-}
-
-/// One status item visible in the macOS menu-bar tray (`tray` topic).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TrayItem {
-    pub id: String,
-    pub app: String,
-    pub name: String,
-    pub pid: i32,
-    pub title: Option<String>,
-    pub description: Option<String>,
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-    pub icon: Option<String>,
-}
-
-/// Snapshot of menu-bar tray status items (`tray` topic).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TraySnapshot {
-    pub available: bool,
-    pub reason: Option<String>,
-    pub items: Vec<TrayItem>,
-}
-
-/// Mouse button used when pressing a menu-bar tray item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TrayPressButton {
-    #[default]
-    Left,
-    Right,
-}
-
-/// Options for pressing a menu-bar tray item (`tray.press(id, opts)`).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TrayPressOptions {
-    pub button: TrayPressButton,
-    pub modifiers: Vec<String>,
 }
 
 /// Process actively capturing audio input (microphone).
@@ -671,74 +551,6 @@ pub struct BluetoothNearbyDevice {
     pub name: Option<String>,
 }
 
-/// Target region, window, or display for screen capture/recording (`@gary/screen`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ScreenArea {
-    Window {
-        window: u32,
-    },
-    Region {
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-    },
-    Display {
-        #[serde(default)]
-        display: Option<String>,
-    },
-}
-
-impl ScreenArea {
-    /// Validates region geometry (`x`, `y`, `width >= 1`, `height >= 1`, all finite).
-    pub fn validate(&self) -> Result<(), String> {
-        if let Self::Region {
-            x,
-            y,
-            width,
-            height,
-        } = *self
-        {
-            if !x.is_finite() || !y.is_finite() || !width.is_finite() || !height.is_finite() {
-                return Err("screen region coordinates must be finite numbers".to_owned());
-            }
-            if width < 1.0 || height < 1.0 {
-                return Err("screen region width and height must be at least 1".to_owned());
-            }
-        }
-        Ok(())
-    }
-}
-
-/// Options for `@gary/screen.capture`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScreenCaptureOptions {
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
-    pub clipboard: bool,
-}
-
-/// Options for `@gary/screen.record`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScreenRecordOptions {
-    #[serde(default)]
-    pub audio: bool,
-}
-
-/// Rich clipboard read payload (`@gary/clipboard.read()`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClipboardContents {
-    pub count: isize,
-    pub text: Option<String>,
-    pub image: Option<String>,
-    pub files: Vec<String>,
-}
-
 fn default_location_status() -> String {
     "notDetermined".to_owned()
 }
@@ -791,31 +603,6 @@ mod dto_validation_tests {
             }],
         };
         assert!(bad_freq.validate().is_err());
-    }
-
-    #[test]
-    fn screen_area_validation_and_serde_roundtrip() {
-        let reg = ScreenArea::Region {
-            x: 10.0,
-            y: 20.0,
-            width: 300.0,
-            height: 200.0,
-        };
-        assert!(reg.validate().is_ok());
-        let json = serde_json::to_string(&reg).expect("ser");
-        assert_eq!(serde_json::from_str::<ScreenArea>(&json).expect("de"), reg);
-
-        let bad = ScreenArea::Region {
-            x: 0.0,
-            y: 0.0,
-            width: 0.5,
-            height: 10.0,
-        };
-        assert!(bad.validate().is_err());
-
-        let win = ScreenArea::Window { window: 42 };
-        let wj = serde_json::to_string(&win).expect("ser");
-        assert_eq!(serde_json::from_str::<ScreenArea>(&wj).expect("de"), win);
     }
 
     #[test]

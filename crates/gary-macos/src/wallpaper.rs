@@ -4,67 +4,30 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 
-use gary_types::{DisplayId, Rgba, WallpaperInfo};
+use gary_types::{DisplayId, Rgba};
 use objc2::AnyThread;
 use objc2_app_kit::{NSImage, NSScreen, NSWorkspace};
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
-use objc2_foundation::{NSDictionary, NSString, NSURL};
+use objc2_foundation::NSString;
 
 type BandCacheMap = HashMap<(String, u128, u64), Rgba>;
 
 static BAND_CACHE: Mutex<Option<BandCacheMap>> = Mutex::new(None);
 
-/// Reads the current desktop wallpaper path for every connected macOS screen.
-#[must_use]
-pub fn get_wallpapers() -> Vec<WallpaperInfo> {
+fn first_wallpaper_path() -> Option<String> {
     let ws = NSWorkspace::sharedWorkspace();
-    let Some(mtm) = objc2::MainThreadMarker::new() else {
-        return Vec::new();
-    };
-    NSScreen::screens(mtm)
-        .iter()
-        .enumerate()
-        .map(|(idx, screen)| {
-            let path = ws
-                .desktopImageURLForScreen(&screen)
-                .and_then(|u| u.path())
-                .map(|s| s.to_string());
-            WallpaperInfo {
-                display: format!("screen-{idx}"),
-                path,
-            }
-        })
-        .collect()
-}
-
-/// Sets the desktop wallpaper to `path` on matching display (or all displays if `None`).
-pub fn set_wallpaper(path: &str, _display: Option<&DisplayId>) -> Result<(), String> {
-    if !Path::new(path).exists() {
-        return Err(format!("wallpaper file does not exist: {path}"));
-    }
-    let Some(mtm) = objc2::MainThreadMarker::new() else {
-        return Err("wallpaper.set must run on the main thread".to_owned());
-    };
-    let ws = NSWorkspace::sharedWorkspace();
-    let ns_path = NSString::from_str(path);
-    let url = NSURL::fileURLWithPath(&ns_path);
-    let empty_opts = NSDictionary::new();
-    for screen in NSScreen::screens(mtm).iter() {
-        // SAFETY: Valid file URL, screen reference, and empty options dictionary.
-        let res =
-            unsafe { ws.setDesktopImageURL_forScreen_options_error(&url, &screen, &empty_opts) };
-        if let Err(e) = res {
-            return Err(format!("setDesktopImageURL failed: {e}"));
-        }
-    }
-    Ok(())
+    let mtm = objc2::MainThreadMarker::new()?;
+    NSScreen::screens(mtm).iter().find_map(|screen| {
+        ws.desktopImageURLForScreen(&screen)
+            .and_then(|u| u.path())
+            .map(|s| s.to_string())
+    })
 }
 
 /// Samples the top menu-bar band of `image_path` downscaled to 48×6 RGBA pixels.
@@ -147,6 +110,6 @@ pub fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
 /// Samples the top band of the current wallpaper for `display`.
 #[must_use]
 pub fn sample_wallpaper_band(_display: &DisplayId) -> Option<Rgba> {
-    let first = get_wallpapers().into_iter().find_map(|w| w.path)?;
+    let first = first_wallpaper_path()?;
     sample_image_top_band(&first)
 }

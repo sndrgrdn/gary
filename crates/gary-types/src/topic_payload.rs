@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize, Serializer};
 use crate::geometry::DisplayInfo;
 use crate::platform::{
     AppsSnapshot, AudioSnapshot, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
-    CalendarSnapshot, ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot,
-    SessionSnapshot, SystemSnapshot, TraySnapshot, WifiSnapshot,
+    ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot, SessionSnapshot,
+    SystemSnapshot, WifiSnapshot,
 };
 
 /// Wall-clock snapshot published on the `clock` topic.
@@ -31,7 +31,6 @@ pub enum TopicPayload {
     Battery(Arc<BatterySnapshot>),
     Bluetooth(Arc<BluetoothSnapshot>),
     Brightness(Arc<BrightnessSnapshot>),
-    Calendar(Arc<CalendarSnapshot>),
     Clipboard(Arc<ClipboardSnapshot>),
     Clock(ClockSnapshot),
     Dock(Arc<DockSnapshot>),
@@ -41,7 +40,6 @@ pub enum TopicPayload {
     Screen(Arc<Vec<DisplayInfo>>),
     Session(Arc<SessionSnapshot>),
     System(Arc<SystemSnapshot>),
-    Tray(Arc<TraySnapshot>),
     Wifi(Arc<WifiSnapshot>),
     Json(Arc<serde_json::Value>),
 }
@@ -56,7 +54,6 @@ impl Serialize for TopicPayload {
             Self::Battery(value) => value.as_ref().serialize(serializer),
             Self::Bluetooth(value) => value.as_ref().serialize(serializer),
             Self::Brightness(value) => value.as_ref().serialize(serializer),
-            Self::Calendar(value) => value.as_ref().serialize(serializer),
             Self::Clipboard(value) => value.as_ref().serialize(serializer),
             Self::Clock(value) => value.serialize(serializer),
             Self::Dock(value) => value.as_ref().serialize(serializer),
@@ -70,7 +67,6 @@ impl Serialize for TopicPayload {
             Self::Screen(value) => value.as_ref().serialize(serializer),
             Self::Session(value) => value.as_ref().serialize(serializer),
             Self::System(value) => value.as_ref().serialize(serializer),
-            Self::Tray(value) => value.as_ref().serialize(serializer),
             Self::Wifi(value) => value.as_ref().serialize(serializer),
             Self::Json(value) => value.as_ref().serialize(serializer),
         }

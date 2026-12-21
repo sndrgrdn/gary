@@ -10,14 +10,11 @@ pub mod fake;
 
 pub use dto::{
     AirPlayTarget, AppInfo, AppsSnapshot, AudioApp, AudioDeviceState, AudioDeviceSummary,
-    AudioMicUser, AudioScope, AudioSnapshot, AwakeMode, BarcodeResult, BatterySnapshot,
-    BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot, BrightnessDisplay,
-    BrightnessSnapshot, CalendarEvent, CalendarInfo, CalendarSnapshot, CapabilityProbe,
-    ClipboardContents, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
-    EqualizerBand, EqualizerBandType, FocusSnapshot, InstalledApp, MediaCommand, NotificationPost,
-    NowPlayingSnapshot, PasteResult, PowerAction, RasterImage, RestoreState, ScreenArea,
-    ScreenCaptureOptions, ScreenRecordOptions, SessionSnapshot, SystemSnapshot, TrayItem,
-    TrayPressButton, TrayPressOptions, TraySnapshot, WallpaperInfo, WifiNetwork, WifiSnapshot,
+    AudioMicUser, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothDevice,
+    BluetoothNearbyDevice, BluetoothSnapshot, BrightnessDisplay, BrightnessSnapshot,
+    CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
+    EqualizerBand, EqualizerBandType, FocusSnapshot, MediaCommand, NowPlayingSnapshot, PowerAction,
+    RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, WifiNetwork, WifiSnapshot,
 };
 
 use crate::color::Rgba;
@@ -102,16 +99,6 @@ pub trait Platform: Send + Sync + 'static {
     /// Rasterizes a named vector symbol (SF Symbol on macOS) into premultiplied RGBA8 pixels.
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage>;
 
-    /// Rasterizes the OS icon for the application bundle at `app_path` into premultiplied RGBA8 pixels.
-    fn rasterize_app_icon(
-        &self,
-        _app_path: &std::path::Path,
-        _point_size: f64,
-        _scale: usize,
-    ) -> Option<RasterImage> {
-        None
-    }
-
     /// Samples read-only CPU load averages and logical core count.
     fn system_snapshot(&self) -> SystemSnapshot;
 
@@ -133,24 +120,9 @@ pub trait Platform: Send + Sync + 'static {
         AppsSnapshot::default()
     }
 
-    /// Lists installed application bundles.
-    fn installed_apps(&self) -> Vec<InstalledApp> {
-        Vec::new()
-    }
-
-    /// Launches an application by bundle identifier, name, or `.app` path.
-    fn launch_app(&self, _app: &str) -> Result<AppInfo, String> {
-        Err("apps.launch unavailable on this platform".to_owned())
-    }
-
     /// Activates a running application by bundle identifier or name.
     fn activate_app(&self, _app: &str) -> Result<AppInfo, String> {
         Err("apps.activate unavailable on this platform".to_owned())
-    }
-
-    /// Requests termination of matching running applications, returning count asked.
-    fn quit_app(&self, _app: &str) -> usize {
-        0
     }
 
     /// Restores keyboard focus to a previously active process.
@@ -218,36 +190,6 @@ pub trait Platform: Send + Sync + 'static {
         false
     }
 
-    /// Samples calendar availability and revision count (`calendar` topic).
-    fn calendar_snapshot(&self) -> CalendarSnapshot {
-        CalendarSnapshot::default()
-    }
-
-    /// Lists user calendars from EventKit.
-    fn calendar_list(&self) -> Result<Vec<CalendarInfo>, String> {
-        Ok(Vec::new())
-    }
-
-    /// Lists calendar events overlapping `[start_ms, end_ms]` (Unix epoch milliseconds).
-    fn calendar_events(&self, _start_ms: i64, _end_ms: i64) -> Result<Vec<CalendarEvent>, String> {
-        Ok(Vec::new())
-    }
-
-    /// Invokes the native macOS screen color sampler, returning `#rrggbb` or `None` on Escape.
-    fn pick_color(&self) -> Result<Option<String>, String> {
-        Err("colorpicker unavailable on this platform".to_owned())
-    }
-
-    /// Samples menu-bar tray status items (`tray` topic).
-    fn tray_snapshot(&self) -> TraySnapshot {
-        TraySnapshot::default()
-    }
-
-    /// Presses a menu-bar tray item by `id`, returning whether it opened a menu/popover.
-    fn tray_press(&self, _id: &str, _opts: &TrayPressOptions) -> Result<bool, String> {
-        Err("tray.press unavailable on this platform".to_owned())
-    }
-
     /// Activates, updates, or releases the native Hyper key event tap and Caps Lock remapping.
     fn set_hyperkey(&self, _spec: Option<HyperKeySpec>) -> Result<(), String> {
         Ok(())
@@ -288,49 +230,9 @@ pub trait Platform: Send + Sync + 'static {
         Ok(())
     }
 
-    /// Pastes the clipboard into the frontmost non-Gary application.
-    fn paste_into_frontmost(&self) -> Result<PasteResult, String> {
-        Err("paste unavailable on this platform".to_owned())
-    }
-
-    /// Posts a native OS notification.
-    fn post_notification(&self, _post: &NotificationPost) -> Result<(), String> {
-        Err("notifications unavailable on this platform".to_owned())
-    }
-
-    /// Reads current wallpaper paths across all displays.
-    fn get_wallpapers(&self) -> Vec<WallpaperInfo> {
-        Vec::new()
-    }
-
-    /// Sets the desktop wallpaper on `display` (or all displays if `None`).
-    fn set_wallpaper(&self, _path: &str, _display: Option<&DisplayId>) -> Result<(), String> {
-        Err("wallpaper.set unavailable on this platform".to_owned())
-    }
-
     /// Samples the average RGB color of the top menu-bar band of `display`'s wallpaper.
     fn sample_wallpaper_band(&self, _display: &DisplayId) -> Option<Rgba> {
         None
-    }
-
-    /// Runs Vision OCR text recognition on a readable image file path.
-    fn vision_read_text(&self, _image_path: &str) -> Result<String, String> {
-        Err("vision unavailable on this platform".to_owned())
-    }
-
-    /// Runs Vision barcode / QR code detection on a readable image file path.
-    fn vision_read_codes(&self, _image_path: &str) -> Result<Vec<BarcodeResult>, String> {
-        Err("vision unavailable on this platform".to_owned())
-    }
-
-    /// Sets a per-application output volume multiplier (`0.0..=1.0`) via process audio tap.
-    fn set_app_volume(&self, _pid: i32, _volume: f32) -> Result<(), String> {
-        Err("per-app volume unavailable on this platform".to_owned())
-    }
-
-    /// Applies or disables (`None`) the system parametric equalizer.
-    fn set_equalizer(&self, _eq: Option<Equalizer>) -> Result<(), String> {
-        Err("system equalizer unavailable on this platform".to_owned())
     }
 
     /// Lists available AirPlay audio targets and which one is currently selected.
@@ -393,61 +295,6 @@ pub trait Platform: Send + Sync + 'static {
         Err("bluetooth access request unavailable on this platform".to_owned())
     }
 
-    /// Launches an interactive display/window/region selection overlay.
-    fn screen_select(&self) -> Result<Option<ScreenArea>, String> {
-        Err("interactive screen selection unavailable on this platform".to_owned())
-    }
-
-    /// Captures a screenshot of `area` to PNG file (and optionally clipboard), returning its path.
-    fn screen_capture(
-        &self,
-        _area: ScreenArea,
-        _opts: ScreenCaptureOptions,
-    ) -> Result<String, String> {
-        Err("screen capture unavailable on this platform".to_owned())
-    }
-
-    /// Starts a screen recording of `area` to `path` owned by `holder`.
-    fn screen_record(
-        &self,
-        _holder: &str,
-        _area: ScreenArea,
-        _path: String,
-        _opts: ScreenRecordOptions,
-    ) -> Result<String, String> {
-        Err("screen recording unavailable on this platform".to_owned())
-    }
-
-    /// Stops the active screen recording owned by `holder`, returning its saved file path.
-    fn screen_stop_recording(&self, _holder: &str) -> Result<Option<String>, String> {
-        Err("screen recording unavailable on this platform".to_owned())
-    }
-
-    /// Releases long-lived OS resources (Bluetooth discovery, active recordings) held by `holder`.
+    /// Releases long-lived OS resources (Bluetooth discovery) held by `holder`.
     fn stop_plugin_resources(&self, _holder: &str) {}
-
-    /// Reads rich clipboard contents (text, saved PNG image path, and file paths).
-    fn read_clipboard(&self) -> ClipboardContents {
-        ClipboardContents {
-            count: self.clipboard_snapshot().count,
-            text: self.read_clipboard_text(),
-            image: None,
-            files: Vec::new(),
-        }
-    }
-
-    /// Writes plain text to the clipboard, optionally marking it concealed.
-    fn write_clipboard_text_concealed(&self, text: &str, _concealed: bool) -> bool {
-        self.write_clipboard_text(text)
-    }
-
-    /// Writes an image file to the clipboard as PNG + TIFF, returning the new change count.
-    fn write_clipboard_image(&self, _path: &std::path::Path) -> Result<isize, String> {
-        Err("clipboard image write unavailable on this platform".to_owned())
-    }
-
-    /// Writes file URLs to the clipboard, returning the new change count.
-    fn write_clipboard_files(&self, _paths: &[std::path::PathBuf]) -> Result<isize, String> {
-        Err("clipboard file write unavailable on this platform".to_owned())
-    }
 }

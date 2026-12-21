@@ -120,9 +120,7 @@ fn main() -> ExitCode {
                 exit_with(ProcessExit::Error)
             }
         }
-        "permissions" | "grant-probe" => {
-            run_permissions(&rest, &paths.socket_path, platform.as_ref())
-        }
+        "permissions" => run_permissions(&rest, &paths.socket_path, platform.as_ref()),
         "plugin" => plugin_cli::run_plugin_cli(&rest, &paths),
         "daemon" => exit_with(daemon_cli::run_daemon(
             &rest,
@@ -506,20 +504,6 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
                     .map_err(|e| format!("failed to read theme file {path_or_json}: {e}"))?
             };
             Ok(Request::ApplyTheme { theme_json })
-        }
-        "replay" => {
-            let file = required_arg(args, 0, "replay requires <jsonl-path> [plugin]")?;
-            let jsonl = std::fs::read_to_string(file)
-                .map_err(|e| format!("failed to read replay file {file}: {e}"))?;
-            let plugin = match args.get(1) {
-                Some(raw) => Some(PluginId::parse(raw).map_err(|e| e.to_string())?),
-                None => None,
-            };
-            Ok(Request::Replay {
-                jsonl,
-                plugin,
-                span_ms: 0,
-            })
         }
         other => Err(format!("unknown command \"{other}\" (run `gary --help`)")),
     }

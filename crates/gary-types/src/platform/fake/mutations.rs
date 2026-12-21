@@ -5,10 +5,7 @@ use std::collections::BTreeSet;
 use crate::id::{DisplayId, Pid};
 use crate::input::{Hotkey, HyperKeySpec};
 use crate::permissions::Permission;
-use crate::platform::{
-    AudioScope, AwakeMode, DockEdge, Equalizer, MediaCommand, NotificationPost, PowerAction,
-    ScreenArea, ScreenCaptureOptions, ScreenRecordOptions, TrayPressOptions,
-};
+use crate::platform::{AudioScope, AwakeMode, DockEdge, MediaCommand, PowerAction};
 
 /// Recorded host mutation observed on [`super::FakePlatform`].
 #[derive(Debug, Clone, PartialEq)]
@@ -20,9 +17,7 @@ pub enum FakeMutation {
     SetDockReserve(Option<(DockEdge, f64)>),
     RequestPermission(Permission),
     OpenSettings(Option<Permission>),
-    LaunchApp(String),
     ActivateApp(String),
-    QuitApp(String),
     RestoreAppFocus(Pid),
     SetAudioVolume(AudioScope, f32),
     SetAudioMuted(AudioScope, bool),
@@ -31,16 +26,9 @@ pub enum FakeMutation {
     MediaCommand(MediaCommand),
     PowerAction(PowerAction),
     StayAwake(AwakeMode),
-    Paste,
-    PostNotification(NotificationPost),
-    SetWallpaper(String, Option<DisplayId>),
     SeekMedia(f64),
-    PickColor,
-    TrayPress(String, TrayPressOptions),
     SetHyperKey(Option<HyperKeySpec>),
     SetGlobalHotkeys(BTreeSet<Hotkey>),
-    SetAppVolume(i32, f32),
-    SetEqualizer(Option<Equalizer>),
     SelectAirPlay(String),
     WifiSetPower(bool),
     WifiJoin(String, Option<String>),
@@ -49,10 +37,5 @@ pub enum FakeMutation {
     BluetoothDisconnect(String),
     BluetoothPair(String),
     BluetoothDiscover(String, bool),
-    ScreenCapture(ScreenArea, ScreenCaptureOptions),
-    ScreenRecord(String, ScreenArea, String, ScreenRecordOptions),
-    ScreenStopRecording(String),
     StopPluginResources(String),
-    WriteClipboardImage(String),
-    WriteClipboardFiles(Vec<String>),
 }

@@ -5,11 +5,8 @@ use std::time::Duration;
 
 use gary_protocol::{
     LineBuffer, LineError, MAX_MESSAGE_BYTES, ProcessExit, ProtocolError, Request, Response,
-    TopicRecord, parse_replay_jsonl,
 };
-use gary_types::{
-    CapabilityName, Permission, PluginId, SurfaceAddress, SurfaceName, Topic, TopicCapability,
-};
+use gary_types::{Permission, PluginId, SurfaceAddress, SurfaceName};
 use tear_pbt::prelude::*;
 
 fn plugin_id_gen() -> Gen<PluginId> {
@@ -56,11 +53,7 @@ fn request_gen() -> Gen<Request> {
             14 => Request::Trace {
                 cursor: u64::from(secs),
             },
-            15 => Request::Replay {
-                jsonl: String::new(),
-                plugin: opt_plugin,
-                span_ms: u64::from(secs) * 100,
-            },
+            15 => Request::Ping,
             16 => Request::Action {
                 target,
                 name: "open".to_owned(),
@@ -105,27 +98,8 @@ fn response_gen() -> Gen<Response> {
     })
 }
 
-fn topic_record_gen() -> Gen<TopicRecord> {
-    let caps = [
-        CapabilityName::Clock,
-        CapabilityName::Battery,
-        CapabilityName::Apps,
-        CapabilityName::WiFi,
-    ];
-    gens::tuple((
-        gens::u64_range(0..=60_000),
-        gens::constant_from(caps),
-        gens::i64_range(-100..=100),
-    ))
-    .map(|(at_ms, cap, n)| TopicRecord {
-        at_ms,
-        topic: Topic::Capability(TopicCapability::new(cap).expect("topic cap")),
-        value: serde_json::json!({ "n": n }),
-    })
-}
-
 #[tear_pbt::test]
-fn request_ndjson_roundtrips_all_23_variants() {
+fn request_ndjson_roundtrips_all_variants() {
     property(request_gen(), |_cx, req| {
         let line = req.encode_line().expect("encode");
         prop_assert!(!line.contains('\n') && !line.contains('\r'));
@@ -181,22 +155,6 @@ fn line_buffer_arbitrary_chunking_equals_single_shot_even_with_oversize_and_crlf
             prop_assert_eq!(got, expected);
         },
     )
-    .check();
-}
-
-#[tear_pbt::test]
-fn topic_replay_jsonl_sorts_by_timestamp() {
-    property(gens::vec(topic_record_gen(), 0..=10), |_cx, recs| {
-        let lines: Vec<String> = recs
-            .iter()
-            .map(|r| serde_json::to_string(r).expect("json"))
-            .collect();
-        let parsed = parse_replay_jsonl(&lines.join("\n")).expect("parse");
-        prop_assert_eq!(parsed.len(), recs.len());
-        for pair in parsed.windows(2) {
-            prop_assert!(pair[0].at_ms <= pair[1].at_ms);
-        }
-    })
     .check();
 }
 

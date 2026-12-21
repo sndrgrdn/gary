@@ -400,10 +400,6 @@ impl PluginSlots {
                     vm: running_vm,
                     reloading: None,
                 };
-                effects.push(Effect::Log {
-                    level: "warn",
-                    message: format!("reload failed for {slot}, keeping running VM: {reason}"),
-                });
                 false
             }
             FailedAction::Down(candidate) => {

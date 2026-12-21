@@ -9,14 +9,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
-use gary_protocol::{ProcessExit, TopicRecord};
+use gary_protocol::ProcessExit;
 use gary_types::{
-    BarBackground, InvariantViolation, Pid, PluginId, PluginKind, Rect, Rgba, ScreenSelector,
-    SlotKey, SurfaceAddress, SurfaceLayer, Topic, TopicPayload, ensure,
+    BarBackground, InvariantViolation, Pid, PluginId, Rect, Rgba, ScreenSelector, SlotKey,
+    SurfaceAddress, SurfaceLayer, ensure,
 };
 
 use crate::bar::{BarController, MenuBarReveal};
-use crate::claims::SystemClaims;
 use crate::diagnostics::Diagnostics;
 use crate::effect::Effect;
 use crate::event::{Event, Input};
@@ -48,7 +47,6 @@ pub struct Shell {
     bar: BarController,
     reveal: MenuBarReveal,
     hub: StateHub,
-    claims: SystemClaims,
     input_gates: InputGates,
     diagnostics: Diagnostics,
 }
@@ -56,7 +54,7 @@ pub struct Shell {
 impl Shell {
     /// Creates a booting shell coordinator ready to receive [`Event::Started`].
     #[must_use]
-    pub fn new(own_pid: Pid, drives_system: bool) -> Self {
+    pub fn new(own_pid: Pid, _drives_system: bool) -> Self {
         let palette = Palette::default();
         let theme = Theme::from_palette(&palette);
         let fg = theme
@@ -76,7 +74,6 @@ impl Shell {
             bar: BarController::new(BarBackground::Glassy, fg),
             reveal: MenuBarReveal::new(),
             hub: StateHub::new(),
-            claims: SystemClaims::new(drives_system),
             input_gates: InputGates::new(),
             diagnostics: Diagnostics::new(),
         }
@@ -110,9 +107,6 @@ impl Shell {
                     return effects;
                 }
                 self.phase = ShellPhase::Running;
-                if self.claims.menubar_hidden() {
-                    self.reveal.restore_all(&mut effects);
-                }
                 self.surfaces.set_displays(displays, None, &mut effects);
                 self.apply_config_and_catalog(config, theme, catalog, &mut effects);
                 self.diagnostics.record_trace(now, "shell.started");
@@ -137,10 +131,6 @@ impl Shell {
                 self.sync_bar(&mut effects);
                 self.diagnostics.record_trace(now, "theme.applied");
             }
-            Event::WallpaperChanged => {
-                self.bar
-                    .on_wallpaper_changed(&mut self.tokens, &mut effects);
-            }
             Event::WallpaperBandSampled { display, average } => {
                 self.bar
                     .on_wallpaper_sampled(&display, average, &mut effects);
@@ -160,7 +150,6 @@ impl Shell {
                 if took_down {
                     self.surfaces.unmount_slot(&slot, &mut effects);
                     self.hub.unsubscribe_all(&slot, &mut effects);
-                    self.claims.release_slot(&slot, &mut effects);
                     self.input_gates.remove_slot(&slot, &mut effects);
                     self.sync_input_gates(&mut effects);
                     self.sync_bar(&mut effects);
@@ -177,37 +166,9 @@ impl Shell {
             Event::HideSurface { address } => {
                 self.hide_surface(&address, &mut effects);
             }
-            Event::SurfaceFocusLost {
-                slot,
-                surface,
-                display,
-            } => {
-                if slot.kind == PluginKind::Menu {
-                    let key = MountKey {
-                        slot,
-                        surface,
-                        display,
-                    };
-                    self.surfaces.park(&key, &mut self.tokens, &mut effects);
-                }
-            }
             Event::ClickOutside => {
                 self.surfaces
                     .on_click_outside(&mut self.tokens, &mut effects);
-            }
-            Event::UnhandledKey {
-                slot,
-                surface,
-                display,
-                key,
-            } => {
-                let mount_key = MountKey {
-                    slot,
-                    surface,
-                    display,
-                };
-                self.surfaces
-                    .on_unhandled_key(&mount_key, &key, &mut self.tokens, &mut effects);
             }
             Event::TopEdgeEntered {
                 display,
@@ -218,7 +179,7 @@ impl Shell {
                         display,
                         native_menu_bar_shown,
                         self.config.reveal_menu_bar,
-                        self.claims.menubar_hidden(),
+                        false,
                         &mut effects,
                     );
                 }
@@ -238,48 +199,6 @@ impl Shell {
             Event::TopicPublished { topic, value } => {
                 self.hub.publish_live(topic, value, &mut effects);
             }
-            Event::BeginReplay {
-                records,
-                scoped_plugin,
-            } => {
-                self.run_replay(records, scoped_plugin, false, &mut effects);
-            }
-            Event::EndReplay => {
-                self.hub.end_replay(&mut effects);
-            }
-            Event::ClaimMenuBarHide { owner } => {
-                if self.slots.is_running(&owner) {
-                    self.claims.claim_menubar_hide(owner, &mut effects);
-                    if self.claims.menubar_hidden() {
-                        self.reveal.restore_all(&mut effects);
-                    }
-                }
-            }
-            Event::ReleaseMenuBarHide { owner } => {
-                self.claims.release_menubar_hide(&owner, &mut effects);
-            }
-            Event::ClaimDockReserve { owner, edge, size } => {
-                if self.slots.is_running(&owner) {
-                    self.claims
-                        .claim_dock_reserve(owner, edge, size, &mut effects);
-                }
-            }
-            Event::ReleaseDockReserve { owner } => {
-                self.claims.release_dock_reserve(&owner, &mut effects);
-            }
-            Event::HotkeyPressed { hotkey } => {
-                self.input_gates.on_hotkey(hotkey, &mut effects);
-            }
-            Event::RegisterPluginHotkey { slot, id, hotkey } => {
-                if self.slots.is_running(&slot) {
-                    self.input_gates
-                        .register_plugin_hotkey(slot, id, hotkey, &mut effects);
-                }
-            }
-            Event::UnregisterPluginHotkey { slot, id } => {
-                self.input_gates
-                    .unregister_plugin_hotkey(&slot, &id, &mut effects);
-            }
             Event::MediaKeyPressed {
                 key,
                 down,
@@ -288,9 +207,6 @@ impl Shell {
             } => {
                 self.input_gates
                     .on_media_key(key, down, repeat, modifiers, &mut effects);
-            }
-            Event::FrameRecorded { duration_ns } => {
-                self.diagnostics.record_frame(duration_ns);
             }
             Event::IpcRequest { id, request } => {
                 self.handle_ipc(id, request, now, &mut effects);
@@ -325,7 +241,6 @@ impl Shell {
         for slot in stopped {
             self.surfaces.unmount_slot(&slot, effects);
             self.hub.unsubscribe_all(&slot, effects);
-            self.claims.release_slot(&slot, effects);
             self.input_gates.remove_slot(&slot, effects);
         }
 
@@ -383,7 +298,6 @@ impl Shell {
             .map(|d| d.id.clone())
             .collect();
         self.bar.sync(
-            self.slots.custom_bar_running(),
             self.theme.bar.background,
             fg,
             self.theme.bar.height,
@@ -455,25 +369,6 @@ impl Shell {
         }
     }
 
-    fn run_replay(
-        &mut self,
-        records: Vec<TopicRecord>,
-        scoped_plugin: Option<PluginId>,
-        end: bool,
-        effects: &mut Vec<Effect>,
-    ) {
-        let topics: std::collections::BTreeSet<Topic> =
-            records.iter().map(|record| record.topic.clone()).collect();
-        self.hub.begin_replay(topics, scoped_plugin, effects);
-        for record in records {
-            self.hub
-                .publish_replay(record.topic, TopicPayload::from(record.value), effects);
-        }
-        if end {
-            self.hub.end_replay(effects);
-        }
-    }
-
     fn handle_timer(&mut self, timer: TimerId, effects: &mut Vec<Effect>) {
         match timer.kind {
             TimerKind::PluginRestart(slot) => {
@@ -495,21 +390,18 @@ impl Shell {
             TimerKind::WallpaperResample(display) => {
                 self.bar.on_resample_timer(&display, timer.token, effects);
             }
-            TimerKind::ReplayStep => {}
         }
     }
 
     fn shutdown(&mut self, exit: ProcessExit, effects: &mut Vec<Effect>) {
         self.phase = ShellPhase::ShuttingDown;
         self.reveal.restore_all(effects);
-        self.claims.release_all(effects);
         self.bar.shutdown(effects);
         self.surfaces.unmount_all(effects);
         let all_slots: Vec<SlotKey> = self.slots.slots().keys().cloned().collect();
         for slot in &all_slots {
             self.hub.unsubscribe_all(slot, effects);
         }
-        self.hub.end_replay(effects);
         self.input_gates.clear(effects);
         self.slots.stop_all(effects);
         effects.push(Effect::Exit(exit));
@@ -556,11 +448,6 @@ impl Shell {
     }
 
     #[must_use]
-    pub const fn claims(&self) -> &SystemClaims {
-        &self.claims
-    }
-
-    #[must_use]
     pub const fn bar(&self) -> &BarController {
         &self.bar
     }
@@ -582,15 +469,9 @@ impl Shell {
         self.bar.check_invariants()?;
         self.reveal.check_invariants()?;
         self.hub.check_invariants()?;
-        self.claims.check_invariants()?;
         self.input_gates.check_invariants()?;
         self.diagnostics.check_invariants()?;
 
-        if self.claims.menubar_hidden() {
-            ensure(self.reveal.is_empty(), "Shell", || {
-                "MenuBarReveal has aside displays while menubar is hidden by claim".into()
-            })?;
-        }
         let valid_displays = self.surfaces.display_ids();
         for display in self.reveal.aside_displays().keys() {
             ensure(valid_displays.contains(display), "Shell", || {
@@ -603,11 +484,6 @@ impl Shell {
                     format!("StateHub subscriber {slot} is not a running slot")
                 })?;
             }
-        }
-        for owner in self.claims.all_owners() {
-            ensure(self.slots.is_running(&owner), "Shell", || {
-                format!("SystemClaims owner {owner} is not a running slot")
-            })?;
         }
         for slot in self.input_gates.target_slots() {
             ensure(self.catalog.contains_key(&slot.plugin), "Shell", || {
