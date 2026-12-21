@@ -4,14 +4,12 @@ use std::collections::BTreeMap;
 
 use gary_core::Shell;
 use gary_plugin_sdk::Surface;
-use gary_types::{
-    BarBackground, BarSection, DisplayId, DisplayInfo, PluginId, PluginKind, SlotKey,
-};
+use gary_types::{BarBackground, BarSection, DisplayId, DisplayInfo, PluginId};
 
 use crate::bar_layout::{
-    BarSnapshot, bar_section_key, build_bar_el, default_size_for_kind, rgba_to_rune_color,
+    BarSnapshot, bar_section_key, build_bar_el, default_surface_size, rgba_to_rune_color,
 };
-use crate::driver::{LoadedVm, RenderCtx, ShellDriver, SlotRuntime};
+use crate::driver::{RenderCtx, ShellDriver, SlotRuntime};
 
 impl ShellDriver {
     /// Applies a live theme preview in memory with zero disk writes, repainting the bar and all
@@ -66,16 +64,21 @@ impl ShellDriver {
         self.invalidate_theme_views();
     }
 
-    /// Invalidates cached plugin UI trees and marks the bar and all surface slots dirty.
+    /// Invalidates cached plugin UI trees and marks the bar and all surface plugins dirty.
     pub(crate) fn invalidate_theme_views(&mut self) {
-        for loaded in self.vms.values() {
-            loaded.runtime.invalidate_views();
+        for runtime in self.plugins.values() {
+            runtime.invalidate_views();
         }
         self.mark_bar_dirty();
         self.dirty.dirty_surfaces.extend(
-            self.vms
+            self.plugins
                 .keys()
-                .filter(|slot| slot.kind.is_surface())
+                .filter(|id| {
+                    self.shell
+                        .catalog()
+                        .get(*id)
+                        .is_some_and(|m| !m.surfaces.is_empty())
+                })
                 .cloned(),
         );
     }
@@ -129,16 +132,11 @@ impl ShellDriver {
         let mut sections: BTreeMap<BarSection, Vec<(PluginId, SlotRuntime)>> = BTreeMap::new();
         for section in BarSection::ALL {
             let entries: Vec<(PluginId, SlotRuntime)> = self
-                .bar_slots
+                .bar_plugins
                 .get(&section)
-                .map(|slots| {
-                    slots
-                        .iter()
-                        .filter_map(|k| {
-                            self.vms
-                                .get(k)
-                                .map(|loaded| (k.plugin.clone(), loaded.runtime.clone()))
-                        })
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|id| self.plugins.get(id).map(|rt| (id.clone(), rt.clone())))
                         .collect()
                 })
                 .unwrap_or_default();
@@ -151,7 +149,7 @@ impl ShellDriver {
             .open_surfaces
             .iter()
             .filter(|(_, surface)| surface == Surface::Panel.as_str())
-            .map(|(slot, _)| slot.plugin.clone())
+            .map(|(plugin, _)| plugin.clone())
             .collect();
         Some(BarSnapshot {
             display,
@@ -171,17 +169,15 @@ impl ShellDriver {
         &self,
         plugin: &PluginId,
         surface: &str,
-    ) -> Option<(SlotKey, SlotRuntime, (f32, f32))> {
+    ) -> Option<(PluginId, SlotRuntime, (f32, f32))> {
+        let runtime = self.plugins.get(plugin)?;
         for (key, state) in self.shell.surfaces().mounts() {
-            if &key.slot.plugin == plugin
-                && key.surface.as_str() == surface
-                && let Some(loaded) = self.vms.get(&key.slot)
-            {
+            if &key.plugin == plugin && key.surface.as_str() == surface {
                 let size = match state {
                     gary_core::MountState::Mounted { rect, .. } => {
                         let effective = self
                             .measured_surface_rects
-                            .get(&(key.slot.clone(), key.surface.as_str().to_owned()))
+                            .get(&(key.plugin.clone(), key.surface.as_str().to_owned()))
                             .copied()
                             .unwrap_or(*rect);
                         (
@@ -190,63 +186,32 @@ impl ShellDriver {
                         )
                     }
                     gary_core::MountState::Parked { .. } => {
-                        default_size_for_kind(key.slot.kind, self.shell.theme().bar.height as f32)
+                        default_surface_size(surface, self.shell.theme().bar.height as f32)
                     }
                 };
-                return Some((key.slot.clone(), loaded.runtime.clone(), size));
+                return Some((plugin.clone(), runtime.clone(), size));
             }
         }
-        const BAR_ORDER: [PluginKind; 5] = [
-            PluginKind::BarWidget,
-            PluginKind::Bar,
-            PluginKind::Panel,
-            PluginKind::Overlay,
-            PluginKind::Menu,
-        ];
-        const SURFACE_ORDER: [PluginKind; 5] = [
-            PluginKind::Panel,
-            PluginKind::Overlay,
-            PluginKind::Menu,
-            PluginKind::Bar,
-            PluginKind::BarWidget,
-        ];
-        let order = if surface == "bar" {
-            &BAR_ORDER
-        } else {
-            &SURFACE_ORDER
-        };
-        for &kind in order {
-            let slot = SlotKey::new(plugin.clone(), kind);
-            if let Some(loaded) = self.vms.get(&slot) {
-                let size = default_size_for_kind(kind, self.shell.theme().bar.height as f32);
-                return Some((slot, loaded.runtime.clone(), size));
-            }
-        }
-        None
+        let size = default_surface_size(surface, self.shell.theme().bar.height as f32);
+        Some((plugin.clone(), runtime.clone(), size))
     }
 
     pub(crate) fn is_panel_open(&self, plugin: &PluginId) -> bool {
         self.open_surfaces
             .iter()
-            .any(|(slot, surface)| &slot.plugin == plugin && surface == Surface::Panel.as_str())
+            .any(|(owner, surface)| owner == plugin && surface == Surface::Panel.as_str())
     }
 
-    fn live_render_ctx<'a>(
-        &'a self,
-        slot: &'a SlotKey,
-        loaded: &LoadedVm,
-        with_artwork: bool,
-    ) -> RenderCtx<'a> {
+    fn live_render_ctx<'a>(&'a self, plugin: &'a PluginId, with_artwork: bool) -> RenderCtx<'a> {
         RenderCtx {
-            sink: Some(self.ui_event_sink(slot)),
+            sink: Some(self.ui_event_sink(plugin)),
             symbols: Some(&self.symbol_resolver),
             artwork_cache: with_artwork.then_some(&self.artwork_cache),
             artwork_url: with_artwork
                 .then_some(self.last_artwork_url.as_deref())
                 .flatten(),
             icon_cache: Some(&self.icon_cache),
-            failure_sink: Some((slot, loaded.vm_id, &self.render_failures)),
-            panel_open: self.is_panel_open(&slot.plugin),
+            panel_open: self.is_panel_open(plugin),
         }
     }
 
@@ -268,13 +233,13 @@ impl ShellDriver {
                 .h_full()
                 .center_y()
                 .gap(item_gap);
-            if let Some(slots) = self.bar_slots.get(&section) {
-                for key in slots {
-                    if let Some(loaded) = self.vms.get(key) {
-                        group = group.child(loaded.runtime.render_bar_el(
-                            &key.plugin,
+            if let Some(ids) = self.bar_plugins.get(&section) {
+                for id in ids {
+                    if let Some(rt) = self.plugins.get(id) {
+                        group = group.child(rt.render_bar_el(
+                            id,
                             &self.theme_tokens,
-                            self.live_render_ctx(key, loaded, false),
+                            self.live_render_ctx(id, false),
                         ));
                     }
                 }
@@ -282,9 +247,9 @@ impl ShellDriver {
             group
         };
         let has_vms = |section: BarSection| {
-            self.bar_slots
+            self.bar_plugins
                 .get(&section)
-                .is_some_and(|slots| slots.iter().any(|k| self.vms.contains_key(k)))
+                .is_some_and(|ids| ids.iter().any(|k| self.plugins.contains_key(k)))
         };
         build_bar_el(display, theme, height, render_sec, has_vms)
     }
@@ -311,15 +276,15 @@ impl ShellDriver {
     /// Renders a named plugin surface into a Rune `El`.
     pub fn render_surface<S: 'static>(
         &self,
-        slot: &SlotKey,
+        plugin: &PluginId,
         surface: &str,
         _cx: &rune::Cx<S>,
     ) -> rune::El {
-        self.vms.get(slot).map_or_else(rune::el, |loaded| {
-            loaded.runtime.render_surface_el(
+        self.plugins.get(plugin).map_or_else(rune::el, |runtime| {
+            runtime.render_surface_el(
                 surface,
                 &self.theme_tokens,
-                self.live_render_ctx(slot, loaded, true),
+                self.live_render_ctx(plugin, true),
             )
         })
     }

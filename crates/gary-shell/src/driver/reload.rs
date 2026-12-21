@@ -4,20 +4,14 @@ use std::collections::{BTreeMap, VecDeque};
 
 use gary_config::{PluginManifest, ShellConfig};
 use gary_core::Event;
-use gary_protocol::Request;
-use gary_types::{BarSection, Instant, PluginId, PluginKind, SlotKey, WallTime};
+use gary_types::{BarSection, Instant, PluginId, WallTime};
 
 use crate::disk::load_disk_state;
 use crate::driver::state::ThemeSource;
 use crate::driver::{ShellDriver, ShellDriverError};
 
 impl ShellDriver {
-    /// Reloads config, theme, and palette from disk into `Shell`, keeping compiled-in widgets.
-    ///
-    /// When `ThemeSource::DaemonPreview` is active, keeps the live preview theme so background
-    /// file watches never clobber uncommitted `garyd` previews. Skips redundant `ConfigReloaded`
-    /// work when disk state matches what is already applied, and uses lightweight
-    /// [`Event::ThemeApplied`] when only the theme changed.
+    /// Reloads config, theme, and palette from disk into `Shell`.
     pub fn reload_from_disk(
         &mut self,
         now: Instant,
@@ -87,33 +81,7 @@ impl ShellDriver {
             return Ok(());
         }
 
-        let prev_settings = self.shell.config().settings.clone();
-        let next_settings = disk.config.settings.clone();
-        let next_enabled = disk.config.enabled.clone();
-        let prev_catalog = self.shell.catalog();
-        let changed_plugins: Vec<PluginId> = next_enabled
-            .iter()
-            .filter(|id| {
-                if !self.has_plugin_vm(id) {
-                    return false;
-                }
-                let settings_changed = prev_settings.get(*id) != next_settings.get(*id);
-                let bindings_changed = match (prev_catalog.get(*id), next_catalog.get(*id)) {
-                    (Some(prev), Some(next)) => {
-                        prev.uses != next.uses
-                            || prev.subscribes != next.subscribes
-                            || prev.entry_points != next.entry_points
-                            || prev.kinds != next.kinds
-                    }
-                    (None, Some(_)) | (Some(_), None) => true,
-                    (None, None) => false,
-                };
-                settings_changed || bindings_changed
-            })
-            .cloned()
-            .collect();
-
-        self.bar_slots = build_bar_slots(&disk.config);
+        self.bar_plugins = build_bar_plugins(&disk.config);
         if theme_changed {
             self.sync_theme(&effective_theme);
         }
@@ -126,34 +94,15 @@ impl ShellDriver {
         if theme_changed {
             self.invalidate_theme_views();
         }
-        for plugin_id in changed_plugins {
-            let Some(req_id) = self.req_tokens.issue_request() else {
-                break;
-            };
-            queue.push_back(Event::IpcRequest {
-                id: req_id,
-                request: Request::ReloadPlugins {
-                    plugin: Some(plugin_id),
-                },
-            });
-        }
         Ok(())
     }
 }
 
-pub(crate) fn build_bar_slots(config: &ShellConfig) -> BTreeMap<BarSection, Vec<SlotKey>> {
+pub(crate) fn build_bar_plugins(config: &ShellConfig) -> BTreeMap<BarSection, Vec<PluginId>> {
     let mut out = BTreeMap::new();
     for section in BarSection::ALL {
-        let slots = config
-            .bar
-            .get(&section)
-            .map(|ids| {
-                ids.iter()
-                    .map(|id| SlotKey::new(id.clone(), PluginKind::BarWidget))
-                    .collect()
-            })
-            .unwrap_or_default();
-        out.insert(section, slots);
+        let ids = config.bar.get(&section).cloned().unwrap_or_default();
+        out.insert(section, ids);
     }
     out
 }

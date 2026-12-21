@@ -4,7 +4,7 @@ use std::error::Error;
 use std::fmt;
 use std::time::Duration;
 
-use gary_types::{Permission, PluginId, SurfaceAddress};
+use gary_types::{Permission, SurfaceAddress};
 use serde::{Deserialize, Serialize};
 
 /// Hard maximum size for a single NDJSON IPC message (1 MiB).
@@ -46,10 +46,6 @@ pub enum Request {
     },
     Toggle {
         target: SurfaceAddress,
-    },
-    ReloadPlugins {
-        #[serde(default)]
-        plugin: Option<PluginId>,
     },
     ReloadConfig,
     ApplyTheme {

@@ -5,13 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use gary_config::{
-    GaryPaths, ManifestError, Palette, PaletteError, PluginManifest, ShellConfig, ShellConfigError,
-    Theme, ThemeError,
+    GaryPaths, Palette, PaletteError, ShellConfig, ShellConfigError, Theme, ThemeError,
 };
-use gary_types::{
-    BarSection, CapabilityName, ColorError, Hotkey, MediaKey, PluginId, PluginKind, PluginOrigin,
-    Rgba, SurfaceName, Topic, TopicCapability,
-};
+use gary_types::{BarSection, ColorError, PluginId, Rgba};
 use tear_pbt::prelude::*;
 
 fn plugin_id_gen() -> Gen<PluginId> {
@@ -39,77 +35,6 @@ fn palette_gen() -> Gen<Palette> {
             }
         }
         Palette::parse_toml(&lines.join("\n")).unwrap_or_default()
-    })
-}
-
-fn manifest_gen() -> Gen<PluginManifest> {
-    let kinds_gen = gens::vec(gens::constant_from(PluginKind::ALL), 1..=3);
-    let cap_gen = gens::constant_from(CapabilityName::ALL);
-    let ext_gen = gens::constant_from([".ts", ".tsx", ".js", ".jsx", ".wasm"]);
-    let mk_gen = gens::option(gens::constant_from(MediaKey::ALL));
-    let hk_gen = gens::option(gens::constant_from(["cmd+a", "ctrl+alt+space", "hyper+m"]));
-    gens::tuple((
-        plugin_id_gen(),
-        gens::bool_with_prob(0.15),
-        kinds_gen,
-        ext_gen,
-        cap_gen,
-        mk_gen,
-        hk_gen,
-    ))
-    .map(|(mut id, is_builtin, kind_list, ext, cap, mk, hk)| {
-        let origin = if id.is_reserved() || is_builtin {
-            id = PluginId::builtin("sample").unwrap_or(id);
-            PluginOrigin::Builtin
-        } else {
-            PluginOrigin::User
-        };
-        let kinds: BTreeSet<PluginKind> = kind_list.into_iter().collect();
-        let mut entry_points = BTreeMap::new();
-        let mut surfaces = BTreeMap::new();
-        let mut uses = BTreeMap::new();
-        let mut subscribes = BTreeMap::new();
-        for (idx, &kind) in kinds.iter().enumerate() {
-            entry_points.insert(kind, format!("{}{ext}", kind.as_str()));
-            if kind.is_surface() {
-                let mut set = BTreeSet::new();
-                if let Ok(parsed) = SurfaceName::parse(&format!("surf-{idx}")) {
-                    set.insert(parsed);
-                }
-                surfaces.insert(kind, set);
-            }
-            if cap.has_host_service() {
-                uses.insert(kind, [cap].into_iter().collect());
-            }
-            if let Ok(tc) = TopicCapability::new(CapabilityName::Clock) {
-                subscribes.insert(kind, [Topic::Capability(tc)].into_iter().collect());
-            }
-        }
-        let mut hotkeys = BTreeMap::new();
-        if let Some(raw_hk) = hk
-            && let Ok(parsed) = Hotkey::parse(raw_hk)
-        {
-            hotkeys.insert("toggle".to_owned(), parsed);
-        }
-        let mut mediakeys = BTreeSet::new();
-        if let Some(m) = mk {
-            mediakeys.insert(m);
-        }
-        PluginManifest {
-            schema_version: 2,
-            id: id.clone(),
-            name: id.to_string(),
-            origin,
-            kinds,
-            entry_points,
-            uses,
-            subscribes,
-            surfaces,
-            hotkeys,
-            mediakeys,
-            keep_loaded: BTreeSet::new(),
-            default_settings: BTreeMap::new(),
-        }
     })
 }
 
@@ -158,105 +83,12 @@ fn palette_toml_overrides_builtins_and_keeps_defaults() {
 }
 
 #[tear_pbt::test]
-fn generated_manifests_satisfy_invariants_and_roundtrip_json() {
-    property(manifest_gen(), |_cx, manifest| {
-        prop_assert!(manifest.check_invariants().is_ok());
-        let json = serde_json::to_string(&manifest).expect("serialize");
-        let reparsed = PluginManifest::parse_json(&json, manifest.origin).expect("reparse");
-        prop_assert_eq!(reparsed, manifest);
-    })
-    .check();
-}
-
-#[tear_pbt::test]
 fn generated_shell_configs_satisfy_invariants_and_roundtrip_json() {
     property(shell_config_gen(), |_cx, cfg| {
         prop_assert!(cfg.check_invariants().is_ok());
         let json = serde_json::to_string(&cfg).expect("serialize");
         let reparsed = ShellConfig::parse_json(&json).expect("reparse");
         prop_assert_eq!(reparsed, cfg);
-    })
-    .check();
-}
-
-#[tear_pbt::test]
-fn manifest_entry_points_validate_safe_paths() {
-    let cases = gens::constant_from([
-        ("builtin", true),
-        ("clock", true),
-        ("dir/widget", true),
-        ("a/b/c/widget", true),
-        ("widget.tsx", true),
-        ("..", false),
-        ("../plugin", false),
-        ("dir/../plugin", false),
-        (".", false),
-        ("./plugin", false),
-        ("dir/./plugin", false),
-        ("/", false),
-        ("/plugin", false),
-        ("dir//plugin", false),
-        ("plugin/", false),
-        ("dir\\plugin", false),
-        ("..\\plugin", false),
-        ("\\plugin", false),
-        ("plugin\0name", false),
-        ("plugin\nname", false),
-        ("dir/\0/plugin", false),
-        (" ", false),
-        ("dir/ ", false),
-        ("", false),
-    ]);
-    let origin_gen = gens::constant_from([PluginOrigin::User, PluginOrigin::Builtin]);
-    let kind_gen = gens::constant_from(PluginKind::ALL);
-
-    property(
-        gens::tuple((cases, origin_gen, kind_gen)),
-        |_cx, ((entry, expect_accept), origin, kind)| {
-            let id = match origin {
-                PluginOrigin::User => "user.entry",
-                PluginOrigin::Builtin => "gary.entry",
-            };
-            let kind_str = kind.as_str();
-            let raw = serde_json::json!({
-                "schemaVersion": 2,
-                "id": id,
-                "kinds": [kind_str],
-                "entryPoints": { kind_str: entry }
-            })
-            .to_string();
-
-            let parsed = PluginManifest::parse_json(&raw, origin);
-            if expect_accept {
-                let manifest = parsed.expect("valid entry point must parse");
-                prop_assert!(manifest.check_invariants().is_ok());
-                prop_assert_eq!(
-                    manifest.entry_points.get(&kind).map(String::as_str),
-                    Some(entry)
-                );
-            } else {
-                prop_assert_eq!(
-                    parsed,
-                    Err(ManifestError::InvalidEntryPoint(entry.to_owned())),
-                    "hostile entry point must be rejected: {entry:?}"
-                );
-            }
-        },
-    )
-    .check();
-}
-
-#[tear_pbt::test]
-fn manifest_rejects_non_v2_schema_versions() {
-    property(gens::u32_range(0..=10), |_cx, v| {
-        assume!(v != 2);
-        let raw = format!(
-            r#"{{"schemaVersion":{v},"id":"user.clock","kinds":["bar-widget"],"entryPoints":{{"bar-widget":"widget.tsx"}}}}"#
-        );
-        prop_assert_eq!(
-            PluginManifest::parse_json(&raw, PluginOrigin::User),
-            Err(ManifestError::UnsupportedSchemaVersion(v))
-        );
     })
     .check();
 }
@@ -316,71 +148,6 @@ fn palette_rejects_unaddressable_keys() {
 }
 
 #[test]
-fn manifest_validates_user_reserved_namespace_dotfiles_and_entry_traversal() {
-    let reserved = r#"{
-        "schemaVersion": 2,
-        "id": "gary.clock",
-        "kinds": ["bar-widget"],
-        "entryPoints": { "bar-widget": "widget.tsx" }
-    }"#;
-    assert!(matches!(
-        PluginManifest::parse_json(reserved, PluginOrigin::User),
-        Err(ManifestError::ReservedId(_))
-    ));
-    let builtin = PluginManifest::parse_json(reserved, PluginOrigin::Builtin).expect("builtin ok");
-    builtin.check_invariants().expect("invariants");
-
-    for good_entry in ["builtin", "dist/audio"] {
-        let raw = serde_json::json!({
-            "schemaVersion": 2,
-            "id": "user.widget",
-            "kinds": ["bar-widget"],
-            "entryPoints": { "bar-widget": good_entry }
-        })
-        .to_string();
-        let manifest = PluginManifest::parse_json(&raw, PluginOrigin::User).expect("valid entry");
-        manifest.check_invariants().expect("invariants");
-    }
-
-    for bad_entry in [
-        "",
-        "/abs/entry",
-        "a\\b",
-        "../escape",
-        "sub/./entry",
-        "   ",
-        "a\0b",
-    ] {
-        let raw = serde_json::json!({
-            "schemaVersion": 2,
-            "id": "user.evil",
-            "kinds": ["bar-widget"],
-            "entryPoints": { "bar-widget": bad_entry }
-        })
-        .to_string();
-        assert!(
-            matches!(
-                PluginManifest::parse_json(&raw, PluginOrigin::User),
-                Err(ManifestError::InvalidEntryPoint(_))
-            ),
-            "must reject entry {bad_entry:?}"
-        );
-    }
-
-    let ws_hk = r#"{
-        "schemaVersion": 2,
-        "id": "user.hk",
-        "kinds": ["service"],
-        "entryPoints": { "service": "svc.ts" },
-        "hotkeys": { "   ": "cmd+a" }
-    }"#;
-    assert!(matches!(
-        PluginManifest::parse_json(ws_hk, PluginOrigin::User),
-        Err(ManifestError::InvalidHotkey { .. })
-    ));
-}
-
-#[test]
 fn system_restore_file_roundtrips_and_clears_hermetically() {
     let dir = std::env::temp_dir().join(format!("gary-cfg-restore-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir");
@@ -406,21 +173,6 @@ fn system_restore_file_roundtrips_and_clears_hermetically() {
         None
     );
     drop(std::fs::remove_dir_all(dir));
-}
-
-#[test]
-fn manifest_rejects_topic_only_uses() {
-    let bad_uses = r#"{
-        "schemaVersion": 2,
-        "id": "user.bad",
-        "kinds": ["bar-widget"],
-        "entryPoints": { "bar-widget": "w.tsx" },
-        "uses": ["battery"]
-    }"#;
-    assert!(matches!(
-        PluginManifest::parse_json(bad_uses, PluginOrigin::User),
-        Err(ManifestError::CapabilityWithoutHostService(_))
-    ));
 }
 
 #[test]

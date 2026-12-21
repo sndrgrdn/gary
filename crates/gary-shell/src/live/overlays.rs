@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use gary_types::{BarBackground, DisplayId, MediaKeyEvent, PluginKind, Rect, SurfaceLayer};
+use gary_types::{BarBackground, DisplayId, MediaKeyEvent, Rect, SurfaceLayer};
 use rune::{
     Align, KeyPolicy, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge,
     WindowBackdrop,
@@ -148,7 +148,7 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
             }
         }
         OverlayCommand::MountSurface {
-            slot,
+            plugin,
             surface,
             display,
             layer,
@@ -156,7 +156,7 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
             rect,
         } => {
             let key = SurfaceOverlayKey {
-                slot: slot.clone(),
+                plugin: plugin.clone(),
                 surface: surface.clone(),
                 display: display.clone(),
             };
@@ -226,7 +226,7 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                 (
                     spec,
                     SurfaceOverlayState {
-                        slot,
+                        plugin,
                         surface,
                         bg_tx,
                         app_handle: app_handle_for_surf,
@@ -242,12 +242,12 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                 .insert(key, SurfaceOverlay::Mounted { handle, focusable });
         }
         OverlayCommand::ParkSurface {
-            slot,
+            plugin,
             surface,
             display,
         } => {
             let key = SurfaceOverlayKey {
-                slot,
+                plugin,
                 surface,
                 display,
             };
@@ -261,12 +261,12 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
             }
         }
         OverlayCommand::UnmountSurface {
-            slot,
+            plugin,
             surface,
             display,
         } => {
             let key = SurfaceOverlayKey {
-                slot,
+                plugin,
                 surface,
                 display,
             };
@@ -328,25 +328,18 @@ pub(super) fn retry_media_keys(state: &mut LiveAppState) {
 }
 
 pub(super) fn repaint_dirty_overlays(state: &LiveAppState, dirty_flags: &DirtyOverlays) {
-    if dirty_flags.bar_dirty {
-        if let BuiltinBar::Enabled { overlays } = &state.builtin_bar {
-            for overlay in overlays.values() {
-                overlay.handle.update(|_, tx| {
-                    tx.instant();
-                });
-            }
-        }
-        for (key, overlay) in &state.surface_overlays {
-            if key.slot.kind == PluginKind::Bar && overlay.is_mounted() {
-                overlay.handle().update(|_, tx| {
-                    tx.instant();
-                });
-            }
+    if dirty_flags.bar_dirty
+        && let BuiltinBar::Enabled { overlays } = &state.builtin_bar
+    {
+        for overlay in overlays.values() {
+            overlay.handle.update(|_, tx| {
+                tx.instant();
+            });
         }
     }
     if !dirty_flags.dirty_surfaces.is_empty() {
         for (key, overlay) in &state.surface_overlays {
-            if dirty_flags.dirty_surfaces.contains(&key.slot) && overlay.is_mounted() {
+            if dirty_flags.dirty_surfaces.contains(&key.plugin) && overlay.is_mounted() {
                 if let Some((placement, width, height)) = remeasure_surface(state, key) {
                     overlay.handle().set_placement(Some(placement));
                     overlay.handle().resize((width, height));
@@ -372,9 +365,9 @@ pub(super) fn remeasure_surface(
         .find(|d| d.id == key.display)
         .map_or(gary_types::Point::ZERO, |d| d.frame.origin);
     let fallback = Rect::new(display_origin.x, display_origin.y, 320.0, 200.0);
-    let rect_key = (key.slot.clone(), key.surface.as_str().to_owned());
+    let rect_key = (key.plugin.clone(), key.surface.as_str().to_owned());
     let prev = drv.measured_surface_rects.get(&rect_key).copied();
-    let rect = drv.fit_surface_rect(&key.slot, key.surface.as_str(), &key.display, fallback);
+    let rect = drv.fit_surface_rect(&key.plugin, key.surface.as_str(), &key.display, fallback);
     drv.measured_surface_rects.insert(rect_key, rect);
     let changed = prev.is_none_or(|p| {
         (p.origin.x - rect.origin.x).abs() > 0.5

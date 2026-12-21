@@ -9,8 +9,8 @@ use gary_config::{ManifestError, PluginManifest};
 use gary_types::{
     AirPlayTarget, AudioSnapshot, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
     CapabilityName, ClockSnapshot, FocusSnapshot, InvariantViolation, MediaKey, MediaKeyEvent,
-    NowPlayingSnapshot, PluginId, PluginKind, SurfaceName, Topic, TopicCapability, TopicPayload,
-    WifiNetwork, WifiSnapshot,
+    NowPlayingSnapshot, PluginId, SurfaceName, Topic, TopicCapability, TopicPayload, WifiNetwork,
+    WifiSnapshot,
 };
 
 use crate::effects::{Effect, HostEffect};
@@ -144,53 +144,42 @@ pub trait GaryPlugin: 'static {
 /// Builds a validated [`PluginManifest`] for a compiled-in [`GaryPlugin`].
 pub fn manifest_for<P: GaryPlugin>() -> Result<PluginManifest, ManifestError> {
     let id = PluginId::parse(P::ID).map_err(|_| ManifestError::InvalidId(P::ID.to_owned()))?;
-    let mut kinds = BTreeSet::new();
-    let mut surfaces: BTreeMap<PluginKind, BTreeSet<SurfaceName>> = BTreeMap::new();
+    let mut surfaces = BTreeSet::new();
+    let mut has_bar_item = false;
+    let mut is_osd = false;
 
     for &surface in P::PRESENCE.surfaces() {
         match surface {
-            Surface::MenuBarItem => {
-                kinds.insert(PluginKind::BarWidget);
-            }
+            Surface::MenuBarItem => has_bar_item = true,
             Surface::Panel => {
-                kinds.insert(PluginKind::Panel);
-                surfaces
-                    .entry(PluginKind::Panel)
-                    .or_default()
-                    .insert(SurfaceName::main());
+                surfaces.insert(SurfaceName::main());
             }
             Surface::Osd => {
-                kinds.insert(PluginKind::Overlay);
+                is_osd = true;
                 if let Ok(name) = SurfaceName::parse(surface.as_str()) {
-                    surfaces
-                        .entry(PluginKind::Overlay)
-                        .or_default()
-                        .insert(name);
+                    surfaces.insert(name);
                 }
             }
         }
     }
 
-    let mut uses: BTreeMap<PluginKind, BTreeSet<CapabilityName>> = BTreeMap::new();
-    let mut subscribes: BTreeMap<PluginKind, BTreeSet<Topic>> = BTreeMap::new();
-    if !P::CAPABILITIES.is_empty() {
-        let cap_set: BTreeSet<CapabilityName> = P::CAPABILITIES.iter().copied().collect();
-        for &kind in &kinds {
-            uses.insert(kind, cap_set.clone());
-        }
-    }
-    if !P::SUBSCRIBES.is_empty() {
-        let topic_set: BTreeSet<Topic> = P::SUBSCRIBES
-            .iter()
-            .copied()
-            .map(Topic::Capability)
-            .collect();
-        for &kind in &kinds {
-            subscribes.insert(kind, topic_set.clone());
-        }
-    }
-    let mediakeys: BTreeSet<MediaKey> = P::MEDIA_KEYS.iter().copied().collect();
-    PluginManifest::builtin(id, P::NAME, kinds, uses, subscribes, surfaces, mediakeys)
+    let capabilities: BTreeSet<CapabilityName> = P::CAPABILITIES.iter().copied().collect();
+    let subscribes: BTreeSet<Topic> = P::SUBSCRIBES
+        .iter()
+        .copied()
+        .map(Topic::Capability)
+        .collect();
+    let media_keys: BTreeSet<MediaKey> = P::MEDIA_KEYS.iter().copied().collect();
+    PluginManifest::builtin(
+        id,
+        P::NAME,
+        capabilities,
+        subscribes,
+        media_keys,
+        surfaces,
+        has_bar_item,
+        is_osd,
+    )
 }
 
 /// Object-safe runtime slot hosted by `gary-shell`.

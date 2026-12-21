@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant as StdInstant};
 
 use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, Theme};
-use gary_core::{Effect, Event, Input, Shell};
+use gary_core::{Event, Input, Shell};
 use gary_macos::bench_alloc::{self, CountingAlloc};
 use gary_plugin_sdk::{
     Effect as PluginEffect, GaryPlugin, Input as PluginInput, InvariantViolation, Label,
@@ -34,7 +34,7 @@ use gary_protocol::{LineBuffer, MAX_MESSAGE_BYTES, Request, Response};
 use gary_shell::{BuiltinPlugin, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    CapabilityName, DisplayId, DisplayInfo, Instant, NotchRange, Pid, PluginId, PluginOrigin, Rect,
+    CapabilityName, DisplayId, DisplayInfo, Instant, NotchRange, Pid, PluginId, Rect,
     SurfaceAddress, SurfaceLayer, Topic, TopicCapability, TopicPayload, WallTime,
 };
 use rune::{Env, Runtime};
@@ -172,50 +172,43 @@ fn bench_builtin() -> BuiltinPlugin {
 fn bench_core() -> Vec<BenchResult> {
     let mut results = Vec::new();
     let own_pid = Pid::new(100).unwrap();
-    let mut shell = Shell::new(own_pid, false);
+    let mut shell = Shell::new(own_pid);
     let mut catalog = Vec::new();
     let mut enabled = BTreeSet::new();
     for i in 0..8 {
         let id_str = format!("bench.w{i}");
         let id = PluginId::parse(&id_str).unwrap();
-        enabled.insert(id);
-        let raw = serde_json::json!({
-            "schemaVersion": 2,
-            "id": id_str,
-            "name": id_str,
-            "kinds": ["bar-widget"],
-            "entryPoints": { "bar-widget": "native" },
-            "subscribes": ["clock"]
-        })
-        .to_string();
-        catalog.push(PluginManifest::parse_json(&raw, PluginOrigin::User).unwrap());
+        enabled.insert(id.clone());
+        catalog.push(
+            PluginManifest::builtin(
+                id,
+                id_str,
+                BTreeSet::new(),
+                [Topic::Capability(CLOCK_TOPIC)].into_iter().collect(),
+                BTreeSet::new(),
+                BTreeSet::new(),
+                true,
+                false,
+            )
+            .unwrap(),
+        );
     }
     let config = ShellConfig {
         enabled,
         ..ShellConfig::default()
     };
     let theme = Theme::from_palette(&Palette::default());
-    let start_effects = shell.step(Input {
+    drop(shell.step(Input {
         now: Instant::from_millis(1),
         wall: WallTime::EPOCH,
         event: Event::Started {
             own_pid,
-            drives_system: false,
             displays: sample_displays(),
             config,
             theme,
             catalog,
         },
-    });
-    for eff in start_effects {
-        if let Effect::StartVm { slot, vm, .. } = eff {
-            drop(shell.step(Input {
-                now: Instant::from_millis(2),
-                wall: WallTime::EPOCH,
-                event: Event::VmLoaded { slot, vm },
-            }));
-        }
-    }
+    }));
 
     let mut tick = 10u64;
     let clock_topic = Topic::Capability(CLOCK_TOPIC);

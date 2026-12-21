@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use gary_types::{
     CapabilityName, ColorError, ColorExpr, DisplayId, DisplayInfo, Hotkey, Instant, KeyName,
-    MediaKey, Modifiers, NotchRange, Permission, PluginId, PluginKind, Point, Rect, RestartBudget,
+    MediaKey, Modifiers, NotchRange, Permission, PluginId, Point, Rect, RestartBudget,
     RestartOutcome, Rgba, ScreenSelector, Size, SurfaceAddress, SurfaceName, Topic,
     TopicCapability, WallTime,
 };
@@ -190,18 +190,6 @@ fn surface_address_rejects_extra_colons_and_empty_parts() {
             prop_assert!(SurfaceAddress::parse(&format!("{a}:")).is_err());
         },
     )
-    .check();
-}
-
-#[tear_pbt::test]
-fn plugin_kind_roundtrips() {
-    property(gens::constant_from(PluginKind::ALL), |_cx, kind| {
-        prop_assert_eq!(PluginKind::parse(kind.as_str()), Ok(kind));
-        prop_assert_eq!(
-            kind.hides_on_unhandled_key("escape"),
-            matches!(kind, PluginKind::Menu | PluginKind::Overlay)
-        );
-    })
     .check();
 }
 

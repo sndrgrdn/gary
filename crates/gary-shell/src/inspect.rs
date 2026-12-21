@@ -8,7 +8,7 @@ use crate::driver::ShellDriver;
 use crate::headless::{FrameOptions, HeadlessInteraction, InteractionOutcome, SurfaceSnapshot};
 use gary_plugin_sdk::UiEvent;
 use gary_protocol::{Request, Response};
-use gary_types::{BarSection, Instant, SlotKey, SurfaceAddress, WallTime};
+use gary_types::{BarSection, Instant, PluginId, SurfaceAddress, WallTime};
 
 const CAPTURE_SCALE: f32 = 2.0;
 const TREE_FRAME_OPTS: FrameOptions = FrameOptions {
@@ -111,10 +111,10 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
         .surfaces()
         .mounts()
         .iter()
-        .filter(|(k, _)| k.slot.plugin == target.plugin && k.surface == target.surface)
+        .filter(|(k, _)| k.plugin == target.plugin && k.surface == target.surface)
         .map(|(k, state)| {
             serde_json::json!({
-                "slot": format!("{}:{:?}", k.slot.plugin, k.slot.kind),
+                "plugin": k.plugin.as_str(),
                 "surface": k.surface.as_str(),
                 "display": k.display.as_str(),
                 "state": format!("{state:?}"),
@@ -149,7 +149,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
         "target": target.to_string(),
         "kind": "surface",
         "mounts": mounts,
-        "vmLoaded": driver.has_plugin_vm(&target.plugin),
+        "vmLoaded": driver.has_plugin(&target.plugin),
         "size": size,
         "elements": elements,
         "overflowWarnings": overflow_warnings,
@@ -160,13 +160,13 @@ fn try_interact(
     driver: &mut ShellDriver,
     target: &SurfaceAddress,
     interaction: HeadlessInteraction<'_>,
-) -> Option<InteractionOutcome<(SlotKey, UiEvent)>> {
+) -> Option<InteractionOutcome<(PluginId, UiEvent)>> {
     if is_bar_target(target)
         && let Some(snap) = driver.bar_snapshot(0)
     {
         return Some(driver.headless.interact_bar(snap, interaction));
     }
-    if let Some((slot, runtime, size)) =
+    if let Some((plugin, runtime, size)) =
         driver.resolve_surface_vm(&target.plugin, target.surface.as_str())
     {
         let snap = SurfaceSnapshot {
@@ -181,7 +181,7 @@ fn try_interact(
             events: outcome
                 .events
                 .into_iter()
-                .map(|ev| (slot.clone(), ev))
+                .map(|ev| (plugin.clone(), ev))
                 .collect(),
         });
     }
@@ -192,11 +192,11 @@ fn enqueue_and_respond(
     driver: &mut ShellDriver,
     target: &SurfaceAddress,
     method: &str,
-    events: Vec<(SlotKey, UiEvent)>,
+    events: Vec<(PluginId, UiEvent)>,
 ) -> Response {
     let count = events.len();
-    for (slot, ev) in events {
-        driver.enqueue_ui_event(slot, ev);
+    for (plugin, ev) in events {
+        driver.enqueue_ui_event(plugin, ev);
     }
     Response::ok_json(serde_json::json!({
         "target": target.to_string(),
@@ -258,8 +258,7 @@ fn handle_key(
     key: &str,
 ) -> Response {
     let handled = if key.eq_ignore_ascii_case("escape") && driver.is_surface_mounted(target) {
-        let open = driver.mounted_menu_addresses();
-        driver.dismiss_open_surfaces(now, wall, &open);
+        driver.dismiss_open_surfaces(now, wall);
         true
     } else {
         false
@@ -350,7 +349,7 @@ fn handle_frames(driver: &mut ShellDriver, seconds: u32) -> Response {
     let presents_per_sec: u64 = surfaces.iter().map(|s| s.presents_per_sec).sum();
     Response::ok_json(serde_json::json!({
         "windowSeconds": seconds,
-        "loadedVms": driver.loaded_vm_count(),
+        "loadedVms": driver.loaded_plugin_count(),
         "activeFeeds": driver.active_feed_count(),
         "mountedSurfaces": driver.shell().surfaces().mounts().len(),
         "displays": driver.shell().surfaces().displays().len(),

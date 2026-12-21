@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gary_plugin_sdk::UiEvent;
-use gary_types::{PluginId, PluginKind, SlotKey};
+use gary_types::PluginId;
 use rune::{ElementInfo, Runtime, col};
 
 use crate::driver::RenderCtx;
@@ -58,7 +58,6 @@ impl HeadlessEngine {
                             artwork_cache: artwork_cache.as_ref(),
                             artwork_url: snapshot.artwork_url.as_deref(),
                             icon_cache: icon_cache.as_ref(),
-                            failure_sink: None,
                             panel_open: false,
                         },
                     ))
@@ -73,10 +72,10 @@ impl HeadlessEngine {
         &mut self,
         bar: crate::bar_layout::BarSnapshot,
         interaction: HeadlessInteraction<'_>,
-    ) -> InteractionOutcome<(SlotKey, UiEvent)> {
+    ) -> InteractionOutcome<(PluginId, UiEvent)> {
         let size = ((bar.display.frame.size.width as f32).max(1.0), bar.height);
         let ((w, h), scale, _) = normalize_frame_size(size, 1.0);
-        let collected: Rc<RefCell<Vec<(SlotKey, UiEvent)>>> = Rc::new(RefCell::new(Vec::new()));
+        let collected: Rc<RefCell<Vec<(PluginId, UiEvent)>>> = Rc::new(RefCell::new(Vec::new()));
         let sink_events = Rc::clone(&collected);
         let matched = self.with_runtime(
             (w, h),
@@ -85,10 +84,10 @@ impl HeadlessEngine {
             false,
             Box::new(move |cx| {
                 bar.render_with_sinks(cx, |plugin: &PluginId| {
-                    let slot = SlotKey::new(plugin.clone(), PluginKind::BarWidget);
+                    let id = plugin.clone();
                     let events = Rc::clone(&sink_events);
                     Some(Rc::new(move |ev| {
-                        events.borrow_mut().push((slot.clone(), ev));
+                        events.borrow_mut().push((id.clone(), ev));
                     }))
                 })
             }),

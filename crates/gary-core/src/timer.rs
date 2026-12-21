@@ -1,10 +1,10 @@
-//! Monotonic tokens, VM handles, request IDs, and timer commands.
+//! Monotonic tokens, request IDs, and timer commands.
 
 use std::fmt;
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use gary_types::{DisplayId, SlotKey, SurfaceName};
+use gary_types::{DisplayId, PluginId, SurfaceName};
 
 macro_rules! seq_id {
     ($name:ident, $prefix:literal) => {
@@ -27,7 +27,6 @@ macro_rules! seq_id {
 }
 
 seq_id!(Token, "#");
-seq_id!(VmId, "vm#");
 seq_id!(RequestId, "req#");
 
 /// Deterministic monotonic token generator owned by `Shell`.
@@ -58,12 +57,6 @@ impl Tokens {
         Some(Token(current))
     }
 
-    /// Issues the next unique VM ID, or `None` once the token space is exhausted.
-    #[must_use]
-    pub fn issue_vm(&mut self) -> Option<VmId> {
-        self.issue().map(|token| VmId(token.0))
-    }
-
     /// Issues the next unique request ID, or `None` once the token space is exhausted.
     #[must_use]
     pub fn issue_request(&mut self) -> Option<RequestId> {
@@ -74,9 +67,8 @@ impl Tokens {
 /// Identifies which machine owns an armed timer.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TimerKind {
-    PluginRestart(SlotKey),
     SurfacePark {
-        slot: SlotKey,
+        plugin: PluginId,
         surface: SurfaceName,
         display: DisplayId,
     },

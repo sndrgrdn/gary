@@ -5,14 +5,14 @@ use std::time::Duration;
 
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    DisplayId, Instant, Rect, Rgba, SlotKey, SurfaceLayer, SurfaceName, Topic, TopicPayload,
+    DisplayId, Instant, PluginId, Rect, Rgba, SurfaceLayer, SurfaceName, Topic, TopicPayload,
     WallTime,
 };
 
 use crate::effect::Effect;
 use crate::event::{Event, Input};
 use crate::shell::Shell;
-use crate::timer::{RequestId, TimerCommand, TimerId, VmId};
+use crate::timer::{RequestId, TimerCommand, TimerId};
 
 /// In-memory deterministic simulation that executes [`Shell`] effects and manages virtual time.
 #[derive(Debug, Clone)]
@@ -20,11 +20,10 @@ pub struct SimHost {
     pub now: Instant,
     pub wall: WallTime,
     pub armed_timers: BTreeMap<TimerId, Instant>,
-    pub running_vms: BTreeMap<SlotKey, BTreeSet<VmId>>,
-    pub mounted_surfaces: BTreeMap<(SlotKey, SurfaceName, DisplayId), (SurfaceLayer, bool, Rect)>,
-    pub parked_surfaces: BTreeSet<(SlotKey, SurfaceName, DisplayId)>,
+    pub mounted_surfaces: BTreeMap<(PluginId, SurfaceName, DisplayId), (SurfaceLayer, bool, Rect)>,
+    pub parked_surfaces: BTreeSet<(PluginId, SurfaceName, DisplayId)>,
     pub running_feeds: BTreeSet<Topic>,
-    pub delivered_topics: Vec<(SlotKey, Topic, TopicPayload)>,
+    pub delivered_topics: Vec<(PluginId, Topic, TopicPayload)>,
     pub bar_aside: BTreeMap<DisplayId, bool>,
     pub bar_contrast: BTreeMap<DisplayId, Option<Rgba>>,
     pub ipc_replies: BTreeMap<RequestId, Response>,
@@ -44,7 +43,6 @@ impl SimHost {
             now: Instant::from_millis(1_000),
             wall: WallTime::from_micros(1_700_000_000_000_000),
             armed_timers: BTreeMap::new(),
-            running_vms: BTreeMap::new(),
             mounted_surfaces: BTreeMap::new(),
             parked_surfaces: BTreeSet::new(),
             running_feeds: BTreeSet::new(),
@@ -57,14 +55,6 @@ impl SimHost {
     }
 
     pub fn drive(&mut self, shell: &mut Shell, event: Event) -> Vec<Effect> {
-        if let Event::VmFailed { ref slot, vm, .. } = event
-            && let Some(set) = self.running_vms.get_mut(slot)
-        {
-            set.remove(&vm);
-            if set.is_empty() {
-                self.running_vms.remove(slot);
-            }
-        }
         let effects = shell.step(Input {
             now: self.now,
             wall: self.wall,
@@ -118,48 +108,34 @@ impl SimHost {
                 Effect::Timer(TimerCommand::Cancel(id)) => {
                     self.armed_timers.remove(id);
                 }
-                Effect::StartVm { slot, vm, .. } => {
-                    self.running_vms
-                        .entry(slot.clone())
-                        .or_default()
-                        .insert(*vm);
-                }
-                Effect::StopVm { slot, vm } => {
-                    if let Some(set) = self.running_vms.get_mut(slot) {
-                        set.remove(vm);
-                        if set.is_empty() {
-                            self.running_vms.remove(slot);
-                        }
-                    }
-                }
                 Effect::MountSurface {
-                    slot,
+                    plugin,
                     surface,
                     display,
                     layer,
                     focusable,
                     rect,
                 } => {
-                    let key = (slot.clone(), surface.clone(), display.clone());
+                    let key = (plugin.clone(), surface.clone(), display.clone());
                     self.parked_surfaces.remove(&key);
                     self.mounted_surfaces
                         .insert(key, (*layer, *focusable, *rect));
                 }
                 Effect::ParkSurface {
-                    slot,
+                    plugin,
                     surface,
                     display,
                 } => {
-                    let key = (slot.clone(), surface.clone(), display.clone());
+                    let key = (plugin.clone(), surface.clone(), display.clone());
                     self.mounted_surfaces.remove(&key);
                     self.parked_surfaces.insert(key);
                 }
                 Effect::UnmountSurface {
-                    slot,
+                    plugin,
                     surface,
                     display,
                 } => {
-                    let key = (slot.clone(), surface.clone(), display.clone());
+                    let key = (plugin.clone(), surface.clone(), display.clone());
                     self.mounted_surfaces.remove(&key);
                     self.parked_surfaces.remove(&key);
                 }
@@ -175,9 +151,13 @@ impl SimHost {
                 Effect::StopTopicFeed(topic) => {
                     self.running_feeds.remove(topic);
                 }
-                Effect::DeliverTopic { slot, topic, value } => {
+                Effect::DeliverTopic {
+                    plugin,
+                    topic,
+                    value,
+                } => {
                     self.delivered_topics
-                        .push((slot.clone(), topic.clone(), value.clone()));
+                        .push((plugin.clone(), topic.clone(), value.clone()));
                 }
                 Effect::IpcReply { id, response } => {
                     self.ipc_replies.insert(*id, response.clone());
@@ -189,8 +169,7 @@ impl SimHost {
                 | Effect::SyncBuiltinBar { .. }
                 | Effect::SampleWallpaperBand { .. }
                 | Effect::SyncMediaKeys { .. }
-                | Effect::DispatchMediaKey { .. }
-                | Effect::NotifyPluginDisabled { .. } => {}
+                | Effect::DispatchMediaKey { .. } => {}
             }
         }
     }

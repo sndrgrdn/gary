@@ -96,7 +96,7 @@ fn bench_clock_builtin() -> BuiltinPlugin {
 #[test]
 #[ignore = "run explicitly with --release -- --ignored --nocapture"]
 fn bench_shell_hot_paths() {
-    let mut shell = Shell::new(Pid::new(1).expect("p"), false);
+    let mut shell = Shell::new(Pid::new(1).expect("p"));
     let mut catalog = Vec::new();
     let mut enabled = std::collections::BTreeSet::new();
     for i in 0..10 {
@@ -104,20 +104,16 @@ fn bench_shell_hot_paths() {
         let mf = gary_config::PluginManifest::builtin(
             id.clone(),
             format!("Sub{i}"),
-            [gary_types::PluginKind::Service].into_iter().collect(),
-            std::collections::BTreeMap::new(),
-            [(
-                gary_types::PluginKind::Service,
-                [Topic::Capability(
-                    TopicCapability::new(Cap::Apps).expect("apps"),
-                )]
-                .into_iter()
-                .collect(),
+            std::collections::BTreeSet::new(),
+            [Topic::Capability(
+                TopicCapability::new(Cap::Apps).expect("apps"),
             )]
             .into_iter()
             .collect(),
-            std::collections::BTreeMap::new(),
             std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+            false,
+            false,
         )
         .expect("mf");
         catalog.push(mf);
@@ -128,27 +124,17 @@ fn bench_shell_hot_paths() {
         ..gary_config::ShellConfig::default()
     };
     let theme = gary_config::Theme::from_palette(&gary_config::Palette::default());
-    let effects = shell.step(Input {
+    drop(shell.step(Input {
         now: Instant::from_millis(1),
         wall: WallTime::EPOCH,
         event: Event::Started {
             own_pid: Pid::new(1).expect("p"),
-            drives_system: false,
             displays: vec![],
             config: cfg,
             theme,
             catalog,
         },
-    });
-    for eff in effects {
-        if let gary_core::Effect::StartVm { slot, vm, .. } = eff {
-            drop(shell.step(Input {
-                now: Instant::from_millis(2),
-                wall: WallTime::EPOCH,
-                event: Event::VmLoaded { slot, vm },
-            }));
-        }
-    }
+    }));
     let apps_topic = Topic::Capability(TopicCapability::new(Cap::Apps).expect("tc"));
     let big_items: Vec<serde_json::Value> = (0..500)
         .map(|i| {

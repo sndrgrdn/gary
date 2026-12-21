@@ -323,14 +323,14 @@ fn disabling_plugin_releases_platform_resources() {
         extra_builtins: vec![builtin::<ParityClock>()],
     })
     .expect("boot");
-    assert_eq!(driver.loaded_vm_count(), 1);
+    assert_eq!(driver.loaded_plugin_count(), 1);
     drop(fake.take_mutations());
 
     fs::write(paths.shell_config(), r#"{ "enabled": [] }"#).expect("disable plugin");
     driver
         .reload_from_disk(Instant::from_millis(1_000), WallTime::EPOCH)
         .expect("reload");
-    assert_eq!(driver.loaded_vm_count(), 0);
+    assert_eq!(driver.loaded_plugin_count(), 0);
     let muts = fake.take_mutations();
     assert!(
         muts.iter()

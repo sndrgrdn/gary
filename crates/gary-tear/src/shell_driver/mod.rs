@@ -53,7 +53,6 @@ pub enum DriverAction {
     EscapeKey,
     SetPowerFail { fail: bool },
     ApplyTheme { bg: String },
-    ReloadPlugins,
     ReloadConfigFromDisk { enabled: bool },
     InspectIpc { verb: IpcVerb },
 }
@@ -433,12 +432,6 @@ impl DriverApp {
                 require_ok(resp, &format!("apply-theme({bg})"))?;
                 Ok(json!({ "bg": bg }))
             }
-            DriverAction::ReloadPlugins => {
-                let resp = self.send_ipc(Request::ReloadPlugins { plugin: None })?;
-                require_ok(resp, "reload-plugins-failed")?;
-                let _ = self.drain_new_logs();
-                Ok(json!({ "vms": self.driver.loaded_vm_count() }))
-            }
             DriverAction::ReloadConfigFromDisk { enabled } => {
                 self.enabled = enabled;
                 fs::write(self.paths.shell_config(), shell_config_json(enabled))
@@ -448,7 +441,7 @@ impl DriverApp {
                     .map_err(|e| Failure::assert("reload-disk", e.to_string()))?;
                 drop(self.driver.drain_overlay_commands());
                 let _ = self.drain_new_logs();
-                Ok(json!({ "enabled": enabled, "vms": self.driver.loaded_vm_count() }))
+                Ok(json!({ "enabled": enabled, "plugins": self.driver.loaded_plugin_count() }))
             }
             DriverAction::InspectIpc { verb } => {
                 let req = match verb {
@@ -531,7 +524,7 @@ impl Host for DriverHost {
     fn observe(&self, app: &DriverApp, _ctx: &HostCtx) -> Option<Value> {
         Some(json!({
             "enabled": app.enabled,
-            "vms": app.driver.loaded_vm_count(),
+            "plugins": app.driver.loaded_plugin_count(),
             "feeds": app.driver.active_feed_count(),
             "fail_power": app.fail_power.load(Ordering::Acquire),
             "mounts": app.driver.shell().surfaces().mounts().len(),
@@ -613,7 +606,6 @@ impl Test for ShellDriverTest {
             Choice::exact(DriverAction::ApplyTheme {
                 bg: "none".to_owned(),
             }),
-            Choice::exact(DriverAction::ReloadPlugins),
             Choice::exact(DriverAction::ReloadConfigFromDisk { enabled: false }),
             Choice::exact(DriverAction::ReloadConfigFromDisk { enabled: true }),
             Choice::exact(DriverAction::InspectIpc {
@@ -643,25 +635,25 @@ impl Test for ShellDriverTest {
             PluginId::parse(FIXTURE_ID).map_err(|e| Failure::assert("id", e.to_string()))?;
 
         if app.enabled {
-            if app.driver.loaded_vm_count() != 2 {
+            if app.driver.loaded_plugin_count() != 1 {
                 return Err(Failure::mismatch(
-                    "enabled-two-vms",
-                    2usize,
-                    app.driver.loaded_vm_count(),
+                    "enabled-one-plugin",
+                    1usize,
+                    app.driver.loaded_plugin_count(),
                 ));
             }
-            if !app.driver.has_plugin_vm(&fixture_id) {
+            if !app.driver.has_plugin(&fixture_id) {
                 return Err(Failure::assert(
-                    "enabled-has-fixture-vm",
-                    "tear.fixture missing from loaded VMs while enabled",
+                    "enabled-has-fixture-plugin",
+                    "tear.fixture missing from loaded plugins while enabled",
                 ));
             }
         } else {
-            if app.driver.loaded_vm_count() != 0 {
+            if app.driver.loaded_plugin_count() != 0 {
                 return Err(Failure::mismatch(
-                    "disabled-zero-vms",
+                    "disabled-zero-plugins",
                     0usize,
-                    app.driver.loaded_vm_count(),
+                    app.driver.loaded_plugin_count(),
                 ));
             }
             if app.driver.active_feed_count() != 0 {

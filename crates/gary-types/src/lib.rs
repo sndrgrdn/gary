@@ -22,10 +22,7 @@ pub use geometry::{
     BarBackground, BarSection, DisplayInfo, NotchRange, Point, Rect, ScreenSelector, Size,
     SurfaceLayer,
 };
-pub use id::{
-    DisplayId, IdError, Pid, PluginId, PluginKind, PluginOrigin, SlotKey, SurfaceAddress,
-    SurfaceName,
-};
+pub use id::{DisplayId, IdError, Pid, PluginId, SurfaceAddress, SurfaceName};
 pub use input::{
     CAPS_LOCK_KEYCODE, F18_KEYCODE, HID_USAGE_CAPS_LOCK, HID_USAGE_F18, Hotkey, HyperKeyDecision,
     HyperKeyEvent, HyperKeyGate, HyperKeyMapping, HyperKeySpec, HyperKeyTap, HyperKeyTrigger,

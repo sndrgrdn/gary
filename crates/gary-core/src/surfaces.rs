@@ -1,12 +1,12 @@
-//! M2 `SurfaceManager`: per-(SlotKey, SurfaceName, DisplayId) mount/park/unmount lifecycle.
+//! M2 `SurfaceManager`: per-(PluginId, SurfaceName, DisplayId) mount/park/unmount lifecycle.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use gary_types::{
-    DisplayId, DisplayInfo, InvariantViolation, Pid, PluginKind, Rect, SlotKey, SurfaceLayer,
-    SurfaceName, ensure,
+    DisplayId, DisplayInfo, InvariantViolation, Pid, PluginId, Rect, SurfaceLayer, SurfaceName,
+    ensure,
 };
 
 use crate::effect::Effect;
@@ -17,7 +17,7 @@ const PARK_TTL: Duration = Duration::from_secs(60);
 /// Key identifying one mounted or parked surface instance on a display.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MountKey {
-    pub slot: SlotKey,
+    pub plugin: PluginId,
     pub surface: SurfaceName,
     pub display: DisplayId,
 }
@@ -35,7 +35,7 @@ pub enum MountState {
     },
 }
 
-/// M2 state machine managing live/parked overlays, menu click-outside monitoring, and focus return.
+/// M2 state machine managing live/parked overlays and focus return.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceManager {
     own_pid: Pid,
@@ -76,7 +76,6 @@ impl SurfaceManager {
         self.displays = deduped;
         self.focused_display = focused.filter(|id| seen.contains(id));
 
-        let was = self.has_mounted_menu();
         let vanished: Vec<Arc<MountKey>> = self
             .mounts
             .keys()
@@ -86,7 +85,6 @@ impl SurfaceManager {
         for key in vanished {
             self.unmount_key(key.as_ref(), true, effects);
         }
-        self.sync_click_monitor(was, effects);
     }
 
     /// Mounts (or unparks / updates) a surface on `display`; rejects invalid rectangles.
@@ -102,7 +100,6 @@ impl SurfaceManager {
             return;
         }
         let key = Arc::new(key);
-        let was = self.has_mounted_menu();
         let parked = match self.mounts.get(key.as_ref()) {
             Some(MountState::Parked { token }) => Some(*token),
             Some(MountState::Mounted { .. }) | None => None,
@@ -110,7 +107,7 @@ impl SurfaceManager {
         if let Some(token) = parked {
             effects.push(Effect::Timer(TimerCommand::Cancel(TimerId {
                 kind: TimerKind::SurfacePark {
-                    slot: key.slot.clone(),
+                    plugin: key.plugin.clone(),
                     surface: key.surface.clone(),
                     display: key.display.clone(),
                 },
@@ -131,14 +128,13 @@ impl SurfaceManager {
             self.transfer_or_restore_focus(effects);
         }
         effects.push(Effect::MountSurface {
-            slot: key.slot.clone(),
+            plugin: key.plugin.clone(),
             surface: key.surface.clone(),
             display: key.display.clone(),
             layer,
             focusable,
             rect,
         });
-        self.sync_click_monitor(was, effects);
     }
 
     /// Hides a mounted surface into `Parked` for 60s before final teardown.
@@ -150,21 +146,20 @@ impl SurfaceManager {
         let Some(token) = tokens.issue() else {
             return;
         };
-        let was = self.has_mounted_menu();
         self.mounts
             .insert(Arc::clone(&stored_key), MountState::Parked { token });
         if self.focused_mount.as_deref() == Some(key) {
             self.transfer_or_restore_focus(effects);
         }
         effects.push(Effect::ParkSurface {
-            slot: stored_key.slot.clone(),
+            plugin: stored_key.plugin.clone(),
             surface: stored_key.surface.clone(),
             display: stored_key.display.clone(),
         });
         effects.push(Effect::Timer(TimerCommand::Arm {
             id: TimerId {
                 kind: TimerKind::SurfacePark {
-                    slot: stored_key.slot.clone(),
+                    plugin: stored_key.plugin.clone(),
                     surface: stored_key.surface.clone(),
                     display: stored_key.display.clone(),
                 },
@@ -172,11 +167,9 @@ impl SurfaceManager {
             },
             after: PARK_TTL,
         }));
-        self.sync_click_monitor(was, effects);
     }
 
     /// Expires a parked surface if its token matches; stale tokens are ignored.
-    /// Does NOT emit a spurious Cancel for the timer that just fired.
     pub fn on_park_expired(&mut self, key: &MountKey, token: Token, effects: &mut Vec<Effect>) {
         if !matches!(
             self.mounts.get(key),
@@ -184,12 +177,10 @@ impl SurfaceManager {
         ) {
             return;
         }
-        let was = self.has_mounted_menu();
         self.unmount_key(key, false, effects);
-        self.sync_click_monitor(was, effects);
     }
 
-    /// Unmounts every surface for which `keep` returns `false` (e.g. removed from manifest).
+    /// Unmounts every surface for which `keep` returns `false`.
     pub fn retain_declared(
         &mut self,
         mut keep: impl FnMut(&MountKey) -> bool,
@@ -201,48 +192,39 @@ impl SurfaceManager {
             .filter(|key| !keep(key.as_ref()))
             .cloned()
             .collect();
-        let was = self.has_mounted_menu();
         for key in removed {
             self.unmount_key(key.as_ref(), true, effects);
         }
-        self.sync_click_monitor(was, effects);
     }
 
-    /// Unmounts every surface belonging to `slot` (for example on slot stop or disable).
-    pub fn unmount_slot(&mut self, slot: &SlotKey, effects: &mut Vec<Effect>) {
-        self.retain_declared(|key| &key.slot != slot, effects);
+    /// Unmounts every surface belonging to `plugin`.
+    pub fn unmount_plugin(&mut self, plugin: &PluginId, effects: &mut Vec<Effect>) {
+        self.retain_declared(|key| &key.plugin != plugin, effects);
     }
 
-    /// Unmounts every surface across all slots on shutdown.
+    /// Unmounts every surface across all plugins on shutdown.
     pub fn unmount_all(&mut self, effects: &mut Vec<Effect>) {
         self.retain_declared(|_| false, effects);
     }
 
-    /// Parks all mounted `Menu` surfaces on a click outside.
+    /// Parks all mounted focusable panel surfaces on a click outside.
     pub fn on_click_outside(&mut self, tokens: &mut Tokens, effects: &mut Vec<Effect>) {
-        let menus: Vec<Arc<MountKey>> = self
+        let panels: Vec<Arc<MountKey>> = self
             .mounts
             .iter()
-            .filter(|(key, state)| {
-                key.slot.kind == PluginKind::Menu && matches!(state, MountState::Mounted { .. })
+            .filter(|(_, state)| {
+                matches!(
+                    state,
+                    MountState::Mounted {
+                        focusable: true,
+                        ..
+                    }
+                )
             })
             .map(|(key, _)| Arc::clone(key))
             .collect();
-        for key in menus {
+        for key in panels {
             self.park(key.as_ref(), tokens, effects);
-        }
-    }
-
-    /// Handles an unhandled key; Escape hides `Menu` and `Overlay` surfaces only.
-    pub fn on_unhandled_key(
-        &mut self,
-        key: &MountKey,
-        key_name: &str,
-        tokens: &mut Tokens,
-        effects: &mut Vec<Effect>,
-    ) {
-        if key.slot.kind.hides_on_unhandled_key(key_name) {
-            self.park(key, tokens, effects);
         }
     }
 
@@ -271,13 +253,6 @@ impl SurfaceManager {
     #[must_use]
     pub fn mounts(&self) -> &BTreeMap<Arc<MountKey>, MountState> {
         &self.mounts
-    }
-
-    #[must_use]
-    pub fn has_mounted_menu(&self) -> bool {
-        self.mounts.iter().any(|(key, state)| {
-            key.slot.kind == PluginKind::Menu && matches!(state, MountState::Mounted { .. })
-        })
     }
 
     fn transfer_or_restore_focus(&mut self, effects: &mut Vec<Effect>) {
@@ -309,7 +284,7 @@ impl SurfaceManager {
         if cancel_timer && let MountState::Parked { token } = state {
             effects.push(Effect::Timer(TimerCommand::Cancel(TimerId {
                 kind: TimerKind::SurfacePark {
-                    slot: key.slot.clone(),
+                    plugin: key.plugin.clone(),
                     surface: key.surface.clone(),
                     display: key.display.clone(),
                 },
@@ -320,13 +295,11 @@ impl SurfaceManager {
             self.transfer_or_restore_focus(effects);
         }
         effects.push(Effect::UnmountSurface {
-            slot: key.slot.clone(),
+            plugin: key.plugin.clone(),
             surface: key.surface.clone(),
             display: key.display.clone(),
         });
     }
-
-    fn sync_click_monitor(&mut self, _was: bool, _effects: &mut Vec<Effect>) {}
 
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         let mut display_ids = BTreeSet::new();
@@ -346,7 +319,7 @@ impl SurfaceManager {
             })?;
             if let MountState::Mounted { rect, .. } = state {
                 ensure(rect.is_valid(), "SurfaceManager", || {
-                    format!("mount for {} has invalid rect {rect:?}", key.slot)
+                    format!("mount for {} has invalid rect {rect:?}", key.plugin)
                 })?;
             }
         }

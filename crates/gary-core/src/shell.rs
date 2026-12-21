@@ -1,18 +1,15 @@
 //! M0 `Shell`: root coordinator owning every pure shell machine with one total `step(Input) -> Vec<Effect>`.
-//!
-//! Permissions are handled in their own dedicated flat layer (`PermissionsPort`), completely
-//! decoupled from `Shell` and plugin catalogs.
 
 mod ipc;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_protocol::ProcessExit;
 use gary_types::{
-    BarBackground, InvariantViolation, Pid, PluginId, Rect, Rgba, ScreenSelector, SlotKey,
-    SurfaceAddress, SurfaceLayer, ensure,
+    BarBackground, InvariantViolation, Pid, PluginId, Rect, Rgba, ScreenSelector, SurfaceAddress,
+    SurfaceLayer, ensure,
 };
 
 use crate::bar::{BarController, MenuBarReveal};
@@ -20,7 +17,6 @@ use crate::diagnostics::Diagnostics;
 use crate::effect::Effect;
 use crate::event::{Event, Input};
 use crate::input_gates::InputGates;
-use crate::plugin_slots::PluginSlots;
 use crate::state_hub::StateHub;
 use crate::surfaces::{MountKey, SurfaceManager};
 use crate::timer::{TimerId, TimerKind, Tokens};
@@ -33,7 +29,7 @@ pub enum ShellPhase {
     ShuttingDown,
 }
 
-/// M0 root pure shell state machine (single source of truth for config, theme, catalog, and slots).
+/// M0 root pure shell state machine (single source of truth for config, theme, catalog, and plugins).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shell {
     phase: ShellPhase,
@@ -42,7 +38,7 @@ pub struct Shell {
     palette: Palette,
     theme: Theme,
     catalog: BTreeMap<PluginId, PluginManifest>,
-    slots: PluginSlots,
+    active_plugins: BTreeSet<PluginId>,
     surfaces: SurfaceManager,
     bar: BarController,
     reveal: MenuBarReveal,
@@ -54,7 +50,7 @@ pub struct Shell {
 impl Shell {
     /// Creates a booting shell coordinator ready to receive [`Event::Started`].
     #[must_use]
-    pub fn new(own_pid: Pid, _drives_system: bool) -> Self {
+    pub fn new(own_pid: Pid) -> Self {
         let palette = Palette::default();
         let theme = Theme::from_palette(&palette);
         let fg = theme
@@ -69,7 +65,7 @@ impl Shell {
             palette,
             theme,
             catalog: BTreeMap::new(),
-            slots: PluginSlots::new(),
+            active_plugins: BTreeSet::new(),
             surfaces: SurfaceManager::new(own_pid),
             bar: BarController::new(BarBackground::Glassy, fg),
             reveal: MenuBarReveal::new(),
@@ -134,26 +130,6 @@ impl Shell {
             Event::WallpaperBandSampled { display, average } => {
                 self.bar
                     .on_wallpaper_sampled(&display, average, &mut effects);
-            }
-            Event::VmLoaded { slot, vm } => {
-                let accepted = self.slots.on_vm_loaded(&slot, vm, &mut effects);
-                if accepted {
-                    self.sync_slot_subscriptions(&slot, &mut effects);
-                    self.sync_input_gates(&mut effects);
-                    self.sync_bar(&mut effects);
-                }
-            }
-            Event::VmFailed { slot, vm, reason } => {
-                let took_down =
-                    self.slots
-                        .on_vm_failed(&slot, vm, reason, now, &mut self.tokens, &mut effects);
-                if took_down {
-                    self.surfaces.unmount_slot(&slot, &mut effects);
-                    self.hub.unsubscribe_all(&slot, &mut effects);
-                    self.input_gates.remove_slot(&slot, &mut effects);
-                    self.sync_input_gates(&mut effects);
-                    self.sync_bar(&mut effects);
-                }
             }
             Event::ShowSurface {
                 address,
@@ -232,56 +208,49 @@ impl Shell {
         self.theme = theme;
         self.catalog = catalog.into_iter().map(|m| (m.id.clone(), m)).collect();
 
-        let stopped = self.slots.sync_catalog(
-            &self.config.enabled,
-            &self.catalog,
-            &mut self.tokens,
-            effects,
-        );
-        for slot in stopped {
-            self.surfaces.unmount_slot(&slot, effects);
-            self.hub.unsubscribe_all(&slot, effects);
-            self.input_gates.remove_slot(&slot, effects);
+        let next_active: BTreeSet<PluginId> = self
+            .config
+            .enabled
+            .iter()
+            .filter(|id| self.catalog.contains_key(*id))
+            .cloned()
+            .collect();
+        let removed: Vec<PluginId> = self
+            .active_plugins
+            .difference(&next_active)
+            .cloned()
+            .collect();
+        for plugin in removed {
+            self.surfaces.unmount_plugin(&plugin, effects);
+            self.hub.unsubscribe_all(&plugin, effects);
         }
+        self.active_plugins = next_active;
 
         let catalog = &self.catalog;
+        let active = &self.active_plugins;
         self.surfaces.retain_declared(
             |key| {
-                catalog
-                    .get(&key.slot.plugin)
-                    .and_then(|manifest| manifest.surfaces.get(&key.slot.kind))
-                    .is_some_and(|names| names.contains(&key.surface))
+                active.contains(&key.plugin)
+                    && catalog
+                        .get(&key.plugin)
+                        .is_some_and(|manifest| manifest.surfaces.contains(&key.surface))
             },
             effects,
         );
 
-        let running_slots = self.slots.running_slots();
-        for slot in &running_slots {
-            self.sync_slot_subscriptions(slot, effects);
+        for plugin in &self.active_plugins {
+            if let Some(manifest) = self.catalog.get(plugin) {
+                self.hub
+                    .set_subscriptions(plugin, &manifest.subscribes, effects);
+            }
         }
 
-        self.sync_input_gates(effects);
+        self.input_gates
+            .sync_catalog(&self.active_plugins, &self.catalog, effects);
         if !self.config.reveal_menu_bar {
             self.reveal.restore_all(effects);
         }
         self.sync_bar(effects);
-    }
-
-    fn sync_input_gates(&mut self, effects: &mut Vec<Effect>) {
-        let running = self.slots.running_slots();
-        self.input_gates
-            .sync_catalog(&self.config.enabled, &self.catalog, &running, effects);
-    }
-
-    fn sync_slot_subscriptions(&mut self, slot: &SlotKey, effects: &mut Vec<Effect>) {
-        if let Some(manifest) = self.catalog.get(&slot.plugin) {
-            let wanted = manifest
-                .subscribes
-                .get(&slot.kind)
-                .cloned()
-                .unwrap_or_default();
-            self.hub.set_subscriptions(slot, &wanted, effects);
-        }
     }
 
     fn sync_bar(&mut self, effects: &mut Vec<Effect>) {
@@ -307,14 +276,12 @@ impl Shell {
         );
     }
 
-    fn find_surface_slot(&self, addr: &SurfaceAddress) -> Option<SlotKey> {
-        let manifest = self.catalog.get(&addr.plugin)?;
-        for (&kind, names) in &manifest.surfaces {
-            if names.contains(&addr.surface) {
-                return Some(SlotKey::new(addr.plugin.clone(), kind));
-            }
-        }
-        None
+    fn has_declared_surface(&self, addr: &SurfaceAddress) -> bool {
+        self.active_plugins.contains(&addr.plugin)
+            && self
+                .catalog
+                .get(&addr.plugin)
+                .is_some_and(|m| m.surfaces.contains(&addr.surface))
     }
 
     fn show_surface(
@@ -325,9 +292,9 @@ impl Shell {
         focusable: bool,
         effects: &mut Vec<Effect>,
     ) -> Result<(), String> {
-        let Some(slot) = self.find_surface_slot(addr) else {
+        if !self.has_declared_surface(addr) {
             return Err(format!("unknown surface {}:{}", addr.plugin, addr.surface));
-        };
+        }
         let targets = ScreenSelector::Focused
             .select(self.surfaces.displays(), self.surfaces.focused_display());
         let Some(display) = targets.first() else {
@@ -344,24 +311,23 @@ impl Shell {
             return Err("surface rect is invalid".into());
         }
         let key = MountKey {
-            slot: slot.clone(),
+            plugin: addr.plugin.clone(),
             surface: addr.surface.clone(),
             display: display.id.clone(),
         };
-        self.slots.ensure_loaded(&slot, &mut self.tokens, effects)?;
         self.surfaces.mount(key, layer, focusable, rect, effects);
         Ok(())
     }
 
     fn hide_surface(&mut self, addr: &SurfaceAddress, effects: &mut Vec<Effect>) {
-        let Some(slot) = self.find_surface_slot(addr) else {
+        if !self.has_declared_surface(addr) {
             return;
-        };
+        }
         let matching: Vec<Arc<MountKey>> = self
             .surfaces
             .mounts()
             .keys()
-            .filter(|key| key.slot == slot && key.surface == addr.surface)
+            .filter(|key| key.plugin == addr.plugin && key.surface == addr.surface)
             .cloned()
             .collect();
         for key in matching {
@@ -371,17 +337,13 @@ impl Shell {
 
     fn handle_timer(&mut self, timer: TimerId, effects: &mut Vec<Effect>) {
         match timer.kind {
-            TimerKind::PluginRestart(slot) => {
-                self.slots
-                    .on_restart_timer(&slot, timer.token, &mut self.tokens, effects);
-            }
             TimerKind::SurfacePark {
-                slot,
+                plugin,
                 surface,
                 display,
             } => {
                 let key = MountKey {
-                    slot,
+                    plugin,
                     surface,
                     display,
                 };
@@ -398,12 +360,12 @@ impl Shell {
         self.reveal.restore_all(effects);
         self.bar.shutdown(effects);
         self.surfaces.unmount_all(effects);
-        let all_slots: Vec<SlotKey> = self.slots.slots().keys().cloned().collect();
-        for slot in &all_slots {
-            self.hub.unsubscribe_all(slot, effects);
+        let all_plugins: Vec<PluginId> = self.active_plugins.iter().cloned().collect();
+        for plugin in &all_plugins {
+            self.hub.unsubscribe_all(plugin, effects);
         }
+        self.active_plugins.clear();
         self.input_gates.clear(effects);
-        self.slots.stop_all(effects);
         effects.push(Effect::Exit(exit));
     }
 
@@ -433,8 +395,8 @@ impl Shell {
     }
 
     #[must_use]
-    pub const fn slots(&self) -> &PluginSlots {
-        &self.slots
+    pub const fn active_plugins(&self) -> &BTreeSet<PluginId> {
+        &self.active_plugins
     }
 
     #[must_use]
@@ -464,7 +426,6 @@ impl Shell {
 
     /// Checks every sub-machine's invariants and cross-machine invariants.
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        self.slots.check_invariants()?;
         self.surfaces.check_invariants()?;
         self.bar.check_invariants()?;
         self.reveal.check_invariants()?;
@@ -472,6 +433,14 @@ impl Shell {
         self.input_gates.check_invariants()?;
         self.diagnostics.check_invariants()?;
 
+        for plugin in &self.active_plugins {
+            ensure(self.catalog.contains_key(plugin), "Shell", || {
+                format!("active plugin {plugin} is not in catalog")
+            })?;
+            ensure(self.config.enabled.contains(plugin), "Shell", || {
+                format!("active plugin {plugin} is not enabled")
+            })?;
+        }
         let valid_displays = self.surfaces.display_ids();
         for display in self.reveal.aside_displays().keys() {
             ensure(valid_displays.contains(display), "Shell", || {
@@ -479,18 +448,15 @@ impl Shell {
             })?;
         }
         for subs in self.hub.subscribers().values() {
-            for slot in subs {
-                ensure(self.slots.is_running(slot), "Shell", || {
-                    format!("StateHub subscriber {slot} is not a running slot")
+            for plugin in subs {
+                ensure(self.active_plugins.contains(plugin), "Shell", || {
+                    format!("StateHub subscriber {plugin} is not active")
                 })?;
             }
         }
-        for slot in self.input_gates.target_slots() {
-            ensure(self.catalog.contains_key(&slot.plugin), "Shell", || {
-                format!("InputGates target {slot} is not in the catalog")
-            })?;
-            ensure(self.slots.is_running(&slot), "Shell", || {
-                format!("InputGates target {slot} is not a running slot")
+        for plugin in self.input_gates.target_plugins() {
+            ensure(self.active_plugins.contains(&plugin), "Shell", || {
+                format!("InputGates target {plugin} is not active")
             })?;
         }
         let surface_displays = self.surfaces.display_ids();
@@ -498,36 +464,24 @@ impl Shell {
             "BarController displays disagree with SurfaceManager displays".into()
         })?;
         for key in self.surfaces.mounts().keys() {
-            let Some(manifest) = self.catalog.get(&key.slot.plugin) else {
+            let Some(manifest) = self.catalog.get(&key.plugin) else {
                 return Err(InvariantViolation::new(
                     "Shell",
-                    format!("mounted surface slot {} is not in the catalog", key.slot),
+                    format!(
+                        "mounted surface plugin {} is not in the catalog",
+                        key.plugin
+                    ),
                 ));
             };
-            ensure(
-                self.config.enabled.contains(&key.slot.plugin),
-                "Shell",
-                || format!("mounted surface plugin {} is not enabled", key.slot.plugin),
-            )?;
-            ensure(self.slots.get(&key.slot).is_some(), "Shell", || {
-                format!("mounted surface slot {} is not in PluginSlots", key.slot)
+            ensure(self.active_plugins.contains(&key.plugin), "Shell", || {
+                format!("mounted surface plugin {} is not active", key.plugin)
             })?;
-            ensure(manifest.kinds.contains(&key.slot.kind), "Shell", || {
-                format!("mounted surface kind {} is not declared", key.slot.kind)
+            ensure(manifest.surfaces.contains(&key.surface), "Shell", || {
+                format!(
+                    "mounted surface {}:{} is not declared",
+                    key.plugin, key.surface
+                )
             })?;
-            ensure(
-                manifest
-                    .surfaces
-                    .get(&key.slot.kind)
-                    .is_some_and(|names| names.contains(&key.surface)),
-                "Shell",
-                || {
-                    format!(
-                        "mounted surface {}:{} is not declared",
-                        key.slot, key.surface
-                    )
-                },
-            )?;
         }
         Ok(())
     }

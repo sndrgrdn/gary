@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::sim::SimHost;
-use gary_core::{Effect, Event, Shell, SlotPhase};
+use gary_core::{Effect, Event, Shell};
 use gary_types::{
-    DisplayInfo, MediaKey, Modifiers, Pid, PluginKind, PluginOrigin, Rect, SlotKey, SurfaceAddress,
-    SurfaceLayer,
+    DisplayInfo, MediaKey, Modifiers, Pid, PluginId, Rect, SurfaceAddress, SurfaceLayer,
+    SurfaceName,
 };
 use tear_pbt::prelude::*;
 
@@ -23,30 +23,44 @@ fn sample_display(index: usize) -> DisplayInfo {
     }
 }
 
-fn manifest(id: &str, json_body: &str) -> PluginManifest {
-    let raw = format!(r#"{{"schemaVersion":2,"id":"{id}",{json_body}}}"#);
-    PluginManifest::parse_json(&raw, PluginOrigin::User).expect("valid test manifest")
+fn manifest(
+    id: &str,
+    media_keys: &[MediaKey],
+    surfaces: &[&str],
+    has_bar_item: bool,
+    is_osd: bool,
+) -> PluginManifest {
+    PluginManifest::builtin(
+        PluginId::parse(id).expect("id"),
+        id.to_owned(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        media_keys.iter().copied().collect(),
+        surfaces
+            .iter()
+            .map(|s| SurfaceName::parse(s).expect("surf"))
+            .collect(),
+        has_bar_item,
+        is_osd,
+    )
+    .expect("valid manifest")
 }
 
 #[test]
-fn show_surface_without_display_or_with_invalid_rect_never_starts_a_vm() {
+fn show_surface_without_display_or_with_invalid_rect_never_mounts() {
     let pid = Pid::new(7000).expect("pid");
-    let overlay = manifest(
-        "user.overlay",
-        r#""kinds":["overlay"],"entryPoints":{"overlay":"o.tsx"}"#,
-    );
+    let overlay = manifest("user.overlay", &[], &["main"], false, true);
     let mut config = ShellConfig::default();
     config.enabled.insert(overlay.id.clone());
     let address = SurfaceAddress::main(overlay.id.clone());
     let theme = Theme::from_palette(&Palette::default());
 
-    let mut empty = Shell::new(pid, false);
+    let mut empty = Shell::new(pid);
     let mut sim = SimHost::new();
     let _ = sim.drive(
         &mut empty,
         Event::Started {
             own_pid: pid,
-            drives_system: false,
             displays: vec![],
             config: config.clone(),
             theme: theme.clone(),
@@ -65,23 +79,15 @@ fn show_surface_without_display_or_with_invalid_rect_never_starts_a_vm() {
     assert!(
         !effects
             .iter()
-            .any(|effect| matches!(effect, Effect::StartVm { .. }))
-    );
-    assert!(
-        empty
-            .slots()
-            .slots()
-            .values()
-            .all(|rec| { matches!(rec.phase, SlotPhase::Stopped) })
+            .any(|effect| matches!(effect, Effect::MountSurface { .. }))
     );
     assert!(empty.check_invariants().is_ok());
 
-    let mut invalid = Shell::new(pid, false);
+    let mut invalid = Shell::new(pid);
     let _ = sim.drive(
         &mut invalid,
         Event::Started {
             own_pid: pid,
-            drives_system: false,
             displays: vec![sample_display(0)],
             config,
             theme,
@@ -100,59 +106,33 @@ fn show_surface_without_display_or_with_invalid_rect_never_starts_a_vm() {
     assert!(
         !effects
             .iter()
-            .any(|effect| matches!(effect, Effect::StartVm { .. }))
-    );
-    assert!(
-        !effects
-            .iter()
             .any(|effect| matches!(effect, Effect::MountSurface { .. }))
     );
     assert!(invalid.check_invariants().is_ok());
 }
 
 #[test]
-fn input_gates_own_running_only_manifest_and_dynamic_hotkeys_with_delta_effects() {
+fn input_gates_own_active_plugins_media_keys_with_delta_effects() {
     let pid = Pid::new(8000).expect("pid");
-    let service = manifest(
-        "user.svc",
-        r#""kinds":["service"],"entryPoints":{"service":"s.ts"},"hotkeys":{"open":"cmd+k"},"mediakeys":["volume-up"]"#,
-    );
+    let service = manifest("user.svc", &[MediaKey::VolumeUp], &[], false, false);
     let mut config = ShellConfig::default();
     config.enabled.insert(service.id.clone());
     let theme = Theme::from_palette(&Palette::default());
-    let slot = SlotKey::new(service.id.clone(), PluginKind::Service);
 
-    let mut shell = Shell::new(pid, false);
+    let mut shell = Shell::new(pid);
     let mut sim = SimHost::new();
     let start = sim.drive(
         &mut shell,
         Event::Started {
             own_pid: pid,
-            drives_system: false,
             displays: vec![sample_display(0)],
             config: config.clone(),
             theme: theme.clone(),
             catalog: vec![service.clone()],
         },
     );
-    let vm = start
-        .iter()
-        .find_map(|effect| match effect {
-            Effect::StartVm {
-                slot: target, vm, ..
-            } if target == &slot => Some(*vm),
-            _ => None,
-        })
-        .expect("service vm");
-    let loaded = sim.drive(
-        &mut shell,
-        Event::VmLoaded {
-            slot: slot.clone(),
-            vm,
-        },
-    );
     let volume_up: BTreeSet<MediaKey> = [MediaKey::VolumeUp].into_iter().collect();
-    assert!(loaded.iter().any(|effect| matches!(
+    assert!(start.iter().any(|effect| matches!(
         effect,
         Effect::SyncMediaKeys { keys } if keys == &volume_up
     )));
@@ -169,12 +149,12 @@ fn input_gates_own_running_only_manifest_and_dynamic_hotkeys_with_delta_effects(
     assert!(media.iter().any(|effect| matches!(
         effect,
         Effect::DispatchMediaKey {
-            slot: target,
+            plugin,
             key: MediaKey::VolumeUp,
             down: true,
             repeat: false,
             modifiers,
-        } if target == &slot && *modifiers == Modifiers::SHIFT
+        } if plugin == &service.id && *modifiers == Modifiers::SHIFT
     )));
 
     let stopped = sim.drive(
@@ -193,7 +173,7 @@ fn input_gates_own_running_only_manifest_and_dynamic_hotkeys_with_delta_effects(
 }
 
 #[tear_pbt::test]
-fn show_surface_geometry_gating_never_starts_a_vm_on_rejected_inputs() {
+fn show_surface_geometry_gating_never_mounts_on_rejected_inputs() {
     let geometry = gens::tuple((
         gens::u8_range(0..=2),
         gens::i64_range(-80..=80),
@@ -201,10 +181,7 @@ fn show_surface_geometry_gating_never_starts_a_vm_on_rejected_inputs() {
     ));
     property(geometry, |_cx, (mode, x, y)| {
         let pid = Pid::new(7100).expect("pid");
-        let overlay = manifest(
-            "user.overlay",
-            r#""kinds":["overlay"],"entryPoints":{"overlay":"o.tsx"}"#,
-        );
+        let overlay = manifest("user.overlay", &[], &["main"], false, true);
         let mut config = ShellConfig::default();
         config.enabled.insert(overlay.id.clone());
         let address = SurfaceAddress::main(overlay.id.clone());
@@ -213,13 +190,12 @@ fn show_surface_geometry_gating_never_starts_a_vm_on_rejected_inputs() {
         } else {
             vec![sample_display(0)]
         };
-        let mut shell = Shell::new(pid, false);
+        let mut shell = Shell::new(pid);
         let mut sim = SimHost::new();
         let _ = sim.drive(
             &mut shell,
             Event::Started {
                 own_pid: pid,
-                drives_system: false,
                 displays,
                 config,
                 theme: Theme::from_palette(&Palette::default()),
@@ -244,19 +220,9 @@ fn show_surface_geometry_gating_never_starts_a_vm_on_rejected_inputs() {
             prop_assert!(
                 !effects
                     .iter()
-                    .any(|effect| matches!(effect, Effect::StartVm { .. }))
-            );
-            prop_assert!(
-                !effects
-                    .iter()
                     .any(|effect| matches!(effect, Effect::MountSurface { .. }))
             );
         } else {
-            prop_assert!(
-                effects
-                    .iter()
-                    .any(|effect| matches!(effect, Effect::StartVm { .. }))
-            );
             prop_assert!(
                 effects
                     .iter()
@@ -269,22 +235,18 @@ fn show_surface_geometry_gating_never_starts_a_vm_on_rejected_inputs() {
 }
 
 #[test]
-fn theme_applied_updates_theme_and_syncs_bar_height_without_slot_reconciliation() {
+fn theme_applied_updates_theme_and_syncs_bar_height() {
     let pid = Pid::new(7200).expect("pid");
-    let widget = manifest(
-        "user.widget",
-        r#""kinds":["bar-widget"],"entryPoints":{"bar-widget":"w.tsx"}"#,
-    );
+    let widget = manifest("user.widget", &[], &[], true, false);
     let mut config = ShellConfig::default();
     config.enabled.insert(widget.id.clone());
     let base_theme = Theme::from_palette(&Palette::default());
-    let mut shell = Shell::new(pid, false);
+    let mut shell = Shell::new(pid);
     let mut sim = SimHost::new();
     let _ = sim.drive(
         &mut shell,
         Event::Started {
             own_pid: pid,
-            drives_system: false,
             displays: vec![sample_display(0)],
             config: config.clone(),
             theme: base_theme.clone(),
@@ -293,7 +255,6 @@ fn theme_applied_updates_theme_and_syncs_bar_height_without_slot_reconciliation(
     );
     assert!(shell.check_invariants().is_ok());
 
-    // Applying the identical theme is a no-op on BarController.
     let same_effects = sim.drive(
         &mut shell,
         Event::ThemeApplied {
@@ -302,7 +263,6 @@ fn theme_applied_updates_theme_and_syncs_bar_height_without_slot_reconciliation(
     );
     assert!(same_effects.is_empty());
 
-    // Changing only bar.height emits SyncBuiltinBar without touching plugin slots or input gates.
     let mut taller = base_theme;
     taller.bar.height = 44.0;
     let height_effects = sim.drive(

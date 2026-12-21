@@ -39,27 +39,20 @@ impl ShellDriver {
             Effect::Timer(TimerCommand::Cancel(id)) => {
                 self.armed_timers.remove(&id);
             }
-            Effect::StartVm {
-                slot,
-                vm,
-                entry_point,
-            } => self.start_vm(now, slot, vm, &entry_point, next),
-            Effect::StopVm { slot, vm } => {
-                if self.vms.get(&slot).is_some_and(|l| l.vm_id == vm) {
-                    self.remove_loaded_slot(now, &slot, false, next);
-                }
+            Effect::RestoreAppFocus(pid) => {
+                let _ok = self.platform.restore_app_focus(pid);
             }
-            Effect::DeliverTopic { slot, value, .. } => {
+            Effect::DeliverTopic { plugin, value, .. } => {
                 match &value {
-                    TopicPayload::Clock(snap) => {
-                        self.last_clock = Some(snap.clone());
-                    }
                     TopicPayload::NowPlaying(snap) => {
                         self.last_artwork_url = snap.artwork.clone();
                     }
+                    TopicPayload::Clock(snap) => {
+                        self.last_clock = Some(snap.clone());
+                    }
                     _ => {}
                 }
-                let _ = self.invoke_native_slot(now, &slot, "topic", next, |rt| {
+                self.invoke_native_plugin(now, &plugin, "topic", next, |rt| {
                     rt.dispatch(|s| s.dispatch_topic(value))
                 });
             }
@@ -68,6 +61,7 @@ impl ShellDriver {
             }
             Effect::Exit(code) => {
                 self.process_phase = ProcessPhase::Exiting(code);
+                self.sync_active_plugins(now, next);
                 self.drain_plugin_logs();
             }
             Effect::StartTopicFeed(topic) => {
@@ -84,18 +78,15 @@ impl ShellDriver {
             Effect::SetBarContrastForeground { .. } => {
                 self.mark_bar_dirty();
             }
-            Effect::RestoreAppFocus(pid) => {
-                let _ok = self.platform.restore_app_focus(pid);
-            }
             Effect::SyncBuiltinBar {
                 enabled,
                 displays,
                 background,
             } => {
-                let height_bits = self.shell.theme().bar.height.to_bits();
-                let signature = (enabled, displays.clone(), background, height_bits);
-                if self.bar_sync.as_ref() != Some(&signature) {
-                    self.bar_sync = Some(signature);
+                let height_bits = self.shell.bar().height().to_bits();
+                let next_sig = (enabled, displays.clone(), background, height_bits);
+                if self.bar_sync.as_ref() != Some(&next_sig) {
+                    self.bar_sync = Some(next_sig);
                     self.mark_bar_dirty();
                     self.overlay_commands
                         .push_back(OverlayCommand::SyncBuiltinBar {
@@ -110,7 +101,7 @@ impl ShellDriver {
                     .push_back(OverlayCommand::SetBarOverlayReveal { display, aside });
             }
             Effect::MountSurface {
-                slot,
+                plugin,
                 surface,
                 display,
                 layer,
@@ -119,26 +110,27 @@ impl ShellDriver {
             } => {
                 let surface_name = surface.as_str().to_owned();
                 self.open_surfaces
-                    .insert((slot.clone(), surface_name.clone()));
+                    .insert((plugin.clone(), surface_name.clone()));
                 if surface_name == Surface::Panel.as_str() {
                     self.mark_bar_dirty();
                 }
                 if let Some(surf) = Surface::parse(&surface_name) {
                     self.notify_surface_event(
                         now,
-                        &slot,
+                        &plugin,
                         SurfaceEvent::Opened(surf),
                         "on_surface open",
                         next,
                     );
                 }
-                let effective_rect = self.fit_surface_rect(&slot, surface.as_str(), &display, rect);
+                let effective_rect =
+                    self.fit_surface_rect(&plugin, surface.as_str(), &display, rect);
                 self.measured_surface_rects
-                    .insert((slot.clone(), surface_name), effective_rect);
-                self.dirty.dirty_surfaces.insert(slot.clone());
+                    .insert((plugin.clone(), surface_name), effective_rect);
+                self.dirty.dirty_surfaces.insert(plugin.clone());
                 self.overlay_commands
                     .push_back(OverlayCommand::MountSurface {
-                        slot,
+                        plugin,
                         surface,
                         display,
                         layer,
@@ -147,21 +139,21 @@ impl ShellDriver {
                     });
             }
             Effect::ParkSurface {
-                slot,
+                plugin,
                 surface,
                 display,
             } => {
                 let surface_name = surface.as_str().to_owned();
                 let was_open = self
                     .open_surfaces
-                    .remove(&(slot.clone(), surface_name.clone()));
+                    .remove(&(plugin.clone(), surface_name.clone()));
                 if was_open && surface_name == Surface::Panel.as_str() {
                     self.mark_bar_dirty();
                 }
                 if was_open && let Some(surf) = Surface::parse(&surface_name) {
                     self.notify_surface_event(
                         now,
-                        &slot,
+                        &plugin,
                         SurfaceEvent::Closed(surf),
                         "on_surface park",
                         next,
@@ -169,22 +161,22 @@ impl ShellDriver {
                 }
                 self.overlay_commands
                     .push_back(OverlayCommand::ParkSurface {
-                        slot,
+                        plugin,
                         surface,
                         display,
                     });
             }
             Effect::UnmountSurface {
-                slot,
+                plugin,
                 surface,
                 display,
             } => {
                 let surface_name = surface.as_str().to_owned();
                 self.measured_surface_rects
-                    .remove(&(slot.clone(), surface_name.clone()));
+                    .remove(&(plugin.clone(), surface_name.clone()));
                 if self
                     .open_surfaces
-                    .remove(&(slot.clone(), surface_name.clone()))
+                    .remove(&(plugin.clone(), surface_name.clone()))
                 {
                     if surface_name == Surface::Panel.as_str() {
                         self.mark_bar_dirty();
@@ -192,7 +184,7 @@ impl ShellDriver {
                     if let Some(surf) = Surface::parse(&surface_name) {
                         self.notify_surface_event(
                             now,
-                            &slot,
+                            &plugin,
                             SurfaceEvent::Closed(surf),
                             "on_surface unmount",
                             next,
@@ -201,7 +193,7 @@ impl ShellDriver {
                 }
                 self.overlay_commands
                     .push_back(OverlayCommand::UnmountSurface {
-                        slot,
+                        plugin,
                         surface,
                         display,
                     });
@@ -211,7 +203,7 @@ impl ShellDriver {
                     .push_back(OverlayCommand::SyncMediaKeys { keys });
             }
             Effect::DispatchMediaKey {
-                slot,
+                plugin,
                 key,
                 down,
                 repeat,
@@ -223,17 +215,25 @@ impl ShellDriver {
                     is_repeat: repeat,
                     modifiers,
                 };
-                let _ = self.invoke_native_slot(now, &slot, "on_media_key", next, |rt| {
+                self.invoke_native_plugin(now, &plugin, "on_media_key", next, |rt| {
                     rt.dispatch(|s| s.dispatch_media_key(ev))
                 });
-            }
-            Effect::NotifyPluginDisabled { plugin, reason } => {
-                self.push_toast(format!("Disabled {plugin}"), Some(reason), now, 5_000);
             }
         }
     }
 
-    /// Delivers a hardware media-key event from the native OS tap to all claiming plugin slots.
+    /// Pushes a transient host toast notification.
+    pub fn show_toast(
+        &mut self,
+        title: String,
+        body: Option<String>,
+        now: Instant,
+        duration_ms: u64,
+    ) {
+        self.push_toast(title, body, now, duration_ms);
+    }
+
+    /// Delivers a hardware media-key event from the native OS tap to all claiming plugins.
     pub fn handle_media_key_event(
         &mut self,
         now: Instant,

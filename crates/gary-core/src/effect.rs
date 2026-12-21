@@ -4,27 +4,18 @@ use std::collections::BTreeSet;
 
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    BarBackground, DisplayId, MediaKey, Modifiers, Pid, PluginId, Rect, Rgba, SlotKey,
-    SurfaceLayer, SurfaceName, Topic, TopicPayload,
+    BarBackground, DisplayId, MediaKey, Modifiers, Pid, PluginId, Rect, Rgba, SurfaceLayer,
+    SurfaceName, Topic, TopicPayload,
 };
 
-use crate::timer::{RequestId, TimerCommand, VmId};
+use crate::timer::{RequestId, TimerCommand};
 
 /// Every observable side effect emitted by `gary-core`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Timer(TimerCommand),
-    StartVm {
-        slot: SlotKey,
-        vm: VmId,
-        entry_point: String,
-    },
-    StopVm {
-        slot: SlotKey,
-        vm: VmId,
-    },
     MountSurface {
-        slot: SlotKey,
+        plugin: PluginId,
         surface: SurfaceName,
         display: DisplayId,
         layer: SurfaceLayer,
@@ -32,12 +23,12 @@ pub enum Effect {
         rect: Rect,
     },
     ParkSurface {
-        slot: SlotKey,
+        plugin: PluginId,
         surface: SurfaceName,
         display: DisplayId,
     },
     UnmountSurface {
-        slot: SlotKey,
+        plugin: PluginId,
         surface: SurfaceName,
         display: DisplayId,
     },
@@ -62,7 +53,7 @@ pub enum Effect {
     StartTopicFeed(Topic),
     StopTopicFeed(Topic),
     DeliverTopic {
-        slot: SlotKey,
+        plugin: PluginId,
         topic: Topic,
         value: TopicPayload,
     },
@@ -70,7 +61,7 @@ pub enum Effect {
         keys: BTreeSet<MediaKey>,
     },
     DispatchMediaKey {
-        slot: SlotKey,
+        plugin: PluginId,
         key: MediaKey,
         down: bool,
         repeat: bool,
@@ -79,10 +70,6 @@ pub enum Effect {
     IpcReply {
         id: RequestId,
         response: Response,
-    },
-    NotifyPluginDisabled {
-        plugin: PluginId,
-        reason: String,
     },
     Exit(ProcessExit),
 }

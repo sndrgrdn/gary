@@ -3,11 +3,11 @@
 use gary_config::{PluginManifest, ShellConfig, Theme};
 use gary_protocol::{ProcessExit, Request};
 use gary_types::{
-    DisplayId, DisplayInfo, Instant, MediaKey, Modifiers, Pid, Rect, Rgba, SlotKey, SurfaceAddress,
+    DisplayId, DisplayInfo, Instant, MediaKey, Modifiers, Pid, Rect, Rgba, SurfaceAddress,
     SurfaceLayer, Topic, TopicPayload, WallTime,
 };
 
-use crate::timer::{RequestId, TimerId, VmId};
+use crate::timer::{RequestId, TimerId};
 
 /// Complete deterministic input envelope for one `Shell::step` transition.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,7 +22,6 @@ pub struct Input {
 pub enum Event {
     Started {
         own_pid: Pid,
-        drives_system: bool,
         displays: Vec<DisplayInfo>,
         config: ShellConfig,
         theme: Theme,
@@ -43,15 +42,6 @@ pub enum Event {
     WallpaperBandSampled {
         display: DisplayId,
         average: Rgba,
-    },
-    VmLoaded {
-        slot: SlotKey,
-        vm: VmId,
-    },
-    VmFailed {
-        slot: SlotKey,
-        vm: VmId,
-        reason: String,
     },
     ShowSurface {
         address: SurfaceAddress,

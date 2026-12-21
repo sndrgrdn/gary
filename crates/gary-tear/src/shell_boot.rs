@@ -5,7 +5,7 @@ use gary_core::sim::SimHost;
 use gary_core::{Effect, Event, Shell, ShellPhase, Tokens};
 use gary_protocol::Request;
 use gary_types::{
-    DisplayId, DisplayInfo, Pid, PluginId, PluginOrigin, Rect, SurfaceAddress, SurfaceLayer,
+    DisplayId, DisplayInfo, Pid, PluginId, Rect, SurfaceAddress, SurfaceLayer, SurfaceName,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -40,16 +40,17 @@ fn make_display() -> Result<DisplayInfo, Failure> {
 }
 
 fn make_manifest() -> Result<PluginManifest, Failure> {
-    PluginManifest::parse_json(
-        r#"{
-            "schemaVersion": 2,
-            "id": "p.ov",
-            "name": "Ov",
-            "kinds": ["overlay"],
-            "entryPoints": { "overlay": "ov.tsx" },
-            "surfaces": { "overlay": ["main"] }
-        }"#,
-        PluginOrigin::User,
+    let id = PluginId::parse("p.ov").map_err(|e| Failure::assert("id", e.to_string()))?;
+    let surf = SurfaceName::parse("main").map_err(|e| Failure::assert("surf", e.to_string()))?;
+    PluginManifest::builtin(
+        id,
+        "Ov".to_owned(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::from([surf]),
+        false,
+        true,
     )
     .map_err(|e| Failure::assert("mf", e.to_string()))
 }
@@ -58,7 +59,7 @@ impl BootApp {
     fn open() -> Result<Self, Failure> {
         let own_pid = Pid::new(3000).ok_or_else(|| Failure::assert("pid", "bad pid"))?;
         Ok(Self {
-            shell: Shell::new(own_pid, true),
+            shell: Shell::new(own_pid),
             sim: SimHost::new(),
             tokens: Tokens::new(),
             last_effects: Vec::new(),
@@ -84,7 +85,6 @@ impl BootApp {
                     &mut self.shell,
                     Event::Started {
                         own_pid,
-                        drives_system: true,
                         displays,
                         config,
                         theme,
@@ -172,7 +172,7 @@ impl Host for BootHost {
         Some(json!({
             "phase": format!("{:?}", app.shell.phase()),
             "displays": app.shell.surfaces().displays().len(),
-            "slots": app.shell.slots().slots().len(),
+            "plugins": app.shell.active_plugins().len(),
         }))
     }
 }

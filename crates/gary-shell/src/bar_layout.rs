@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use gary_config::Theme;
-use gary_types::{BarBackground, BarSection, DisplayInfo, PluginId, PluginKind, Rgba};
+use gary_types::{BarBackground, BarSection, DisplayInfo, PluginId, Rgba};
 use gary_ui::ThemeTokens;
 
 use crate::driver::{RenderCtx, SlotRuntime};
@@ -63,7 +63,6 @@ impl BarSnapshot {
                             artwork_cache: None,
                             artwork_url: None,
                             icon_cache: self.icon_cache.as_ref(),
-                            failure_sink: None,
                             panel_open: self.open_panels.contains(plugin),
                         },
                     ));
@@ -80,13 +79,11 @@ impl BarSnapshot {
     }
 }
 
-pub(crate) const fn default_size_for_kind(kind: PluginKind, bar_height: f32) -> (f32, f32) {
-    match kind {
-        PluginKind::BarWidget => (320.0, bar_height.max(32.0)),
-        PluginKind::Bar => (1512.0, bar_height.max(32.0)),
-        PluginKind::Panel | PluginKind::Overlay | PluginKind::Menu | PluginKind::Service => {
-            (640.0, 560.0)
-        }
+pub(crate) fn default_surface_size(surface: &str, bar_height: f32) -> (f32, f32) {
+    if surface == "bar" {
+        (320.0, bar_height.max(32.0))
+    } else {
+        (640.0, 560.0)
     }
 }
 

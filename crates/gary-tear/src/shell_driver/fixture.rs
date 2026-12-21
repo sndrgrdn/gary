@@ -12,9 +12,8 @@ use gary_plugin_sdk::{
 use gary_shell::BuiltinPlugin;
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, PermissionsPort, Platform, PluginKind,
-    RasterImage, Rect, SurfaceLayer, SystemSnapshot, TopicCapability, TopicPayload, WifiNetwork,
-    WifiSnapshot,
+    DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, PermissionsPort, Platform, RasterImage,
+    Rect, SurfaceLayer, SystemSnapshot, TopicCapability, TopicPayload, WifiNetwork, WifiSnapshot,
 };
 use tear_host::Failure;
 
@@ -394,9 +393,8 @@ impl Platform for ToggleFailPlatform {
 }
 
 pub(super) fn fixture_builtin() -> Result<BuiltinPlugin, Failure> {
-    let mut manifest = manifest_for::<FixturePlugin>()
+    let manifest = manifest_for::<FixturePlugin>()
         .map_err(|e| Failure::assert("fixture-mf", e.to_string()))?;
-    manifest.keep_loaded.insert(PluginKind::Panel);
     Ok(BuiltinPlugin {
         manifest,
         instantiate: || Ok(Box::new(Runtime::<FixturePlugin>::new_slot()?)),

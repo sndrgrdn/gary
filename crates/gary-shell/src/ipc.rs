@@ -8,7 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use gary_protocol::Response;
 use gary_socket::ReplyHandle;
 use gary_types::{
-    BarBackground, DisplayId, Instant, MediaKey, Rect, SlotKey, SurfaceLayer, SurfaceName,
+    BarBackground, DisplayId, Instant, MediaKey, PluginId, Rect, SurfaceLayer, SurfaceName,
 };
 
 /// Pending IPC line received on the background `gary-socket` thread awaiting UI-thread dispatch.
@@ -30,8 +30,8 @@ pub struct ToastItem {
     pub expires_at: Instant,
 }
 
-/// Live Rune compositor present/redraw metrics sampled from `OverlayHandle::surface_stats()`.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// Live compositor frame/present counters sampled from an active Rune overlay handle.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OverlaySurfaceMetrics {
     pub name: String,
     pub redraws: u64,
@@ -41,15 +41,22 @@ pub struct OverlaySurfaceMetrics {
     pub occluded: u64,
 }
 
-/// Per-turn dirty overlay tracking so `live.rs` redraws ONLY overlays whose state changed.
+/// Explicit per-overlay dirty tracking so background ticks only repaint changed surfaces.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct DirtyOverlays {
     pub bar_dirty: bool,
     pub toasts_dirty: bool,
-    pub dirty_surfaces: BTreeSet<SlotKey>,
+    pub dirty_surfaces: BTreeSet<PluginId>,
 }
 
-/// Overlay lifecycle command queued by [`crate::driver::ShellDriver`] for [`crate::live`].
+impl DirtyOverlays {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        !self.bar_dirty && !self.toasts_dirty && self.dirty_surfaces.is_empty()
+    }
+}
+
+/// Lifecycle commands produced by [`crate::driver::ShellDriver`] for the live Rune overlay host.
 #[derive(Debug, Clone, PartialEq)]
 pub enum OverlayCommand {
     SyncBuiltinBar {
@@ -62,7 +69,7 @@ pub enum OverlayCommand {
         aside: bool,
     },
     MountSurface {
-        slot: SlotKey,
+        plugin: PluginId,
         surface: SurfaceName,
         display: DisplayId,
         layer: SurfaceLayer,
@@ -70,12 +77,12 @@ pub enum OverlayCommand {
         rect: Rect,
     },
     ParkSurface {
-        slot: SlotKey,
+        plugin: PluginId,
         surface: SurfaceName,
         display: DisplayId,
     },
     UnmountSurface {
-        slot: SlotKey,
+        plugin: PluginId,
         surface: SurfaceName,
         display: DisplayId,
     },
@@ -97,9 +104,6 @@ pub fn start_ipc_server(
 }
 
 /// Starts an exclusive `gary-socket` server that invokes `on_wake` whenever a request arrives.
-///
-/// The socket poll thread never blocks waiting for the UI thread; every request carries a
-/// [`ReplyHandle`] completed later by [`crate::driver::ShellDriver::drain_ipc`].
 pub fn start_ipc_server_with_wake(
     socket_path: PathBuf,
     on_wake: impl Fn() + Send + Sync + 'static,

@@ -7,7 +7,6 @@ pub mod diagnostics;
 pub mod effect;
 pub mod event;
 pub mod input_gates;
-pub mod plugin_slots;
 pub mod shell;
 #[cfg(feature = "sim")]
 pub mod sim;
@@ -21,9 +20,8 @@ pub use diagnostics::Diagnostics;
 pub use effect::Effect;
 pub use event::{Event, Input};
 pub use input_gates::InputGates;
-pub use plugin_slots::{PluginSlots, SlotPhase, SlotRecord};
 pub use shell::{Shell, ShellPhase};
 pub use state_hub::StateHub;
 pub use supervisor::{Supervisor, SupervisorAction, SupervisorState};
 pub use surfaces::{MountKey, MountState, SurfaceManager};
-pub use timer::{RequestId, TimerCommand, TimerId, TimerKind, Token, Tokens, VmId};
+pub use timer::{RequestId, TimerCommand, TimerId, TimerKind, Token, Tokens};

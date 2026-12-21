@@ -2,9 +2,7 @@
 //! [`ShellDriver`].
 
 use gary_core::Event;
-use gary_types::{
-    DisplayId, Instant, PluginId, PluginKind, Rect, SlotKey, SurfaceAddress, SurfaceLayer, WallTime,
-};
+use gary_types::{DisplayId, Instant, PluginId, Rect, SurfaceAddress, SurfaceLayer, WallTime};
 
 use crate::driver::ShellDriver;
 use crate::driver::state::BarDismiss;
@@ -14,14 +12,15 @@ const TOGGLE_GUARD_NS: u64 = 350_000_000;
 impl ShellDriver {
     pub(crate) fn fit_surface_rect(
         &mut self,
-        slot: &SlotKey,
+        plugin: &PluginId,
         surface: &str,
         display_id: &DisplayId,
         fallback: Rect,
     ) -> Rect {
-        let Some(loaded) = self.vms.get(slot) else {
+        let Some(runtime) = self.plugins.get(plugin).cloned() else {
             return fallback;
         };
+        let is_osd = self.shell.catalog().get(plugin).is_some_and(|m| m.is_osd);
         let disp = self
             .shell
             .surfaces()
@@ -35,7 +34,7 @@ impl ShellDriver {
             .map(|d| (d.frame.size.height - d.band - 32.0).max(100.0) as f32)
             .unwrap_or(800.0);
         let Some((mw, mh)) = self.headless.measure_surface_size(
-            loaded.runtime.clone(),
+            runtime,
             surface,
             self.theme_tokens,
             self.last_artwork_url.as_deref(),
@@ -49,7 +48,7 @@ impl ShellDriver {
             let bar_h = f64::from(self.bar_height_for(d));
             let anchor = self
                 .surface_anchors
-                .get(&(slot.plugin.clone(), surface.to_owned()))
+                .get(&(plugin.clone(), surface.to_owned()))
                 .copied();
             let (x, y) = if let Some(anchor_rect) = anchor {
                 let min_x = d.frame.origin.x - 6.0;
@@ -65,7 +64,7 @@ impl ShellDriver {
                         d.frame.origin.x,
                         (d.frame.origin.x + d.frame.size.width - w).max(d.frame.origin.x),
                     );
-                let ideal_y = if slot.kind == PluginKind::Overlay {
+                let ideal_y = if is_osd {
                     d.frame.origin.y + d.frame.size.height - h - 64.0
                 } else {
                     d.frame.origin.y + (d.frame.size.height * 0.20).max(bar_h + 48.0)
@@ -83,7 +82,7 @@ impl ShellDriver {
     pub(crate) fn handle_surface_request(
         &mut self,
         now: Instant,
-        owner: &SlotKey,
+        owner: &PluginId,
         address: SurfaceAddress,
         allow_toggle: bool,
         next: &mut std::collections::VecDeque<Event>,
@@ -95,10 +94,12 @@ impl ShellDriver {
             next.push_back(Event::HideSurface { address });
             return;
         }
-        let target_is_overlay = self.shell.catalog().get(&address.plugin).is_some_and(|m| {
-            m.kinds.contains(&PluginKind::Overlay) && !m.kinds.contains(&PluginKind::Menu)
-        });
-        if !target_is_overlay {
+        let target_is_osd = self
+            .shell
+            .catalog()
+            .get(&address.plugin)
+            .is_some_and(|m| m.is_osd);
+        if !target_is_osd {
             for (plugin, surf_name) in self.mounted_menu_addresses() {
                 if (plugin != address.plugin || surf_name != address.surface.as_str())
                     && let Ok(other_surf) = gary_types::SurfaceName::parse(&surf_name)
@@ -109,9 +110,14 @@ impl ShellDriver {
                 }
             }
         }
+        let has_bar_item = self
+            .shell
+            .catalog()
+            .get(owner)
+            .is_some_and(|m| m.has_bar_item);
         let anchor_key = (address.plugin.clone(), address.surface.as_str().to_owned());
-        let origin = if owner.kind == PluginKind::BarWidget {
-            let rect = self.bar_widget_anchor_rect(&owner.plugin);
+        let origin = if has_bar_item {
+            let rect = self.bar_widget_anchor_rect(owner);
             if let Some(r) = rect {
                 self.surface_anchors.insert(anchor_key, r);
             } else {
@@ -126,7 +132,7 @@ impl ShellDriver {
             address,
             origin,
             layer: SurfaceLayer::Overlay,
-            focusable: !target_is_overlay,
+            focusable: !target_is_osd,
         });
     }
 
@@ -134,29 +140,33 @@ impl ShellDriver {
     #[must_use]
     pub(crate) fn is_surface_mounted(&self, address: &SurfaceAddress) -> bool {
         self.shell.surfaces().mounts().iter().any(|(key, state)| {
-            key.slot.plugin == address.plugin
+            key.plugin == address.plugin
                 && key.surface == address.surface
                 && matches!(state, gary_core::MountState::Mounted { .. })
         })
     }
 
-    /// Returns currently mounted `Menu` surface addresses (plugin + surface name).
+    /// Returns currently mounted focusable panel surface addresses.
     #[must_use]
     pub(crate) fn mounted_menu_addresses(&self) -> Vec<(PluginId, String)> {
         self.shell
             .surfaces()
             .mounts()
             .iter()
-            .filter(|(key, state)| {
-                matches!(key.slot.kind, PluginKind::Menu | PluginKind::Panel)
-                    && matches!(state, gary_core::MountState::Mounted { .. })
+            .filter(|(_, state)| {
+                matches!(
+                    state,
+                    gary_core::MountState::Mounted {
+                        focusable: true,
+                        ..
+                    }
+                )
             })
-            .map(|(key, _)| (key.slot.plugin.clone(), key.surface.as_str().to_owned()))
+            .map(|(key, _)| (key.plugin.clone(), key.surface.as_str().to_owned()))
             .collect()
     }
 
-    /// Returns true when `address` was dismissed by a click inside the bar band within 350 ms,
-    /// preventing the bar widget's `onPress` from immediately re-opening a menu it just closed.
+    /// Returns true when `address` was dismissed by a click inside the bar band within 350 ms.
     pub(crate) fn consume_recent_bar_dismiss(
         &mut self,
         address: &SurfaceAddress,
@@ -178,9 +188,7 @@ impl ShellDriver {
         false
     }
 
-    /// Handles a global/local desktop mouse-down at top-down logical point `(x, y)`.
-    /// Dismisses open menus when the click lands outside every open surface, and remembers
-    /// bar-band dismissals so clicking an active icon toggles cleanly instead of re-opening.
+    /// Handles a desktop mouse-down at top-down logical point `(x, y)`.
     pub fn handle_desktop_click(&mut self, now: Instant, wall: WallTime, x: f64, y: f64) -> bool {
         let open_menus = self.mounted_menu_addresses();
         if open_menus.is_empty() {
@@ -192,7 +200,7 @@ impl ShellDriver {
             };
             let effective = self
                 .measured_surface_rects
-                .get(&(key.slot.clone(), key.surface.as_str().to_owned()))
+                .get(&(key.plugin.clone(), key.surface.as_str().to_owned()))
                 .copied()
                 .unwrap_or(*rect);
             x >= effective.min_x()
@@ -213,32 +221,17 @@ impl ShellDriver {
         if in_bar_band {
             self.bar_dismiss = BarDismiss::Armed {
                 at: now,
-                addresses: open_menus.clone(),
+                addresses: open_menus,
             };
         } else {
             self.bar_dismiss = BarDismiss::Idle;
         }
-        self.dismiss_open_surfaces(now, wall, &open_menus);
+        self.dismiss_open_surfaces(now, wall);
         true
     }
 
-    pub(crate) fn dismiss_open_surfaces(
-        &mut self,
-        now: Instant,
-        wall: WallTime,
-        open_menus: &[(PluginId, String)],
-    ) {
+    pub(crate) fn dismiss_open_surfaces(&mut self, now: Instant, wall: WallTime) {
         self.dispatch(now, wall, Event::ClickOutside);
-        // `gary-core::SurfaceManager::on_click_outside` only parks `PluginKind::Menu`;
-        // explicitly hide mounted `PluginKind::Panel` popovers emitted by `gary-plugin-sdk`.
-        for (plugin, surf_name) in open_menus {
-            if let Ok(surface) = gary_types::SurfaceName::parse(surf_name) {
-                let address = SurfaceAddress::new(plugin.clone(), surface);
-                if self.is_surface_mounted(&address) {
-                    self.dispatch(now, wall, Event::HideSurface { address });
-                }
-            }
-        }
     }
 
     /// Computes (and caches per display) the global top-down bounding rect of a bar widget on the

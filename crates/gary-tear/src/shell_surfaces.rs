@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::sim::SimHost;
-use gary_core::{Event, Shell, ShellPhase, SlotPhase, Tokens};
+use gary_core::{Event, Shell, ShellPhase, Tokens};
 use gary_protocol::{ProcessExit, Request};
-use gary_types::{DisplayId, DisplayInfo, Pid, PluginId, PluginOrigin, Rect, SurfaceAddress};
+use gary_types::{DisplayId, DisplayInfo, Pid, PluginId, Rect, SurfaceAddress, SurfaceName};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
@@ -19,8 +19,6 @@ pub enum SurfaceAction {
     ClickOutside,
     SetDisplays { ids: Vec<String> },
     ToggleEnabled { plugin: String },
-    VmLoaded { plugin: String },
-    FailActiveVm { plugin: String },
     AdvanceSec { secs: u64 },
     Shutdown,
 }
@@ -35,32 +33,33 @@ pub struct SurfaceApp {
 }
 
 fn build_catalog() -> Result<Vec<PluginManifest>, Failure> {
-    let menu = PluginManifest::parse_json(
-        r#"{
-            "schemaVersion": 2,
-            "id": "test.menu",
-            "name": "Test Menu",
-            "kinds": ["menu"],
-            "entryPoints": { "menu": "menu.tsx" },
-            "surfaces": { "menu": ["main"] }
-        }"#,
-        PluginOrigin::User,
-    )
-    .map_err(|e| Failure::assert("manifest", e.to_string()))?;
+    let menu_id = PluginId::parse("test.menu").map_err(|e| Failure::assert("id", e.to_string()))?;
+    let panel_id =
+        PluginId::parse("test.panel").map_err(|e| Failure::assert("id", e.to_string()))?;
+    let main = SurfaceName::parse("main").map_err(|e| Failure::assert("surf", e.to_string()))?;
 
-    let panel = PluginManifest::parse_json(
-        r#"{
-            "schemaVersion": 2,
-            "id": "test.panel",
-            "name": "Test Panel",
-            "kinds": ["overlay"],
-            "entryPoints": { "overlay": "panel.tsx" },
-            "surfaces": { "overlay": ["main"] }
-        }"#,
-        PluginOrigin::User,
+    let menu = PluginManifest::builtin(
+        menu_id,
+        "Test Menu".to_owned(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::from([main.clone()]),
+        true,
+        false,
     )
-    .map_err(|e| Failure::assert("manifest", e.to_string()))?;
-
+    .map_err(|e| Failure::assert("mf", e.to_string()))?;
+    let panel = PluginManifest::builtin(
+        panel_id,
+        "Test Panel".to_owned(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::from([main]),
+        false,
+        true,
+    )
+    .map_err(|e| Failure::assert("mf", e.to_string()))?;
     Ok(vec![menu, panel])
 }
 
@@ -88,7 +87,7 @@ impl SurfaceApp {
         let displays = vec![make_display("d1", 0)?, make_display("d2", 1)?];
 
         let mut app = Self {
-            shell: Shell::new(own_pid, true),
+            shell: Shell::new(own_pid),
             sim: SimHost::new(),
             tokens: Tokens::new(),
             enabled,
@@ -100,7 +99,6 @@ impl SurfaceApp {
             &mut app.shell,
             Event::Started {
                 own_pid,
-                drives_system: true,
                 displays,
                 config,
                 theme,
@@ -108,10 +106,6 @@ impl SurfaceApp {
             },
         );
         Ok(app)
-    }
-
-    fn sim_vm_count(&self) -> usize {
-        self.sim.running_vms.values().map(BTreeSet::len).sum()
     }
 
     fn apply(&mut self, action: SurfaceAction) -> Result<Value, Failure> {
@@ -194,52 +188,6 @@ impl SurfaceApp {
                     },
                 );
             }
-            SurfaceAction::VmLoaded { plugin } => {
-                let pid = PluginId::parse(&plugin)
-                    .map_err(|e| Failure::assert("plugin-id", e.to_string()))?;
-                let target = self.shell.slots().slots().iter().find_map(|(k, rec)| {
-                    if k.plugin != pid {
-                        return None;
-                    }
-                    match rec.phase {
-                        SlotPhase::Loading { vm } => Some((k.clone(), vm)),
-                        SlotPhase::Running {
-                            reloading: Some(vm),
-                            ..
-                        } => Some((k.clone(), vm)),
-                        _ => None,
-                    }
-                });
-                if let Some((slot, vm)) = target {
-                    self.sim
-                        .drive(&mut self.shell, Event::VmLoaded { slot, vm });
-                }
-            }
-            SurfaceAction::FailActiveVm { plugin } => {
-                let pid = PluginId::parse(&plugin)
-                    .map_err(|e| Failure::assert("plugin-id", e.to_string()))?;
-                let target = self.shell.slots().slots().iter().find_map(|(k, rec)| {
-                    if k.plugin != pid {
-                        return None;
-                    }
-                    match rec.phase {
-                        SlotPhase::Loading { vm } | SlotPhase::Running { vm, .. } => {
-                            Some((k.clone(), vm))
-                        }
-                        _ => None,
-                    }
-                });
-                if let Some((slot, vm)) = target {
-                    self.sim.drive(
-                        &mut self.shell,
-                        Event::VmFailed {
-                            slot,
-                            vm,
-                            reason: "injected crash".to_owned(),
-                        },
-                    );
-                }
-            }
             SurfaceAction::AdvanceSec { secs } => {
                 self.sim.advance(&mut self.shell, Duration::from_secs(secs));
             }
@@ -289,7 +237,6 @@ impl Host for SurfaceHost {
             "mounts": app.shell.surfaces().mounts().len(),
             "sim_mounted": app.sim.mounted_surfaces.len(),
             "sim_parked": app.sim.parked_surfaces.len(),
-            "sim_vms": app.sim_vm_count(),
             "sim_timers": app.sim.armed_timers.len(),
         }))
     }
@@ -362,22 +309,6 @@ impl Test for ShellSurfacesTest {
             Choice::exact(SurfaceAction::ToggleEnabled {
                 plugin: "test.menu".to_owned(),
             }),
-            Choice::exact(SurfaceAction::VmLoaded {
-                plugin: "test.menu".to_owned(),
-            })
-            .weight(2),
-            Choice::exact(SurfaceAction::VmLoaded {
-                plugin: "test.panel".to_owned(),
-            })
-            .weight(2),
-            Choice::exact(SurfaceAction::FailActiveVm {
-                plugin: "test.menu".to_owned(),
-            })
-            .weight(2),
-            Choice::exact(SurfaceAction::FailActiveVm {
-                plugin: "test.panel".to_owned(),
-            })
-            .weight(2),
             Choice::exact(SurfaceAction::AdvanceSec { secs: 2 }),
             Choice::exact(SurfaceAction::AdvanceSec { secs: 65 }),
             Choice::exact(SurfaceAction::Shutdown),
@@ -405,61 +336,23 @@ impl Test for ShellSurfacesTest {
             ));
         }
 
-        // 2. No surface may remain mounted/parked for a missing, Failed, or Disabled slot.
+        // 2. No surface may remain mounted/parked for an inactive plugin.
         for key in app.shell.surfaces().mounts().keys() {
-            let Some(rec) = app.shell.slots().get(&key.slot) else {
+            if !app.shell.active_plugins().contains(&key.plugin) {
                 return Err(Failure::assert(
-                    "mount-has-slot",
-                    format!("surface {key:?} exists for missing slot {}", key.slot),
-                ));
-            };
-            if matches!(
-                rec.phase,
-                SlotPhase::Disabled { .. } | SlotPhase::Failed { .. }
-            ) {
-                return Err(Failure::assert(
-                    "mount-not-dead-slot",
-                    format!(
-                        "surface {key:?} still present while slot {} is in {:?}",
-                        key.slot, rec.phase
-                    ),
+                    "mount-has-active-plugin",
+                    format!("surface {key:?} exists for inactive plugin {}", key.plugin),
                 ));
             }
         }
 
-        // 3. Every live VM in SimHost must match Shell's active (Loading/Running/reloading) VMs.
-        let mut expected_vms = 0usize;
-        for rec in app.shell.slots().slots().values() {
-            match rec.phase {
-                SlotPhase::Loading { .. } => expected_vms += 1,
-                SlotPhase::Running { reloading, .. } => {
-                    expected_vms += 1 + usize::from(reloading.is_some());
-                }
-                SlotPhase::Stopped | SlotPhase::Failed { .. } | SlotPhase::Disabled { .. } => {}
-            }
-        }
-        if app.sim_vm_count() != expected_vms {
-            return Err(Failure::mismatch(
-                "sim-vm-count",
-                expected_vms,
-                app.sim_vm_count(),
-            ));
-        }
-
-        // 4. On Shutdown, SimHost must have zero surfaces, zero VMs, and zero armed timers.
+        // 3. On Shutdown, SimHost must have zero surfaces and zero armed timers.
         if matches!(app.shell.phase(), ShellPhase::ShuttingDown) {
             if sim_total != 0 {
                 return Err(Failure::mismatch(
                     "shutdown-surfaces-empty",
                     0usize,
                     sim_total,
-                ));
-            }
-            if app.sim_vm_count() != 0 {
-                return Err(Failure::mismatch(
-                    "shutdown-vms-empty",
-                    0usize,
-                    app.sim_vm_count(),
                 ));
             }
             if !app.sim.armed_timers.is_empty() {

@@ -201,7 +201,7 @@ fn hermetic_shell_boots_extra_builtins_renders_bar_in_rune_and_serves_ipc() {
     })
     .expect("boot driver");
 
-    assert_eq!(driver.loaded_vm_count(), 2);
+    assert_eq!(driver.loaded_plugin_count(), 2);
     driver.check_invariants().expect("invariants");
 
     let clock_topic = Topic::Capability(TopicCapability::new(CapabilityName::Clock).expect("t"));
@@ -287,7 +287,7 @@ fn hermetic_shell_boots_extra_builtins_renders_bar_in_rune_and_serves_ipc() {
     assert!(matches!(req_perm, Response::Ok { .. }));
     assert_eq!(quit, Response::ok_text("quitting"));
     assert_eq!(rt.state.driver.exited(), Some(ProcessExit::Ok));
-    assert_eq!(rt.state.driver.loaded_vm_count(), 0);
+    assert_eq!(rt.state.driver.loaded_plugin_count(), 0);
     rt.state
         .driver
         .check_invariants()

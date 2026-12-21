@@ -17,7 +17,6 @@ pub enum IdError {
     InvalidSurfaceName(String),
     InvalidSurfaceAddress(String),
     InvalidDisplayId,
-    UnknownPluginKind(String),
     UnknownCapability(String),
     UnknownPermission(String),
     NotATopicCapability(CapabilityName),
@@ -35,7 +34,6 @@ impl fmt::Display for IdError {
             Self::InvalidDisplayId => f.write_str(
                 "display id must be non-empty printable ASCII/UTF-8 without control chars",
             ),
-            Self::UnknownPluginKind(raw) => write!(f, "unknown plugin kind \"{raw}\""),
             Self::UnknownCapability(raw) => write!(f, "unknown capability \"{raw}\""),
             Self::UnknownPermission(raw) => write!(f, "unknown permission \"{raw}\""),
             Self::NotATopicCapability(c) => write!(f, "capability {c} does not publish a topic"),
@@ -333,120 +331,4 @@ impl<'de> Deserialize<'de> for SurfaceAddress {
         let raw = String::deserialize(deserializer)?;
         Self::parse(&raw).map_err(serde::de::Error::custom)
     }
-}
-
-/// Role a plugin entry point fulfills in the shell.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum PluginKind {
-    BarWidget,
-    Bar,
-    Panel,
-    Overlay,
-    Menu,
-    Service,
-}
-
-impl PluginKind {
-    pub const ALL: [Self; 6] = [
-        Self::BarWidget,
-        Self::Bar,
-        Self::Panel,
-        Self::Overlay,
-        Self::Menu,
-        Self::Service,
-    ];
-
-    /// Order in which kinds receive broadcast handlers such as hotkeys.
-    pub const HANDLER_ORDER: [Self; 6] = [
-        Self::Service,
-        Self::Panel,
-        Self::Overlay,
-        Self::Menu,
-        Self::Bar,
-        Self::BarWidget,
-    ];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::BarWidget => "bar-widget",
-            Self::Bar => "bar",
-            Self::Panel => "panel",
-            Self::Overlay => "overlay",
-            Self::Menu => "menu",
-            Self::Service => "service",
-        }
-    }
-
-    /// Parses the manifest wire name.
-    pub fn parse(raw: &str) -> Result<Self, IdError> {
-        match raw {
-            "bar-widget" => Ok(Self::BarWidget),
-            "bar" => Ok(Self::Bar),
-            "panel" => Ok(Self::Panel),
-            "overlay" => Ok(Self::Overlay),
-            "menu" => Ok(Self::Menu),
-            "service" => Ok(Self::Service),
-            _ => Err(IdError::UnknownPluginKind(raw.to_owned())),
-        }
-    }
-
-    /// Returns true for on-demand mounted surface kinds.
-    #[must_use]
-    pub const fn is_surface(self) -> bool {
-        matches!(self, Self::Panel | Self::Overlay | Self::Menu)
-    }
-
-    /// Returns true when an unhandled key dismisses this surface kind.
-    #[must_use]
-    pub fn hides_on_unhandled_key(self, key: &str) -> bool {
-        key == "escape" && matches!(self, Self::Menu | Self::Overlay)
-    }
-}
-
-impl fmt::Display for PluginKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl Serialize for PluginKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for PluginKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = String::deserialize(deserializer)?;
-        Self::parse(&raw).map_err(serde::de::Error::custom)
-    }
-}
-
-/// Unique key identifying one running or stopped plugin VM slot.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SlotKey {
-    pub plugin: PluginId,
-    pub kind: PluginKind,
-}
-
-impl SlotKey {
-    #[must_use]
-    pub const fn new(plugin: PluginId, kind: PluginKind) -> Self {
-        Self { plugin, kind }
-    }
-}
-
-impl fmt::Display for SlotKey {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}/{}", self.plugin, self.kind)
-    }
-}
-
-/// Whether a plugin is bundled with Gary or installed by the user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PluginOrigin {
-    Builtin,
-    User,
 }

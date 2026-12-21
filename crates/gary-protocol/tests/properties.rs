@@ -24,64 +24,60 @@ fn surface_addr_gen() -> Gen<SurfaceAddress> {
 
 fn request_gen() -> Gen<Request> {
     gens::tuple((
-        gens::u8_range(0..=22),
+        gens::u8_range(0..=21),
         surface_addr_gen(),
-        gens::option(plugin_id_gen()),
         gens::constant_from(Permission::ALL),
         gens::u32_range(1..=60),
         gens::i16_range(i16::MIN..=i16::MAX),
         gens::i16_range(i16::MIN..=i16::MAX),
     ))
-    .map(
-        |(tag, target, opt_plugin, permission, secs, dx, dy)| match tag {
-            0 => Request::Ping,
-            1 => Request::Quit,
-            2 => Request::Summon { target },
-            3 => Request::Hide { target },
-            4 => Request::Toggle { target },
-            5 => Request::ReloadPlugins { plugin: opt_plugin },
-            6 => Request::ReloadConfig,
-            7 => Request::ApplyTheme {
-                theme_json: r#"{"colors":{}}"#.to_owned(),
-            },
-            8 => Request::ListPlugins,
-            9 => Request::Doctor,
-            10 => Request::Stats,
-            11 => Request::Permissions,
-            12 => Request::RequestPermission { permission },
-            13 => Request::Frames { seconds: secs },
-            14 => Request::Trace {
-                cursor: u64::from(secs),
-            },
-            15 => Request::Ping,
-            16 => Request::Action {
-                target,
-                name: "open".to_owned(),
-            },
-            17 => Request::Key {
-                target,
-                key: "escape".to_owned(),
-            },
-            18 => Request::Scroll {
-                target,
-                dx: f64::from(dx),
-                dy: f64::from(dy),
-            },
-            19 => Request::Hover {
-                target,
-                key: "item-0".to_owned(),
-            },
-            20 => Request::Click {
-                target,
-                key: "btn-ok".to_owned(),
-            },
-            21 => Request::Tree { target },
-            _ => Request::Capture {
-                target,
-                output_path: "/tmp/capture.png".to_owned(),
-            },
+    .map(|(tag, target, permission, secs, dx, dy)| match tag {
+        0 => Request::Ping,
+        1 => Request::Quit,
+        2 => Request::Summon { target },
+        3 => Request::Hide { target },
+        4 => Request::Toggle { target },
+        5 => Request::ReloadConfig,
+        6 => Request::ApplyTheme {
+            theme_json: r#"{"colors":{}}"#.to_owned(),
         },
-    )
+        7 => Request::ListPlugins,
+        8 => Request::Doctor,
+        9 => Request::Stats,
+        10 => Request::Permissions,
+        11 => Request::RequestPermission { permission },
+        12 => Request::Frames { seconds: secs },
+        13 => Request::Trace {
+            cursor: u64::from(secs),
+        },
+        14 => Request::Ping,
+        15 => Request::Action {
+            target,
+            name: "open".to_owned(),
+        },
+        16 => Request::Key {
+            target,
+            key: "escape".to_owned(),
+        },
+        17 => Request::Scroll {
+            target,
+            dx: f64::from(dx),
+            dy: f64::from(dy),
+        },
+        18 => Request::Hover {
+            target,
+            key: "item-0".to_owned(),
+        },
+        19 => Request::Click {
+            target,
+            key: "btn-ok".to_owned(),
+        },
+        20 => Request::Tree { target },
+        _ => Request::Capture {
+            target,
+            output_path: "/tmp/capture.png".to_owned(),
+        },
+    })
 }
 
 fn response_gen() -> Gen<Response> {

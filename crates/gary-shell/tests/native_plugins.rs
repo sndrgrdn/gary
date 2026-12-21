@@ -23,8 +23,8 @@ use gary_protocol::{Request, Response};
 use gary_shell::{BuiltinPlugin, OverlayCommand, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    DisplayId, DisplayInfo, Instant, MediaKeyEvent, Modifiers, Pid, Platform, PluginId, PluginKind,
-    Rect, SlotKey, SurfaceAddress, Topic, TopicCapability, TopicPayload, WallTime,
+    DisplayId, DisplayInfo, Instant, MediaKeyEvent, Modifiers, Pid, Platform, PluginId, Rect,
+    SurfaceAddress, Topic, TopicCapability, TopicPayload, WallTime,
 };
 
 static NEXT_DIR: AtomicU64 = AtomicU64::new(1);
@@ -298,59 +298,6 @@ impl GaryPlugin for BadBootWidget {
     }
 }
 
-#[derive(Clone, Debug)]
-struct FloodTimerWidget;
-
-impl GaryPlugin for FloodTimerWidget {
-    type State = u32;
-    type Event = ();
-    type Timer = u32;
-
-    const ID: &'static str = "test.flood";
-    const NAME: &'static str = "Flood";
-    const CAPABILITIES: &'static [CapabilityName] = &[];
-    const SUBSCRIBES: &'static [TopicCapability] = &[];
-    const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
-
-    fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
-        (0, Vec::new())
-    }
-
-    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
-        Ok(())
-    }
-
-    fn step(
-        mut state: Self::State,
-        input: Input<Self::Event, Self::Timer>,
-        _topics: &Topics,
-    ) -> (Self::State, Vec<Effect<Self::Timer>>) {
-        match input {
-            Input::Action(()) => {
-                let start = state * 63;
-                state += 1;
-                let mut effects: Vec<Effect<Self::Timer>> = (start..(start + 63))
-                    .map(|key| Effect::TimerSet {
-                        key,
-                        delay: Millis::from_clamped(60_000),
-                    })
-                    .collect();
-                effects.push(Effect::LogInfo(format!("trailing-after-batch-{state}")));
-                (state, effects)
-            }
-            _ => (state, Vec::new()),
-        }
-    }
-
-    fn render(_state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
-        if surface == Surface::MenuBarItem {
-            ui.menu_bar_item(MenuBarItem::new("Flood").on_press(()), |ui| {
-                ui.label(Label::new("flood"));
-            });
-        }
-    }
-}
-
 fn bar_tree_texts(driver: &mut ShellDriver, now: Instant) -> Vec<String> {
     let req = Request::Tree {
         target: SurfaceAddress::parse("builtin.bar").expect("addr"),
@@ -456,11 +403,7 @@ fn native_plugin_boot_topics_ui_timers_surface_media_async_and_reload() {
 
     let fake = Arc::new(FailingPowerPlatform(FakePlatform::new()));
     let platform: Arc<dyn Platform> = fake.clone();
-    let mut stateful_builtin = builtin::<StatefulWidget>();
-    stateful_builtin
-        .manifest
-        .keep_loaded
-        .insert(PluginKind::Panel);
+    let stateful_builtin = builtin::<StatefulWidget>();
     let mut driver = ShellDriver::boot(ShellDriverConfig {
         platform,
         drives_system: false,
@@ -471,7 +414,7 @@ fn native_plugin_boot_topics_ui_timers_surface_media_async_and_reload() {
     })
     .expect("boot");
 
-    assert_eq!(driver.loaded_vm_count(), 2);
+    assert_eq!(driver.loaded_plugin_count(), 1);
     driver.check_invariants().expect("boot invariants");
 
     // 1. Initial boot effect LogInfo drained to paths.log_path.
@@ -486,10 +429,7 @@ fn native_plugin_boot_topics_ui_timers_surface_media_async_and_reload() {
         0
     );
     let fired = driver.fire_due_timers(Instant::from_millis(600), WallTime::EPOCH);
-    assert!(
-        fired >= 2,
-        "both bar-widget and panel boot timers must fire"
-    );
+    assert!(fired >= 1, "boot timer must fire");
     let texts = bar_tree_texts(&mut driver, Instant::from_millis(610));
     assert!(
         texts.iter().any(|t| t.contains("t:1")),
@@ -653,7 +593,7 @@ fn native_plugin_boot_topics_ui_timers_surface_media_async_and_reload() {
     driver
         .reload_from_disk(Instant::from_millis(2_500), WallTime::EPOCH)
         .expect("reload");
-    assert_eq!(driver.loaded_vm_count(), 2);
+    assert_eq!(driver.loaded_plugin_count(), 1);
     driver.check_invariants().expect("post-reload invariants");
 
     drop(fs::remove_dir_all(
@@ -662,7 +602,7 @@ fn native_plugin_boot_topics_ui_timers_surface_media_async_and_reload() {
 }
 
 #[test]
-fn boot_invariant_failure_and_step_invariant_failure_evict_and_disable_slot() {
+fn boot_invariant_failure_skips_plugin_without_crashing() {
     let paths = temp_paths("invariants");
     fs::write(
         paths.shell_config(),
@@ -670,7 +610,7 @@ fn boot_invariant_failure_and_step_invariant_failure_evict_and_disable_slot() {
     )
     .expect("write shell.json");
 
-    let mut driver = ShellDriver::boot(ShellDriverConfig {
+    let driver = ShellDriver::boot(ShellDriverConfig {
         platform: Arc::new(FakePlatform::new()),
         drives_system: false,
         paths: paths.clone(),
@@ -680,197 +620,11 @@ fn boot_invariant_failure_and_step_invariant_failure_evict_and_disable_slot() {
     })
     .expect("boot");
 
-    let bad_slot = SlotKey::new(
-        PluginId::parse("test.bad-boot").expect("id"),
-        PluginKind::BarWidget,
-    );
-    assert!(!driver.has_plugin_vm(&bad_slot.plugin));
+    let bad_id = PluginId::parse("test.bad-boot").expect("id");
+    let stateful_id = PluginId::parse("test.stateful").expect("id");
+    assert!(!driver.has_plugin(&bad_id));
+    assert!(driver.has_plugin(&stateful_id));
     driver.check_invariants().expect("invariants with bad boot");
-
-    let panel_slot = SlotKey::new(
-        PluginId::parse("test.stateful").expect("id"),
-        PluginKind::Panel,
-    );
-    let mut now_ms = 100u64;
-    for _ in 0..5 {
-        if driver
-            .shell()
-            .slots()
-            .disabled_slots()
-            .contains(&panel_slot)
-        {
-            break;
-        }
-        let summon_req = Request::Summon {
-            target: SurfaceAddress::parse("test.stateful:main").expect("addr"),
-        }
-        .encode_line()
-        .expect("enc");
-        let _ = driver.handle_ipc_line(Instant::from_millis(now_ms), WallTime::EPOCH, &summon_req);
-        click(
-            &mut driver,
-            "test.stateful:main",
-            "break-inv",
-            Instant::from_millis(now_ms + 10),
-        );
-        driver.check_invariants().expect("invariants after fault");
-        if driver
-            .shell()
-            .slots()
-            .disabled_slots()
-            .contains(&panel_slot)
-        {
-            break;
-        }
-        now_ms += 2_000;
-        let _ = driver.fire_due_timers(Instant::from_millis(now_ms), WallTime::EPOCH);
-        now_ms += 100;
-    }
-
-    assert!(
-        driver
-            .shell()
-            .slots()
-            .disabled_slots()
-            .contains(&panel_slot),
-        "repeated step invariant failures must disable slot"
-    );
-    assert!(
-        !driver.toasts().is_empty(),
-        "disabling faulted slot must emit toast"
-    );
-    driver.check_invariants().expect("final invariants");
-
-    drop(fs::remove_dir_all(
-        paths.config_dir.parent().unwrap_or(&paths.config_dir),
-    ));
-}
-
-#[test]
-fn timer_cap_overflow_fails_slot_instead_of_silently_dropping_timer() {
-    let paths = temp_paths("timer-cap");
-    fs::write(
-        paths.shell_config(),
-        r#"{ "enabled": ["test.flood"], "bar": { "left": ["test.flood"] } }"#,
-    )
-    .expect("write shell.json");
-
-    let mut driver = ShellDriver::boot(ShellDriverConfig {
-        platform: Arc::new(FakePlatform::new()),
-        drives_system: false,
-        paths: paths.clone(),
-        own_pid: Pid::new(1002).expect("pid"),
-        displays: vec![single_display()],
-        extra_builtins: vec![builtin::<FloodTimerWidget>()],
-    })
-    .expect("boot");
-
-    let flood_id = PluginId::parse("test.flood").expect("id");
-    for step in 0..6u64 {
-        if !driver.has_plugin_vm(&flood_id) {
-            break;
-        }
-        click(
-            &mut driver,
-            "builtin.bar",
-            "Flood",
-            Instant::from_millis(100 + step * 10),
-        );
-    }
-    assert!(
-        !driver.has_plugin_vm(&flood_id),
-        "slot exceeding timer cap must be evicted rather than silently dropping timers"
-    );
-    driver.drain_plugin_logs();
-    let logs = fs::read_to_string(&paths.log_path).expect("read logs");
-    assert!(
-        !logs.contains("trailing-after-batch-5"),
-        "trailing effect after mid-batch eviction must not execute: {logs}"
-    );
-    driver.check_invariants().expect("invariants after flood");
-
-    drop(fs::remove_dir_all(
-        paths.config_dir.parent().unwrap_or(&paths.config_dir),
-    ));
-}
-
-struct OverBudgetWidget;
-
-impl GaryPlugin for OverBudgetWidget {
-    type State = ();
-    type Event = ();
-    type Timer = u32;
-
-    const ID: &'static str = "test.over-budget";
-    const NAME: &'static str = "Over Budget";
-    const CAPABILITIES: &'static [CapabilityName] = &[];
-    const SUBSCRIBES: &'static [TopicCapability] = &[];
-    const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
-
-    fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
-        let effects = (0..65u32)
-            .map(|key| Effect::TimerSet {
-                key,
-                delay: Millis::from_clamped(60_000),
-            })
-            .collect();
-        ((), effects)
-    }
-
-    fn check_invariants(_state: &Self::State) -> Result<(), InvariantViolation> {
-        Ok(())
-    }
-
-    fn step(
-        state: Self::State,
-        _input: Input<Self::Event, Self::Timer>,
-        _topics: &Topics,
-    ) -> (Self::State, Vec<Effect<Self::Timer>>) {
-        (state, Vec::new())
-    }
-
-    fn render(
-        _state: &Self::State,
-        _surface: Surface,
-        _topics: &Topics,
-        _ui: &mut Ui<Self::Event>,
-    ) {
-    }
-}
-
-#[test]
-fn effect_budget_overflow_evicts_slot_instead_of_dropping_effects_silently() {
-    let paths = temp_paths("effect-budget");
-    fs::write(
-        paths.shell_config(),
-        r#"{ "enabled": ["test.over-budget"] }"#,
-    )
-    .expect("write shell.json");
-
-    let driver = ShellDriver::boot(ShellDriverConfig {
-        platform: Arc::new(FakePlatform::new()),
-        drives_system: false,
-        paths: paths.clone(),
-        own_pid: Pid::new(1004).expect("pid"),
-        displays: vec![single_display()],
-        extra_builtins: vec![builtin::<OverBudgetWidget>()],
-    })
-    .expect("boot");
-
-    let id = PluginId::parse("test.over-budget").expect("id");
-    assert!(
-        !driver.has_plugin_vm(&id),
-        "slot exceeding MAX_EFFECTS_PER_TURN must be evicted rather than left running with dropped effects"
-    );
-    if let Some(deadline) = driver.next_timer_deadline() {
-        assert!(
-            deadline < Instant::from_millis(60_000),
-            "up-front budget rejection must not schedule any 60s plugin timers, got {deadline:?}"
-        );
-    }
-    driver
-        .check_invariants()
-        .expect("invariants after budget overflow");
 
     drop(fs::remove_dir_all(
         paths.config_dir.parent().unwrap_or(&paths.config_dir),
@@ -896,12 +650,8 @@ fn stale_ui_events_are_purged_on_disable_and_reload() {
     })
     .expect("boot");
 
-    let bar_slot = SlotKey::new(
-        PluginId::parse("test.stateful").expect("id"),
-        PluginKind::BarWidget,
-    );
-    // Queue a UiEvent before disabling and re-enabling the plugin.
-    driver.enqueue_ui_event(bar_slot, gary_plugin_sdk::UiEvent::Press(1));
+    let plugin = PluginId::parse("test.stateful").expect("id");
+    driver.enqueue_ui_event(plugin, gary_plugin_sdk::UiEvent::Press(1));
     fs::write(paths.shell_config(), r#"{ "enabled": [] }"#).expect("disable");
     driver
         .reload_from_disk(Instant::from_millis(100), WallTime::EPOCH)

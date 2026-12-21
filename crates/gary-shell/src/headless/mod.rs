@@ -371,7 +371,6 @@ impl HeadlessEngine {
                         artwork_cache: artwork_cache.as_ref(),
                         artwork_url: snapshot.artwork_url.as_deref(),
                         icon_cache: icon_cache.as_ref(),
-                        failure_sink: None,
                         panel_open: false,
                     },
                 ))
@@ -433,7 +432,6 @@ impl HeadlessEngine {
                         artwork_cache: artwork_cache.as_ref(),
                         artwork_url: artwork_url.as_deref(),
                         icon_cache: icon_cache.as_ref(),
-                        failure_sink: None,
                         panel_open: false,
                     },
                 );

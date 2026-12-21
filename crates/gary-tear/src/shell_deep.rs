@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::sim::SimHost;
-use gary_core::{Event, Shell, ShellPhase, SlotPhase, Tokens};
+use gary_core::{Event, Shell, ShellPhase, Tokens};
 use gary_protocol::{ProcessExit, Request};
 use gary_types::{
-    CapabilityName, DisplayId, DisplayInfo, Pid, PluginId, PluginKind, PluginOrigin, Rect, Rgba,
-    SlotKey, SurfaceAddress, Topic, TopicCapability, TopicPayload,
+    CapabilityName, DisplayId, DisplayInfo, Pid, PluginId, Rect, Rgba, SurfaceAddress, SurfaceName,
+    Topic, TopicCapability, TopicPayload,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -17,17 +17,6 @@ use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op")]
 pub enum DeepAction {
-    VmLoaded {
-        plugin: String,
-        kind: String,
-    },
-    VmFailed {
-        plugin: String,
-        kind: String,
-    },
-    ReloadPlugins {
-        plugin: Option<String>,
-    },
     ConfigMutateManifest {
         drop_surface: bool,
         change_sub: bool,
@@ -80,44 +69,43 @@ pub struct DeepApp {
 }
 
 fn make_catalog(drop_surface: bool, change_sub: bool) -> Result<Vec<PluginManifest>, Failure> {
-    let subs = if change_sub {
-        r#"["battery"]"#
+    let sub_cap = if change_sub {
+        CapabilityName::Battery
     } else {
-        r#"["clock"]"#
+        CapabilityName::Clock
     };
-    let surfs = if drop_surface {
-        r#"{ "overlay": ["alt"] }"#
-    } else {
-        r#"{ "overlay": ["main"] }"#
-    };
-    let svc = PluginManifest::parse_json(
-        &format!(
-            r#"{{
-                "schemaVersion": 2,
-                "id": "p.svc",
-                "name": "Svc",
-                "kinds": ["service", "overlay"],
-                "entryPoints": {{ "service": "svc.ts", "overlay": "ov.tsx" }},
-                "surfaces": {surfs},
-                "subscribes": {subs}
-            }}"#
-        ),
-        PluginOrigin::User,
-    )
-    .map_err(|e| Failure::assert("manifest", e.to_string()))?;
+    let sub = Topic::Capability(
+        TopicCapability::new(sub_cap).map_err(|e| Failure::assert("topic", e.to_string()))?,
+    );
+    let surf_name = if drop_surface { "alt" } else { "main" };
+    let surf = SurfaceName::parse(surf_name).map_err(|e| Failure::assert("surf", e.to_string()))?;
+    let clock = Topic::Capability(
+        TopicCapability::new(CapabilityName::Clock)
+            .map_err(|e| Failure::assert("topic", e.to_string()))?,
+    );
 
-    let bar = PluginManifest::parse_json(
-        r#"{
-            "schemaVersion": 2,
-            "id": "p.bar",
-            "name": "Custom Bar",
-            "kinds": ["bar"],
-            "entryPoints": { "bar": "bar.tsx" },
-            "subscribes": ["clock"]
-        }"#,
-        PluginOrigin::User,
+    let svc = PluginManifest::builtin(
+        PluginId::parse("p.svc").map_err(|e| Failure::assert("id", e.to_string()))?,
+        "Svc".to_owned(),
+        BTreeSet::new(),
+        BTreeSet::from([sub]),
+        BTreeSet::new(),
+        BTreeSet::from([surf]),
+        false,
+        true,
     )
-    .map_err(|e| Failure::assert("manifest", e.to_string()))?;
+    .map_err(|e| Failure::assert("mf", e.to_string()))?;
+    let bar = PluginManifest::builtin(
+        PluginId::parse("p.bar").map_err(|e| Failure::assert("id", e.to_string()))?,
+        "Custom Bar".to_owned(),
+        BTreeSet::new(),
+        BTreeSet::from([clock]),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        true,
+        false,
+    )
+    .map_err(|e| Failure::assert("mf", e.to_string()))?;
 
     Ok(vec![svc, bar])
 }
@@ -131,15 +119,6 @@ fn make_display(id: &str, index: usize) -> Result<DisplayInfo, Failure> {
         notch: None,
         refresh_rate: 120,
     })
-}
-
-fn parse_kind(raw: &str) -> Result<PluginKind, Failure> {
-    match raw {
-        "service" => Ok(PluginKind::Service),
-        "overlay" => Ok(PluginKind::Overlay),
-        "bar" => Ok(PluginKind::Bar),
-        _ => Err(Failure::assert("kind", format!("bad kind {raw}"))),
-    }
 }
 
 impl DeepApp {
@@ -156,7 +135,7 @@ impl DeepApp {
         let theme = Theme::from_palette(&Palette::default());
         let displays = vec![make_display("d1", 0)?, make_display("d2", 1)?];
         let mut app = Self {
-            shell: Shell::new(own_pid, true),
+            shell: Shell::new(own_pid),
             sim: SimHost::new(),
             tokens: Tokens::new(),
             enabled,
@@ -169,7 +148,6 @@ impl DeepApp {
             &mut app.shell,
             Event::Started {
                 own_pid,
-                drives_system: true,
                 displays,
                 config,
                 theme,
@@ -199,63 +177,6 @@ impl DeepApp {
 
     fn apply(&mut self, action: DeepAction) -> Result<Value, Failure> {
         match action {
-            DeepAction::VmLoaded { plugin, kind } => {
-                let slot = SlotKey::new(
-                    PluginId::parse(&plugin).map_err(|e| Failure::assert("id", e.to_string()))?,
-                    parse_kind(&kind)?,
-                );
-                let vm = self.shell.slots().get(&slot).and_then(|r| match r.phase {
-                    SlotPhase::Loading { vm } => Some(vm),
-                    SlotPhase::Running {
-                        reloading: Some(vm),
-                        ..
-                    } => Some(vm),
-                    _ => None,
-                });
-                if let Some(vm) = vm {
-                    self.sim
-                        .drive(&mut self.shell, Event::VmLoaded { slot, vm });
-                }
-            }
-            DeepAction::VmFailed { plugin, kind } => {
-                let slot = SlotKey::new(
-                    PluginId::parse(&plugin).map_err(|e| Failure::assert("id", e.to_string()))?,
-                    parse_kind(&kind)?,
-                );
-                let vm = self.shell.slots().get(&slot).and_then(|r| match r.phase {
-                    SlotPhase::Loading { vm } | SlotPhase::Running { vm, .. } => Some(vm),
-                    _ => None,
-                });
-                if let Some(vm) = vm {
-                    self.sim.drive(
-                        &mut self.shell,
-                        Event::VmFailed {
-                            slot,
-                            vm,
-                            reason: "crash".to_owned(),
-                        },
-                    );
-                }
-            }
-            DeepAction::ReloadPlugins { plugin } => {
-                let pid = match plugin {
-                    Some(p) => Some(
-                        PluginId::parse(&p).map_err(|e| Failure::assert("id", e.to_string()))?,
-                    ),
-                    None => None,
-                };
-                let id = self
-                    .tokens
-                    .issue_request()
-                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
-                self.sim.drive(
-                    &mut self.shell,
-                    Event::IpcRequest {
-                        id,
-                        request: Request::ReloadPlugins { plugin: pid },
-                    },
-                );
-            }
             DeepAction::ConfigMutateManifest {
                 drop_surface,
                 change_sub,
@@ -456,27 +377,6 @@ impl Test for ShellDeepTest {
     fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<DeepAction>> {
         // Deliberately keep offering events even after Shutdown to test post-shutdown guards!
         vec![
-            Choice::exact(DeepAction::VmLoaded {
-                plugin: "p.svc".to_owned(),
-                kind: "service".to_owned(),
-            })
-            .weight(3),
-            Choice::exact(DeepAction::VmLoaded {
-                plugin: "p.svc".to_owned(),
-                kind: "overlay".to_owned(),
-            })
-            .weight(2),
-            Choice::exact(DeepAction::VmLoaded {
-                plugin: "p.bar".to_owned(),
-                kind: "bar".to_owned(),
-            })
-            .weight(2),
-            Choice::exact(DeepAction::VmFailed {
-                plugin: "p.svc".to_owned(),
-                kind: "service".to_owned(),
-            })
-            .weight(2),
-            Choice::exact(DeepAction::ReloadPlugins { plugin: None }).weight(2),
             Choice::exact(DeepAction::ConfigMutateManifest {
                 drop_surface: true,
                 change_sub: true,
@@ -555,45 +455,41 @@ impl Test for ShellDeepTest {
             let declared = app
                 .shell
                 .catalog()
-                .get(&key.slot.plugin)
-                .and_then(|m| m.surfaces.get(&key.slot.kind))
-                .is_some_and(|names| names.contains(&key.surface));
+                .get(&key.plugin)
+                .is_some_and(|m| m.surfaces.contains(&key.surface));
             if !declared {
                 return Err(Failure::assert(
                     "mount-declared-in-manifest",
                     format!(
                         "surface {}:{} still mounted/parked after removed from manifest",
-                        key.slot, key.surface
+                        key.plugin, key.surface
                     ),
                 ));
             }
         }
 
-        // 2. Every running slot's StateHub subscriptions must match its current catalog manifest.
-        for (slot, rec) in app.shell.slots().slots() {
-            if matches!(rec.phase, SlotPhase::Running { .. }) {
-                let wanted = app
-                    .shell
-                    .catalog()
-                    .get(&slot.plugin)
-                    .and_then(|m| m.subscribes.get(&slot.kind))
-                    .cloned()
-                    .unwrap_or_default();
-                let actual: BTreeSet<Topic> = app
-                    .shell
-                    .hub()
-                    .subscribers()
-                    .iter()
-                    .filter(|(_, subs)| subs.contains(slot))
-                    .map(|(t, _)| t.clone())
-                    .collect();
-                if actual != wanted {
-                    return Err(Failure::mismatch(
-                        "running-slot-subscriptions-match-manifest",
-                        wanted.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                        actual.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                    ));
-                }
+        // 2. Every active plugin's StateHub subscriptions must match its current catalog manifest.
+        for plugin in app.shell.active_plugins() {
+            let wanted = app
+                .shell
+                .catalog()
+                .get(plugin)
+                .map(|m| m.subscribes.clone())
+                .unwrap_or_default();
+            let actual: BTreeSet<Topic> = app
+                .shell
+                .hub()
+                .subscribers()
+                .iter()
+                .filter(|(_, subs)| subs.contains(plugin))
+                .map(|(t, _)| t.clone())
+                .collect();
+            if actual != wanted {
+                return Err(Failure::mismatch(
+                    "active-plugin-subscriptions-match-manifest",
+                    wanted.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    actual.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                ));
             }
         }
 
@@ -606,15 +502,14 @@ impl Test for ShellDeepTest {
             ));
         }
 
-        // 4. Once ShuttingDown, SimHost must stay completely clean (no resurrected VMs/surfaces/timers).
+        // 4. Once ShuttingDown, SimHost must stay completely clean (no resurrected surfaces/timers).
         if matches!(app.shell.phase(), ShellPhase::ShuttingDown) {
             let sim_surfaces = app.sim.mounted_surfaces.len() + app.sim.parked_surfaces.len();
-            let sim_vms: usize = app.sim.running_vms.values().map(BTreeSet::len).sum();
-            if sim_surfaces != 0 || sim_vms != 0 || !app.sim.armed_timers.is_empty() {
+            if sim_surfaces != 0 || !app.sim.armed_timers.is_empty() {
                 return Err(Failure::assert(
                     "post-shutdown-clean",
                     format!(
-                        "dirty state after shutdown: surfaces={sim_surfaces}, vms={sim_vms}, timers={}",
+                        "dirty state after shutdown: surfaces={sim_surfaces}, timers={}",
                         app.sim.armed_timers.len()
                     ),
                 ));

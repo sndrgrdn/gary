@@ -15,9 +15,7 @@ use gary_protocol::{Request, Response};
 use gary_shell::headless::linear_color_to_hex;
 use gary_shell::{BuiltinPlugin, OverlayCommand, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
-use gary_types::{
-    DisplayId, DisplayInfo, Instant, Pid, PluginId, PluginKind, Rect, SlotKey, WallTime,
-};
+use gary_types::{DisplayId, DisplayInfo, Instant, Pid, PluginId, Rect, WallTime};
 use rune::{Cx, El, Env, Runtime as RuneRuntime, col};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -118,7 +116,7 @@ fn boot_driver(paths: &GaryPaths, extra_builtins: Vec<BuiltinPlugin>) -> ShellDr
 
 struct DriverView {
     driver: ShellDriver,
-    panel_slot: SlotKey,
+    panel_plugin: PluginId,
 }
 
 fn render_driver_views(app: &DriverView, cx: &mut Cx<DriverView>) -> El {
@@ -126,7 +124,7 @@ fn render_driver_views(app: &DriverView, cx: &mut Cx<DriverView>) -> El {
         .w_full()
         .h_full()
         .child(app.driver.render_bar(0, cx))
-        .child(app.driver.render_surface(&app.panel_slot, "main", cx))
+        .child(app.driver.render_surface(&app.panel_plugin, "main", cx))
 }
 
 fn text_hex(rt: &RuneRuntime<DriverView>, needle: &str) -> Option<String> {
@@ -167,15 +165,15 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
         Response::Ok { .. }
     ));
     driver.check_invariants().expect("invariants");
-    let panel_slot = SlotKey::new(
-        PluginId::parse("test.theme-probe").expect("id"),
-        PluginKind::Panel,
-    );
+    let panel_plugin = PluginId::parse("test.theme-probe").expect("id");
     drop(driver.drain_overlay_commands());
     drop(driver.take_dirty_overlays());
 
     let mut rt = RuneRuntime::new(
-        DriverView { driver, panel_slot },
+        DriverView {
+            driver,
+            panel_plugin,
+        },
         render_driver_views,
         (1440.0, 400.0),
         Env::new(true, 2.0),
@@ -214,11 +212,10 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
     });
     assert!(dirty.bar_dirty);
     assert!(
-        dirty.dirty_surfaces.contains(&SlotKey::new(
-            PluginId::parse("test.theme-probe").expect("id"),
-            PluginKind::Panel
-        )),
-        "open panel slot must be marked dirty: {dirty:?}"
+        dirty
+            .dirty_surfaces
+            .contains(&PluginId::parse("test.theme-probe").expect("id")),
+        "open panel plugin must be marked dirty: {dirty:?}"
     );
     assert!(
         cmds.iter()
@@ -273,12 +270,8 @@ fn apply_live_theme_and_ipc_apply_theme_repaint_bar_widgets_popovers_and_height(
     });
     let log_text = fs::read_to_string(&paths.log_path).expect("read temp gary.log");
     assert!(
-        log_text.contains("[plugin:test.theme-probe/bar-widget] [info] probe-booted"),
+        log_text.contains("[plugin:test.theme-probe] [info] probe-booted"),
         "missing boot log in:\n{log_text}"
-    );
-    assert!(
-        log_text.contains("[plugin:test.theme-probe/panel] [info] probe-booted"),
-        "missing panel boot log in:\n{log_text}"
     );
 
     drop(rt);

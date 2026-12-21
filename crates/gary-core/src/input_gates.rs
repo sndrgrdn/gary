@@ -1,17 +1,17 @@
-//! M7 `InputGates`: deterministic hardware media-key dispatch tables for running slots.
+//! M7 `InputGates`: deterministic hardware media-key dispatch tables for enabled plugins.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use gary_config::PluginManifest;
-use gary_types::{InvariantViolation, MediaKey, Modifiers, PluginId, PluginKind, SlotKey, ensure};
+use gary_types::{InvariantViolation, MediaKey, Modifiers, PluginId, ensure};
 
 use crate::effect::Effect;
 
-/// M7: Routes hardware media keys to running plugin slots in `PluginKind::HANDLER_ORDER`.
+/// M7: Routes hardware media keys to enabled plugins.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct InputGates {
-    active_slots: BTreeSet<SlotKey>,
-    media_targets: BTreeMap<MediaKey, Vec<SlotKey>>,
+    active: BTreeSet<PluginId>,
+    media_targets: BTreeMap<MediaKey, Vec<PluginId>>,
     emitted_media_keys: BTreeSet<MediaKey>,
 }
 
@@ -21,54 +21,37 @@ impl InputGates {
         Self::default()
     }
 
-    /// Rebuilds deterministic dispatch tables for running slots and emits delta claim effects.
+    /// Rebuilds deterministic dispatch tables for enabled plugins and emits delta claim effects.
     pub fn sync_catalog(
         &mut self,
         enabled: &BTreeSet<PluginId>,
         catalog: &BTreeMap<PluginId, PluginManifest>,
-        running: &BTreeSet<SlotKey>,
         effects: &mut Vec<Effect>,
     ) {
-        let mut media_targets: BTreeMap<MediaKey, Vec<SlotKey>> = BTreeMap::new();
+        let mut media_targets: BTreeMap<MediaKey, Vec<PluginId>> = BTreeMap::new();
+        let mut active = BTreeSet::new();
 
         for (id, manifest) in catalog {
             if !enabled.contains(id) {
                 continue;
             }
-            let Some(primary_kind) = PluginKind::HANDLER_ORDER.into_iter().find(|kind| {
-                manifest.kinds.contains(kind)
-                    && manifest.entry_points.contains_key(kind)
-                    && running.contains(&SlotKey::new(id.clone(), *kind))
-            }) else {
-                continue;
-            };
-            let target = SlotKey::new(id.clone(), primary_kind);
-            for &media_key in &manifest.mediakeys {
+            active.insert(id.clone());
+            for &media_key in &manifest.media_keys {
                 let targets = media_targets.entry(media_key).or_default();
-                if !targets.contains(&target) {
-                    targets.push(target.clone());
+                if !targets.contains(id) {
+                    targets.push(id.clone());
                 }
             }
         }
 
-        self.active_slots = running.clone();
+        self.active = active;
         self.media_targets = media_targets;
-        self.reconcile_media_keys(effects);
-    }
-
-    /// Removes every registration belonging to `slot`.
-    pub fn remove_slot(&mut self, slot: &SlotKey, effects: &mut Vec<Effect>) {
-        self.active_slots.remove(slot);
-        for targets in self.media_targets.values_mut() {
-            targets.retain(|owner| owner != slot);
-        }
-        self.media_targets.retain(|_, targets| !targets.is_empty());
         self.reconcile_media_keys(effects);
     }
 
     /// Removes every registration and releases all claimed media keys on shutdown.
     pub fn clear(&mut self, effects: &mut Vec<Effect>) {
-        self.active_slots.clear();
+        self.active.clear();
         self.media_targets.clear();
         self.reconcile_media_keys(effects);
     }
@@ -84,9 +67,9 @@ impl InputGates {
         let Some(targets) = self.media_targets.get(&key) else {
             return;
         };
-        for slot in targets {
+        for plugin in targets {
             effects.push(Effect::DispatchMediaKey {
-                slot: slot.clone(),
+                plugin: plugin.clone(),
                 key,
                 down,
                 repeat,
@@ -95,27 +78,21 @@ impl InputGates {
         }
     }
 
-    /// Returns the deterministic set of hardware media keys currently claimed by running slots.
+    /// Returns the deterministic set of hardware media keys currently claimed.
     #[must_use]
     pub fn claimed_media_keys(&self) -> BTreeSet<MediaKey> {
         self.media_targets.keys().copied().collect()
     }
 
-    /// Returns the ordered running slots subscribed to `key`.
+    /// Returns the ordered plugins subscribed to `key`.
     #[must_use]
-    pub fn media_key_targets(&self, key: MediaKey) -> &[SlotKey] {
+    pub fn media_key_targets(&self, key: MediaKey) -> &[PluginId] {
         self.media_targets.get(&key).map_or(&[], Vec::as_slice)
     }
 
-    /// Returns the current media-key claim set that has been emitted to the platform.
+    /// Returns every plugin referenced by a media-key registration.
     #[must_use]
-    pub fn emitted_media_keys(&self) -> &BTreeSet<MediaKey> {
-        &self.emitted_media_keys
-    }
-
-    /// Returns every slot referenced by a media-key registration.
-    #[must_use]
-    pub fn target_slots(&self) -> BTreeSet<SlotKey> {
+    pub fn target_plugins(&self) -> BTreeSet<PluginId> {
         self.media_targets
             .values()
             .flat_map(|targets| targets.iter().cloned())
@@ -131,18 +108,18 @@ impl InputGates {
     }
 
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        let mut seen_targets: BTreeMap<MediaKey, BTreeSet<SlotKey>> = BTreeMap::new();
+        let mut seen_targets: BTreeMap<MediaKey, BTreeSet<PluginId>> = BTreeMap::new();
         for (key, targets) in &self.media_targets {
             ensure(!targets.is_empty(), "InputGates", || {
                 format!("empty target list for mediakey {key:?}")
             })?;
             let seen = seen_targets.entry(*key).or_default();
-            for slot in targets {
-                ensure(self.active_slots.contains(slot), "InputGates", || {
-                    format!("media key {key:?} targets inactive slot {slot}")
+            for plugin in targets {
+                ensure(self.active.contains(plugin), "InputGates", || {
+                    format!("media key {key:?} targets inactive plugin {plugin}")
                 })?;
-                ensure(seen.insert(slot.clone()), "InputGates", || {
-                    format!("duplicate media key target {slot} for {key:?}")
+                ensure(seen.insert(plugin.clone()), "InputGates", || {
+                    format!("duplicate media key target {plugin} for {key:?}")
                 })?;
             }
         }

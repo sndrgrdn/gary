@@ -10,12 +10,11 @@ pub use mock::MockHost;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use gary_types::{
         AirPlayTarget, CapabilityName, ClockSnapshot, InvariantViolation, MediaKeyEvent,
-        PluginKind, TopicCapability, TopicPayload, WifiNetwork,
+        TopicCapability, TopicPayload, WifiNetwork,
     };
 
     const CLOCK_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Clock) {
@@ -461,16 +460,17 @@ mod tests {
         let manifest = manifest_for::<Simple>().expect("manifest");
         manifest.check_invariants().expect("manifest invariants");
         assert_eq!(manifest.id.as_str(), "gary.simple");
-        assert_eq!(
-            manifest.kinds,
-            BTreeSet::from([PluginKind::BarWidget, PluginKind::Panel])
-        );
+        assert!(manifest.has_bar_item);
+        assert!(!manifest.is_osd);
+        assert_eq!(manifest.surfaces.len(), 1);
 
         let osd_manifest = manifest_for::<OsdOnly>().expect("osd manifest");
         osd_manifest
             .check_invariants()
             .expect("osd manifest invariants");
-        assert_eq!(osd_manifest.kinds, BTreeSet::from([PluginKind::Overlay]));
+        assert!(!osd_manifest.has_bar_item);
+        assert!(osd_manifest.is_osd);
+        assert_eq!(osd_manifest.surfaces.len(), 1);
 
         let mut slot: Box<dyn DynPluginSlot> =
             Box::new(Runtime::<Simple>::new_slot().expect("slot"));
@@ -609,10 +609,9 @@ mod tests {
         menu_bar_manifest
             .check_invariants()
             .expect("menu bar manifest invariants");
-        assert_eq!(
-            menu_bar_manifest.kinds,
-            BTreeSet::from([PluginKind::BarWidget])
-        );
+        assert!(menu_bar_manifest.has_bar_item);
+        assert!(!menu_bar_manifest.is_osd);
+        assert!(menu_bar_manifest.surfaces.is_empty());
 
         for presence in [
             PluginPresence::MenuBarItem,

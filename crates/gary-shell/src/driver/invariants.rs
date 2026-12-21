@@ -1,10 +1,9 @@
 //! [`ShellDriver::check_invariants`]: cross-subsystem consistency checks between `Shell`,
-//! topic feeds, loaded plugin slots, plugin timers, dirty flags, and hardware sync state.
+//! topic feeds, active plugin runtimes, and plugin timers.
 
 use std::collections::BTreeSet;
 
-use gary_core::SlotPhase;
-use gary_types::{InvariantViolation, PluginKind, ensure};
+use gary_types::{InvariantViolation, ensure};
 
 use crate::driver::ShellDriver;
 use crate::driver::state::BarDismiss;
@@ -14,7 +13,6 @@ impl ShellDriver {
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
         self.shell.check_invariants()?;
         self.headless.check_invariants()?;
-        self.native_async.check_invariants()?;
 
         match self.icon_cache.try_borrow() {
             Ok(guard) => guard.check_invariants()?,
@@ -33,38 +31,22 @@ impl ShellDriver {
             || "active feed topics differ from StateHub running_feeds".into(),
         )?;
 
-        for (slot, loaded) in &self.vms {
-            ensure(self.shell.slots().is_running(slot), "ShellDriver", || {
-                format!("loaded VM for non-running slot {slot}")
-            })?;
-            loaded.runtime.check_invariants()?;
-        }
-
-        for (slot, rec) in self.shell.slots().slots() {
-            if let SlotPhase::Running { vm, .. } = rec.phase {
-                ensure(
-                    self.vms.get(slot).is_some_and(|l| l.vm_id == vm),
-                    "ShellDriver",
-                    || format!("running slot {slot} (vm {vm}) missing or mismatched in vms"),
-                )?;
-            }
-        }
-
-        for (slot, token) in self.plugin_timers.keys() {
-            ensure(*token >= 1, "ShellDriver", || {
-                format!("armed plugin timer for {slot} has invalid token {token}")
-            })?;
-            ensure(self.vms.contains_key(slot), "ShellDriver", || {
-                format!("armed plugin timer for unloaded slot {slot}")
-            })?;
-        }
-
-        for slot in &self.dirty.dirty_surfaces {
+        for (plugin, runtime) in &self.plugins {
             ensure(
-                !matches!(slot.kind, PluginKind::BarWidget | PluginKind::Bar),
+                self.shell.active_plugins().contains(plugin),
                 "ShellDriver",
-                || format!("bar slot {slot} recorded in dirty_surfaces"),
+                || format!("loaded runtime for inactive plugin {plugin}"),
             )?;
+            runtime.check_invariants()?;
+        }
+
+        for (plugin, token) in self.plugin_timers.keys() {
+            ensure(*token >= 1, "ShellDriver", || {
+                format!("armed plugin timer for {plugin} has invalid token {token}")
+            })?;
+            ensure(self.plugins.contains_key(plugin), "ShellDriver", || {
+                format!("armed plugin timer for unloaded plugin {plugin}")
+            })?;
         }
 
         if let BarDismiss::Armed { addresses, .. } = &self.bar_dismiss {

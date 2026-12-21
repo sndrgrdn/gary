@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use gary_types::{DisplayId, DisplayInfo, DockEdge, PluginKind, Rect};
+use gary_types::{DisplayId, DisplayInfo, DockEdge, Rect};
 
 use super::{BuiltinBar, LiveAppState};
 
@@ -198,17 +198,7 @@ pub(super) fn sync_live_insets(state: &mut LiveAppState) {
     let insets = {
         let drv = state.driver.borrow();
         let shell = drv.shell();
-        let custom_bars: Vec<(DisplayId, Rect)> = shell
-            .surfaces()
-            .mounts()
-            .iter()
-            .filter_map(|(k, st)| match st {
-                gary_core::MountState::Mounted { rect, .. } if k.slot.kind == PluginKind::Bar => {
-                    Some((k.display.clone(), *rect))
-                }
-                _ => None,
-            })
-            .collect();
+        let custom_bars: Vec<(DisplayId, Rect)> = Vec::new();
         let builtin_refs: Vec<&DisplayId> = builtin_displays.iter().collect();
         compute_display_insets(
             shell.surfaces().displays(),

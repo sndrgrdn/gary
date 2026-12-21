@@ -23,7 +23,7 @@ use gary_protocol::{MAX_MESSAGE_BYTES, ProcessExit, Request, Response};
 use gary_shell::driver::start_ipc_server;
 use gary_shell::{ShellDriver, ShellDriverConfig, ShellDriverError, monotonic_since, now_wall};
 use gary_socket::{SocketError, request_line};
-use gary_types::{Permission, Pid, Platform, PluginId, SurfaceAddress};
+use gary_types::{Permission, Pid, Platform, SurfaceAddress};
 
 fn usage() -> &'static str {
     "gary — programmable macOS 27 desktop shell (Rune)
@@ -412,13 +412,6 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
         "list" => Ok(Request::ListPlugins),
         "stats" => Ok(Request::Stats),
         "reload-config" => Ok(Request::ReloadConfig),
-        "reload" => {
-            let plugin = match args.first() {
-                Some(raw) => Some(PluginId::parse(raw).map_err(|e| e.to_string())?),
-                None => None,
-            };
-            Ok(Request::ReloadPlugins { plugin })
-        }
         "summon" => target_request(args, "summon requires <plugin[:surface]>", |target| {
             Request::Summon { target }
         }),

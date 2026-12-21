@@ -43,7 +43,7 @@ impl Shell {
                 effects.push(Effect::IpcReply { id, response });
             }
             Request::Hide { target } => {
-                if self.find_surface_slot(&target).is_none() {
+                if !self.has_declared_surface(&target) {
                     effects.push(Effect::IpcReply {
                         id,
                         response: Response::err(format!(
@@ -60,7 +60,7 @@ impl Shell {
                 }
             }
             Request::Toggle { target } => {
-                let Some(slot) = self.find_surface_slot(&target) else {
+                if !self.has_declared_surface(&target) {
                     effects.push(Effect::IpcReply {
                         id,
                         response: Response::err(format!(
@@ -69,9 +69,9 @@ impl Shell {
                         )),
                     });
                     return;
-                };
+                }
                 let is_mounted = self.surfaces.mounts().iter().any(|(key, state)| {
-                    key.slot == slot
+                    key.plugin == target.plugin
                         && key.surface == target.surface
                         && matches!(state, crate::surfaces::MountState::Mounted { .. })
                 });
@@ -86,27 +86,11 @@ impl Shell {
                 };
                 effects.push(Effect::IpcReply { id, response });
             }
-            Request::ReloadPlugins { plugin } => {
-                self.slots
-                    .request_reload(plugin.as_ref(), &mut self.tokens, effects);
-                self.sync_input_gates(effects);
-                effects.push(Effect::IpcReply {
-                    id,
-                    response: Response::ok_text("reloading"),
-                });
-            }
             Request::ListPlugins => {
                 let list: Vec<serde_json::Value> = self
-                    .slots
-                    .slots()
+                    .active_plugins
                     .iter()
-                    .map(|(key, rec)| {
-                        serde_json::json!({
-                            "plugin": key.plugin.as_str(),
-                            "kind": key.kind.as_str(),
-                            "phase": format!("{:?}", rec.phase),
-                        })
-                    })
+                    .map(|plugin| serde_json::json!({ "plugin": plugin.as_str() }))
                     .collect();
                 effects.push(Effect::IpcReply {
                     id,
@@ -117,7 +101,7 @@ impl Shell {
                 effects.push(Effect::IpcReply {
                     id,
                     response: Response::ok_json(serde_json::json!({
-                        "slots": self.slots.slots().len(),
+                        "plugins": self.active_plugins.len(),
                         "mounts": self.surfaces.mounts().len(),
                     })),
                 });

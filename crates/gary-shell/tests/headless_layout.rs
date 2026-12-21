@@ -791,11 +791,7 @@ fn media_key_claims_sync_and_dispatch_on_media_key_with_modifiers() {
     )
     .expect("shell.json");
 
-    let mut osd_builtin = builtin::<OsdDemo>();
-    osd_builtin
-        .manifest
-        .keep_loaded
-        .insert(gary_types::PluginKind::Overlay);
+    let osd_builtin = builtin::<OsdDemo>();
     let mut driver = ShellDriver::boot(ShellDriverConfig {
         platform: Arc::new(FakePlatform::new()),
         drives_system: false,

@@ -1,16 +1,15 @@
 //! Explicit runtime state types owned by [`crate::driver::ShellDriver`].
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use gary_core::VmId;
 use gary_plugin_sdk::{
     DynPluginSlot, HostEffect, InvariantViolation, RuntimeError, Surface, UiTree,
 };
 use gary_protocol::ProcessExit;
-use gary_types::{CapabilityName, Instant, PluginId, SlotKey, Topic};
+use gary_types::{Instant, PluginId};
 use gary_ui::ThemeTokens;
 
 use crate::ui_lower::{
@@ -18,7 +17,6 @@ use crate::ui_lower::{
     render_tree_to_el,
 };
 
-pub(crate) type RenderFailures = Rc<RefCell<Vec<(SlotKey, VmId, String)>>>;
 pub(crate) type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 pub(crate) type WakeSlot = Arc<Mutex<Option<WakeCallback>>>;
 
@@ -43,16 +41,7 @@ pub(crate) struct RenderCtx<'a> {
     pub artwork_cache: Option<&'a Rc<RefCell<ArtworkCache>>>,
     pub artwork_url: Option<&'a str>,
     pub icon_cache: Option<&'a Rc<RefCell<IconCache>>>,
-    pub failure_sink: Option<(&'a SlotKey, VmId, &'a RenderFailures)>,
     pub panel_open: bool,
-}
-
-/// Catalog-derived bindings installed into a slot's host environment.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ManifestBindings {
-    pub allowed_uses: BTreeSet<CapabilityName>,
-    pub subscribed_topics: BTreeSet<Topic>,
-    pub entry_point: String,
 }
 
 struct SlotCell {
@@ -60,7 +49,7 @@ struct SlotCell {
     cached_trees: BTreeMap<Surface, Option<UiTree>>,
 }
 
-/// Active native `GaryPlugin` runtime backing one loaded slot.
+/// Active native `GaryPlugin` runtime backing one enabled plugin.
 #[derive(Clone)]
 pub(crate) struct SlotRuntime(Rc<RefCell<SlotCell>>);
 
@@ -104,7 +93,7 @@ impl SlotRuntime {
             Ok(guard) => guard.slot.check_invariants(),
             Err(_) => Err(InvariantViolation::new(
                 "ShellDriver",
-                "plugin slot is mutably borrowed during check_invariants",
+                "plugin runtime is mutably borrowed during check_invariants",
             )),
         }
     }
@@ -136,15 +125,7 @@ impl SlotRuntime {
                 Ok(maybe_tree) => {
                     guard.cached_trees.insert(surf, maybe_tree);
                 }
-                Err(err) => {
-                    if let Some((slot_key, vm_id, failures)) = ctx.failure_sink
-                        && let Ok(mut pending) = failures.try_borrow_mut()
-                        && !pending.iter().any(|(s, v, _)| s == slot_key && *v == vm_id)
-                    {
-                        pending.push((slot_key.clone(), vm_id, err.to_string()));
-                    }
-                    return rune::el();
-                }
+                Err(_) => return rune::el(),
             }
         }
         let Some(Some(tree)) = guard.cached_trees.get(&surf) else {
@@ -169,20 +150,6 @@ impl SlotRuntime {
     }
 }
 
-/// Live plugin slot plus the exact host bindings it was booted with.
-pub(crate) struct LoadedVm {
-    pub vm_id: VmId,
-    pub runtime: SlotRuntime,
-    pub bindings: ManifestBindings,
-}
-
-/// Hardware or OS-resource synchronization state retried until the desired value is applied.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SyncState<T> {
-    InSync { applied: T },
-    Failed { desired: T, error: String },
-}
-
 /// Lifecycle phase of the shell driver process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ProcessPhase {
@@ -195,12 +162,23 @@ impl ProcessPhase {
     pub const fn exit(self) -> Option<ProcessExit> {
         match self {
             Self::Running => None,
-            Self::Exiting(exit) => Some(exit),
+            Self::Exiting(code) => Some(code),
         }
     }
 }
 
-/// Authoritative source for the currently applied shell theme.
+/// Guards against re-opening a menu immediately after clicking its active bar icon dismissed it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum BarDismiss {
+    #[default]
+    Idle,
+    Armed {
+        at: Instant,
+        addresses: Vec<(PluginId, String)>,
+    },
+}
+
+/// Authority tracking whether disk theme or live daemon preview currently owns the active theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ThemeSource {
     #[default]
@@ -208,13 +186,9 @@ pub(crate) enum ThemeSource {
     DaemonPreview,
 }
 
-/// Bar-widget toggle guard armed by a click inside the bar band.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) enum BarDismiss {
-    #[default]
-    Idle,
-    Armed {
-        addresses: Vec<(PluginId, String)>,
-        at: Instant,
-    },
+/// Sync state for hardware media-key claims with explicit retry state on failure.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SyncState<T> {
+    InSync { applied: T },
+    Failed { desired: T, error: String },
 }

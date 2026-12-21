@@ -1,5 +1,5 @@
 //! `ShellDriver`: single-threaded UI-thread host driver wiring `gary-core::Shell`, compiled-in
-//! `GaryPlugin` slots, `gary_types::Platform`, active timers, ref-counted topic feeds, and
+//! `GaryPlugin` instances, `gary_types::Platform`, active timers, ref-counted topic feeds, and
 //! channel-bridged `gary-socket` IPC.
 
 mod invariants;
@@ -10,7 +10,6 @@ mod reload;
 mod render;
 mod state;
 mod surface;
-mod vm;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -27,8 +26,8 @@ use gary_plugin_sdk::UiEvent;
 use gary_plugins::BuiltinPlugin;
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId,
-    PluginKind, Rgba, SlotKey, TopicPayload, WallTime,
+    BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId, Rgba,
+    TopicPayload, WallTime,
 };
 use rune::Tx;
 
@@ -37,10 +36,9 @@ use crate::feeds::TopicFeedScheduler;
 use crate::symbols::PlatformSymbolProvider;
 use crate::ui_lower::{ArtworkCache, IconCache, SymbolResolver};
 
-use reload::build_bar_slots;
+use reload::build_bar_plugins;
 pub(crate) use state::{
-    BarDismiss, LoadedVm, ManifestBindings, ProcessPhase, RenderCtx, RenderFailures, SlotRuntime,
-    SyncState, ThemeSource, WakeSlot,
+    BarDismiss, ProcessPhase, RenderCtx, SlotRuntime, SyncState, ThemeSource, WakeSlot,
 };
 
 /// Configuration for booting [`ShellDriver`].
@@ -79,30 +77,29 @@ pub use crate::ipc::{
 };
 
 /// Single-threaded UI-thread host driver coordinating `gary-core::Shell`, compiled-in `GaryPlugin`
-/// slots, timers, ref-counted topic feeds, and Rune views strictly through `gary_types::Platform`.
+/// instances (one runtime per enabled plugin), timers, topic feeds, and Rune views.
 pub struct ShellDriver {
     pub(crate) platform: Arc<dyn Platform>,
     pub(crate) paths: GaryPaths,
     pub(crate) shell: Shell,
     pub(crate) builtins: Vec<BuiltinPlugin>,
-    pub(crate) bar_slots: BTreeMap<BarSection, Vec<SlotKey>>,
+    pub(crate) bar_plugins: BTreeMap<BarSection, Vec<PluginId>>,
     pub(crate) symbol_resolver: SymbolResolver,
-    pub(crate) vms: BTreeMap<SlotKey, LoadedVm>,
-    pub(crate) plugin_timers: BTreeMap<(SlotKey, u64), Instant>,
-    pub(crate) ui_event_queue: Rc<RefCell<Vec<(SlotKey, UiEvent)>>>,
-    pub(crate) render_failures: RenderFailures,
+    pub(crate) plugins: BTreeMap<PluginId, SlotRuntime>,
+    pub(crate) plugin_timers: BTreeMap<(PluginId, u64), Instant>,
+    pub(crate) ui_event_queue: Rc<RefCell<Vec<(PluginId, UiEvent)>>>,
     pub(crate) native_async: native_async::NativeAsyncRunner,
     pub(crate) artwork_cache: Rc<RefCell<ArtworkCache>>,
     pub(crate) last_artwork_url: Option<String>,
     pub(crate) artwork_ready: Arc<AtomicBool>,
     pub(crate) icon_cache: Rc<RefCell<IconCache>>,
     pub(crate) ui_wake: WakeSlot,
-    pub(crate) open_surfaces: BTreeSet<(SlotKey, String)>,
-    pub(crate) plugin_logs: Vec<(SlotKey, &'static str, String)>,
+    pub(crate) open_surfaces: BTreeSet<(PluginId, String)>,
+    pub(crate) plugin_logs: Vec<(PluginId, &'static str, String)>,
     pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
     pub(crate) feeds: TopicFeedScheduler,
     pub(crate) overlay_commands: VecDeque<OverlayCommand>,
-    pub(crate) measured_surface_rects: BTreeMap<(SlotKey, String), gary_types::Rect>,
+    pub(crate) measured_surface_rects: BTreeMap<(PluginId, String), gary_types::Rect>,
     pub(crate) surface_anchors: BTreeMap<(PluginId, String), gary_types::Rect>,
     pub(crate) bar_anchor_cache: BTreeMap<(DisplayId, PluginId), gary_types::Rect>,
     pub(crate) bar_dismiss: BarDismiss,
@@ -131,7 +128,7 @@ impl ShellDriver {
         let mut builtins = crate::builtins::builtin_plugins();
         builtins.extend(cfg.extra_builtins);
         let disk = load_disk_state(&cfg.paths, &builtins)?;
-        let bar_slots = build_bar_slots(&disk.config);
+        let bar_plugins = build_bar_plugins(&disk.config);
         let symbols = Arc::new(PlatformSymbolProvider::new(Arc::clone(&cfg.platform), 2));
         let symbol_resolver = crate::bar_layout::symbol_resolver(&symbols);
         let ui_wake: WakeSlot = Arc::new(Mutex::new(None));
@@ -150,7 +147,7 @@ impl ShellDriver {
             Some(Rc::clone(&icon_cache)),
         );
         let initial_awake = cfg.platform.stay_awake_mode();
-        let mut shell = Shell::new(cfg.own_pid, cfg.drives_system);
+        let mut shell = Shell::new(cfg.own_pid);
         shell.set_palette(disk.palette);
 
         let mut driver = Self {
@@ -158,12 +155,11 @@ impl ShellDriver {
             paths: cfg.paths,
             shell,
             builtins,
-            bar_slots,
+            bar_plugins,
             symbol_resolver,
-            vms: BTreeMap::new(),
+            plugins: BTreeMap::new(),
             plugin_timers: BTreeMap::new(),
             ui_event_queue: Rc::new(RefCell::new(Vec::new())),
-            render_failures: Rc::new(RefCell::new(Vec::new())),
             native_async: native_async::NativeAsyncRunner::new(Arc::clone(&ui_wake)),
             artwork_cache,
             last_artwork_url: None,
@@ -207,7 +203,6 @@ impl ShellDriver {
             WallTime::EPOCH,
             Event::Started {
                 own_pid: cfg.own_pid,
-                drives_system: cfg.drives_system,
                 displays: cfg.displays,
                 config: disk.config,
                 theme: disk.theme,
@@ -217,8 +212,7 @@ impl ShellDriver {
         Ok(driver)
     }
 
-    /// Drains queued plugin UI events, async completions, render failures, artwork readiness,
-    /// and logs into `Shell`.
+    /// Drains queued plugin UI events, async completions, artwork readiness, and logs.
     pub fn flush_plugin_events(&mut self, now: Instant, wall: WallTime) {
         self.last_wall = wall;
         let mut queue = std::mem::take(&mut self.event_queue);
@@ -234,9 +228,6 @@ impl ShellDriver {
     fn drain_plugin_events_into(&mut self, now: Instant, queue: &mut VecDeque<Event>) {
         loop {
             let mut progressed = false;
-            if self.drain_render_failures(now, queue) {
-                progressed = true;
-            }
             if self.consume_artwork_ready() {
                 progressed = true;
             }
@@ -282,6 +273,12 @@ impl ShellDriver {
             {
                 self.last_clock = Some(snap.clone());
             }
+            let sync_plugins = matches!(
+                ev,
+                Event::Started { .. }
+                    | Event::ConfigReloaded { .. }
+                    | Event::ShutdownRequested { .. }
+            );
             if matches!(ev, Event::ShutdownRequested { .. }) {
                 self.drain_plugin_logs();
             }
@@ -290,6 +287,9 @@ impl ShellDriver {
                 wall,
                 event: ev,
             });
+            if sync_plugins {
+                self.sync_active_plugins(now, queue);
+            }
             for effect in effects {
                 self.execute_effect(now, effect, queue);
             }
@@ -297,16 +297,13 @@ impl ShellDriver {
         }
     }
 
-    /// Installs an immediate wake callback fired whenever any plugin UI control, artwork decode,
-    /// or async host effect produces work for the UI thread, and enables non-blocking background
-    /// execution for async host effects.
+    /// Installs an immediate wake callback fired when background work finishes.
     pub fn set_command_wake(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
         state::set_wake(&self.ui_wake, cb);
         self.native_async.set_background(true);
     }
 
-    /// Switches async host effects between background threads (`true`) and synchronous in-turn
-    /// execution (`false`, the default for deterministic headless/unit tests).
+    /// Switches async host effects between background threads (`true`) and synchronous execution.
     pub fn set_async_background(&mut self, enabled: bool) {
         self.native_async.set_background(enabled);
     }
@@ -380,10 +377,10 @@ impl ShellDriver {
         self.feeds.active_count()
     }
 
-    /// Returns whether any running slot exists for `plugin`.
+    /// Returns whether `plugin` currently has an active runtime.
     #[must_use]
-    pub fn has_plugin_vm(&self, plugin: &PluginId) -> bool {
-        self.vms.keys().any(|k| &k.plugin == plugin)
+    pub fn has_plugin(&self, plugin: &PluginId) -> bool {
+        self.plugins.contains_key(plugin)
     }
 
     /// Returns whether any display currently has a mounted surface.
@@ -419,12 +416,10 @@ impl ShellDriver {
         count
     }
 
-    /// Reports whether any native plugin UI events, async completions, render failures, or
-    /// decoded artwork notifications are waiting to be flushed.
+    /// Reports whether any native plugin UI events, async completions, or artwork are queued.
     pub fn poll_vms(&mut self, _now_secs: f64, _tx: &mut Tx) -> bool {
         self.consume_artwork_ready()
             || !self.ui_event_queue.borrow().is_empty()
-            || !self.render_failures.borrow().is_empty()
             || self.has_pending_async_completions()
     }
 
@@ -437,11 +432,20 @@ impl ShellDriver {
         self.bar_anchor_cache.clear();
     }
 
-    pub(crate) fn mark_slot_dirty(&mut self, slot: &SlotKey) {
-        if slot.kind == PluginKind::BarWidget || slot.kind == PluginKind::Bar {
+    pub(crate) fn mark_plugin_dirty(&mut self, plugin: &PluginId) {
+        let Some((has_bar, has_surfaces)) = self
+            .shell
+            .catalog()
+            .get(plugin)
+            .map(|m| (m.has_bar_item, !m.surfaces.is_empty()))
+        else {
+            return;
+        };
+        if has_bar {
             self.mark_bar_dirty();
-        } else {
-            self.dirty.dirty_surfaces.insert(slot.clone());
+        }
+        if has_surfaces {
+            self.dirty.dirty_surfaces.insert(plugin.clone());
         }
     }
 
@@ -451,8 +455,8 @@ impl ShellDriver {
     }
 
     #[must_use]
-    pub fn loaded_vm_count(&self) -> usize {
-        self.vms.len()
+    pub fn loaded_plugin_count(&self) -> usize {
+        self.plugins.len()
     }
 
     #[must_use]

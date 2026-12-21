@@ -67,7 +67,7 @@ fn reload_config_updates_disk_state_and_handles_preview_and_errors() {
     .expect("boot");
 
     let menu_id = PluginId::parse("gary.menu").expect("menu id");
-    assert!(driver.has_plugin_vm(&menu_id));
+    assert!(driver.has_plugin(&menu_id));
 
     let expected_accent = Rgba::parse_hex("#ff3366").expect("parse accent");
     fs::write(

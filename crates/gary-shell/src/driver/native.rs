@@ -1,8 +1,8 @@
-//! Native `GaryPlugin` effect execution, topic seeding, UI event dispatch, async completion
-//! delivery, and timer scheduling for [`ShellDriver`].
+//! Native `GaryPlugin` lifecycle, effect execution, topic seeding, UI event dispatch, async
+//! completion delivery, and timer scheduling for [`ShellDriver`].
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -11,23 +11,20 @@ use std::time::Duration;
 use gary_core::Event;
 use gary_plugin_sdk::{HostEffect, RequestId, RuntimeError, SurfaceEvent, TopicPayload, UiEvent};
 use gary_types::{
-    AwakeMode, CapabilityName, DisplayId, Instant, Platform, SlotKey, SurfaceAddress, SurfaceName,
+    AwakeMode, CapabilityName, DisplayId, Instant, Platform, PluginId, SurfaceAddress, SurfaceName,
     Topic, TopicCapability,
 };
 
+use crate::driver::ShellDriver;
 use crate::driver::state::{SlotRuntime, WakeSlot, fire_wake};
-use crate::driver::{ManifestBindings, ShellDriver};
-
-const MAX_EFFECTS_PER_TURN: usize = 64;
-const MAX_PLUGIN_TIMERS: usize = 256;
 
 fn push_ui_event(
-    queue: &Rc<RefCell<Vec<(SlotKey, UiEvent)>>>,
+    queue: &Rc<RefCell<Vec<(PluginId, UiEvent)>>>,
     wake: &WakeSlot,
-    slot: SlotKey,
+    plugin: PluginId,
     ev: UiEvent,
 ) {
-    queue.borrow_mut().push((slot, ev));
+    queue.borrow_mut().push((plugin, ev));
     fire_wake(wake);
 }
 
@@ -61,37 +58,98 @@ fn sample_initial_topic(
 }
 
 impl ShellDriver {
-    /// Queues a native plugin UI event to be dispatched on the next flush/frame turn.
-    pub fn enqueue_ui_event(&mut self, slot: SlotKey, ev: UiEvent) {
-        push_ui_event(&self.ui_event_queue, &self.ui_wake, slot, ev);
-    }
+    /// Instantiates newly enabled plugins once and tears down disabled ones.
+    pub(crate) fn sync_active_plugins(&mut self, now: Instant, next: &mut VecDeque<Event>) {
+        let wanted: BTreeSet<PluginId> = self.shell.active_plugins().clone();
+        let removed: Vec<PluginId> = self
+            .plugins
+            .keys()
+            .filter(|id| !wanted.contains(*id))
+            .cloned()
+            .collect();
+        for plugin in removed {
+            self.plugins.remove(&plugin);
+            self.plugin_timers.retain(|(owner, _), _| owner != &plugin);
+            if let Ok(mut queue) = self.ui_event_queue.try_borrow_mut() {
+                queue.retain(|(owner, _)| owner != &plugin);
+            }
+            self.open_surfaces.retain(|(owner, _)| owner != &plugin);
+            self.platform.stop_plugin_resources(plugin.as_str());
+            if self.awake_owner.as_ref() == Some(&plugin) {
+                self.awake_owner = None;
+                drop(self.platform.set_stay_awake(AwakeMode::Off));
+                self.last_broadcast_awake = AwakeMode::Off;
+            }
+            self.mark_bar_dirty();
+        }
 
-    pub(crate) fn ui_event_sink(&self, slot: &SlotKey) -> crate::ui_lower::UiEventSink {
-        let queue = Rc::clone(&self.ui_event_queue);
-        let slot_key = slot.clone();
-        let wake = Arc::clone(&self.ui_wake);
-        Rc::new(move |ev| push_ui_event(&queue, &wake, slot_key.clone(), ev))
-    }
-
-    pub(crate) fn clear_plugin_timers_for(&mut self, slot: &SlotKey) {
-        self.plugin_timers.retain(|(owner, _), _| owner != slot);
-        if let Ok(mut queue) = self.ui_event_queue.try_borrow_mut() {
-            queue.retain(|(owner, _)| owner != slot);
+        let added: Vec<PluginId> = wanted
+            .into_iter()
+            .filter(|id| !self.plugins.contains_key(id))
+            .collect();
+        for plugin in added {
+            let Some(builtin) = self.builtins.iter().rev().find(|b| b.manifest.id == plugin) else {
+                continue;
+            };
+            let instantiate = builtin.instantiate;
+            let dyn_slot = match instantiate() {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("gary: plugin init ({plugin}): {err}");
+                    continue;
+                }
+            };
+            let runtime = SlotRuntime::new(dyn_slot);
+            let topics = self
+                .shell
+                .catalog()
+                .get(&plugin)
+                .map(|m| m.subscribes.clone())
+                .unwrap_or_default();
+            let boot_effects = match self.seed_native_plugin(&runtime, &topics) {
+                Ok(effects) => effects,
+                Err(err) => {
+                    eprintln!("gary: plugin seed ({plugin}): {err}");
+                    continue;
+                }
+            };
+            self.plugins.insert(plugin.clone(), runtime);
+            self.mark_plugin_dirty(&plugin);
+            if !boot_effects.is_empty() {
+                self.apply_native_effects(now, &plugin, boot_effects, next);
+            }
         }
     }
 
-    pub(crate) fn record_plugin_log(&mut self, slot: &SlotKey, level: &'static str, msg: String) {
-        self.plugin_logs.push((slot.clone(), level, msg));
+    /// Queues a native plugin UI event to be dispatched on the next flush/frame turn.
+    pub fn enqueue_ui_event(&mut self, plugin: PluginId, ev: UiEvent) {
+        push_ui_event(&self.ui_event_queue, &self.ui_wake, plugin, ev);
     }
 
-    pub(crate) fn seed_native_slot(
+    pub(crate) fn ui_event_sink(&self, plugin: &PluginId) -> crate::ui_lower::UiEventSink {
+        let queue = Rc::clone(&self.ui_event_queue);
+        let id = plugin.clone();
+        let wake = Arc::clone(&self.ui_wake);
+        Rc::new(move |ev| push_ui_event(&queue, &wake, id.clone(), ev))
+    }
+
+    pub(crate) fn record_plugin_log(
+        &mut self,
+        plugin: &PluginId,
+        level: &'static str,
+        msg: String,
+    ) {
+        self.plugin_logs.push((plugin.clone(), level, msg));
+    }
+
+    fn seed_native_plugin(
         &mut self,
         runtime: &SlotRuntime,
-        bindings: &ManifestBindings,
+        topics: &BTreeSet<Topic>,
     ) -> Result<Vec<HostEffect>, RuntimeError> {
         let mut effects = runtime.take_initial_effects();
         let clock_seed = self.last_clock.as_ref().or_else(|| self.feeds.last_clock());
-        for topic in &bindings.subscribed_topics {
+        for topic in topics {
             let Some(payload) = sample_initial_topic(self.platform.as_ref(), topic, clock_seed)
             else {
                 continue;
@@ -117,85 +175,49 @@ impl ShellDriver {
         else {
             return false;
         };
-        let targets: Vec<SlotKey> = self
-            .vms
-            .iter()
-            .filter(|(_, loaded)| {
-                loaded
-                    .bindings
-                    .subscribed_topics
-                    .contains(&now_playing_topic)
+        let targets: Vec<PluginId> = self
+            .plugins
+            .keys()
+            .filter(|id| {
+                self.shell
+                    .catalog()
+                    .get(*id)
+                    .is_some_and(|m| m.subscribes.contains(&now_playing_topic))
             })
-            .map(|(slot, _)| slot.clone())
+            .cloned()
             .collect();
         let any = !targets.is_empty();
-        for slot in targets {
-            self.mark_slot_dirty(&slot);
+        for plugin in targets {
+            self.mark_plugin_dirty(&plugin);
         }
         any
     }
 
-    pub(crate) fn invoke_native_slot(
+    pub(crate) fn invoke_native_plugin(
         &mut self,
         now: Instant,
-        slot: &SlotKey,
+        plugin: &PluginId,
         label: &str,
         next: &mut VecDeque<Event>,
         f: impl FnOnce(&SlotRuntime) -> Result<Vec<HostEffect>, Option<RuntimeError>>,
-    ) -> bool {
-        let Some((vm_id, runtime)) = self.vms.get(slot).map(|l| (l.vm_id, l.runtime.clone()))
-        else {
-            return false;
+    ) {
+        let Some(runtime) = self.plugins.get(plugin).cloned() else {
+            return;
         };
         match f(&runtime) {
             Ok(effects) => {
-                self.mark_slot_dirty(slot);
+                self.mark_plugin_dirty(plugin);
                 if !effects.is_empty() {
-                    self.apply_native_effects(now, slot, effects, next);
+                    self.apply_native_effects(now, plugin, effects, next);
                 }
-                true
             }
             Err(Some(err)) => {
-                let reason = err.to_string();
-                eprintln!("gary: plugin {label} ({slot}): {reason}");
-                self.evict_loaded_slot(now, slot, next);
-                next.push_back(Event::VmFailed {
-                    slot: slot.clone(),
-                    vm: vm_id,
-                    reason,
-                });
-                false
+                self.record_plugin_log(plugin, "error", format!("{label}: {err}"));
             }
             Err(None) => {
-                eprintln!("gary: plugin {label} ({slot}): re-entrant borrow skipped");
-                false
+                eprintln!("gary: plugin {label} ({plugin}): re-entrant borrow skipped");
             }
         }
-    }
-
-    pub(crate) fn drain_render_failures(
-        &mut self,
-        now: Instant,
-        queue: &mut VecDeque<Event>,
-    ) -> bool {
-        let failures = std::mem::take(&mut *self.render_failures.borrow_mut());
-        if failures.is_empty() {
-            return false;
-        }
-        let mut any = false;
-        for (slot, vm_id, reason) in failures {
-            if self.vms.get(&slot).is_some_and(|l| l.vm_id == vm_id) {
-                eprintln!("gary: plugin render ({slot}): {reason}");
-                self.evict_loaded_slot(now, &slot, queue);
-                queue.push_back(Event::VmFailed {
-                    slot,
-                    vm: vm_id,
-                    reason,
-                });
-                any = true;
-            }
-        }
-        any
     }
 
     fn refresh_topic_now(&mut self, now: Instant, cap: CapabilityName, next: &mut VecDeque<Event>) {
@@ -213,139 +235,56 @@ impl ShellDriver {
         }
     }
 
-    pub(crate) fn release_awake_owner_if_gone(
-        &mut self,
-        now: Instant,
-        plugin: &gary_types::PluginId,
-        next: &mut VecDeque<Event>,
-    ) {
-        if self.has_plugin_vm(plugin) || self.awake_owner.as_ref() != Some(plugin) {
-            return;
-        }
-        self.awake_owner = None;
-        drop(self.platform.set_stay_awake(AwakeMode::Off));
-        self.last_broadcast_awake = AwakeMode::Off;
-        let _ = (now, next);
-    }
-
     fn spawn_native_action(
-        &mut self,
-        slot: SlotKey,
+        &self,
+        plugin: PluginId,
         id: RequestId,
         label: &'static str,
         refresh: Option<CapabilityName>,
         task: impl FnOnce(Arc<dyn Platform>) -> Result<(), String> + Send + 'static,
     ) {
-        if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
+        if self.plugins.contains_key(&plugin) {
             let platform = Arc::clone(&self.platform);
             self.native_async
-                .run_action(slot, vm_id, id, label, refresh, move || task(platform));
+                .run_action(plugin, id, label, refresh, move || task(platform));
         }
     }
 
     pub(crate) fn apply_native_effects(
         &mut self,
         now: Instant,
-        slot: &SlotKey,
+        plugin: &PluginId,
         effects: Vec<HostEffect>,
         next: &mut VecDeque<Event>,
     ) {
-        if effects.len() > MAX_EFFECTS_PER_TURN {
-            let reason = format!(
-                "plugin effect budget ({MAX_EFFECTS_PER_TURN}) exceeded ({} effects); refusing to drop effects",
-                effects.len()
-            );
-            self.fail_native_slot(now, slot, reason, next);
-            return;
-        }
-        let mut work: VecDeque<(SlotKey, HostEffect)> = effects
-            .into_iter()
-            .map(|effect| (slot.clone(), effect))
-            .collect();
-        let mut budget = MAX_EFFECTS_PER_TURN;
-        self.run_effect_queue(now, &mut work, &mut budget, next);
-    }
-
-    fn fail_native_slot(
-        &mut self,
-        now: Instant,
-        slot: &SlotKey,
-        reason: String,
-        next: &mut VecDeque<Event>,
-    ) {
-        eprintln!("gary: {reason} ({slot})");
-        if let Some(vm_id) = self.vms.get(slot).map(|l| l.vm_id) {
-            self.evict_loaded_slot(now, slot, next);
-            next.push_back(Event::VmFailed {
-                slot: slot.clone(),
-                vm: vm_id,
-                reason,
-            });
-        }
-    }
-
-    fn run_effect_queue(
-        &mut self,
-        now: Instant,
-        work: &mut VecDeque<(SlotKey, HostEffect)>,
-        budget: &mut usize,
-        next: &mut VecDeque<Event>,
-    ) {
         let mut reloaded_disk = false;
-        while let Some((slot, effect)) = work.pop_front() {
-            if !self.vms.contains_key(&slot) {
-                continue;
-            }
-            if *budget == 0 {
-                let mut affected = vec![slot];
-                for (other, _) in work.drain(..) {
-                    if !affected.contains(&other) {
-                        affected.push(other);
-                    }
-                }
-                for dropped_slot in affected {
-                    let reason = format!(
-                        "plugin effect budget ({MAX_EFFECTS_PER_TURN}) exceeded; refusing to drop effects"
-                    );
-                    self.fail_native_slot(now, &dropped_slot, reason, next);
-                }
+        for effect in effects {
+            if !self.plugins.contains_key(plugin) {
                 break;
             }
-            *budget -= 1;
             let toggle = matches!(&effect, HostEffect::SurfaceToggle(_));
             match effect {
                 HostEffect::SurfaceSummon(surface) | HostEffect::SurfaceToggle(surface) => {
                     if let Ok(surf) = SurfaceName::parse(surface.as_str()) {
-                        let addr = SurfaceAddress::new(slot.plugin.clone(), surf);
-                        self.handle_surface_request(now, &slot, addr, toggle, next);
+                        let addr = SurfaceAddress::new(plugin.clone(), surf);
+                        self.handle_surface_request(now, plugin, addr, toggle, next);
                     }
                 }
                 HostEffect::SurfaceHide(surface) => {
                     if let Ok(surf) = SurfaceName::parse(surface.as_str()) {
-                        let addr = SurfaceAddress::new(slot.plugin.clone(), surf);
+                        let addr = SurfaceAddress::new(plugin.clone(), surf);
                         next.push_back(Event::HideSurface { address: addr });
                     }
                 }
                 HostEffect::TimerSet { token, delay } => {
-                    let key = (slot.clone(), token);
                     if token == 0 {
                         continue;
                     }
-                    if !self.plugin_timers.contains_key(&key)
-                        && self.plugin_timers.len() >= MAX_PLUGIN_TIMERS
-                    {
-                        let reason = format!(
-                            "plugin timer table full ({MAX_PLUGIN_TIMERS}); refusing to drop timer #{token}"
-                        );
-                        self.fail_native_slot(now, &slot, reason, next);
-                        work.retain(|(owner, _)| owner != &slot);
-                        continue;
-                    }
                     let deadline = now.saturating_add(Duration::from_millis(delay.value()));
-                    self.plugin_timers.insert(key, deadline);
+                    self.plugin_timers.insert((plugin.clone(), token), deadline);
                 }
                 HostEffect::TimerCancel(token) => {
-                    self.plugin_timers.remove(&(slot, token));
+                    self.plugin_timers.remove(&(plugin.clone(), token));
                 }
                 HostEffect::AudioSetVolume { volume, scope } => {
                     let _ok = self.platform.set_audio_volume(scope, volume.value());
@@ -360,15 +299,15 @@ impl ShellDriver {
                     self.refresh_topic_now(now, CapabilityName::Audio, next);
                 }
                 HostEffect::AudioLoadAirplay(id) => {
-                    if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
-                        let platform = Arc::clone(&self.platform);
-                        self.native_async
-                            .run_load_airplay(slot, vm_id, id, platform);
-                    }
+                    self.native_async.run_load_airplay(
+                        plugin.clone(),
+                        id,
+                        Arc::clone(&self.platform),
+                    );
                 }
                 HostEffect::AudioSelectAirplay { id, name } => {
                     self.spawn_native_action(
-                        slot,
+                        plugin.clone(),
                         id,
                         "select_airplay",
                         Some(CapabilityName::Audio),
@@ -387,14 +326,18 @@ impl ShellDriver {
                     self.refresh_topic_now(now, CapabilityName::Bluetooth, next);
                 }
                 HostEffect::BluetoothDiscover(enabled) => {
-                    if let Err(err) = self.platform.bluetooth_discover(&slot.to_string(), enabled) {
-                        self.record_plugin_log(&slot, "warn", format!("bluetooth discover: {err}"));
+                    if let Err(err) = self.platform.bluetooth_discover(plugin.as_str(), enabled) {
+                        self.record_plugin_log(
+                            plugin,
+                            "warn",
+                            format!("bluetooth discover: {err}"),
+                        );
                     }
                     self.refresh_topic_now(now, CapabilityName::Bluetooth, next);
                 }
                 HostEffect::BluetoothConnect { id, address } => {
                     self.spawn_native_action(
-                        slot,
+                        plugin.clone(),
                         id,
                         "bluetooth_connect",
                         Some(CapabilityName::Bluetooth),
@@ -403,7 +346,7 @@ impl ShellDriver {
                 }
                 HostEffect::BluetoothDisconnect { id, address } => {
                     self.spawn_native_action(
-                        slot,
+                        plugin.clone(),
                         id,
                         "bluetooth_disconnect",
                         Some(CapabilityName::Bluetooth),
@@ -412,7 +355,7 @@ impl ShellDriver {
                 }
                 HostEffect::BluetoothPair { id, address } => {
                     self.spawn_native_action(
-                        slot,
+                        plugin.clone(),
                         id,
                         "bluetooth_pair",
                         Some(CapabilityName::Bluetooth),
@@ -421,11 +364,7 @@ impl ShellDriver {
                 }
                 HostEffect::BluetoothRequestAccess => {
                     if let Err(err) = self.platform.bluetooth_request_access() {
-                        self.record_plugin_log(
-                            &slot,
-                            "warn",
-                            format!("bluetooth request access: {err}"),
-                        );
+                        self.record_plugin_log(plugin, "warn", format!("bluetooth access: {err}"));
                     }
                     self.refresh_topic_now(now, CapabilityName::Bluetooth, next);
                 }
@@ -439,19 +378,17 @@ impl ShellDriver {
                 }
                 HostEffect::WifiSetPower(enabled) => {
                     if let Err(err) = self.platform.wifi_set_power(enabled) {
-                        self.record_plugin_log(&slot, "warn", format!("wifi power: {err}"));
+                        self.record_plugin_log(plugin, "warn", format!("wifi power: {err}"));
                     }
                     self.refresh_topic_now(now, CapabilityName::WiFi, next);
                 }
                 HostEffect::WifiScan(id) => {
-                    if let Some(vm_id) = self.vms.get(&slot).map(|l| l.vm_id) {
-                        let platform = Arc::clone(&self.platform);
-                        self.native_async.run_wifi_scan(slot, vm_id, id, platform);
-                    }
+                    self.native_async
+                        .run_wifi_scan(plugin.clone(), id, Arc::clone(&self.platform));
                 }
                 HostEffect::WifiJoin { id, ssid, password } => {
                     self.spawn_native_action(
-                        slot,
+                        plugin.clone(),
                         id,
                         "wifi_join",
                         Some(CapabilityName::WiFi),
@@ -460,7 +397,7 @@ impl ShellDriver {
                 }
                 HostEffect::WifiForget { id, ssid } => {
                     self.spawn_native_action(
-                        slot,
+                        plugin.clone(),
                         id,
                         "wifi_forget",
                         Some(CapabilityName::WiFi),
@@ -469,26 +406,26 @@ impl ShellDriver {
                 }
                 HostEffect::WifiRequestLocation => {
                     if let Err(err) = self.platform.wifi_request_location() {
-                        self.record_plugin_log(&slot, "warn", format!("wifi location: {err}"));
+                        self.record_plugin_log(plugin, "warn", format!("wifi location: {err}"));
                     }
                     self.refresh_topic_now(now, CapabilityName::WiFi, next);
                 }
                 HostEffect::PowerSetAwake(mode) => {
                     if let Err(err) = self.platform.set_stay_awake(mode) {
-                        self.record_plugin_log(&slot, "warn", format!("stay awake: {err}"));
+                        self.record_plugin_log(plugin, "warn", format!("stay awake: {err}"));
                     }
                     let next_mode = self.platform.stay_awake_mode();
-                    self.awake_owner = (next_mode != AwakeMode::Off).then(|| slot.plugin.clone());
+                    self.awake_owner = (next_mode != AwakeMode::Off).then(|| plugin.clone());
                     self.last_broadcast_awake = next_mode;
                 }
                 HostEffect::PowerExecute(action) => {
                     if let Err(err) = self.platform.power_action(action) {
-                        self.record_plugin_log(&slot, "error", format!("power {action:?}: {err}"));
+                        self.record_plugin_log(plugin, "error", format!("power {action:?}: {err}"));
                     }
                 }
-                HostEffect::LogInfo(msg) => self.record_plugin_log(&slot, "info", msg),
-                HostEffect::LogWarn(msg) => self.record_plugin_log(&slot, "warn", msg),
-                HostEffect::LogError(msg) => self.record_plugin_log(&slot, "error", msg),
+                HostEffect::LogInfo(msg) => self.record_plugin_log(plugin, "info", msg),
+                HostEffect::LogWarn(msg) => self.record_plugin_log(plugin, "warn", msg),
+                HostEffect::LogError(msg) => self.record_plugin_log(plugin, "error", msg),
                 HostEffect::ReloadConfig => {
                     if reloaded_disk {
                         continue;
@@ -496,7 +433,11 @@ impl ShellDriver {
                     match self.enqueue_disk_reload(next, true) {
                         Ok(()) => reloaded_disk = true,
                         Err(err) => {
-                            self.record_plugin_log(&slot, "error", format!("reload config: {err}"));
+                            self.record_plugin_log(
+                                plugin,
+                                "error",
+                                format!("reload config: {err}"),
+                            );
                         }
                     }
                 }
@@ -518,18 +459,14 @@ impl ShellDriver {
             return false;
         }
         for item in items {
-            if !self
-                .vms
-                .get(&item.slot)
-                .is_some_and(|loaded| loaded.vm_id == item.vm_id)
-            {
+            if !self.plugins.contains_key(&item.plugin) {
                 continue;
             }
             let id = item.id;
             let result = item.result;
             let refresh = item.refresh;
             let label = format!("async {id}");
-            let _ = self.invoke_native_slot(now, &item.slot, &label, queue, |rt| {
+            self.invoke_native_plugin(now, &item.plugin, &label, queue, |rt| {
                 rt.dispatch(|s| s.dispatch_async(id, result))
             });
             if let Some(cap) = refresh {
@@ -544,8 +481,8 @@ impl ShellDriver {
         if events.is_empty() {
             return false;
         }
-        for (slot, ev) in events {
-            let _ = self.invoke_native_slot(now, &slot, "ui event", queue, |rt| {
+        for (plugin, ev) in events {
+            self.invoke_native_plugin(now, &plugin, "ui event", queue, |rt| {
                 rt.dispatch(|s| s.dispatch_ui_event(ev))
             });
         }
@@ -557,23 +494,23 @@ impl ShellDriver {
         now: Instant,
         queue: &mut VecDeque<Event>,
     ) -> usize {
-        let due: Vec<(SlotKey, u64)> = self
+        let due: Vec<(PluginId, u64)> = self
             .plugin_timers
             .iter()
             .filter(|(_, deadline)| **deadline <= now)
             .map(|(k, _)| k.clone())
             .collect();
         let mut fired = 0usize;
-        for (slot, token) in due {
-            let Some(deadline) = self.plugin_timers.remove(&(slot.clone(), token)) else {
+        for (plugin, token) in due {
+            let Some(deadline) = self.plugin_timers.remove(&(plugin.clone(), token)) else {
                 continue;
             };
             if deadline > now {
-                self.plugin_timers.insert((slot, token), deadline);
+                self.plugin_timers.insert((plugin, token), deadline);
                 continue;
             }
             let label = format!("timer #{token}");
-            let _ = self.invoke_native_slot(now, &slot, &label, queue, |rt| {
+            self.invoke_native_plugin(now, &plugin, &label, queue, |rt| {
                 rt.dispatch(|s| s.dispatch_timer(token))
             });
             fired += 1;
@@ -584,24 +521,17 @@ impl ShellDriver {
     pub(crate) fn notify_surface_event(
         &mut self,
         now: Instant,
-        slot: &SlotKey,
+        plugin: &PluginId,
         ev: SurfaceEvent,
         label: &str,
         next: &mut VecDeque<Event>,
     ) {
-        let _ = self.invoke_native_slot(now, slot, label, next, |rt| {
+        self.invoke_native_plugin(now, plugin, label, next, |rt| {
             rt.dispatch(|s| s.dispatch_surface(ev))
         });
-        let bar_slot = SlotKey::new(slot.plugin.clone(), gary_types::PluginKind::BarWidget);
-        if bar_slot != *slot && self.vms.contains_key(&bar_slot) {
-            let bar_label = format!("{label} (bar)");
-            let _ = self.invoke_native_slot(now, &bar_slot, &bar_label, next, |rt| {
-                rt.dispatch(|s| s.dispatch_surface(ev))
-            });
-        }
     }
 
-    pub(crate) fn drain_plugin_logs_for_disk(&mut self) -> Vec<(SlotKey, &'static str, String)> {
+    pub(crate) fn drain_plugin_logs_for_disk(&mut self) -> Vec<(PluginId, &'static str, String)> {
         std::mem::take(&mut self.plugin_logs)
     }
 }

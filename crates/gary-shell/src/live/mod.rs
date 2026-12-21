@@ -18,7 +18,7 @@ use gary_core::Event;
 use gary_protocol::ProcessExit;
 use gary_socket::SocketError;
 use gary_types::{
-    DisplayId, Instant, MediaKey, Permission, PermissionState, Rect, SlotKey, SurfaceName,
+    DisplayId, Instant, MediaKey, Permission, PermissionState, PluginId, Rect, SurfaceName,
 };
 use rune::{
     Align, App, AppHandle, AppSpec, Cx, DisplayTarget, El, KeyPolicy, NativeDisplayId,
@@ -50,7 +50,7 @@ fn with_ui_driver<R>(f: impl FnOnce(&ShellDriver) -> R) -> Option<R> {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct SurfaceOverlayKey {
-    slot: SlotKey,
+    plugin: PluginId,
     surface: SurfaceName,
     display: DisplayId,
 }
@@ -71,7 +71,7 @@ pub(super) enum BuiltinBar {
 }
 
 pub(super) struct SurfaceOverlayState {
-    slot: SlotKey,
+    plugin: PluginId,
     surface: SurfaceName,
     bg_tx: mpsc::Sender<BackgroundSignal>,
     app_handle: Arc<OnceLock<AppHandle<LiveAppState>>>,
@@ -136,7 +136,7 @@ pub(super) enum BackgroundSignal {
         y: f64,
     },
     SurfaceKey {
-        slot: SlotKey,
+        plugin: PluginId,
         key: String,
     },
     MediaKey(gary_types::MediaKeyEvent),
@@ -212,7 +212,7 @@ pub(super) fn bar_view(state: &BarOverlayState, cx: &mut Cx<BarOverlayState>) ->
 }
 
 pub(super) fn surface_view(state: &SurfaceOverlayState, cx: &mut Cx<SurfaceOverlayState>) -> El {
-    with_ui_driver(|drv| drv.render_surface(&state.slot, state.surface.as_str(), cx))
+    with_ui_driver(|drv| drv.render_surface(&state.plugin, state.surface.as_str(), cx))
         .unwrap_or_else(rune::el)
 }
 
@@ -246,7 +246,7 @@ pub(super) fn on_surface_key(
         _ => return false,
     };
     drop(state.bg_tx.send(BackgroundSignal::SurfaceKey {
-        slot: state.slot.clone(),
+        plugin: state.plugin.clone(),
         key: key_name,
     }));
     if let Some(h) = state.app_handle.get() {
@@ -389,8 +389,7 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
                 dirty = true;
             }
             BackgroundSignal::OutsidePress => {
-                let open = drv.mounted_menu_addresses();
-                drv.dismiss_open_surfaces(now, wall, &open);
+                drv.dismiss_open_surfaces(now, wall);
                 dirty = true;
             }
             BackgroundSignal::DesktopClick { x, y } => {
@@ -398,13 +397,12 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
                     dirty = true;
                 }
             }
-            BackgroundSignal::SurfaceKey { slot, key } => {
+            BackgroundSignal::SurfaceKey { plugin, key } => {
                 if key == "escape" {
-                    let open = drv.mounted_menu_addresses();
-                    drv.dismiss_open_surfaces(now, wall, &open);
+                    drv.dismiss_open_surfaces(now, wall);
                 }
                 drv.flush_plugin_events(now, wall);
-                drv.mark_slot_dirty(&slot);
+                drv.mark_plugin_dirty(&plugin);
                 dirty = true;
             }
             BackgroundSignal::MediaKey(ev) => {
