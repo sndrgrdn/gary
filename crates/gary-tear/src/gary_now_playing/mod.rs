@@ -25,7 +25,9 @@ const TITLE_FONT_PX: f32 = 14.0;
 const SUBTITLE_FONT_PX: f32 = 12.5;
 
 fn marquee_overflows(text: &str, size_px: f32) -> bool {
-    !text.is_empty() && (text.chars().count() as f32) * size_px * 0.54 > MARQUEE_MAX_W
+    !text.is_empty()
+        && (text.chars().count() as f32) * size_px * gary_shell::MARQUEE_CHAR_WIDTH_FACTOR
+            > MARQUEE_MAX_W
 }
 
 fn assert_marquee_tracks(
