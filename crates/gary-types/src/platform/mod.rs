@@ -278,6 +278,11 @@ pub trait Platform: Send + Sync + 'static {
         Err("power action unavailable on this platform".to_owned())
     }
 
+    /// Returns the currently active sleep-prevention assertion mode.
+    fn stay_awake_mode(&self) -> AwakeMode {
+        AwakeMode::Off
+    }
+
     /// Holds or releases a sleep-prevention assertion.
     fn set_stay_awake(&self, _mode: AwakeMode) -> Result<(), String> {
         Ok(())

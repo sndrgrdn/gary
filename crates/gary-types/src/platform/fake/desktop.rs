@@ -1,5 +1,7 @@
 //! Desktop, display, dock, menu bar, wallpaper, tray, raster, and screen-capture fake state.
 
+use std::collections::BTreeSet;
+
 use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
 use crate::id::DisplayId;
@@ -65,10 +67,31 @@ impl DesktopState {
 
     pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {
         ensure(
-            self.brightness.is_finite() && (0.0..=1.0).contains(&self.brightness),
+            self.brightness.is_finite()
+                && (0.0..=1.0).contains(&self.brightness)
+                && self.brightness.to_bits() != (-0.0_f32).to_bits(),
             "FakePlatform",
             || format!("brightness {} out of range 0..=1", self.brightness),
-        )
+        )?;
+        let mut seen_ids = BTreeSet::new();
+        for display in &self.displays {
+            ensure(seen_ids.insert(&display.id), "FakePlatform", || {
+                format!("duplicate display id {}", display.id)
+            })?;
+            ensure(
+                display.frame.is_valid()
+                    && display.frame.size.width > 0.0
+                    && display.frame.size.height > 0.0,
+                "FakePlatform",
+                || {
+                    format!(
+                        "display {} has invalid frame {:?}",
+                        display.id, display.frame
+                    )
+                },
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -142,13 +165,17 @@ pub(super) fn fake_raster(
     max_side: u32,
     shade: u8,
 ) -> Option<RasterImage> {
-    if !valid || !point_size.is_finite() || point_size <= 0.0 || scale == 0 {
+    if !valid || !point_size.is_finite() || point_size <= 0.0 || scale == 0 || max_side == 0 {
         return None;
     }
     let side = ((point_size * scale as f64).ceil() as u32).clamp(1, max_side);
+    let len = side
+        .checked_mul(side)
+        .and_then(|px| px.checked_mul(4))
+        .and_then(|bytes| usize::try_from(bytes).ok())?;
     Some(RasterImage {
         width: side,
         height: side,
-        rgba: vec![shade; (side * side * 4) as usize],
+        rgba: vec![shade; len],
     })
 }

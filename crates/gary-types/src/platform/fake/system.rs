@@ -83,6 +83,14 @@ impl InputState {
             None
         }
     }
+
+    pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {
+        ensure(
+            self.global_hotkey_callback.is_none() || !self.global_hotkeys.is_empty(),
+            "FakePlatform",
+            || "global hotkey callback present with empty hotkey set".to_owned(),
+        )
+    }
 }
 
 pub(super) struct PermissionsState {
@@ -134,6 +142,19 @@ pub(super) fn default_battery() -> BatterySnapshot {
         charging: false,
         source: "battery".to_owned(),
     }
+}
+
+pub(super) fn check_battery_invariants(
+    battery: &BatterySnapshot,
+) -> Result<(), InvariantViolation> {
+    if let Some(percent) = battery.percent {
+        ensure(
+            percent.is_finite() && (0.0..=100.0).contains(&percent),
+            "FakePlatform",
+            || format!("battery percent {percent} out of range 0..=100"),
+        )?;
+    }
+    Ok(())
 }
 
 pub(super) fn system_snapshot() -> SystemSnapshot {
@@ -238,4 +259,57 @@ pub(super) fn calendar_events(start_ms: i64, end_ms: i64) -> Result<Vec<Calendar
         location: None,
         color: "#3b82f6".to_owned(),
     }])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    use super::{InputState, check_battery_invariants, default_battery};
+    use crate::input::{Hotkey, KeyName, Modifiers};
+    use crate::platform::BatterySnapshot;
+
+    #[test]
+    fn input_state_invariants_require_hotkeys_when_callback_is_present() {
+        let mut input = InputState::default();
+        assert!(input.check_invariants().is_ok());
+
+        input.global_hotkey_callback = Some(Arc::new(|_| {}));
+        assert!(input.check_invariants().is_err());
+
+        let hk = Hotkey::new(Modifiers::CMD, KeyName::parse("k").expect("key")).expect("hotkey");
+        let mut set = BTreeSet::new();
+        set.insert(hk);
+        let _ = input.set_global_hotkeys(set, Some(Arc::new(|_| {})));
+        assert!(input.check_invariants().is_ok());
+
+        let _ = input.set_global_hotkeys(BTreeSet::new(), Some(Arc::new(|_| {})));
+        assert!(input.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn battery_invariants_accept_unit_percent_and_reject_invalid_values() {
+        assert!(check_battery_invariants(&default_battery()).is_ok());
+        for valid in [None, Some(0.0), Some(50.0), Some(100.0)] {
+            let snap = BatterySnapshot {
+                percent: valid,
+                ..default_battery()
+            };
+            assert!(check_battery_invariants(&snap).is_ok());
+        }
+        for invalid in [
+            Some(-0.01),
+            Some(100.01),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(f64::NEG_INFINITY),
+        ] {
+            let snap = BatterySnapshot {
+                percent: invalid,
+                ..default_battery()
+            };
+            assert!(check_battery_invariants(&snap).is_err());
+        }
+    }
 }

@@ -258,6 +258,10 @@ impl Platform for MacosPlatform {
         power::power_action(action)
     }
 
+    fn stay_awake_mode(&self) -> AwakeMode {
+        power::stay_awake_mode()
+    }
+
     fn set_stay_awake(&self, mode: AwakeMode) -> Result<(), String> {
         power::set_stay_awake(mode)
     }

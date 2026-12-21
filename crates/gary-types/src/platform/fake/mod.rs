@@ -37,7 +37,7 @@ struct Inner {
     clipboard: ClipboardState,
     input: InputState,
     permissions: PermissionsState,
-    battery: BatterySnapshot,
+    awake_mode: AwakeMode,
     mutations: Vec<FakeMutation>,
 }
 
@@ -50,7 +50,7 @@ impl Default for Inner {
             clipboard: ClipboardState::default(),
             input: InputState::default(),
             permissions: PermissionsState::default(),
-            battery: system::default_battery(),
+            awake_mode: AwakeMode::Off,
             mutations: Vec::new(),
         }
     }
@@ -58,7 +58,8 @@ impl Default for Inner {
 
 pub(super) fn clamp_unit(value: f32) -> f32 {
     if value.is_finite() {
-        value.clamp(0.0, 1.0)
+        let clamped = value.clamp(0.0, 1.0);
+        if clamped == 0.0 { 0.0 } else { clamped }
     } else {
         0.0
     }
@@ -76,6 +77,7 @@ impl Default for FakePlatform {
 }
 
 impl FakePlatform {
+    /// Creates a fake platform initialized with deterministic default host state.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -103,16 +105,19 @@ impl FakePlatform {
         self.mutate(|g| g.mutations.push(mutation));
     }
 
+    /// Replaces the active display topology reported by [`Platform::snapshot_displays`].
     pub fn set_displays(&self, displays: Vec<DisplayInfo>) {
         self.mutate(|g| g.desktop.displays = displays);
     }
 
+    /// Returns the currently registered global hotkey set.
     #[must_use]
     pub fn global_hotkeys(&self) -> BTreeSet<Hotkey> {
         self.with_state(|g| g.input.global_hotkeys.clone())
             .unwrap_or_default()
     }
 
+    /// Invokes the registered global hotkey callback if `hotkey` is currently claimed.
     pub fn trigger_global_hotkey(&self, hotkey: Hotkey) -> bool {
         let cb = self.with_state(|g| g.input.callback_for(&hotkey)).flatten();
         match cb {
@@ -133,10 +138,14 @@ impl FakePlatform {
         g.desktop.check_invariants()?;
         g.audio.check_invariants()?;
         g.clipboard.check_invariants()?;
+        g.input.check_invariants()?;
         g.permissions.check_invariants()?;
+        drop(g);
+        system::check_battery_invariants(&self.battery_snapshot())?;
         Ok(())
     }
 
+    /// Drains and returns all host mutations recorded since the previous call.
     #[must_use]
     pub fn take_mutations(&self) -> Vec<FakeMutation> {
         self.mutate(|g| std::mem::take(&mut g.mutations))
@@ -228,7 +237,7 @@ impl Platform for FakePlatform {
         system::diagnostics(self.with_state(|g| g.desktop.displays.len()).unwrap_or(0))
     }
     fn battery_snapshot(&self) -> BatterySnapshot {
-        self.with_state(|g| g.battery.clone()).unwrap_or_default()
+        system::default_battery()
     }
     fn apps_snapshot(&self) -> AppsSnapshot {
         system::apps_snapshot()
@@ -285,9 +294,18 @@ impl Platform for FakePlatform {
         self.record(FakeMutation::PowerAction(action));
         Ok(())
     }
+    fn stay_awake_mode(&self) -> AwakeMode {
+        self.with_state(|g| g.awake_mode).unwrap_or(AwakeMode::Off)
+    }
     fn set_stay_awake(&self, mode: AwakeMode) -> Result<(), String> {
-        self.record(FakeMutation::StayAwake(mode));
-        Ok(())
+        if self.mutate_record(|g| {
+            g.awake_mode = mode;
+            FakeMutation::StayAwake(mode)
+        }) {
+            Ok(())
+        } else {
+            Err("lock poisoned".to_owned())
+        }
     }
     fn paste_into_frontmost(&self) -> Result<PasteResult, String> {
         self.record(FakeMutation::Paste);
@@ -354,6 +372,9 @@ impl Platform for FakePlatform {
         }
     }
     fn set_app_volume(&self, pid: i32, volume: f32) -> Result<(), String> {
+        if !volume.is_finite() || !(0.0..=1.0).contains(&volume) {
+            return Err("volume must be a finite number between 0 and 1".to_owned());
+        }
         self.record(FakeMutation::SetAppVolume(pid, volume));
         Ok(())
     }
@@ -468,10 +489,12 @@ mod tests {
 
     use tear_pbt::prelude::*;
 
-    use super::{FakeMutation, FakePlatform, clamp_unit};
+    use super::{FakeMutation, FakePlatform, clamp_unit, desktop};
+    use crate::geometry::{DisplayInfo, Rect};
+    use crate::id::DisplayId;
     use crate::input::{Hotkey, KeyName, Modifiers};
     use crate::permissions::{Permission, PermissionState};
-    use crate::platform::{AudioScope, DockEdge, Platform};
+    use crate::platform::{AudioScope, AwakeMode, DockEdge, Platform};
 
     fn hostile_f32_gen() -> Gen<f32> {
         gens::one_of([
@@ -490,6 +513,44 @@ mod tests {
             gens::constant(f32::EPSILON),
             gens::u32_range(0..=u32::MAX).map(f32::from_bits),
         ])
+    }
+
+    fn hostile_f64_gen() -> Gen<f64> {
+        gens::one_of([
+            gens::constant(f64::NAN),
+            gens::constant(-f64::NAN),
+            gens::constant(f64::INFINITY),
+            gens::constant(f64::NEG_INFINITY),
+            gens::constant(-0.0),
+            gens::constant(0.0),
+            gens::constant(-f64::MIN_POSITIVE),
+            gens::constant(f64::MIN_POSITIVE),
+            gens::constant(-1.0),
+            gens::constant(1.0),
+            gens::constant(f64::MIN),
+            gens::constant(f64::MAX),
+            gens::u64_range(0..=u64::MAX).map(f64::from_bits),
+        ])
+    }
+
+    fn hostile_i64_gen() -> Gen<i64> {
+        gens::one_of([
+            gens::constant(i64::MIN),
+            gens::constant(i64::MIN + 1),
+            gens::constant(-1_800_000),
+            gens::constant(-1),
+            gens::constant(0),
+            gens::constant(1),
+            gens::constant(1_800_000),
+            gens::constant(i64::MAX - 1_800_000),
+            gens::constant(i64::MAX - 1),
+            gens::constant(i64::MAX),
+            gens::i64_range(i64::MIN..=i64::MAX),
+        ])
+    }
+
+    fn awake_mode_gen() -> Gen<AwakeMode> {
+        gens::constant_from([AwakeMode::Off, AwakeMode::System, AwakeMode::Display])
     }
 
     fn hotkey_gen() -> Gen<Hotkey> {
@@ -518,6 +579,9 @@ mod tests {
         SetBrightness(f32),
         SetVolume(AudioScope, f32),
         SetMuted(AudioScope, bool),
+        SetAppVolume(i32, f32),
+        SeekMedia(f64),
+        SetStayAwake(AwakeMode),
         WriteClipboardText(String),
         WriteClipboardImage(String),
         WriteClipboardFiles(Vec<String>),
@@ -544,6 +608,10 @@ mod tests {
             hostile_f32_gen().map(Op::SetBrightness),
             gens::tuple((scope.clone(), hostile_f32_gen())).map(|(s, v)| Op::SetVolume(s, v)),
             gens::tuple((scope, gens::bool())).map(|(s, m)| Op::SetMuted(s, m)),
+            gens::tuple((gens::i32_range(-10..=1000), hostile_f32_gen()))
+                .map(|(pid, v)| Op::SetAppVolume(pid, v)),
+            hostile_f64_gen().map(Op::SeekMedia),
+            awake_mode_gen().map(Op::SetStayAwake),
             gens::string().max_len(24).map(Op::WriteClipboardText),
             gens::string().max_len(24).map(Op::WriteClipboardImage),
             gens::vec(gens::string().max_len(12), 0..=4).map(Op::WriteClipboardFiles),
@@ -567,6 +635,7 @@ mod tests {
             (-f32::NAN, 0.0),
             (f32::INFINITY, 0.0),
             (f32::NEG_INFINITY, 0.0),
+            (-0.0, 0.0),
             (-0.5, 0.0),
             (1.5, 1.0),
             (0.42, 0.42),
@@ -575,11 +644,74 @@ mod tests {
             assert!(fake.set_audio_volume(AudioScope::Output, raw));
             assert!(fake.set_audio_volume(AudioScope::Input, raw));
             let snap = fake.audio_snapshot();
-            assert_eq!(fake.get_brightness(None), Some(expected));
-            assert_eq!(snap.output.and_then(|o| o.volume), Some(expected));
-            assert_eq!(snap.input.and_then(|i| i.volume), Some(expected));
+            let brightness = fake.get_brightness(None).expect("brightness present");
+            let out_vol = snap.output.and_then(|o| o.volume).expect("output volume");
+            let in_vol = snap.input.and_then(|i| i.volume).expect("input volume");
+            assert_eq!(brightness, expected);
+            assert_eq!(out_vol, expected);
+            assert_eq!(in_vol, expected);
+            assert_ne!(brightness.to_bits(), (-0.0_f32).to_bits());
+            assert_ne!(out_vol.to_bits(), (-0.0_f32).to_bits());
+            assert_ne!(in_vol.to_bits(), (-0.0_f32).to_bits());
             assert!(fake.check_invariants().is_ok());
         }
+    }
+
+    #[test]
+    fn check_invariants_rejects_duplicate_or_invalid_displays() {
+        let mk_display = |id: &str, frame: Rect| DisplayInfo {
+            id: DisplayId::parse(id).expect("valid display id"),
+            index: 0,
+            frame,
+            band: 38.0,
+            notch: None,
+            refresh_rate: 60,
+        };
+
+        let fake = FakePlatform::new();
+        fake.set_displays(vec![
+            mk_display("display-0", Rect::new(0.0, 0.0, 1440.0, 900.0)),
+            mk_display("display-1", Rect::new(1440.0, 0.0, 1920.0, 1080.0)),
+        ]);
+        assert!(fake.check_invariants().is_ok());
+
+        fake.set_displays(vec![
+            mk_display("display-0", Rect::new(0.0, 0.0, 1440.0, 900.0)),
+            mk_display("display-0", Rect::new(1440.0, 0.0, 1920.0, 1080.0)),
+        ]);
+        assert!(fake.check_invariants().is_err());
+
+        for bad_rect in [
+            Rect::new(0.0, 0.0, 0.0, 900.0),
+            Rect::new(0.0, 0.0, 1440.0, 0.0),
+            Rect::new(0.0, 0.0, -10.0, 900.0),
+            Rect::new(f64::NAN, 0.0, 1440.0, 900.0),
+            Rect::new(f64::INFINITY, 0.0, 1440.0, 900.0),
+            Rect::new(f64::MAX, 0.0, f64::MAX, 900.0),
+        ] {
+            fake.set_displays(vec![mk_display("display-0", bad_rect)]);
+            assert!(
+                fake.check_invariants().is_err(),
+                "expected invalid display rect {bad_rect:?} to fail invariants"
+            );
+        }
+    }
+
+    #[tear_pbt::test]
+    fn clamp_unit_normalizes_negative_zero_and_hostile_floats() {
+        property(hostile_f32_gen(), |_cx, raw| {
+            let stored = clamp_unit(raw);
+            prop_assert!(stored.is_finite() && (0.0..=1.0).contains(&stored));
+            prop_assert_ne!(stored.to_bits(), (-0.0_f32).to_bits());
+            if !raw.is_finite() || raw <= 0.0 {
+                prop_assert_eq!(stored.to_bits(), 0.0_f32.to_bits());
+            } else if raw >= 1.0 {
+                prop_assert_eq!(stored, 1.0);
+            } else {
+                prop_assert_eq!(stored, raw);
+            }
+        })
+        .check();
     }
 
     #[tear_pbt::test]
@@ -591,6 +723,7 @@ mod tests {
 
             let stored = fake.get_brightness(None).expect("brightness present");
             prop_assert!(stored.is_finite() && (0.0..=1.0).contains(&stored));
+            prop_assert_ne!(stored.to_bits(), (-0.0_f32).to_bits());
             prop_assert_eq!(stored, clamp_unit(raw));
             if !raw.is_finite() {
                 prop_assert_eq!(stored, 0.0);
@@ -628,6 +761,7 @@ mod tests {
                 };
                 let stored = stored.expect("scoped volume present");
                 prop_assert!(stored.is_finite() && (0.0..=1.0).contains(&stored));
+                prop_assert_ne!(stored.to_bits(), (-0.0_f32).to_bits());
                 prop_assert_eq!(stored, clamp_unit(raw));
                 if !raw.is_finite() {
                     prop_assert_eq!(stored, 0.0);
@@ -638,6 +772,170 @@ mod tests {
                 prop_assert_eq!(mutations, vec![FakeMutation::SetAudioVolume(scope, stored)]);
             },
         )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn fake_raster_enforces_bounds_and_avoids_overflow() {
+        let point_size_gen = gens::one_of([
+            gens::constant(f64::NAN),
+            gens::constant(-f64::NAN),
+            gens::constant(f64::INFINITY),
+            gens::constant(f64::NEG_INFINITY),
+            gens::constant(-0.0),
+            gens::constant(0.0),
+            gens::constant(-1.0),
+            gens::constant(f64::MIN),
+            gens::constant(f64::MIN_POSITIVE),
+            gens::constant(1e6),
+            gens::constant(f64::MAX),
+            gens::u16_range(1..=6400).map(|n| f64::from(n) / 100.0),
+        ]);
+        let scale_gen = gens::constant_from([0usize, 1, 2, 3, 4, 1_000_000, usize::MAX]);
+        let max_side_gen =
+            gens::constant_from([0u32, 1, 4, 32, 128, 512, 32_768, 65_536, u32::MAX]);
+        let shade_gen = gens::constant_from([0u8, 200, 255]);
+
+        property(
+            gens::tuple((
+                gens::bool(),
+                point_size_gen,
+                scale_gen,
+                max_side_gen,
+                shade_gen,
+            )),
+            |_cx, (valid, point_size, scale, max_side, shade)| {
+                let res = desktop::fake_raster(valid, point_size, scale, max_side, shade);
+                let inputs_valid = valid
+                    && point_size.is_finite()
+                    && point_size > 0.0
+                    && scale > 0
+                    && max_side > 0;
+                if !inputs_valid {
+                    prop_assert!(res.is_none());
+                    return;
+                }
+                let expected_side = ((point_size * scale as f64).ceil() as u32).clamp(1, max_side);
+                let expected_len = expected_side
+                    .checked_mul(expected_side)
+                    .and_then(|px| px.checked_mul(4))
+                    .and_then(|bytes| usize::try_from(bytes).ok());
+                match (res, expected_len) {
+                    (Some(img), Some(len)) => {
+                        prop_assert_eq!(img.width, expected_side);
+                        prop_assert_eq!(img.height, expected_side);
+                        prop_assert_eq!(img.rgba.len(), len);
+                        prop_assert_eq!(
+                            img.rgba.len(),
+                            (img.width as usize) * (img.height as usize) * 4
+                        );
+                        prop_assert!(img.rgba.iter().all(|&b| b == shade));
+                    }
+                    (None, None) => {}
+                    (other, exp) => {
+                        prop_assert!(
+                            false,
+                            "fake_raster mismatch: got is_some={} expected is_some={}",
+                            other.is_some(),
+                            exp.is_some()
+                        );
+                    }
+                }
+            },
+        )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn calendar_events_handles_hostile_bounds() {
+        property(
+            gens::tuple((hostile_i64_gen(), hostile_i64_gen())),
+            |_cx, (start_ms, end_ms)| {
+                let fake = FakePlatform::new();
+                let events = fake
+                    .calendar_events(start_ms, end_ms)
+                    .expect("calendar_events ok");
+                if end_ms < start_ms {
+                    prop_assert!(events.is_empty());
+                } else {
+                    prop_assert!(!events.is_empty());
+                    let expected_end = start_ms.saturating_add(1_800_000).min(end_ms);
+                    for ev in &events {
+                        prop_assert_eq!(ev.start_ms, start_ms);
+                        prop_assert_eq!(ev.end_ms, expected_end);
+                        prop_assert!(ev.start_ms >= start_ms);
+                        prop_assert!(ev.end_ms >= ev.start_ms);
+                        prop_assert!(ev.end_ms <= end_ms);
+                    }
+                }
+                prop_assert!(fake.check_invariants().is_ok());
+            },
+        )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn seek_media_accepts_iff_finite_non_negative() {
+        property(hostile_f64_gen(), |_cx, seconds| {
+            let fake = FakePlatform::new();
+            let accepted = fake.seek_media(seconds);
+            prop_assert_eq!(accepted, seconds.is_finite() && seconds >= 0.0);
+
+            let mutations = fake.take_mutations();
+            prop_assert_eq!(mutations.len(), 1);
+            match mutations.first() {
+                Some(FakeMutation::SeekMedia(recorded)) => {
+                    prop_assert_eq!(recorded.to_bits(), seconds.to_bits());
+                }
+                other => prop_assert!(false, "unexpected mutation: {other:?}"),
+            }
+            prop_assert!(fake.check_invariants().is_ok());
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn set_app_volume_accepts_iff_finite_unit_interval() {
+        let pid_gen = gens::one_of([
+            gens::constant(i32::MIN),
+            gens::constant(-1),
+            gens::constant(0),
+            gens::constant(1),
+            gens::constant(42),
+            gens::constant(i32::MAX),
+            gens::i32_range(i32::MIN..=i32::MAX),
+        ]);
+        property(
+            gens::tuple((pid_gen, hostile_f32_gen())),
+            |_cx, (pid, volume)| {
+                let fake = FakePlatform::new();
+                let res = fake.set_app_volume(pid, volume);
+                let valid = volume.is_finite() && (0.0..=1.0).contains(&volume);
+                prop_assert_eq!(res.is_ok(), valid);
+                let mutations = fake.take_mutations();
+                if valid {
+                    prop_assert_eq!(mutations, vec![FakeMutation::SetAppVolume(pid, volume)]);
+                } else {
+                    prop_assert!(mutations.is_empty());
+                }
+                prop_assert!(fake.check_invariants().is_ok());
+            },
+        )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn stay_awake_round_trips_mode() {
+        property(gens::vec(awake_mode_gen(), 1..=20), |_cx, modes| {
+            let fake = FakePlatform::new();
+            prop_assert_eq!(fake.stay_awake_mode(), AwakeMode::Off);
+            for mode in modes {
+                prop_assert!(fake.set_stay_awake(mode).is_ok());
+                prop_assert_eq!(fake.stay_awake_mode(), mode);
+                prop_assert_eq!(fake.take_mutations(), vec![FakeMutation::StayAwake(mode)]);
+                prop_assert!(fake.check_invariants().is_ok());
+            }
+        })
         .check();
     }
 
@@ -676,6 +974,17 @@ mod tests {
                                 );
                             }
                         }
+                    }
+                    Op::SetAppVolume(pid, v) => {
+                        let res = fake.set_app_volume(pid, v);
+                        prop_assert_eq!(res.is_ok(), v.is_finite() && (0.0..=1.0).contains(&v));
+                    }
+                    Op::SeekMedia(secs) => {
+                        prop_assert_eq!(fake.seek_media(secs), secs.is_finite() && secs >= 0.0);
+                    }
+                    Op::SetStayAwake(mode) => {
+                        prop_assert!(fake.set_stay_awake(mode).is_ok());
+                        prop_assert_eq!(fake.stay_awake_mode(), mode);
                     }
                     Op::WriteClipboardText(text) => {
                         prop_assert!(fake.write_clipboard_text(&text));

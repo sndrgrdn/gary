@@ -54,7 +54,9 @@ impl AudioState {
 
     pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {
         ensure(
-            self.output.volume.is_finite() && (0.0..=1.0).contains(&self.output.volume),
+            self.output.volume.is_finite()
+                && (0.0..=1.0).contains(&self.output.volume)
+                && self.output.volume.to_bits() != (-0.0_f32).to_bits(),
             "FakePlatform",
             || {
                 format!(
@@ -64,7 +66,9 @@ impl AudioState {
             },
         )?;
         ensure(
-            self.input.volume.is_finite() && (0.0..=1.0).contains(&self.input.volume),
+            self.input.volume.is_finite()
+                && (0.0..=1.0).contains(&self.input.volume)
+                && self.input.volume.to_bits() != (-0.0_f32).to_bits(),
             "FakePlatform",
             || {
                 format!(
