@@ -111,6 +111,7 @@ pub enum Effect<T = Never> {
     LogWarn(String),
     LogError(String),
     ReloadConfig,
+    WmSwitchWorkspace(String),
 }
 
 /// Host-facing effect produced by [`crate::Runtime`] with typed timer keys lowered to `u64` tokens.
@@ -156,6 +157,7 @@ impl<T> Effect<T> {
             | Self::WifiForget { .. }
             | Self::WifiRequestLocation => Some(CapabilityName::WiFi),
             Self::PowerSetAwake(_) | Self::PowerExecute(_) => Some(CapabilityName::Power),
+            Self::WmSwitchWorkspace(_) => Some(CapabilityName::Wm),
         }
     }
 
@@ -190,7 +192,8 @@ impl<T> Effect<T> {
             | Self::LogInfo(_)
             | Self::LogWarn(_)
             | Self::LogError(_)
-            | Self::ReloadConfig => None,
+            | Self::ReloadConfig
+            | Self::WmSwitchWorkspace(_) => None,
         }
     }
 
@@ -227,7 +230,8 @@ impl<T> Effect<T> {
             | Self::LogInfo(_)
             | Self::LogWarn(_)
             | Self::LogError(_)
-            | Self::ReloadConfig => None,
+            | Self::ReloadConfig
+            | Self::WmSwitchWorkspace(_) => None,
         }
     }
 
@@ -268,6 +272,7 @@ impl<T> Effect<T> {
             Self::LogWarn(m) => Effect::LogWarn(m),
             Self::LogError(m) => Effect::LogError(m),
             Self::ReloadConfig => Effect::ReloadConfig,
+            Self::WmSwitchWorkspace(id) => Effect::WmSwitchWorkspace(id),
         }
     }
 
@@ -307,6 +312,7 @@ impl<T> Effect<T> {
             Self::LogWarn(m) => Ok(Effect::LogWarn(m)),
             Self::LogError(m) => Ok(Effect::LogError(m)),
             Self::ReloadConfig => Ok(Effect::ReloadConfig),
+            Self::WmSwitchWorkspace(id) => Ok(Effect::WmSwitchWorkspace(id)),
         }
     }
 }

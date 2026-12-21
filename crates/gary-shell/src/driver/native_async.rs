@@ -149,4 +149,16 @@ impl NativeAsyncRunner {
             task().map(|()| AsyncResult::Unit)
         });
     }
+
+    pub(crate) fn run_detached(&self, label: &'static str, work: impl FnOnce() + Send + 'static) {
+        if !self.background {
+            work();
+            return;
+        }
+        drop(
+            std::thread::Builder::new()
+                .name(format!("gary-{label}"))
+                .spawn(work),
+        );
+    }
 }

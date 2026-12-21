@@ -38,7 +38,7 @@ pub use platform::{
     CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
     EqualizerBand, EqualizerBandType, FocusSnapshot, MediaCommand, NowPlayingSnapshot, Platform,
     PowerAction, RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, WifiNetwork,
-    WifiSnapshot,
+    WifiSnapshot, WmSnapshot, WorkspaceInfo,
 };
 pub use time::{Instant, WallTime, nanos};
 pub use topic_payload::{ClockSnapshot, TopicPayload};

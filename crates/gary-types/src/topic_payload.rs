@@ -9,7 +9,7 @@ use crate::geometry::DisplayInfo;
 use crate::platform::{
     AppsSnapshot, AudioSnapshot, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
     ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot, SessionSnapshot,
-    SystemSnapshot, WifiSnapshot,
+    SystemSnapshot, WifiSnapshot, WmSnapshot,
 };
 
 /// Wall-clock snapshot published on the `clock` topic.
@@ -41,6 +41,7 @@ pub enum TopicPayload {
     Session(Arc<SessionSnapshot>),
     System(Arc<SystemSnapshot>),
     Wifi(Arc<WifiSnapshot>),
+    Wm(Arc<WmSnapshot>),
     Json(Arc<serde_json::Value>),
 }
 
@@ -68,6 +69,7 @@ impl Serialize for TopicPayload {
             Self::Session(value) => value.as_ref().serialize(serializer),
             Self::System(value) => value.as_ref().serialize(serializer),
             Self::Wifi(value) => value.as_ref().serialize(serializer),
+            Self::Wm(value) => value.as_ref().serialize(serializer),
             Self::Json(value) => value.as_ref().serialize(serializer),
         }
     }

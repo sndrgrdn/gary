@@ -79,11 +79,13 @@ pub(super) fn render_menu_bar_item(
     let children = render_children(cx, &p.children, depth, true);
     let mut pill = row()
         .key(pill_key)
+        .min_w(22.0)
         .h(22.0)
         .px(p.px.unwrap_or(DEFAULT_BAR_PILL_PX))
         .gap(p.gap.unwrap_or(DEFAULT_BAR_PILL_GAP))
         .radius(6.0)
         .items_center()
+        .justify_center()
         .label(&p.label)
         .children(children);
     let active = p.active || cx.panel_open;

@@ -15,6 +15,7 @@ pub use dto::{
     CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
     EqualizerBand, EqualizerBandType, FocusSnapshot, MediaCommand, NowPlayingSnapshot, PowerAction,
     RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, WifiNetwork, WifiSnapshot,
+    WmSnapshot, WorkspaceInfo,
 };
 
 use crate::color::Rgba;

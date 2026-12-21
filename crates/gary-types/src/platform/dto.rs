@@ -344,6 +344,23 @@ impl Default for BluetoothSnapshot {
     }
 }
 
+/// Snapshot of a single workspace reported by `gary-wm`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceInfo {
+    pub id: String,
+    pub focused: bool,
+    pub visible: bool,
+    pub occupied: bool,
+    pub monitor: String,
+}
+
+/// Snapshot of live workspace state reported by `gary-wm` (`wm` topic).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WmSnapshot {
+    pub running: bool,
+    pub workspaces: Vec<WorkspaceInfo>,
+}
+
 /// Snapshot of currently playing media (`nowplaying` topic).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

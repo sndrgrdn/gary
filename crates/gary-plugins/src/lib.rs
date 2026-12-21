@@ -6,6 +6,7 @@
 //! in [`builtin_plugins`].
 
 pub mod menu;
+pub mod wm;
 
 use gary_config::{ManifestError, PluginManifest};
 use gary_plugin_sdk::{DynPluginSlot, GaryPlugin, Runtime, RuntimeError, manifest_for};
@@ -37,7 +38,7 @@ fn register<P: GaryPlugin>() -> BuiltinPlugin {
 /// Returns all compiled-in Gary plugins in deterministic registration order.
 #[must_use]
 pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
-    vec![register::<menu::MenuPlugin>()]
+    vec![register::<menu::MenuPlugin>(), register::<wm::WmPlugin>()]
 }
 
 #[cfg(test)]
@@ -45,14 +46,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builtin_registry_contains_gary_menu() {
+    fn builtin_registry_contains_expected_plugins() {
         let plugins = builtin_plugins();
-        assert_eq!(plugins.len(), 1);
-        let menu = plugins.first().expect("menu plugin present");
-        assert_eq!(menu.manifest.id.as_str(), "gary.menu");
-        menu.manifest.check_invariants().expect("menu invariants");
-        let slot = (menu.instantiate)().expect("instantiate menu slot");
-        assert_eq!(slot.plugin_id(), "gary.menu");
-        slot.check_invariants().expect("menu slot invariants");
+        let ids: Vec<&str> = plugins.iter().map(|p| p.manifest.id.as_str()).collect();
+        assert_eq!(ids, vec!["gary.menu", "gary.wm"]);
+        for plugin in plugins {
+            plugin.manifest.check_invariants().expect("invariants");
+            let slot = (plugin.instantiate)().expect("instantiate slot");
+            assert_eq!(slot.plugin_id(), plugin.manifest.id.as_str());
+            slot.check_invariants().expect("slot invariants");
+        }
     }
 }

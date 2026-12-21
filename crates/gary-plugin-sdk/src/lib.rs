@@ -14,6 +14,7 @@ pub use gary_types::{
     BluetoothNearbyDevice, BluetoothSnapshot, BrightnessSnapshot, CapabilityName, ClockSnapshot,
     FocusSnapshot, InvariantViolation, MediaCommand, MediaKey, MediaKeyEvent, Modifiers,
     NowPlayingSnapshot, PowerAction, TopicCapability, TopicPayload, WifiNetwork, WifiSnapshot,
+    WmSnapshot, WorkspaceInfo,
 };
 
 pub use effects::{Effect, HostEffect, RedactedString};

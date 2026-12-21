@@ -32,6 +32,7 @@ fn sample_initial_topic(
     platform: &dyn Platform,
     topic: &Topic,
     clock_seed: Option<&gary_types::topic_payload::ClockSnapshot>,
+    last_wm: Option<&Arc<gary_types::WmSnapshot>>,
 ) -> Option<TopicPayload> {
     let Topic::Capability(tc) = topic else {
         return None;
@@ -53,6 +54,7 @@ fn sample_initial_topic(
             platform.now_playing_snapshot(),
         ))),
         CapabilityName::WiFi => Some(TopicPayload::Wifi(Arc::new(platform.wifi_snapshot()))),
+        CapabilityName::Wm => last_wm.cloned().map(TopicPayload::Wm),
         _ => None,
     }
 }
@@ -150,8 +152,12 @@ impl ShellDriver {
         let mut effects = runtime.take_initial_effects();
         let clock_seed = self.last_clock.as_ref().or_else(|| self.feeds.last_clock());
         for topic in topics {
-            let Some(payload) = sample_initial_topic(self.platform.as_ref(), topic, clock_seed)
-            else {
+            let Some(payload) = sample_initial_topic(
+                self.platform.as_ref(),
+                topic,
+                clock_seed,
+                self.last_wm.as_ref(),
+            ) else {
                 continue;
             };
             if let TopicPayload::NowPlaying(ref snap) = payload {
@@ -445,12 +451,38 @@ impl ShellDriver {
                         }
                     }
                 }
+                HostEffect::WmSwitchWorkspace(workspace) => {
+                    let sock = self.paths.wm_socket();
+                    self.native_async.run_detached("wm-switch", move || {
+                        drop(crate::wm_bridge::switch_workspace(&sock, &workspace));
+                    });
+                }
             }
         }
     }
 
     pub(crate) fn has_pending_async_completions(&self) -> bool {
         self.native_async.has_pending()
+    }
+
+    pub(crate) fn drain_wm_updates(&mut self, queue: &mut VecDeque<Event>) -> bool {
+        let Some(snap) = self
+            .wm_bridge
+            .as_ref()
+            .and_then(crate::wm_bridge::WmBridge::drain)
+        else {
+            return false;
+        };
+        let Some(tc) = TopicCapability::try_new(CapabilityName::Wm) else {
+            return false;
+        };
+        let arc = Arc::new(snap);
+        self.last_wm = Some(Arc::clone(&arc));
+        queue.push_back(Event::TopicPublished {
+            topic: Topic::Capability(tc),
+            value: TopicPayload::Wm(arc),
+        });
+        true
     }
 
     pub(crate) fn drain_async_completions(

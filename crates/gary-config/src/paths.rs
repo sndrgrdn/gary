@@ -63,4 +63,9 @@ impl GaryPaths {
     pub fn system_restore_file(&self) -> PathBuf {
         self.support_dir.join("system-restore.json")
     }
+
+    #[must_use]
+    pub fn wm_socket(&self) -> PathBuf {
+        self.socket_path.with_file_name("gary-wm.sock")
+    }
 }

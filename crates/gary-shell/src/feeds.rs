@@ -9,8 +9,8 @@ use gary_types::topic_payload::ClockSnapshot;
 use gary_types::{CapabilityName, Instant, Platform, Topic, TopicPayload, WallTime};
 
 struct FeedEntry {
-    cadence: Duration,
-    next_due: Instant,
+    cadence: Option<Duration>,
+    next_due: Option<Instant>,
     last_value: Option<TopicPayload>,
 }
 
@@ -28,12 +28,13 @@ impl TopicFeedScheduler {
         }
     }
 
-    /// Starts polling `topic` immediately (`next_due = now`) at its tuned cadence.
+    /// Starts polling `topic` immediately (`next_due = now`) at its tuned cadence, or registers
+    /// push-only topics (`wm`) with `next_due = None`.
     pub fn start(&mut self, topic: Topic, now: Instant) {
         let cadence = Self::cadence_for(&topic);
         self.active.entry(topic).or_insert(FeedEntry {
             cadence,
-            next_due: now,
+            next_due: cadence.map(|_| now),
             last_value: None,
         });
     }
@@ -57,7 +58,7 @@ impl TopicFeedScheduler {
     /// Earliest instant at which any active topic feed is next due.
     #[must_use]
     pub fn next_deadline(&self) -> Option<Instant> {
-        self.active.values().map(|e| e.next_due).min()
+        self.active.values().filter_map(|e| e.next_due).min()
     }
 
     /// Forces immediate re-sampling of `topic`, returning a payload when its sampled value changed.
@@ -69,7 +70,9 @@ impl TopicFeedScheduler {
         wall: WallTime,
     ) -> Option<TopicPayload> {
         let entry = self.active.get_mut(topic)?;
-        entry.next_due = next_deadline_for(topic, entry.cadence, now, wall);
+        if let Some(cadence) = entry.cadence {
+            entry.next_due = Some(next_deadline_for(topic, cadence, now, wall));
+        }
         sample_topic_if_changed(platform, topic, wall, &mut entry.last_value)
     }
 
@@ -92,10 +95,13 @@ impl TopicFeedScheduler {
     ) -> Vec<(Topic, TopicPayload)> {
         let mut updates = Vec::new();
         for (topic, entry) in &mut self.active {
-            if entry.next_due > now {
+            let (Some(cadence), Some(next_due)) = (entry.cadence, entry.next_due) else {
+                continue;
+            };
+            if next_due > now {
                 continue;
             }
-            entry.next_due = next_deadline_for(topic, entry.cadence, now, wall);
+            entry.next_due = Some(next_deadline_for(topic, cadence, now, wall));
             if let Some(changed) =
                 sample_topic_if_changed(platform, topic, wall, &mut entry.last_value)
             {
@@ -105,20 +111,21 @@ impl TopicFeedScheduler {
         updates
     }
 
-    const fn cadence_for(topic: &Topic) -> Duration {
+    const fn cadence_for(topic: &Topic) -> Option<Duration> {
         match topic {
-            Topic::Plugin(_) => Duration::from_secs(2),
+            Topic::Plugin(_) => Some(Duration::from_secs(2)),
             Topic::Capability(tc) => match tc.get() {
+                CapabilityName::Wm => None,
                 CapabilityName::Clock
                 | CapabilityName::Audio
                 | CapabilityName::Brightness
-                | CapabilityName::System => Duration::from_secs(1),
-                CapabilityName::NowPlaying => Duration::from_millis(100),
+                | CapabilityName::System => Some(Duration::from_secs(1)),
+                CapabilityName::NowPlaying => Some(Duration::from_millis(100)),
                 CapabilityName::Apps
                 | CapabilityName::Clipboard
                 | CapabilityName::Focus
-                | CapabilityName::Session => Duration::from_millis(500),
-                _ => Duration::from_secs(2),
+                | CapabilityName::Session => Some(Duration::from_millis(500)),
+                _ => Some(Duration::from_secs(2)),
             },
         }
     }
@@ -295,7 +302,8 @@ fn sample_topic_if_changed(
         | CapabilityName::Toast
         | CapabilityName::Tray
         | CapabilityName::Vision
-        | CapabilityName::Wallpaper => None,
+        | CapabilityName::Wallpaper
+        | CapabilityName::Wm => None,
     }
 }
 

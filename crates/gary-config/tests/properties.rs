@@ -199,4 +199,5 @@ fn paths_under_root_stay_confined() {
     let paths = GaryPaths::under_root(root);
     assert!(paths.shell_config().starts_with(root));
     assert!(paths.system_restore_file().starts_with(root));
+    assert!(paths.wm_socket().starts_with(root));
 }

@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gary_core::{Effect, Event, TimerCommand};
 use gary_plugin_sdk::{MediaKeyEvent, Surface, SurfaceEvent, TopicPayload};
-use gary_types::{Instant, WallTime};
+use gary_types::{CapabilityName, Instant, Topic, WallTime};
 
 use crate::driver::{ProcessPhase, ShellDriver};
 use crate::ipc::{OverlayCommand, ToastItem};
@@ -61,14 +61,29 @@ impl ShellDriver {
             }
             Effect::Exit(code) => {
                 self.process_phase = ProcessPhase::Exiting(code);
+                self.wm_bridge = None;
                 self.sync_active_plugins(now, next);
                 self.drain_plugin_logs();
             }
             Effect::StartTopicFeed(topic) => {
+                let is_wm =
+                    matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Wm);
                 self.feeds.start(topic, now);
+                if is_wm && self.wm_bridge.is_none() {
+                    self.wm_bridge = Some(crate::wm_bridge::WmBridge::start(
+                        self.paths.wm_socket(),
+                        std::sync::Arc::clone(&self.ui_wake),
+                    ));
+                }
             }
             Effect::StopTopicFeed(topic) => {
+                let is_wm =
+                    matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Wm);
                 self.feeds.stop(&topic);
+                if is_wm {
+                    self.wm_bridge = None;
+                    self.last_wm = None;
+                }
             }
             Effect::SampleWallpaperBand { display } => {
                 if let Some(average) = self.platform.sample_wallpaper_band(&display) {

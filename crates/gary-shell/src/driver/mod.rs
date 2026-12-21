@@ -38,7 +38,7 @@ use crate::ui_lower::{ArtworkCache, IconCache, SymbolResolver};
 
 use reload::build_bar_plugins;
 pub(crate) use state::{
-    BarDismiss, ProcessPhase, RenderCtx, SlotRuntime, SyncState, ThemeSource, WakeSlot,
+    BarDismiss, ProcessPhase, RenderCtx, SlotRuntime, SyncState, ThemeSource, WakeSlot, fire_wake,
 };
 
 /// Configuration for booting [`ShellDriver`].
@@ -89,6 +89,8 @@ pub struct ShellDriver {
     pub(crate) plugin_timers: BTreeMap<(PluginId, u64), Instant>,
     pub(crate) ui_event_queue: Rc<RefCell<Vec<(PluginId, UiEvent)>>>,
     pub(crate) native_async: native_async::NativeAsyncRunner,
+    pub(crate) wm_bridge: Option<crate::wm_bridge::WmBridge>,
+    pub(crate) last_wm: Option<Arc<gary_types::WmSnapshot>>,
     pub(crate) artwork_cache: Rc<RefCell<ArtworkCache>>,
     pub(crate) last_artwork_url: Option<String>,
     pub(crate) artwork_ready: Arc<AtomicBool>,
@@ -161,6 +163,8 @@ impl ShellDriver {
             plugin_timers: BTreeMap::new(),
             ui_event_queue: Rc::new(RefCell::new(Vec::new())),
             native_async: native_async::NativeAsyncRunner::new(Arc::clone(&ui_wake)),
+            wm_bridge: None,
+            last_wm: None,
             artwork_cache,
             last_artwork_url: None,
             artwork_ready,
@@ -229,6 +233,9 @@ impl ShellDriver {
         loop {
             let mut progressed = false;
             if self.consume_artwork_ready() {
+                progressed = true;
+            }
+            if self.drain_wm_updates(queue) {
                 progressed = true;
             }
             if self.drain_ui_events(now, queue) {
@@ -421,6 +428,10 @@ impl ShellDriver {
         self.consume_artwork_ready()
             || !self.ui_event_queue.borrow().is_empty()
             || self.has_pending_async_completions()
+            || self
+                .wm_bridge
+                .as_ref()
+                .is_some_and(crate::wm_bridge::WmBridge::has_pending)
     }
 
     pub(crate) fn sync_theme(&mut self, theme: &gary_config::Theme) {
