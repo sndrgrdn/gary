@@ -19,6 +19,10 @@ pub struct NamedPalette {
     pub palette: Palette,
     /// Whether the palette background is dark (`relative_luminance() < 0.45`).
     pub is_dark: bool,
+    /// Sorted wallpaper image paths bundled under `<theme_dir>/backgrounds`.
+    pub backgrounds: Vec<PathBuf>,
+    /// Optional `#rrggbb` browser theme color parsed from `<theme_dir>/chromium.theme`.
+    pub chromium_theme_color: Option<String>,
 }
 
 impl NamedPalette {
@@ -56,7 +60,51 @@ pub fn parse_named_palette(
         name: name.into(),
         palette,
         is_dark,
+        backgrounds: Vec::new(),
+        chromium_theme_color: None,
     })
+}
+
+/// Parses a `chromium.theme` RGB triplet (`r, g, b` with each channel in `0..=255`) into a
+/// lowercase `#rrggbb` string.
+#[must_use]
+pub fn parse_chromium_theme_color(raw: &str) -> Option<String> {
+    let parts: Vec<&str> = raw.split(',').map(str::trim).collect();
+    let [r_s, g_s, b_s] = parts.as_slice() else {
+        return None;
+    };
+    let r = r_s.parse::<u8>().ok()?;
+    let g = g_s.parse::<u8>().ok()?;
+    let b = b_s.parse::<u8>().ok()?;
+    Some(format!("#{r:02x}{g:02x}{b:02x}"))
+}
+
+fn scan_backgrounds(theme_dir: &Path) -> Vec<PathBuf> {
+    let bg_dir = theme_dir.join("backgrounds");
+    let Ok(entries) = std::fs::read_dir(bg_dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !path.is_file() {
+                return None;
+            }
+            let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+            let supported = matches!(
+                ext.as_str(),
+                "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic"
+            );
+            if !supported {
+                return None;
+            }
+            let sort_name = path.file_name()?.to_str()?.to_owned();
+            Some((sort_name, path))
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.into_iter().map(|(_, path)| path).collect()
 }
 
 #[expect(
@@ -245,7 +293,7 @@ pub fn load_catalog_from_dirs(dirs: &[&Path]) -> Vec<NamedPalette> {
             continue;
         };
 
-        let mut candidates: Vec<(String, String, PathBuf)> = Vec::new();
+        let mut candidates: Vec<(String, String, PathBuf, Option<PathBuf>)> = Vec::new();
         for entry in entries.filter_map(Result::ok) {
             let path = entry.path();
             if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("toml") {
@@ -255,7 +303,7 @@ pub fn load_catalog_from_dirs(dirs: &[&Path]) -> Vec<NamedPalette> {
                 let Some(file_name) = path.file_name().and_then(|s| s.to_str()) else {
                     continue;
                 };
-                candidates.push((file_name.to_owned(), stem.to_owned(), path));
+                candidates.push((file_name.to_owned(), stem.to_owned(), path, None));
             } else if path.is_dir() {
                 let colors_path = path.join("colors.toml");
                 if colors_path.is_file()
@@ -265,13 +313,14 @@ pub fn load_catalog_from_dirs(dirs: &[&Path]) -> Vec<NamedPalette> {
                         format!("{dir_name}/colors.toml"),
                         dir_name.to_owned(),
                         colors_path,
+                        Some(path),
                     ));
                 }
             }
         }
         candidates.sort_by(|a, b| a.0.cmp(&b.0));
 
-        for (_sort_key, stem, path) in candidates {
+        for (_sort_key, stem, path, theme_dir) in candidates {
             let id = normalize_id(&stem);
             if id.is_empty() {
                 continue;
@@ -280,9 +329,16 @@ pub fn load_catalog_from_dirs(dirs: &[&Path]) -> Vec<NamedPalette> {
                 continue;
             };
             let name = display_name_from_stem(&stem);
-            let Ok(parsed) = parse_named_palette(id.clone(), name, &raw) else {
+            let Ok(mut parsed) = parse_named_palette(id.clone(), name, &raw) else {
                 continue;
             };
+            if let Some(ref bundle_dir) = theme_dir {
+                parsed.backgrounds = scan_backgrounds(bundle_dir);
+                parsed.chromium_theme_color =
+                    std::fs::read_to_string(bundle_dir.join("chromium.theme"))
+                        .ok()
+                        .and_then(|raw_rgb| parse_chromium_theme_color(&raw_rgb));
+            }
             overrides.insert(id, parsed);
         }
     }

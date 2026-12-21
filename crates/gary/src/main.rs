@@ -317,7 +317,7 @@ fn run_app(
                         .support_dir
                         .join("launcher-frecency.json"),
                 );
-                launcher_cfg.platform = Some(platform_for_overlays);
+                launcher_cfg.platform = Some(Arc::clone(&platform_for_overlays));
                 let launcher_guard = gary_launcher::attach_embedded_launcher(app, launcher_cfg);
 
                 let mut theme_cfg =
@@ -331,6 +331,7 @@ fn run_app(
                     paths_for_overlays.config_dir.join("themes"),
                 ]);
                 theme_cfg.support_dir = Some(paths_for_overlays.support_dir);
+                theme_cfg.platform = Some(platform_for_overlays);
                 let theme_guard = gary_theme::attach_embedded_theme(app, theme_cfg);
 
                 vec![Box::new(launcher_guard), Box::new(theme_guard)]

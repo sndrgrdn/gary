@@ -17,16 +17,17 @@ use garyd_core::{BusMessage, BusRequest};
 
 pub use catalog::{
     NamedPalette, builtin_palettes, is_dark_palette, load_catalog, load_catalog_from_dirs,
-    match_palette_id, parse_named_palette,
+    match_palette_id, parse_chromium_theme_color, parse_named_palette,
 };
 pub use host::{
     EmbeddedOverlayGuard, EmbeddedThemeConfig, attach_embedded_theme, run_headless_theme,
     run_standalone_theme,
 };
-pub use state::{ThemePickerEffect, ThemePickerEvent, ThemePickerState};
+pub use state::{ThemePickerEffect, ThemePickerEvent, ThemePickerState, filter_catalog};
 pub use targets::{
-    ExternalTargetPaths, TargetSyncError, TargetSyncWorker, TargetWrite, apply_target_writes,
-    macos_dark_mode, render_ghostty_theme, render_neovim_lua, render_target_writes,
+    ExternalTargetPaths, TargetSyncError, TargetSyncWorker, TargetWrite, ThemeBackgroundState,
+    apply_target_writes, helium_theme_color, macos_dark_mode, render_ghostty_theme,
+    render_neovim_lua, render_target_writes, rex_theme_file_path, select_background_for_theme,
     write_file_atomic,
 };
 pub use view::{
@@ -145,22 +146,77 @@ pub fn handle_overlay_key(
         OverlayKey::Up => state.step(ThemePickerEvent::ArrowUp, catalog),
         OverlayKey::Down => state.step(ThemePickerEvent::ArrowDown, catalog),
         OverlayKey::Enter => state.step(ThemePickerEvent::Confirm, catalog),
-        OverlayKey::Escape => state.step(ThemePickerEvent::Cancel, catalog),
+        OverlayKey::Escape => state.step(ThemePickerEvent::Escape, catalog),
+        key @ (OverlayKey::Char(_)
+        | OverlayKey::Text(_)
+        | OverlayKey::Backspace
+        | OverlayKey::BackspaceWord
+        | OverlayKey::BackspaceLine) => edit_query(state, key, catalog),
         OverlayKey::Left
         | OverlayKey::Right
         | OverlayKey::Home
         | OverlayKey::End
-        | OverlayKey::Backspace
-        | OverlayKey::BackspaceWord
-        | OverlayKey::BackspaceLine
         | OverlayKey::Delete
-        | OverlayKey::Char(_)
-        | OverlayKey::Text(_)
         | OverlayKey::SelectAll
         | OverlayKey::Copy
         | OverlayKey::Cut
         | OverlayKey::Paste => Vec::new(),
     }
+}
+
+fn prev_word_boundary(s: &str) -> usize {
+    let mut saw_alnum = false;
+    for (idx, ch) in s.char_indices().rev() {
+        if ch.is_alphanumeric() {
+            saw_alnum = true;
+        } else if saw_alnum {
+            return idx + ch.len_utf8();
+        }
+    }
+    0
+}
+
+fn edit_query(
+    state: &mut ThemePickerState,
+    key: OverlayKey,
+    catalog: &[NamedPalette],
+) -> Vec<ThemePickerEffect> {
+    if !state.is_open() {
+        return Vec::new();
+    }
+    let current = state.query();
+    let next = match key {
+        OverlayKey::Char(ch) => {
+            let mut next = current.to_owned();
+            next.push(ch);
+            next
+        }
+        OverlayKey::Text(text) if !text.is_empty() => {
+            let mut next = current.to_owned();
+            next.push_str(&text);
+            next
+        }
+        OverlayKey::Backspace => {
+            let mut next = current.to_owned();
+            if next.pop().is_none() {
+                return Vec::new();
+            }
+            next
+        }
+        OverlayKey::BackspaceWord => {
+            let cut = prev_word_boundary(current);
+            let Some(prefix) = current.get(..cut) else {
+                return Vec::new();
+            };
+            if prefix.len() == current.len() {
+                return Vec::new();
+            }
+            prefix.to_owned()
+        }
+        OverlayKey::BackspaceLine if !current.is_empty() => String::new(),
+        _ => return Vec::new(),
+    };
+    state.step(ThemePickerEvent::QueryChanged(next), catalog)
 }
 
 /// Sends a single bus-facing [`ThemePickerEffect`] over `sender`, ignoring non-bus effects.

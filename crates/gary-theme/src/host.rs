@@ -8,7 +8,7 @@ use gary_client::{
     load_standalone_theme,
 };
 use gary_config::{Palette, Theme};
-use gary_types::Hotkey;
+use gary_types::{Hotkey, Platform};
 use gary_ui::{
     OverlayAnchor, OverlayApp, OverlayDelegate, OverlayKey, OverlayOutcome, OverlaySpec,
     OverlayWake, ThemeTokens,
@@ -17,8 +17,8 @@ use garyd_core::{BusMessage, BusTopic, HotkeyBinding};
 use rune::{App, El};
 
 use crate::catalog::{NamedPalette, load_catalog_from_dirs, match_palette_id};
-use crate::state::{ThemePickerEffect, ThemePickerEvent, ThemePickerState};
-use crate::targets::{ExternalTargetPaths, TargetSyncWorker};
+use crate::state::{ThemePickerEffect, ThemePickerEvent, ThemePickerState, filter_catalog};
+use crate::targets::{ExternalTargetPaths, TargetSyncWorker, WallpaperHook};
 use crate::view::{PICKER_WIDTH, render_theme_picker, render_theme_picker_interactive, row_key};
 use crate::{TOGGLE_ACTION, handle_bus_message, handle_overlay_key, send_theme_effect};
 
@@ -27,7 +27,7 @@ const PICKER_MAX_HEIGHT: f32 = 600.0;
 
 /// Configuration for hosting the theme picker overlay inside an existing `rune::App` or
 /// standalone.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EmbeddedThemeConfig {
     /// `garyd` Unix socket path.
     pub socket_path: PathBuf,
@@ -41,10 +41,28 @@ pub struct EmbeddedThemeConfig {
     pub targets: Option<ExternalTargetPaths>,
     /// Optional global toggle hotkey.
     pub hotkey: Option<Hotkey>,
+    /// Optional platform implementation used to set wallpapers on the main thread.
+    pub platform: Option<Arc<dyn Platform>>,
     /// Whether to open the floating theme picker immediately on startup.
     pub open: bool,
-    /// Whether to run external reload hooks (Ghostty SIGUSR2, macOS appearance sync).
+    /// Whether to run external reload hooks (Ghostty SIGUSR2, Rex, wallpaper, Helium, appearance).
     pub run_system_hooks: bool,
+}
+
+impl std::fmt::Debug for EmbeddedThemeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmbeddedThemeConfig")
+            .field("socket_path", &self.socket_path)
+            .field("theme_dirs", &self.theme_dirs)
+            .field("palette_path", &self.palette_path)
+            .field("support_dir", &self.support_dir)
+            .field("targets", &self.targets)
+            .field("hotkey", &self.hotkey)
+            .field("has_platform", &self.platform.is_some())
+            .field("open", &self.open)
+            .field("run_system_hooks", &self.run_system_hooks)
+            .finish()
+    }
 }
 
 impl EmbeddedThemeConfig {
@@ -59,6 +77,7 @@ impl EmbeddedThemeConfig {
             support_dir: None,
             targets: None,
             hotkey: None,
+            platform: None,
             open: false,
             run_system_hooks: true,
         }
@@ -118,7 +137,7 @@ fn resolve_paths(config: &EmbeddedThemeConfig) -> ResolvedThemePaths {
         .palette_path
         .clone()
         .unwrap_or_else(|| config_dir.join("palette.toml"));
-    let targets = config.targets.clone().unwrap_or_else(|| {
+    let mut targets = config.targets.clone().unwrap_or_else(|| {
         let target_home = if support_dir == default_support_dir {
             home.as_path()
         } else {
@@ -126,6 +145,9 @@ fn resolve_paths(config: &EmbeddedThemeConfig) -> ResolvedThemePaths {
         };
         ExternalTargetPaths::discover_defaults(target_home, &support_dir)
     });
+    if config.run_system_hooks && config.targets.is_none() {
+        targets = targets.with_system_targets();
+    }
 
     ResolvedThemePaths {
         theme_dirs,
@@ -137,6 +159,7 @@ fn resolve_paths(config: &EmbeddedThemeConfig) -> ResolvedThemePaths {
 enum HostEvent {
     Supervisor(SupervisorEvent),
     RowClicked(usize),
+    ApplyWallpaper(PathBuf),
 }
 
 struct RuntimeState {
@@ -219,6 +242,7 @@ impl RuntimeState {
 struct ThemeHost {
     runtime: RuntimeState,
     catalog: Vec<NamedPalette>,
+    platform: Option<Arc<dyn Platform>>,
     sender: Arc<OnceLock<ClientSender>>,
     wake: Arc<OnceLock<OverlayWake<HostEvent>>>,
 }
@@ -231,10 +255,9 @@ impl OverlayDelegate for ThemeHost {
     }
 
     fn scroll_into_view_key(&self) -> Option<String> {
-        self.runtime
-            .state
-            .selected_index()
-            .and_then(|idx| self.catalog.get(idx).map(|entry| row_key(&entry.id)))
+        let idx = self.runtime.state.selected_index()?;
+        let filtered = filter_catalog(&self.catalog, self.runtime.state.query());
+        filtered.get(idx).map(|(_, entry)| row_key(&entry.id))
     }
 
     fn on_message(&mut self, msg: Self::Message) -> OverlayOutcome {
@@ -250,6 +273,16 @@ impl OverlayDelegate for ThemeHost {
                     .state
                     .step(ThemePickerEvent::Click(idx), &self.catalog);
                 self.runtime.apply_effects(&effects, sender);
+            }
+            HostEvent::ApplyWallpaper(path) => {
+                if let Some(platform) = &self.platform
+                    && let Err(err) = platform.set_wallpaper(&path.to_string_lossy(), None)
+                {
+                    eprintln!(
+                        "gary-theme: failed to set wallpaper {}: {err}",
+                        path.display()
+                    );
+                }
             }
         }
         OverlayOutcome::Continue
@@ -328,11 +361,25 @@ fn prepare_theme(config: EmbeddedThemeConfig) -> (PreparedTheme, Option<std::io:
         .unwrap_or_default();
     let startup_tokens = ThemeTokens::from_theme(&startup_theme);
 
-    let (worker_opt, spawn_err) =
-        match TargetSyncWorker::spawn(resolved.targets, config.run_system_hooks) {
-            Ok(worker) => (Some(worker), None),
-            Err(err) => (None, Some(err)),
-        };
+    let sender_slot: Arc<OnceLock<ClientSender>> = Arc::new(OnceLock::new());
+    let wake_slot: Arc<OnceLock<OverlayWake<HostEvent>>> = Arc::new(OnceLock::new());
+    let wallpaper_hook: Option<WallpaperHook> = config.platform.as_ref().map(|_| {
+        let wake_for_wp = Arc::clone(&wake_slot);
+        Arc::new(move |path: PathBuf| {
+            if let Some(wake) = wake_for_wp.get() {
+                wake.send(HostEvent::ApplyWallpaper(path));
+            }
+        }) as WallpaperHook
+    });
+
+    let (worker_opt, spawn_err) = match TargetSyncWorker::spawn_with_wallpaper_hook(
+        resolved.targets,
+        config.run_system_hooks,
+        wallpaper_hook,
+    ) {
+        Ok(worker) => (Some(worker), None),
+        Err(err) => (None, Some(err)),
+    };
     let target_worker = Arc::new(Mutex::new(worker_opt));
 
     let mut runtime = RuntimeState {
@@ -350,11 +397,10 @@ fn prepare_theme(config: EmbeddedThemeConfig) -> (PreparedTheme, Option<std::io:
         .max_height(PICKER_MAX_HEIGHT)
         .anchor(OverlayAnchor::UpperThird);
 
-    let sender_slot: Arc<OnceLock<ClientSender>> = Arc::new(OnceLock::new());
-    let wake_slot: Arc<OnceLock<OverlayWake<HostEvent>>> = Arc::new(OnceLock::new());
     let host = ThemeHost {
         runtime,
         catalog,
+        platform: config.platform,
         sender: Arc::clone(&sender_slot),
         wake: Arc::clone(&wake_slot),
     };

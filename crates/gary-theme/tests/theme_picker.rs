@@ -235,6 +235,7 @@ fn external_target_renderers_and_background_worker_apply_latest_write() {
     let paths = ExternalTargetPaths {
         ghostty: Some(ghostty_path.clone()),
         neovim: Some(neovim_path.clone()),
+        ..ExternalTargetPaths::default()
     };
 
     let writes = render_target_writes(dark, &paths);
@@ -267,6 +268,22 @@ fn external_target_renderers_and_background_worker_apply_latest_write() {
     drop(fs::remove_dir_all(&dir));
 }
 
+fn open_state(active_id: &str, selected: usize) -> ThemePickerState {
+    ThemePickerState::Open {
+        active_id: active_id.to_owned(),
+        query: String::new(),
+        selected,
+    }
+}
+
+fn preview_state(active_id: &str, selected: usize) -> ThemePickerState {
+    ThemePickerState::Previewing {
+        active_id: active_id.to_owned(),
+        query: String::new(),
+        selected,
+    }
+}
+
 #[test]
 fn state_machine_explicit_states_revert_on_active_and_click_routing() {
     let catalog = builtin_palettes();
@@ -275,13 +292,7 @@ fn state_machine_explicit_states_revert_on_active_and_click_routing() {
     assert!(state.step(ThemePickerEvent::ArrowDown, &catalog).is_empty());
 
     assert!(state.step(ThemePickerEvent::Open, &catalog).is_empty());
-    assert_eq!(
-        state,
-        ThemePickerState::Open {
-            active_id: "tokyo-night".to_owned(),
-            selected: 0,
-        }
-    );
+    assert_eq!(state, open_state("tokyo-night", 0));
 
     assert!(state.step(ThemePickerEvent::Cancel, &catalog).is_empty());
     assert_eq!(state, ThemePickerState::new("tokyo-night"));
@@ -291,36 +302,18 @@ fn state_machine_explicit_states_revert_on_active_and_click_routing() {
         state.step(ThemePickerEvent::ArrowDown, &catalog),
         vec![ThemePickerEffect::SendPreview(catalog[1].to_theme())]
     );
-    assert_eq!(
-        state,
-        ThemePickerState::Previewing {
-            active_id: "tokyo-night".to_owned(),
-            selected: 1,
-        }
-    );
+    assert_eq!(state, preview_state("tokyo-night", 1));
     assert_eq!(
         state.step(ThemePickerEvent::ArrowUp, &catalog),
         vec![ThemePickerEffect::SendRevert]
     );
-    assert_eq!(
-        state,
-        ThemePickerState::Open {
-            active_id: "tokyo-night".to_owned(),
-            selected: 0,
-        }
-    );
+    assert_eq!(state, open_state("tokyo-night", 0));
 
     assert_eq!(
         state.step(ThemePickerEvent::Click(2), &catalog),
         vec![ThemePickerEffect::SendPreview(catalog[2].to_theme())]
     );
-    assert_eq!(
-        state,
-        ThemePickerState::Previewing {
-            active_id: "tokyo-night".to_owned(),
-            selected: 2,
-        }
-    );
+    assert_eq!(state, preview_state("tokyo-night", 2));
     assert_eq!(
         state.step(ThemePickerEvent::Click(2), &catalog),
         vec![
@@ -345,7 +338,7 @@ fn state_machine_explicit_states_revert_on_active_and_click_routing() {
 #[tear_pbt::test]
 fn random_picker_sequences_preserve_invariants_and_revert_after_preview() {
     let catalog = builtin_palettes();
-    let op_gen = gens::u64_range(0..=8);
+    let op_gen = gens::u64_range(0..=11);
     property(gens::vec(op_gen, 1..=80), |_cx, ops| {
         let mut state = ThemePickerState::new("tokyo-night");
         for op in ops {
@@ -360,6 +353,9 @@ fn random_picker_sequences_preserve_invariants_and_revert_after_preview() {
                 5 => ThemePickerEvent::Cancel,
                 6 => ThemePickerEvent::Click(1),
                 7 => ThemePickerEvent::Committed(catalog[1].id.clone()),
+                8 => ThemePickerEvent::QueryChanged("light".to_owned()),
+                9 => ThemePickerEvent::QueryChanged("zzzz-none".to_owned()),
+                10 => ThemePickerEvent::Escape,
                 _ => ThemePickerEvent::Disconnect,
             };
             let is_cancel = matches!(event, ThemePickerEvent::Cancel);
@@ -425,10 +421,7 @@ fn headless_rune_layout_scrolls_many_themes_and_wires_press_handlers() {
     for (palette_id, expected_dark) in [("tokyo-night", true), ("paper-light", false)] {
         let palette = base.iter().find(|p| p.id == palette_id).unwrap().clone();
         let tokens = ThemeTokens::from_theme(&palette.to_theme());
-        let state = ThemePickerState::Previewing {
-            active_id: palette.id.clone(),
-            selected: if palette_id == "tokyo-night" { 1 } else { 0 },
-        };
+        let state = preview_state(&palette.id, if palette_id == "tokyo-night" { 1 } else { 0 });
         let cat_clone = base.clone();
         let (elements, warnings) =
             render_headless((PICKER_WIDTH + 20.0, 480.0), expected_dark, move |_| {
@@ -453,10 +446,7 @@ fn headless_rune_layout_scrolls_many_themes_and_wires_press_handlers() {
         many.push(entry);
     }
     let tokens = ThemeTokens::from_theme(&many[0].to_theme());
-    let state = ThemePickerState::Open {
-        active_id: many[0].id.clone(),
-        selected: 25,
-    };
+    let state = open_state(&many[0].id, 25);
     let clicked = Arc::new(Mutex::new(Vec::new()));
     let clicked_cb = Arc::clone(&clicked);
     let many_clone = many.clone();
@@ -505,10 +495,7 @@ fn headless_rune_layout_scrolls_many_themes_and_wires_press_handlers() {
     assert_eq!(*clicked.lock().unwrap(), vec![2]);
 
     let tokens = ThemeTokens::from_theme(&many[0].to_theme());
-    let empty_open = ThemePickerState::Open {
-        active_id: String::new(),
-        selected: 0,
-    };
+    let empty_open = open_state("", 0);
     let (elements, warnings) = render_headless((PICKER_WIDTH + 20.0, 240.0), true, move |_| {
         render_theme_picker(&empty_open, &[], &tokens)
     });
@@ -557,13 +544,7 @@ fn bus_message_syncs_active_id_and_guards_preview_tokens() {
         .is_empty()
     );
     let light_idx = catalog.iter().position(|p| p.id == "paper-light").unwrap();
-    assert_eq!(
-        state,
-        ThemePickerState::Open {
-            active_id: "paper-light".to_owned(),
-            selected: light_idx,
-        }
-    );
+    assert_eq!(state, open_state("paper-light", light_idx));
 
     let preview_fx = handle_overlay_key(&mut state, OverlayKey::Down, &catalog);
     let next_idx = (light_idx + 1) % catalog.len();
@@ -603,13 +584,7 @@ fn bus_message_syncs_active_id_and_guards_preview_tokens() {
         )
         .is_empty()
     );
-    assert_eq!(
-        state,
-        ThemePickerState::Open {
-            active_id: catalog[next_idx].id.clone(),
-            selected: next_idx,
-        }
-    );
+    assert_eq!(state, open_state(&catalog[next_idx].id, next_idx));
 
     assert!(
         handle_bus_message(
@@ -647,13 +622,7 @@ fn unmatched_committed_theme_clears_active_id_and_allows_previewing_first_entry(
     assert!(state.check_invariants(&catalog).is_ok());
 
     assert!(state.step(ThemePickerEvent::Open, &catalog).is_empty());
-    assert_eq!(
-        state,
-        ThemePickerState::Open {
-            active_id: String::new(),
-            selected: 0,
-        }
-    );
+    assert_eq!(state, open_state("", 0));
     let last_idx = catalog.len() - 1;
     assert_eq!(
         state.step(ThemePickerEvent::ArrowUp, &catalog),
@@ -664,13 +633,7 @@ fn unmatched_committed_theme_clears_active_id_and_allows_previewing_first_entry(
         state.step(ThemePickerEvent::ArrowDown, &catalog),
         vec![ThemePickerEffect::SendPreview(catalog[0].to_theme())]
     );
-    assert_eq!(
-        state,
-        ThemePickerState::Previewing {
-            active_id: String::new(),
-            selected: 0,
-        }
-    );
+    assert_eq!(state, preview_state("", 0));
     assert!(state.check_invariants(&catalog).is_ok());
 }
 
@@ -827,6 +790,7 @@ fn end_to_end_garyd_preview_under_8ms_and_reverts_on_esc_and_disconnect() {
     let target_paths = ExternalTargetPaths {
         ghostty: Some(ghostty_path.clone()),
         neovim: Some(neovim_path.clone()),
+        ..ExternalTargetPaths::default()
     };
     let mut picker = ThemePickerState::new(initial_palette.id.clone());
 
@@ -865,10 +829,7 @@ fn end_to_end_garyd_preview_under_8ms_and_reverts_on_esc_and_disconnect() {
 
     let mut theme_client2 = GaryClient::connect(&sock, "gary-theme").expect("reconnect theme");
     let light_idx = catalog.iter().position(|p| p.id == "paper-light").unwrap();
-    let mut picker2 = ThemePickerState::Previewing {
-        active_id: initial_palette.id.clone(),
-        selected: light_idx,
-    };
+    let mut picker2 = preview_state(&initial_palette.id, light_idx);
     let confirm_fx = picker2.step(ThemePickerEvent::Confirm, &catalog);
     dispatch_effects(&confirm_fx, Some(&mut theme_client2), &target_paths).expect("commit");
     expect_theme_msg(
@@ -928,7 +889,7 @@ fn confirm_with_shrunk_or_empty_catalog_after_preview_emits_send_revert() {
         state.step(ThemePickerEvent::Confirm, &catalog[..1]),
         vec![ThemePickerEffect::SendRevert]
     );
-    assert_eq!(state, ThemePickerState::new(&catalog[0].id));
+    assert_eq!(state, open_state(&catalog[0].id, 0));
 
     let mut state_empty = ThemePickerState::new(&catalog[0].id);
     assert!(
@@ -944,7 +905,7 @@ fn confirm_with_shrunk_or_empty_catalog_after_preview_emits_send_revert() {
         state_empty.step(ThemePickerEvent::Confirm, &[]),
         vec![ThemePickerEffect::SendRevert]
     );
-    assert_eq!(state_empty, ThemePickerState::new(&catalog[0].id));
+    assert_eq!(state_empty, open_state(&catalog[0].id, 0));
 }
 
 #[test]
@@ -959,6 +920,7 @@ fn target_sync_worker_isolates_per_target_write_failures() {
     let targets = ExternalTargetPaths {
         ghostty: Some(ghostty_path.clone()),
         neovim: Some(neovim_path.clone()),
+        ..ExternalTargetPaths::default()
     };
 
     let worker = TargetSyncWorker::spawn(targets, false).expect("spawn worker");

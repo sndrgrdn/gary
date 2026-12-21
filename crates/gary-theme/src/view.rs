@@ -9,7 +9,7 @@ use gary_ui::{
 use rune::{El, ScrollSpec, TextStyle, TxHandler, col, el, row, text};
 
 use crate::catalog::NamedPalette;
-use crate::state::ThemePickerState;
+use crate::state::{ThemePickerState, filter_catalog};
 
 /// Default logical width of the theme picker glass panel.
 pub const PICKER_WIDTH: f32 = 360.0;
@@ -17,10 +17,81 @@ pub const PICKER_WIDTH: f32 = 360.0;
 /// Maximum logical height of the scrollable theme list viewport.
 pub const PICKER_LIST_MAX_HEIGHT: f32 = 360.0;
 
+const FILTER_BAR_HEIGHT: f32 = 38.0;
+const FILTER_PLACEHOLDER: &str = "Filter themes…";
+
 /// Returns the stable Rune element key for the row representing `palette_id`.
 #[must_use]
 pub fn row_key(palette_id: &str) -> String {
     format!("theme.row.{palette_id}")
+}
+
+fn render_filter_bar(
+    query: &str,
+    match_count: usize,
+    total_count: usize,
+    tokens: &ThemeTokens,
+) -> El {
+    let input_el = if query.is_empty() {
+        text(FILTER_PLACEHOLDER)
+            .key("theme.filter.placeholder")
+            .grow(1.0)
+            .min_w(0.0)
+            .font(TextStyle::new(13.0, 400.0))
+            .color(tokens.fg_muted)
+            .nowrap()
+            .truncate()
+    } else {
+        row()
+            .key("theme.filter.text")
+            .grow(1.0)
+            .min_w(0.0)
+            .items_center()
+            .child(
+                text(query)
+                    .min_w(0.0)
+                    .shrink()
+                    .font(TextStyle::new(13.0, 400.0))
+                    .color(tokens.fg)
+                    .nowrap()
+                    .truncate(),
+            )
+            .child(
+                el().key("theme.filter.caret")
+                    .w(1.5)
+                    .h(16.0)
+                    .radius(1.0)
+                    .fill(tokens.accent),
+            )
+    };
+
+    let mut bar = row()
+        .key("theme.filter")
+        .w_full()
+        .h(FILTER_BAR_HEIGHT)
+        .px(16.0)
+        .gap(8.0)
+        .items_center()
+        .child(
+            el().size(14.0, 14.0).center().child(
+                text("⌕")
+                    .font(TextStyle::new(13.5, 500.0))
+                    .color(tokens.fg_muted)
+                    .nowrap(),
+            ),
+        )
+        .child(input_el);
+
+    if !query.is_empty() {
+        bar = bar.child(
+            text(format!("{match_count}/{total_count}"))
+                .key("theme.filter.count")
+                .font(TextStyle::new(11.0, 400.0).features("'tnum' 1"))
+                .color(tokens.fg_muted)
+                .nowrap(),
+        );
+    }
+    bar
 }
 
 fn swatch_dot(color: Rgba, border: rune::Color) -> El {
@@ -51,55 +122,73 @@ fn render_picker_inner(
     tokens: &ThemeTokens,
     on_row_press: Option<&dyn Fn(usize) -> TxHandler>,
 ) -> El {
-    let (active_id, selected, is_previewing) = match state {
+    let (active_id, query, selected, is_previewing) = match state {
         ThemePickerState::Hidden { .. } => {
             return el().key("theme.hidden").size(0.0, 0.0);
         }
         ThemePickerState::Open {
             active_id,
+            query,
             selected,
-        } => (active_id, *selected, false),
+        } => (active_id, query.as_str(), *selected, false),
         ThemePickerState::Previewing {
             active_id,
+            query,
             selected,
-        } => (active_id, *selected, true),
+        } => (active_id, query.as_str(), *selected, true),
     };
 
+    let filtered = filter_catalog(catalog, query);
     let status_badge = if is_previewing {
         "Previewing"
     } else {
         "Active"
     };
-    let header = inset(
-        16.0,
-        0.0,
-        [
-            panel_header(
-                tokens,
-                "Theme",
-                Some(
-                    text(status_badge)
-                        .font(TextStyle::new(11.0, 500.0))
-                        .color(if is_previewing {
-                            tokens.fg
-                        } else {
-                            tokens.fg_muted
-                        })
-                        .nowrap(),
-                ),
-            )
-            .py(12.0),
-            hairline(tokens).key("theme.hairline"),
-        ],
-    );
+    let header = col()
+        .w_full()
+        .child(inset(
+            16.0,
+            0.0,
+            [
+                panel_header(
+                    tokens,
+                    "Theme",
+                    Some(
+                        text(status_badge)
+                            .font(TextStyle::new(11.0, 500.0))
+                            .color(if is_previewing {
+                                tokens.fg
+                            } else {
+                                tokens.fg_muted
+                            })
+                            .nowrap(),
+                    ),
+                )
+                .py(10.0),
+                hairline(tokens).key("theme.hairline"),
+            ],
+        ))
+        .child(render_filter_bar(
+            query,
+            filtered.len(),
+            catalog.len(),
+            tokens,
+        ))
+        .child(inset(
+            16.0,
+            0.0,
+            [hairline(tokens).key("theme.filter.hairline")],
+        ));
 
     let body = if catalog.is_empty() {
         inset(16.0, 0.0, [empty_state(tokens, "No themes available")]).py(8.0)
+    } else if filtered.is_empty() {
+        inset(16.0, 0.0, [empty_state(tokens, "No matching themes")]).py(8.0)
     } else {
-        let rows: Vec<El> = catalog
+        let rows: Vec<El> = filtered
             .iter()
             .enumerate()
-            .map(|(idx, palette)| {
+            .map(|(idx, &(_, palette))| {
                 let is_selected = idx == selected;
                 let is_active = palette.id == *active_id;
                 let mode_label = if palette.is_dark { "Dark" } else { "Light" };
