@@ -3,6 +3,7 @@
 mod artwork;
 mod controls;
 mod icons;
+mod sparkline;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,7 +25,8 @@ use controls::{
     render_empty_state, render_icon_button, render_menu_bar_item, render_progress_track,
     render_segmented, render_slider, render_toggle_switch,
 };
-pub use icons::{IconCache, render_icon_with_cache, render_sparkline_with_cache};
+pub use icons::{IconCache, render_icon_with_cache};
+pub use sparkline::render_sparkline_with_cache;
 
 pub(crate) const DEFAULT_LABEL_SIZE: f32 = 12.5;
 pub(crate) const DEFAULT_ICON_SIZE: f32 = icons::DEFAULT_ICON_SIZE;

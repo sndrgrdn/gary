@@ -52,7 +52,6 @@ rune = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7
   "embedded-fonts",
   "desktop-shell",
   "macos-backdrop",
-  "macos-background-cursor",
   "png",
   "jpeg",
   "webp",
