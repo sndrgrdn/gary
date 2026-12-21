@@ -10,7 +10,8 @@ use crate::driver::state::BarDismiss;
 const TOGGLE_GUARD_NS: u64 = 350_000_000;
 
 impl ShellDriver {
-    pub(crate) fn fit_surface_rect(
+    /// Measures and positions a plugin surface on `display_id` without depending on hover state.
+    pub fn fit_surface_rect(
         &mut self,
         plugin: &PluginId,
         surface: &str,

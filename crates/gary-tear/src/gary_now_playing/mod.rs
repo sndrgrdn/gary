@@ -1,16 +1,22 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.now-playing` plugin.
 
+mod geometry;
+
 use std::sync::Arc;
 
+use gary_core::MountState;
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
-use gary_types::{MediaCommand, NowPlayingSnapshot, Platform, WallTime};
+use gary_types::{DisplayId, MediaCommand, NowPlayingSnapshot, Platform, PluginId, Rect, WallTime};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
+use self::geometry::{GeometrySnapshot, assert_geometry_unchanged, core_rect_to_arr, parse_rect};
 use crate::plugin_harness::PluginHarness;
 
 const NP_ID: &str = "gary.now-playing";
+const PANEL_SURFACE: &str = "panel";
+const DISPLAY_ID: &str = "cg-1";
 const BAR_TARGET: &str = "builtin.bar";
 const PANEL_TARGET: &str = "gary.now-playing:panel";
 const MARQUEE_MAX_W: f32 = 200.0;
@@ -19,7 +25,7 @@ const TITLE_FONT_PX: f32 = 14.0;
 const SUBTITLE_FONT_PX: f32 = 12.5;
 
 fn marquee_overflows(text: &str, size_px: f32) -> bool {
-    !text.is_empty() && (text.chars().count() as f32) * size_px * 0.62 > MARQUEE_MAX_W
+    !text.is_empty() && (text.chars().count() as f32) * size_px * 0.54 > MARQUEE_MAX_W
 }
 
 fn assert_marquee_tracks(
@@ -278,6 +284,102 @@ impl NowPlayingApp {
         Ok(res)
     }
 
+    fn mounted_panel_rect(&self) -> Option<[f32; 4]> {
+        self.harness
+            .driver()
+            .shell()
+            .surfaces()
+            .mounts()
+            .iter()
+            .find_map(|(key, state)| {
+                if key.plugin.as_str() == NP_ID
+                    && key.surface.as_str() == PANEL_SURFACE
+                    && let MountState::Mounted { rect, .. } = state
+                {
+                    Some(core_rect_to_arr(*rect))
+                } else {
+                    None
+                }
+            })
+    }
+
+    fn measured_panel_rect(&mut self) -> Result<Option<[f32; 4]>, Failure> {
+        if !self.enabled || !self.panel_open {
+            return Ok(None);
+        }
+        let plugin =
+            PluginId::parse(NP_ID).map_err(|e| Failure::assert("plugin-id", e.to_string()))?;
+        let display = DisplayId::parse(DISPLAY_ID)
+            .map_err(|e| Failure::assert("display-id", e.to_string()))?;
+        let fallback = Rect::new(0.0, 0.0, 320.0, 200.0);
+        Ok(Some(core_rect_to_arr(
+            self.harness
+                .driver_mut()
+                .fit_surface_rect(&plugin, PANEL_SURFACE, &display, fallback),
+        )))
+    }
+
+    fn snapshot_geometry(&mut self) -> Result<GeometrySnapshot, Failure> {
+        let mounted_panel = self.mounted_panel_rect();
+        let measured_panel = self.measured_panel_rect()?;
+        let panel_elements = if self.enabled && self.panel_open {
+            self.harness.surface_elements(PANEL_TARGET)?
+        } else {
+            Vec::new()
+        };
+        let bar_elements = self.harness.bar_elements()?;
+        let bar_pill = bar_elements
+            .iter()
+            .find(|el| el.get("label").and_then(Value::as_str) == Some("Now Playing"))
+            .map(parse_rect)
+            .transpose()?;
+        Ok(GeometrySnapshot {
+            mounted_panel,
+            measured_panel,
+            panel_elements,
+            bar_elements,
+            bar_pill,
+        })
+    }
+
+    fn bump_elapsed_for_live_tick(&mut self) -> bool {
+        if let Some(track) = self.track.as_mut()
+            && let Some(duration) = track.duration
+            && duration > 1.0
+        {
+            let cur = track.elapsed.unwrap_or(0.0);
+            let next = if cur + 1.0 <= duration {
+                cur + 1.0
+            } else {
+                cur - 1.0
+            };
+            track.elapsed = Some(next.max(0.0));
+            self.fake.set_now_playing(track.clone());
+            return true;
+        }
+        false
+    }
+
+    fn assert_hover_cycle_invariance(
+        &mut self,
+        phase: &str,
+        before: &GeometrySnapshot,
+    ) -> Result<(), Failure> {
+        let after_hover = self.snapshot_geometry()?;
+        assert_geometry_unchanged(&format!("{phase}:hover"), before, &after_hover, false)?;
+        let elapsed_changed = self.bump_elapsed_for_live_tick();
+        self.tick();
+        self.assert_bar_matches()?;
+        self.assert_panel_matches()?;
+        let after_tick = self.snapshot_geometry()?;
+        assert_geometry_unchanged(
+            &format!("{phase}:tick-while-hovered"),
+            before,
+            &after_tick,
+            elapsed_changed,
+        )
+    }
+
     fn clear_hover(&mut self) {
         self.hovered_bar = None;
         self.hovered_panel = None;
@@ -354,20 +456,25 @@ impl NowPlayingApp {
                 if self.enabled
                     && let Some(key) = self.bar_marquee_key()
                 {
+                    let before = self.snapshot_geometry()?;
                     let res = self.hover_marquee(BAR_TARGET, &key, "hover-bar-unhandled")?;
                     self.pointer_on_bar = true;
                     self.hovered_bar = Some(key);
                     self.assert_bar_matches()?;
+                    self.assert_hover_cycle_invariance("hover-bar", &before)?;
                     return Ok(res);
                 }
                 Ok(json!({ "skipped": true }))
             }
             NowPlayingAction::UnhoverBar => {
                 if self.enabled && self.active_title().is_some() {
+                    let before = self.snapshot_geometry()?;
                     let res = self.harness.hover(BAR_TARGET, "bar.root".to_owned())?;
                     self.pointer_on_bar = false;
                     self.hovered_bar = None;
                     self.assert_bar_matches()?;
+                    let after = self.snapshot_geometry()?;
+                    assert_geometry_unchanged("unhover-bar", &before, &after, false)?;
                     return Ok(res);
                 }
                 Ok(json!({ "skipped": true }))
@@ -377,11 +484,13 @@ impl NowPlayingApp {
                     && self.panel_open
                     && let Some(key) = self.panel_title_marquee_key()
                 {
+                    let before = self.snapshot_geometry()?;
                     let res =
                         self.hover_marquee(PANEL_TARGET, &key, "hover-panel-title-unhandled")?;
                     self.panel_pointer = PanelPointer::Title;
                     self.hovered_panel = Some(key);
                     self.assert_panel_matches()?;
+                    self.assert_hover_cycle_invariance("hover-panel-title", &before)?;
                     return Ok(res);
                 }
                 Ok(json!({ "skipped": true }))
@@ -391,21 +500,26 @@ impl NowPlayingApp {
                     && self.panel_open
                     && let Some(key) = self.panel_subtitle_marquee_key()
                 {
+                    let before = self.snapshot_geometry()?;
                     let res =
                         self.hover_marquee(PANEL_TARGET, &key, "hover-panel-subtitle-unhandled")?;
                     self.panel_pointer = PanelPointer::Subtitle;
                     self.hovered_panel = Some(key);
                     self.assert_panel_matches()?;
+                    self.assert_hover_cycle_invariance("hover-panel-subtitle", &before)?;
                     return Ok(res);
                 }
                 Ok(json!({ "skipped": true }))
             }
             NowPlayingAction::UnhoverPanel => {
                 if self.enabled && self.panel_open && self.active_title().is_some() {
+                    let before = self.snapshot_geometry()?;
                     let res = self.harness.hover(PANEL_TARGET, "Previous".to_owned())?;
                     self.panel_pointer = PanelPointer::Elsewhere;
                     self.hovered_panel = None;
                     self.assert_panel_matches()?;
+                    let after = self.snapshot_geometry()?;
+                    assert_geometry_unchanged("unhover-panel", &before, &after, false)?;
                     return Ok(res);
                 }
                 Ok(json!({ "skipped": true }))
@@ -529,7 +643,7 @@ impl Test for GaryNowPlayingTest {
     fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<NowPlayingAction>> {
         vec![
             Choice::exact(NowPlayingAction::SetTrack {
-                title: "A Very Long Song Title That Definitely Overflows".to_owned(),
+                title: "A Very Long Song Title That Definitely Overflows The Panel".to_owned(),
                 artist: Some("An Extraordinarily Long Artist Name".to_owned()),
                 album: Some("Deluxe Anniversary Edition Album".to_owned()),
                 is_playing: true,
@@ -537,6 +651,15 @@ impl Test for GaryNowPlayingTest {
                 elapsed: Some(42.0),
             })
             .weight(3),
+            Choice::exact(NowPlayingAction::SetTrack {
+                title: "Music is Code you can Hear".to_owned(),
+                artist: Some("DJ_Dave".to_owned()),
+                album: Some("Hardcore Software".to_owned()),
+                is_playing: true,
+                duration: Some(214.0),
+                elapsed: Some(65.0),
+            })
+            .weight(2),
             Choice::exact(NowPlayingAction::SetTrack {
                 title: "Duality".to_owned(),
                 artist: Some("Waywell".to_owned()),

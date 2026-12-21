@@ -467,7 +467,6 @@ impl HeadlessEngine {
         let artwork_cache = self.artwork_cache.clone();
         let icon_cache = self.icon_cache.clone();
         let artwork_url = artwork_url.map(str::to_owned);
-        let hovered_snapshot = runtime.hovered_marquees_snapshot();
         self.with_runtime(
             (bound_w, bound_h),
             1.0,
@@ -483,7 +482,7 @@ impl HeadlessEngine {
                         artwork_cache: artwork_cache.as_ref(),
                         artwork_url: artwork_url.as_deref(),
                         icon_cache: icon_cache.as_ref(),
-                        hovered_marquees: Some(&hovered_snapshot),
+                        hovered_marquees: None,
                         panel_open: false,
                     },
                 );
@@ -495,12 +494,22 @@ impl HeadlessEngine {
                 let mut max_r = root.rect[0] + root.rect[2];
                 let mut max_b = root.rect[1] + root.rect[3];
                 for elem in elements.iter().skip(3) {
-                    let r = elem.rect[0] + elem.rect[2];
-                    let b = elem.rect[1] + elem.rect[3];
-                    if r.is_finite() && r > max_r {
+                    let [vx, vy, vw, vh] = elem.visible;
+                    if !vx.is_finite()
+                        || !vy.is_finite()
+                        || !vw.is_finite()
+                        || !vh.is_finite()
+                        || vw <= 0.0
+                        || vh <= 0.0
+                    {
+                        continue;
+                    }
+                    let r = vx + vw;
+                    let b = vy + vh;
+                    if r > max_r {
                         max_r = r;
                     }
-                    if b.is_finite() && b > max_b {
+                    if b > max_b {
                         max_b = b;
                     }
                 }

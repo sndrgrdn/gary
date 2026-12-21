@@ -410,13 +410,18 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
             let color = resolve_tone(tokens, p.tone.unwrap_or(Tone::Fg));
             if p.marquee {
                 let w = p.width.or(p.max_width).unwrap_or(200.0);
-                let est_text_px = (p.text.chars().count() as f32) * size * 0.62;
+                let est_text_px = (p.text.chars().count() as f32) * size * 0.54;
                 if est_text_px > w && !p.text.is_empty() {
                     let viewport_key = cx.next_key("marquee", &p.text);
                     let active = cx.hovered_marquees.is_some_and(|set| {
                         set.try_borrow().is_ok_and(|g| g.contains(&viewport_key))
                     });
-                    let mut vp = row().key(viewport_key.clone()).w(w).clip_x();
+                    let mut vp = row()
+                        .key(viewport_key.clone())
+                        .w(w)
+                        .max_w(w)
+                        .min_w(0.0)
+                        .clip_x();
                     if let Some(set) = cx.hovered_marquees {
                         let set = Rc::clone(set);
                         let key = viewport_key.clone();
