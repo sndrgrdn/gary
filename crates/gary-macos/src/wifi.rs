@@ -330,13 +330,18 @@ fn latest_scan_get() -> Option<Vec<WifiNetwork>> {
 }
 
 fn latest_scan_store(networks: &[WifiNetwork]) {
-    if let Ok(mut guard) = LATEST_SCAN.lock() {
-        *guard = Some(networks.to_vec());
+    let next = networks.to_vec();
+    let lock = LATEST_SCAN.lock();
+    if let Ok(mut guard) = lock {
+        let prev = guard.replace(next);
+        drop(guard);
+        drop(prev);
     }
 }
 
 fn latest_scan_forget(ssid: &str) {
-    if let Ok(mut guard) = LATEST_SCAN.lock()
+    let lock = LATEST_SCAN.lock();
+    if let Ok(mut guard) = lock
         && let Some(ref mut cached) = *guard
     {
         mark_network_forgotten(cached, ssid);

@@ -97,7 +97,7 @@ pub(crate) fn rgba_to_rune_color(color: Rgba) -> rune::Color {
     )
 }
 
-pub(crate) fn bar_widget_key(plugin: &PluginId) -> String {
+pub(crate) fn bar_widget_key(plugin: &str) -> String {
     format!("widget:{plugin}/bar-widget:render")
 }
 
@@ -247,7 +247,7 @@ mod tests {
             let Ok(id) = PluginId::parse(&raw) else {
                 return;
             };
-            let key = bar_widget_key(&id);
+            let key = bar_widget_key(id.as_str());
             prop_assert_eq!(parse_bar_widget_key(&key), Some(id.as_str()));
             prop_assert_eq!(parse_bar_widget_key(hostile), None);
         })

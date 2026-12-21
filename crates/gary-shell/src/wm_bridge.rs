@@ -86,12 +86,11 @@ impl WmBridge {
 impl Drop for WmBridge {
     fn drop(&mut self) {
         drop(self.stop_tx.take());
-        if let Some(stream) = self
-            .stream
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-        {
+        let stream = {
+            let mut guard = self.stream.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.take()
+        };
+        if let Some(stream) = stream {
             drop(stream.shutdown(Shutdown::Both));
         }
         if let Some(handle) = self.thread.take() {
@@ -112,7 +111,11 @@ fn run_loop(
     let mut emit = |next: WmSnapshot| {
         if last.as_ref() != Some(&next) {
             last = Some(next.clone());
-            *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some(next);
+            let prev = {
+                let mut guard = latest.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.replace(next)
+            };
+            drop(prev);
             fire_wake(&wake);
         }
     };
@@ -120,7 +123,12 @@ fn run_loop(
     loop {
         let mut saw = false;
         if let Ok(mut stream) = UnixStream::connect(&socket_path) {
-            *active_stream.lock().unwrap_or_else(PoisonError::into_inner) = stream.try_clone().ok();
+            let cloned = stream.try_clone().ok();
+            let prev_stream = {
+                let mut guard = active_stream.lock().unwrap_or_else(PoisonError::into_inner);
+                std::mem::replace(&mut *guard, cloned)
+            };
+            drop(prev_stream);
             drop(stream.set_write_timeout(Some(IO_TIMEOUT)));
             let ok = stream
                 .write_all(b"subscribe workspaces\n")
@@ -139,7 +147,11 @@ fn run_loop(
                     }
                 }
             }
-            *active_stream.lock().unwrap_or_else(PoisonError::into_inner) = None;
+            let prev_stream = {
+                let mut guard = active_stream.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.take()
+            };
+            drop(prev_stream);
         }
         emit(WmSnapshot::default());
         if !matches!(

@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gary_types::{FocusSnapshot, SessionSnapshot};
@@ -29,7 +29,7 @@ struct FocusPaths {
 struct FocusCache {
     assertions_stamp: FileStamp,
     configs_stamp: Option<FileStamp>,
-    loaded_configs: Option<(FileStamp, BTreeMap<String, String>)>,
+    loaded_configs: Option<(FileStamp, Arc<BTreeMap<String, String>>)>,
     snapshot: FocusSnapshot,
 }
 
@@ -216,17 +216,20 @@ pub fn focus_snapshot() -> FocusSnapshot {
     };
     let configs_stamp = file_stamp(&paths.mode_configurations);
 
-    let mut loaded_configs = None;
-    if let Ok(guard) = FOCUS_CACHE.lock()
-        && let Some(ref c) = *guard
+    let mut loaded_configs: Option<(FileStamp, Arc<BTreeMap<String, String>>)> = None;
     {
-        if c.assertions_stamp == assertions_stamp && c.configs_stamp == configs_stamp {
-            return c.snapshot.clone();
-        }
-        if let Some((stamp, ref names)) = c.loaded_configs
-            && Some(stamp) == configs_stamp
+        let lock = FOCUS_CACHE.lock();
+        if let Ok(guard) = lock
+            && let Some(ref c) = *guard
         {
-            loaded_configs = Some((stamp, names.clone()));
+            if c.assertions_stamp == assertions_stamp && c.configs_stamp == configs_stamp {
+                return c.snapshot.clone();
+            }
+            if let Some((stamp, ref names)) = c.loaded_configs
+                && Some(stamp) == configs_stamp
+            {
+                loaded_configs = Some((stamp, Arc::clone(names)));
+            }
         }
     }
 
@@ -239,20 +242,24 @@ pub fn focus_snapshot() -> FocusSnapshot {
         } else if let Some(stamp) = configs_stamp
             && let Ok(cfg_raw) = fs::read_to_string(&paths.mode_configurations)
         {
-            let (_, cached) = loaded_configs.insert((stamp, parse_mode_configurations(&cfg_raw)));
+            let (_, cached) =
+                loaded_configs.insert((stamp, Arc::new(parse_mode_configurations(&cfg_raw))));
             resolve_focus_name(active_mode, cached)
         } else {
             fallback_focus_name(active_mode)
         }
     });
 
-    if let Ok(mut guard) = FOCUS_CACHE.lock() {
-        *guard = Some(FocusCache {
+    let lock = FOCUS_CACHE.lock();
+    if let Ok(mut guard) = lock {
+        let prev = guard.replace(FocusCache {
             assertions_stamp,
             configs_stamp,
             loaded_configs,
             snapshot: snap.clone(),
         });
+        drop(guard);
+        drop(prev);
     }
     snap
 }

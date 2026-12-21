@@ -504,12 +504,13 @@ impl TapManager {
                         TapKey::System => 1.0,
                     };
                     tap.state.gain.store(gain.to_bits(), Ordering::Relaxed);
-                    if let Ok(mut g) = tap.state.pending.lock() {
-                        *g = EqStage::build(
-                            self.equalizer.as_ref(),
-                            rate,
-                            g.generation.wrapping_add(1),
-                        );
+                    let mut next = EqStage::build(self.equalizer.as_ref(), rate, 0);
+                    {
+                        let pending = tap.state.pending.lock();
+                        if let Ok(mut g) = pending {
+                            next.generation = g.generation.wrapping_add(1);
+                            *g = next;
+                        }
                     }
                     tap.set_running(playing)?;
                 }

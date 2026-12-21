@@ -21,7 +21,11 @@ pub(crate) type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 pub(crate) type WakeSlot = Arc<Mutex<Option<WakeCallback>>>;
 
 pub(crate) fn set_wake(slot: &WakeSlot, cb: WakeCallback) {
-    *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(cb);
+    let prev = {
+        let mut guard = slot.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.replace(cb)
+    };
+    drop(prev);
 }
 
 pub(crate) fn fire_wake(slot: &WakeSlot) {
@@ -51,21 +55,28 @@ struct SlotCell {
 
 /// Active native `GaryPlugin` runtime backing one enabled plugin.
 #[derive(Clone)]
-pub(crate) struct SlotRuntime(Rc<RefCell<SlotCell>>);
+pub(crate) struct SlotRuntime {
+    inner: Rc<RefCell<SlotCell>>,
+    bar_widget_key: Arc<str>,
+}
 
 impl SlotRuntime {
     pub(crate) fn new(slot: Box<dyn DynPluginSlot>) -> Self {
-        Self(Rc::new(RefCell::new(SlotCell {
-            slot,
-            cached_trees: BTreeMap::new(),
-        })))
+        let bar_widget_key: Arc<str> = crate::bar_layout::bar_widget_key(slot.plugin_id()).into();
+        Self {
+            inner: Rc::new(RefCell::new(SlotCell {
+                slot,
+                cached_trees: BTreeMap::new(),
+            })),
+            bar_widget_key,
+        }
     }
 
     pub(crate) fn dispatch(
         &self,
         f: impl FnOnce(&mut dyn DynPluginSlot) -> Result<Vec<HostEffect>, RuntimeError>,
     ) -> Result<Vec<HostEffect>, Option<RuntimeError>> {
-        let Ok(mut guard) = self.0.try_borrow_mut() else {
+        let Ok(mut guard) = self.inner.try_borrow_mut() else {
             return Err(None);
         };
         let res = f(guard.slot.as_mut());
@@ -76,20 +87,20 @@ impl SlotRuntime {
     }
 
     pub(crate) fn take_initial_effects(&self) -> Vec<HostEffect> {
-        self.0
+        self.inner
             .try_borrow_mut()
             .map(|mut g| g.slot.take_initial_effects())
             .unwrap_or_default()
     }
 
     pub(crate) fn invalidate_views(&self) {
-        if let Ok(mut guard) = self.0.try_borrow_mut() {
+        if let Ok(mut guard) = self.inner.try_borrow_mut() {
             guard.cached_trees.clear();
         }
     }
 
     pub(crate) fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        match self.0.try_borrow() {
+        match self.inner.try_borrow() {
             Ok(guard) => guard.slot.check_invariants(),
             Err(_) => Err(InvariantViolation::new(
                 "ShellDriver",
@@ -100,12 +111,12 @@ impl SlotRuntime {
 
     pub(crate) fn render_bar_el(
         &self,
-        plugin: &PluginId,
+        _plugin: &PluginId,
         tokens: &ThemeTokens,
         render_ctx: RenderCtx<'_>,
     ) -> rune::El {
         self.render_surface_el(Surface::MenuBarItem.as_str(), tokens, render_ctx)
-            .key(crate::bar_layout::bar_widget_key(plugin))
+            .key(&*self.bar_widget_key)
     }
 
     pub(crate) fn render_surface_el(
@@ -117,7 +128,7 @@ impl SlotRuntime {
         let Some(surf) = Surface::parse(surface) else {
             return rune::el();
         };
-        let Ok(mut guard) = self.0.try_borrow_mut() else {
+        let Ok(mut guard) = self.inner.try_borrow_mut() else {
             return rune::el();
         };
         if !guard.cached_trees.contains_key(&surf) {

@@ -138,10 +138,13 @@ impl Shared {
     }
 
     fn clear_active_writer(&self) {
-        if let Ok(mut guard) = self.active_writer.lock() {
-            guard.writer = None;
-            guard.user_pings_sent = 0;
-        }
+        let Ok(mut guard) = self.active_writer.lock() else {
+            return;
+        };
+        let old = guard.writer.take();
+        guard.user_pings_sent = 0;
+        drop(guard);
+        drop(old);
     }
 
     fn send_hotkey_retry(&self, bindings: Vec<HotkeyBinding>) -> Result<u64, ClientError> {
@@ -155,31 +158,34 @@ impl Shared {
     }
 
     fn transition_disconnected(&self, now: Duration) -> Vec<ConnectionEffect> {
-        let effects = match self.inner.lock() {
-            Ok(mut guard) => {
-                if matches!(guard.machine.state(), ConnectionState::Stopped) {
-                    Vec::new()
-                } else {
-                    guard.shutdown_handle = None;
-                    guard.machine.step(ConnectionEvent::Disconnected { now })
-                }
-            }
-            Err(_) => Vec::new(),
+        let Ok(mut guard) = self.inner.lock() else {
+            self.clear_active_writer();
+            return Vec::new();
         };
+        let (old, effects) = if matches!(guard.machine.state(), ConnectionState::Stopped) {
+            (None, Vec::new())
+        } else {
+            (
+                guard.shutdown_handle.take(),
+                guard.machine.step(ConnectionEvent::Disconnected { now }),
+            )
+        };
+        drop(guard);
+        drop(old);
         self.clear_active_writer();
         effects
     }
 
     fn transition_stopped(&self) -> Option<GaryWriter> {
-        match self.inner.lock() {
-            Ok(mut guard) => {
-                drop(guard.machine.step(ConnectionEvent::Stop));
-                let handle = guard.shutdown_handle.take();
-                self.wake.notify_all();
-                handle
-            }
-            Err(_) => None,
-        }
+        let Ok(mut guard) = self.inner.lock() else {
+            return None;
+        };
+        let effects = guard.machine.step(ConnectionEvent::Stop);
+        let handle = guard.shutdown_handle.take();
+        self.wake.notify_all();
+        drop(guard);
+        drop(effects);
+        handle
     }
 
     fn stop_and_clear(&self) {
@@ -206,7 +212,9 @@ impl Shared {
             }
             let now = epoch.elapsed();
             if now >= deadline {
-                drop(guard.machine.step(ConnectionEvent::RetryDue));
+                let effects = guard.machine.step(ConnectionEvent::RetryDue);
+                drop(guard);
+                drop(effects);
                 return true;
             }
             let remaining = deadline.saturating_sub(now);
@@ -445,18 +453,26 @@ fn install_connection(shared: &Shared, client: &GaryClient, now: Duration) -> bo
         return false;
     };
     let Ok(mut inner_guard) = shared.inner.lock() else {
+        drop(writer_guard);
         return false;
     };
     if matches!(inner_guard.machine.state(), ConnectionState::Stopped) {
+        drop(inner_guard);
+        drop(writer_guard);
         return false;
     }
-    writer_guard.writer = Some(writer);
+    let prev_writer = writer_guard.writer.replace(writer);
     writer_guard.user_pings_sent = 0;
-    inner_guard.shutdown_handle = Some(shutdown);
-    drop(inner_guard.machine.step(ConnectionEvent::Connected {
+    let prev_shutdown = inner_guard.shutdown_handle.replace(shutdown);
+    let effects = inner_guard.machine.step(ConnectionEvent::Connected {
         client_id: client.client_id(),
         now,
-    }));
+    });
+    drop(inner_guard);
+    drop(writer_guard);
+    drop(effects);
+    drop(prev_shutdown);
+    drop(prev_writer);
     true
 }
 

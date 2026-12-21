@@ -139,13 +139,20 @@ pub fn set_media_key_claims(
     }
 
     if let Some(ref active) = *guard {
-        let mut st = active
-            .ctx
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        st.keys = keys;
-        st.callback = on_event;
+        let (old_keys, old_callback) = {
+            let mut st = active
+                .ctx
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            (
+                std::mem::replace(&mut st.keys, keys),
+                std::mem::replace(&mut st.callback, on_event),
+            )
+        };
+        drop(guard);
+        drop(old_keys);
+        drop(old_callback);
         return Ok(());
     }
 

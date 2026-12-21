@@ -171,7 +171,7 @@ pub struct LiveAppState {
     media_keys: SyncState<BTreeSet<MediaKey>>,
     toast_overlay: ToastOverlay,
     exit_slot: Arc<Mutex<Option<ProcessExit>>>,
-    displays_for_ptr: Arc<Vec<(DisplayId, Rect)>>,
+    displays_for_ptr: Arc<[(DisplayId, Rect)]>,
     any_surface_mounted: Arc<AtomicBool>,
     pointer_monitor: PointerMonitor,
     metric_handles: Rc<RefCell<OverlayMetricHandles>>,
@@ -317,21 +317,29 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
             let near_top = py >= rect.min_y() - 1.0 && py <= rect.min_y() + 1.5;
             (in_x && near_top).then(|| id.clone())
         });
-        if let Ok(mut prev) = last_near_display.lock()
-            && *prev != matched
-        {
-            if let Some(old_id) = prev.take() {
+        let transition = {
+            let Ok(mut prev) = last_near_display.lock() else {
+                return;
+            };
+            if *prev == matched {
+                None
+            } else {
+                let old_id = std::mem::replace(&mut *prev, matched.clone());
+                Some((old_id, matched))
+            }
+        };
+        if let Some((old_id, new_id)) = transition {
+            if let Some(old_id) = old_id {
                 drop(bg_tx_ptr.send(BackgroundSignal::PointerNearTop {
                     display_id: old_id,
                     near_top: false,
                 }));
             }
-            if let Some(new_id) = matched {
+            if let Some(new_id) = new_id {
                 drop(bg_tx_ptr.send(BackgroundSignal::PointerNearTop {
-                    display_id: new_id.clone(),
+                    display_id: new_id,
                     near_top: true,
                 }));
-                *prev = Some(new_id);
             }
             wake_ptr.wake();
         }
@@ -470,7 +478,8 @@ fn live_poll(state: &mut LiveAppState, now_secs: f64, tx: &mut Tx) -> bool {
     if let Some(code) = exited {
         state.insets_pub.clear();
         state.daemon_bridge.clear_insets();
-        if let Ok(mut slot) = state.exit_slot.lock() {
+        let exit_guard = state.exit_slot.lock();
+        if let Ok(mut slot) = exit_guard {
             *slot = Some(code);
         }
         state.scheduler.shutdown();
@@ -605,12 +614,11 @@ where
     let config_dir: PathBuf = cfg.paths.config_dir.clone();
     let palette_path = cfg.paths.palette_config();
     let insets_path = cfg.paths.insets_file();
-    let display_rects: Arc<Vec<(DisplayId, Rect)>> = Arc::new(
-        cfg.displays
-            .iter()
-            .map(|d| (d.id.clone(), d.frame))
-            .collect(),
-    );
+    let display_rects: Arc<[(DisplayId, Rect)]> = cfg
+        .displays
+        .iter()
+        .map(|d| (d.id.clone(), d.frame))
+        .collect();
 
     let app_handle_once: Arc<OnceLock<AppHandle<LiveAppState>>> = Arc::new(OnceLock::new());
 

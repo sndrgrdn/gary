@@ -78,7 +78,9 @@ impl DaemonEffectsSink for PlatformEffectsSink {
             .event_sender
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *guard = Some(sender);
+        let prev = guard.replace(sender);
+        drop(guard);
+        drop(prev);
     }
 
     fn sync_hyperkey(&self, spec: Option<HyperKeySpec>) -> Result<(), String> {
@@ -428,22 +430,26 @@ impl ClientOutbound {
         let (lock, cv) = &*self.shared;
         let mut q = lock.lock().unwrap_or_else(PoisonError::into_inner);
         if q.closed {
+            drop(q);
             return false;
         }
-        q.pending_theme = Some(bytes);
+        let prev = q.pending_theme.replace(bytes);
         cv.notify_one();
+        drop(q);
+        drop(prev);
         true
     }
 
     fn shutdown(&self) {
         let (lock, cv) = &*self.shared;
-        {
+        let (items, pending_theme) = {
             let mut q = lock.lock().unwrap_or_else(PoisonError::into_inner);
             q.closed = true;
-            q.items.clear();
-            q.pending_theme = None;
-        }
+            (std::mem::take(&mut q.items), q.pending_theme.take())
+        };
         cv.notify_all();
+        drop(items);
+        drop(pending_theme);
         drop(self.stream.shutdown(Shutdown::Both));
     }
 }

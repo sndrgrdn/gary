@@ -51,11 +51,18 @@ impl PlatformSymbolProvider {
         }
         let clamped = size.max(1.0);
         let size_key = (clamped * 10.0).round() as u32;
-        if let Ok(guard) = self.memo.read()
-            && let Some(entries) = guard.entries.get(name)
-            && let Some((_, img)) = entries.iter().find(|(k, _)| *k == size_key)
-        {
-            return Some(img.clone());
+        let hit = {
+            let guard = self.memo.read();
+            guard.ok().and_then(|g| {
+                g.entries
+                    .get(name)?
+                    .iter()
+                    .find(|(k, _)| *k == size_key)
+                    .map(|(_, img)| img.clone())
+            })
+        };
+        if let Some(img) = hit {
+            return Some(img);
         }
 
         let raster = self
@@ -67,6 +74,10 @@ impl PlatformSymbolProvider {
     }
 
     fn insert_bounded(&self, name: &str, size_key: u32, img: Image) {
+        let owned_name = name.to_owned();
+        let mut evicted_images: Vec<Image> = Vec::new();
+        let mut evicted_entries: Vec<(String, Vec<(u32, Image)>)> = Vec::new();
+        let mut evicted_names: Vec<String> = Vec::new();
         let Ok(mut guard) = self.memo.write() else {
             return;
         };
@@ -81,28 +92,35 @@ impl PlatformSymbolProvider {
             let Some((old_name, old_size)) = guard.order.pop_front() else {
                 break;
             };
-            let removed = if let Some(entries) = guard.entries.get_mut(&old_name) {
-                let found = entries.iter().position(|(k, _)| *k == old_size);
-                if let Some(pos) = found {
-                    drop(entries.remove(pos));
-                }
-                found.is_some()
+            let (removed, is_empty) = if let Some(entries) = guard.entries.get_mut(&old_name) {
+                let removed = if let Some(pos) = entries.iter().position(|(k, _)| *k == old_size) {
+                    evicted_images.push(entries.remove(pos).1);
+                    true
+                } else {
+                    false
+                };
+                (removed, entries.is_empty())
             } else {
-                false
+                (false, false)
             };
-            if guard.entries.get(&old_name).is_some_and(Vec::is_empty) {
-                guard.entries.remove(&old_name);
+            if is_empty && let Some(entry) = guard.entries.remove_entry(&old_name) {
+                evicted_entries.push(entry);
             }
+            evicted_names.push(old_name);
             if removed {
                 self.count.fetch_sub(1, Ordering::Relaxed);
             }
         }
-        guard
-            .entries
-            .entry(name.to_owned())
-            .or_default()
-            .push((size_key, img));
-        guard.order.push_back((name.to_owned(), size_key));
+        if let Some(entries) = guard.entries.get_mut(name) {
+            entries.push((size_key, img));
+        } else {
+            guard
+                .entries
+                .insert(owned_name.clone(), vec![(size_key, img)]);
+        }
+        guard.order.push_back((owned_name, size_key));
         self.count.fetch_add(1, Ordering::Relaxed);
+        drop(guard);
+        drop((evicted_images, evicted_entries, evicted_names));
     }
 }

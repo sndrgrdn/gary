@@ -30,20 +30,36 @@ impl SchedulerSignal {
     }
 
     pub fn set_deadline(&self, deadline: Option<Instant>) {
-        if let Ok(mut st) = self.state.lock()
-            && let SchedulerState::Running { next_wake } = &mut *st
-            && *next_wake != deadline
-        {
-            *next_wake = deadline;
+        let notify = {
+            let guard = self.state.lock();
+            if let Ok(mut st) = guard
+                && let SchedulerState::Running { next_wake } = &mut *st
+                && *next_wake != deadline
+            {
+                *next_wake = deadline;
+                true
+            } else {
+                false
+            }
+        };
+        if notify {
             self.cvar.notify_one();
         }
     }
 
     pub fn shutdown(&self) {
-        if let Ok(mut st) = self.state.lock()
-            && !matches!(*st, SchedulerState::Shutdown)
-        {
-            *st = SchedulerState::Shutdown;
+        let notify = {
+            let guard = self.state.lock();
+            if let Ok(mut st) = guard
+                && !matches!(*st, SchedulerState::Shutdown)
+            {
+                *st = SchedulerState::Shutdown;
+                true
+            } else {
+                false
+            }
+        };
+        if notify {
             self.cvar.notify_all();
         }
     }

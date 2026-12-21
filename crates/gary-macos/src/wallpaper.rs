@@ -47,11 +47,14 @@ pub fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
     let cache_key = (image_path.to_owned(), mtime, len);
-    if let Ok(guard) = BAND_CACHE.lock()
-        && let Some(ref map) = *guard
-        && let Some(&cached) = map.get(&cache_key)
     {
-        return Some(cached);
+        let lock = BAND_CACHE.lock();
+        if let Ok(guard) = lock
+            && let Some(ref map) = *guard
+            && let Some(&cached) = map.get(&cache_key)
+        {
+            return Some(cached);
+        }
     }
     let ns_path = NSString::from_str(image_path);
     let img = NSImage::initWithContentsOfFile(NSImage::alloc(), &ns_path)?;
@@ -97,12 +100,13 @@ pub fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
         (sum_b / pixels) as u8,
         255,
     );
-    if let Ok(mut guard) = BAND_CACHE.lock() {
+    let lock = BAND_CACHE.lock();
+    if let Ok(mut guard) = lock {
         let map = guard.get_or_insert_with(HashMap::new);
-        if map.len() >= 16 {
-            map.clear();
-        }
+        let evicted = (map.len() >= 16).then(|| std::mem::take(map));
         map.insert(cache_key, avg);
+        drop(guard);
+        drop(evicted);
     }
     Some(avg)
 }

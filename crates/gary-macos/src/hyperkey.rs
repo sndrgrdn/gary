@@ -16,13 +16,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
 use gary_types::{
     Hotkey, HyperKeyDecision, HyperKeyEvent, HyperKeyGate, HyperKeyMapping, HyperKeySpec,
-    HyperKeyTap, Modifiers, hyper_flags,
+    HyperKeyTap, HyperKeyTrigger, Modifiers, hyper_flags,
 };
 use objc2_core_graphics::{
     CGEvent, CGEventField, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
@@ -202,12 +202,19 @@ fn claim_keyboards_for(ctx: &TapContext, generation: u64) {
     let should_restore = {
         let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
         if should_claim_now(&st, generation) {
+            let mut unused = Vec::new();
             for (id, prior) in batch.newly_claimed {
-                st.replaced.entry(id).or_insert(prior);
+                if let std::collections::btree_map::Entry::Vacant(e) = st.replaced.entry(id) {
+                    e.insert(prior);
+                } else {
+                    unused.push(prior);
+                }
             }
             for id in batch.adopted {
                 st.replaced.entry(id).or_default();
             }
+            drop(st);
+            drop(unused);
             return;
         }
         batch.newly_claimed
@@ -228,17 +235,18 @@ fn restore_keyboards_for(ctx: &TapContext) {
     }
 }
 
-fn post_let_go(gate: &mut HyperKeyGate) {
-    if !gate.let_go() {
-        return;
-    }
+fn let_go(gate: &mut HyperKeyGate) -> Option<HyperKeyTrigger> {
+    gate.let_go().then(|| gate.spec().trigger)
+}
+
+fn post_let_go(trigger: HyperKeyTrigger) {
     let Some(src) = CGEventSource::new(CGEventSourceStateID::HIDSystemState) else {
         return;
     };
     if let Some(ev) = CGEvent::new_keyboard_event(Some(&src), KVK_CONTROL as u16, false) {
         CGEvent::set_type(Some(&ev), CGEventType::FlagsChanged);
         let held = CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).0;
-        let clean = gate.spec().trigger.stripping(held) & !hyper_flags::HYPER;
+        let clean = trigger.stripping(held) & !hyper_flags::HYPER;
         CGEvent::set_flags(Some(&ev), CGEventFlags::from_bits_retain(clean));
         CGEvent::set_integer_value_field(Some(&ev), CGEventField::EventSourceUserData, OWN_TAG);
         CGEvent::post(CGEventTapLocation::SessionEventTap, Some(&ev));
@@ -287,12 +295,14 @@ unsafe extern "C-unwind" fn tap_callback(
         event_type,
         CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
     ) {
-        {
+        let release_trigger = {
             let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(ref mut gate) = st.gate {
-                post_let_go(gate);
-            }
+            let trigger = st.gate.as_mut().and_then(let_go);
             st.swallowed_keys.clear();
+            trigger
+        };
+        if let Some(trigger) = release_trigger {
+            post_let_go(trigger);
         }
         // Only auto-reenable after a timeout; do not fight explicit user/system disable.
         if event_type == CGEventType::TapDisabledByTimeout {
@@ -438,8 +448,8 @@ fn spawn_unified_tap(manager: &UnifiedManager) -> Result<ActiveUnifiedTap, Strin
     })
 }
 
-fn stop_active(mut active: ActiveUnifiedTap) {
-    {
+fn stop_active(mut active: ActiveUnifiedTap) -> Option<HyperKeyTrigger> {
+    let release_trigger = {
         let mut st = active
             .ctx
             .state
@@ -448,10 +458,8 @@ fn stop_active(mut active: ActiveUnifiedTap) {
         st.stopped = true;
         st.remap_generation = st.remap_generation.wrapping_add(1);
         st.swallowed_keys.clear();
-        if let Some(ref mut gate) = st.gate {
-            post_let_go(gate);
-        }
-    }
+        st.gate.as_mut().and_then(let_go)
+    };
     active.runloop.stop();
     if let Some(th) = active.tap_thread.take() {
         drop(th.join());
@@ -461,23 +469,28 @@ fn stop_active(mut active: ActiveUnifiedTap) {
         drop(th.join());
     }
     restore_keyboards_for(&active.ctx);
+    release_trigger
 }
 
-fn reconcile_manager(manager: &mut UnifiedManager) -> Result<(), String> {
+fn reconcile_manager(mut manager: MutexGuard<'_, UnifiedManager>) -> Result<(), String> {
     if !manager.should_run() {
-        if let Some(active) = manager.active.take() {
-            stop_active(active);
+        let release_trigger = manager.active.take().and_then(stop_active);
+        drop(manager);
+        if let Some(trigger) = release_trigger {
+            post_let_go(trigger);
         }
         return Ok(());
     }
 
     let Some(ref active) = manager.active else {
-        let active = spawn_unified_tap(manager)?;
+        let active = spawn_unified_tap(&manager)?;
         manager.active = Some(active);
         return Ok(());
     };
 
-    let remap_action = {
+    let next_index = build_hotkey_index(&manager.hotkeys);
+    let next_callback = manager.hotkey_callback.clone();
+    let (release_trigger, old_index, old_callback, remap_action) = {
         let mut st = active
             .ctx
             .state
@@ -488,34 +501,44 @@ fn reconcile_manager(manager: &mut UnifiedManager) -> Result<(), String> {
             .as_ref()
             .is_some_and(|g| g.spec().trigger.is_caps_lock());
         let new_caps = manager.hyper_spec.is_some_and(|s| s.trigger.is_caps_lock());
-        match (st.gate.as_mut(), manager.hyper_spec) {
+        let release_trigger = match (st.gate.as_mut(), manager.hyper_spec) {
             (Some(gate), Some(new_spec)) => {
-                if gate.spec().trigger != new_spec.trigger {
-                    post_let_go(gate);
-                }
+                let trigger = (gate.spec().trigger != new_spec.trigger)
+                    .then(|| let_go(gate))
+                    .flatten();
                 gate.set_spec(new_spec);
+                trigger
             }
             (Some(gate), None) => {
-                post_let_go(gate);
+                let trigger = let_go(gate);
                 st.gate = None;
+                trigger
             }
             (None, Some(new_spec)) => {
                 st.gate = Some(HyperKeyGate::new(new_spec));
+                None
             }
-            (None, None) => {}
-        }
-        st.hotkey_index = build_hotkey_index(&manager.hotkeys);
-        st.hotkey_callback = manager.hotkey_callback.clone();
-        (old_caps != new_caps).then(|| {
+            (None, None) => None,
+        };
+        let old_index = std::mem::replace(&mut st.hotkey_index, next_index);
+        let old_callback = std::mem::replace(&mut st.hotkey_callback, next_callback);
+        let remap_action = (old_caps != new_caps).then(|| {
             st.remap_generation = st.remap_generation.wrapping_add(1);
             (new_caps, st.remap_generation)
-        })
+        });
+        (release_trigger, old_index, old_callback, remap_action)
     };
 
     match remap_action {
         Some((true, generation)) => claim_keyboards_for(&active.ctx, generation),
         Some((false, _)) => restore_keyboards_for(&active.ctx),
         None => {}
+    }
+    drop(manager);
+    drop(old_index);
+    drop(old_callback);
+    if let Some(trigger) = release_trigger {
+        post_let_go(trigger);
     }
     Ok(())
 }
@@ -527,7 +550,7 @@ pub fn set_hyperkey(spec: Option<HyperKeySpec>) -> Result<(), String> {
         .lock()
         .map_err(|_| "input event tap state lock poisoned".to_owned())?;
     manager.hyper_spec = spec;
-    reconcile_manager(&mut manager)
+    reconcile_manager(manager)
 }
 
 /// Installs, updates, or clears global hotkey interception inside the unified `HIDEventTap`.
@@ -541,7 +564,7 @@ pub fn set_global_hotkeys(
         .map_err(|_| "input event tap state lock poisoned".to_owned())?;
     manager.hotkeys = hotkeys;
     manager.hotkey_callback = on_press;
-    reconcile_manager(&mut manager)
+    reconcile_manager(manager)
 }
 
 /// Re-enables the active unified `HIDEventTap` port and schedules a HID keyboard Caps Lock -> F18

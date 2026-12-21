@@ -13,8 +13,11 @@ use objc2_foundation::NSString;
 static CLIP_CACHE: Mutex<Option<ClipboardSnapshot>> = Mutex::new(None);
 
 fn invalidate_cache() {
-    if let Ok(mut guard) = CLIP_CACHE.lock() {
-        *guard = None;
+    let lock = CLIP_CACHE.lock();
+    if let Ok(mut guard) = lock {
+        let prev = guard.take();
+        drop(guard);
+        drop(prev);
     }
 }
 
@@ -68,12 +71,15 @@ pub fn clipboard_snapshot() -> ClipboardSnapshot {
     let pb = NSPasteboard::generalPasteboard();
     let count = pb.changeCount();
     let access = read_access_behavior(&pb).to_owned();
-    if let Ok(guard) = CLIP_CACHE.lock()
-        && let Some(cached) = guard.as_ref()
-        && cached.count == count
-        && cached.access == access
     {
-        return cached.clone();
+        let lock = CLIP_CACHE.lock();
+        if let Ok(guard) = lock
+            && let Some(cached) = guard.as_ref()
+            && cached.count == count
+            && cached.access == access
+        {
+            return cached.clone();
+        }
     }
     let types: Vec<String> = pb
         .types()
@@ -88,8 +94,11 @@ pub fn clipboard_snapshot() -> ClipboardSnapshot {
         has_files,
         access,
     };
-    if let Ok(mut guard) = CLIP_CACHE.lock() {
-        *guard = Some(snap.clone());
+    let lock = CLIP_CACHE.lock();
+    if let Ok(mut guard) = lock {
+        let prev = guard.replace(snap.clone());
+        drop(guard);
+        drop(prev);
     }
     snap
 }
