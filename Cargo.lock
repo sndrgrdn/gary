@@ -230,6 +230,7 @@ version = "0.10.0-alpha.1"
 dependencies = [
  "gary-config",
  "gary-core",
+ "gary-launcher",
  "gary-plugin-sdk",
  "gary-protocol",
  "gary-shell",
