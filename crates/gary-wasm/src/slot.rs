@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use gary_types::{CapabilityName, InvariantViolation, Platform, ensure};
 use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
-use wasmtime::{Config, Engine, Store};
+use wasmtime::{Cache, CacheConfig, Config, Engine, Store};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::convert::{
@@ -264,10 +264,29 @@ pub struct WasmEngine {
 }
 
 impl WasmEngine {
-    /// Creates a new Component Model engine with WASI P2 and Gary host interfaces linked.
+    /// Creates a new Component Model engine with WASI P2 and Gary host interfaces linked
+    /// and compilation caching disabled.
     pub fn new() -> Result<Self, WasmError> {
+        Self::with_cache_dir(None)
+    }
+
+    /// Creates a new Component Model engine with WASI P2 and Gary host interfaces linked,
+    /// optionally enabling Wasmtime's safe on-disk compilation cache in `cache_dir`.
+    pub fn with_cache_dir(cache_dir: Option<&Path>) -> Result<Self, WasmError> {
         let mut config = Config::new();
         config.wasm_component_model(true);
+        if let Some(dir) = cache_dir {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| WasmError::Io(format!("create wasm cache {}: {e}", dir.display())))?;
+            let abs_dir = std::fs::canonicalize(dir)
+                .map_err(|e| WasmError::Io(format!("resolve wasm cache {}: {e}", dir.display())))?;
+            let mut cache_config = CacheConfig::new();
+            cache_config.with_directory(&abs_dir);
+            let cache = Cache::new(cache_config).map_err(|e| {
+                WasmError::Io(format!("configure wasm cache {}: {e}", abs_dir.display()))
+            })?;
+            config.cache(Some(cache));
+        }
         let engine = Engine::new(&config).map_err(|e| WasmError::Compile(e.to_string()))?;
         let mut linker = Linker::new(&engine);
         wasmtime_wasi::p2::add_to_linker_sync(&mut linker)

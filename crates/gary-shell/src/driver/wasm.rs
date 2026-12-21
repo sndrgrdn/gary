@@ -62,7 +62,8 @@ impl ShellDriver {
         };
         let wasm_path = root.join(&desired.entry_point);
         if self.wasm_engine.is_none() {
-            match WasmEngine::new() {
+            let cache_dir = self.paths.config_dir.join("cache/wasm");
+            match WasmEngine::with_cache_dir(Some(&cache_dir)) {
                 Ok(engine) => self.wasm_engine = Some(engine),
                 Err(err) => {
                     self.evict_loaded_slot(&slot, next);
