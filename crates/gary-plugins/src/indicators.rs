@@ -1,8 +1,9 @@
-//! Built-in `gary.indicators` plugin: transient menu bar indicators for Focus and microphone use.
+//! Built-in `gary.indicators` plugin: transient menu bar indicators for Focus, microphone use, and
+//! Stay Awake.
 
 use gary_plugin_sdk::{
-    CapabilityName, Effect, GaryPlugin, Icon, Input, MenuBarItem, Never, PluginPresence, Surface,
-    Symbol, Tone, TopicCapability, Topics, Ui,
+    AwakeMode, CapabilityName, Effect, GaryPlugin, Icon, Input, MenuBarItem, Never, PluginPresence,
+    Surface, Symbol, Tone, TopicCapability, Topics, Ui,
 };
 
 const FOCUS_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Focus) {
@@ -15,7 +16,12 @@ const AUDIO_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityNa
     None => panic!("audio publishes a topic"),
 };
 
-/// Stateless menu bar item shown only when Focus/DND is active or a process uses the microphone.
+const POWER_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Power) {
+    Some(cap) => cap,
+    None => panic!("power publishes a topic"),
+};
+
+/// Stateless menu bar item shown only when Focus/DND, microphone use, or Stay Awake is active.
 pub struct IndicatorsPlugin;
 
 impl GaryPlugin for IndicatorsPlugin {
@@ -26,7 +32,7 @@ impl GaryPlugin for IndicatorsPlugin {
     const ID: &'static str = "gary.indicators";
     const NAME: &'static str = "Indicators";
     const CAPABILITIES: &'static [CapabilityName] = &[];
-    const SUBSCRIBES: &'static [TopicCapability] = &[FOCUS_TOPIC, AUDIO_TOPIC];
+    const SUBSCRIBES: &'static [TopicCapability] = &[FOCUS_TOPIC, AUDIO_TOPIC, POWER_TOPIC];
     const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
@@ -57,7 +63,8 @@ impl GaryPlugin for IndicatorsPlugin {
                     .audio
                     .as_deref()
                     .is_some_and(|a| !a.microphone.is_empty());
-                if !focus_active && !mic_active {
+                let awake_active = topics.power.is_some_and(|m| m != AwakeMode::Off);
+                if !focus_active && !mic_active && !awake_active {
                     return;
                 }
                 ui.menu_bar_item(MenuBarItem::new("Indicators"), |ui| {
@@ -66,6 +73,9 @@ impl GaryPlugin for IndicatorsPlugin {
                     }
                     if mic_active {
                         ui.symbol(Symbol::new(Icon::Mic).size(13.0).tone(Tone::Warn));
+                    }
+                    if awake_active {
+                        ui.symbol(Symbol::new(Icon::CupSaucer).size(13.0).tone(Tone::Warn));
                     }
                 });
             }
@@ -85,7 +95,7 @@ mod tests {
     use tear_pbt::prelude::*;
 
     #[tear_pbt::test]
-    fn visibility_and_icon_tones_match_focus_and_mic_state() {
+    fn visibility_and_icon_tones_match_focus_mic_and_awake_state() {
         let mic_user = gens::tuple((
             gens::i32_range(1..=99_999),
             gens::constant_from([None, Some("Zoom"), Some("OBS")]),
@@ -101,13 +111,29 @@ mod tests {
             gens::tuple((
                 gens::bool(),
                 gens::bool(),
+                gens::constant_from([
+                    None,
+                    Some(AwakeMode::Off),
+                    Some(AwakeMode::System),
+                    Some(AwakeMode::Display),
+                ]),
                 gens::bool(),
                 gens::bool(),
                 gens::bool(),
                 gens::constant_from([None, Some("Do Not Disturb")]),
                 gens::vec(mic_user, 1..=3),
             )),
-            |_cx, (focus_active, mic_active, focus_present, audio_present, available, name, users)| {
+            |_cx,
+             (
+                focus_active,
+                mic_active,
+                power,
+                focus_present,
+                audio_present,
+                available,
+                name,
+                users,
+            )| {
                 let mut h = Harness::<IndicatorsPlugin>::new();
                 prop_assert_eq!(h.render(Surface::MenuBarItem), None);
 
@@ -115,7 +141,8 @@ mod tests {
                     h.try_topic(TopicPayload::Focus(Arc::new(FocusSnapshot {
                         available,
                         active: focus_active,
-                        mode: focus_active.then(|| "com.apple.donotdisturb.mode.default".to_owned()),
+                        mode: focus_active
+                            .then(|| "com.apple.donotdisturb.mode.default".to_owned()),
                         name: name.map(str::to_owned),
                     })))
                     .expect("focus topic");
@@ -127,9 +154,13 @@ mod tests {
                     })))
                     .expect("audio topic");
                 }
+                if let Some(mode) = power {
+                    h.try_topic(TopicPayload::Power(mode)).expect("power topic");
+                }
 
+                let awake_active = power.is_some_and(|m| m != AwakeMode::Off);
                 let rendered = h.render(Surface::MenuBarItem);
-                if !focus_active && !mic_active {
+                if !focus_active && !mic_active && !awake_active {
                     prop_assert_eq!(rendered, None);
                     return;
                 }
@@ -161,6 +192,9 @@ mod tests {
                 }
                 if mic_active {
                     expected.push((Icon::Mic, Some(13.0), Some(Tone::Warn)));
+                }
+                if awake_active {
+                    expected.push((Icon::CupSaucer, Some(13.0), Some(Tone::Warn)));
                 }
                 prop_assert_eq!(icons, expected);
             },

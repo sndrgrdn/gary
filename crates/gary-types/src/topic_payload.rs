@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::geometry::DisplayInfo;
 use crate::platform::{
-    AppsSnapshot, AudioSnapshot, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
+    AppsSnapshot, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
     ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot, SessionSnapshot,
     SystemSnapshot, WeatherSnapshot, WifiSnapshot, WmSnapshot,
 };
@@ -39,6 +39,7 @@ pub enum TopicPayload {
     Focus(Arc<FocusSnapshot>),
     NotificationsEmpty,
     NowPlaying(Arc<NowPlayingSnapshot>),
+    Power(AwakeMode),
     Screen(Arc<Vec<DisplayInfo>>),
     Session(Arc<SessionSnapshot>),
     System(Arc<SystemSnapshot>),
@@ -68,6 +69,7 @@ impl Serialize for TopicPayload {
                 map.end()
             }
             Self::NowPlaying(value) => value.as_ref().serialize(serializer),
+            Self::Power(mode) => mode.serialize(serializer),
             Self::Screen(value) => value.as_ref().serialize(serializer),
             Self::Session(value) => value.as_ref().serialize(serializer),
             Self::System(value) => value.as_ref().serialize(serializer),

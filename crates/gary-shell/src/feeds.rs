@@ -115,7 +115,7 @@ impl TopicFeedScheduler {
         match topic {
             Topic::Plugin(_) => Some(Duration::from_secs(2)),
             Topic::Capability(tc) => match tc.get() {
-                CapabilityName::Weather | CapabilityName::Wm => None,
+                CapabilityName::Power | CapabilityName::Weather | CapabilityName::Wm => None,
                 CapabilityName::Clock
                 | CapabilityName::Audio
                 | CapabilityName::Brightness

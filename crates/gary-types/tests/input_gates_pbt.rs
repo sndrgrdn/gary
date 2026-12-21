@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use gary_types::platform::{
-    AppsSnapshot, AudioSnapshot, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
+    AppsSnapshot, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
     ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot, SessionSnapshot,
     SystemSnapshot, WeatherHour, WeatherSnapshot, WifiSnapshot,
 };
@@ -391,12 +391,13 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
     ]);
     property(
         (
-            gens::u8_range(0..=17),
+            gens::u8_range(0..=18),
             hostile,
             gens::bool(),
             gens::u32_range(0..=u32::MAX),
+            gens::constant_from([AwakeMode::Off, AwakeMode::System, AwakeMode::Display]),
         ),
-        |_cx, (tag, raw, flag, cg)| {
+        |_cx, (tag, raw, flag, cg, awake_mode)| {
             let s: String = raw.chars().take(16).collect();
             let n = cg % 10_000;
             let t: Arc<str> = Arc::from(format!("{:02}:{:02}", n % 24, n % 60));
@@ -470,6 +471,7 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
                         temperature_c: 6.0,
                     }],
                 })),
+                17 => TopicPayload::Power(awake_mode),
                 _ => TopicPayload::from(json!({ "custom": s, "flag": flag })),
             };
             let to_json = p.to_json();

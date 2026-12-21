@@ -54,6 +54,7 @@ fn sample_initial_topic(
         CapabilityName::NowPlaying => Some(TopicPayload::NowPlaying(Arc::new(
             platform.now_playing_snapshot(),
         ))),
+        CapabilityName::Power => Some(TopicPayload::Power(platform.stay_awake_mode())),
         CapabilityName::Weather => last_weather.cloned().map(TopicPayload::Weather),
         CapabilityName::WiFi => Some(TopicPayload::Wifi(Arc::new(platform.wifi_snapshot()))),
         CapabilityName::Wm => last_wm.cloned().map(TopicPayload::Wm),
@@ -85,7 +86,7 @@ impl ShellDriver {
             if self.awake_owner.as_ref() == Some(&plugin) {
                 self.awake_owner = None;
                 drop(self.platform.set_stay_awake(AwakeMode::Off));
-                self.last_broadcast_awake = AwakeMode::Off;
+                self.publish_awake_if_changed(self.platform.stay_awake_mode(), next);
             }
             self.mark_bar_dirty();
         }
@@ -229,6 +230,19 @@ impl ShellDriver {
             Err(None) => {
                 eprintln!("gary: plugin {label} ({plugin}): re-entrant borrow skipped");
             }
+        }
+    }
+
+    fn publish_awake_if_changed(&mut self, next_mode: AwakeMode, next: &mut VecDeque<Event>) {
+        if self.last_broadcast_awake == next_mode {
+            return;
+        }
+        self.last_broadcast_awake = next_mode;
+        if let Some(tc) = TopicCapability::try_new(CapabilityName::Power) {
+            next.push_back(Event::TopicPublished {
+                topic: Topic::Capability(tc),
+                value: TopicPayload::Power(next_mode),
+            });
         }
     }
 
@@ -432,7 +446,7 @@ impl ShellDriver {
                     }
                     let next_mode = self.platform.stay_awake_mode();
                     self.awake_owner = (next_mode != AwakeMode::Off).then(|| plugin.clone());
-                    self.last_broadcast_awake = next_mode;
+                    self.publish_awake_if_changed(next_mode, next);
                 }
                 HostEffect::PowerExecute(action) => {
                     if let Err(err) = self.platform.power_action(action) {

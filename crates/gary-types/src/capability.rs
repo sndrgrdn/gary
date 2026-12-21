@@ -76,7 +76,7 @@ capability_table! {
     NowPlaying => "nowplaying", true, true;
     Paste => "paste", true, false;
     Permissions => "permissions", true, true;
-    Power => "power", true, false;
+    Power => "power", true, true;
     Screen => "screen", true, false;
     Session => "session", false, true;
     System => "system", false, true;
