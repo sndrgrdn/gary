@@ -1,0 +1,45 @@
+[workspace]
+
+[package]
+name = "gary-wasm-probe"
+description = "Hermetic in-repo Wasm Component test fixture exercising every WIT v2 interface"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+gary-plugin-sdk = { path = "../../crates/gary-plugin-sdk" }
+
+[dev-dependencies]
+gary-plugin-sdk = { path = "../../crates/gary-plugin-sdk", features = ["test-support"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+expect_used = "warn"
+let_underscore_must_use = "deny"
+panic = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"
+unimplemented = "warn"
+unwrap_used = "warn"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
