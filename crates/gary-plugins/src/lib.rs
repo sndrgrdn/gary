@@ -6,6 +6,7 @@
 //! in [`builtin_plugins`].
 
 pub mod audio;
+pub mod bluetooth;
 pub mod clock;
 pub mod indicators;
 pub mod menu;
@@ -44,6 +45,7 @@ fn register<P: GaryPlugin>() -> BuiltinPlugin {
 pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
     vec![
         register::<audio::AudioPlugin>(),
+        register::<bluetooth::BluetoothPlugin>(),
         register::<clock::ClockPlugin>(),
         register::<indicators::IndicatorsPlugin>(),
         register::<menu::MenuPlugin>(),
