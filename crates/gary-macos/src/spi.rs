@@ -149,7 +149,6 @@ const IO_BLUETOOTH: &str = "/System/Library/Frameworks/IOBluetooth.framework/IOB
 const DISPLAY_SERVICES: &str =
     "/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices";
 const IOKIT: &str = "/System/Library/Frameworks/IOKit.framework/IOKit";
-const CORE_DISPLAY: &str = "/System/Library/Frameworks/CoreDisplay.framework/CoreDisplay";
 const TCC: &str = "/System/Library/PrivateFrameworks/TCC.framework/TCC";
 
 const PROBE_LIST: &[(&str, &str, &str)] = &[
@@ -167,7 +166,6 @@ const PROBE_LIST: &[(&str, &str, &str)] = &[
         "CoreDockSetAutoHideEnabled",
         "dock-autohide-write",
     ),
-    (SKYLIGHT, "SLWindowListCreateImageFromArray", "tray-capture"),
     (
         IO_BLUETOOTH,
         "IOBluetoothPreferenceSetControllerPowerState",
@@ -183,21 +181,7 @@ const PROBE_LIST: &[(&str, &str, &str)] = &[
         "DisplayServicesSetBrightness",
         "builtin-brightness-write",
     ),
-    (
-        DISPLAY_SERVICES,
-        "DisplayServicesRegisterForBrightnessChangeNotifications",
-        "builtin-brightness-watch",
-    ),
-    (IOKIT, "IOAVServiceCreateWithService", "external-ddc-open"),
-    (IOKIT, "IOAVServiceReadI2C", "external-ddc-read"),
-    (IOKIT, "IOAVServiceWriteI2C", "external-ddc-write"),
-    (
-        CORE_DISPLAY,
-        "CoreDisplay_DisplayCreateInfoDictionary",
-        "external-display-info",
-    ),
     (TCC, "TCCAccessPreflight", "tcc-preflight"),
-    (TCC, "TCCAccessRequest", "tcc-request"),
 ];
 
 /// Opens a macOS framework or dynamic library with `RTLD_LAZY`, returning null on failure.
