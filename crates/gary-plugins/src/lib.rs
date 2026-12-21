@@ -12,6 +12,7 @@ pub mod indicators;
 pub mod menu;
 pub mod network;
 pub mod now_playing;
+pub mod power;
 pub mod wm;
 
 use gary_config::{ManifestError, PluginManifest};
@@ -52,6 +53,7 @@ pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
         register::<menu::MenuPlugin>(),
         register::<network::NetworkPlugin>(),
         register::<now_playing::NowPlayingPlugin>(),
+        register::<power::PowerPlugin>(),
         register::<wm::WmPlugin>(),
     ]
 }

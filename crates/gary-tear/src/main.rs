@@ -9,6 +9,7 @@ mod gary_clock;
 mod gary_indicators;
 mod gary_network;
 mod gary_now_playing;
+mod gary_power;
 mod gary_wm;
 mod plugin_harness;
 mod shell_boot;
@@ -33,6 +34,7 @@ fn main() {
         Box::new(gary_indicators::GaryIndicatorsTest),
         Box::new(gary_network::GaryNetworkTest),
         Box::new(gary_now_playing::GaryNowPlayingTest),
+        Box::new(gary_power::GaryPowerTest),
         Box::new(gary_wm::GaryWmTest),
     ]) {
         eprintln!("gary-tear: {err}");
