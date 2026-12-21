@@ -2,12 +2,12 @@
 
 This file is the engineering contract for Gary (`Gary.app`, `com.sndrgrdn.gary`), a programmable macOS
 desktop shell built in Rust on [Rune](https://github.com/anomalyco/rune) with compiled-in Rust
-plugins (`gary-plugin-sdk` and `gary-widgets`). `README.md` and `docs/` describe user behaviour.
+plugins (`gary-plugin-sdk` and `gary-plugins`). `README.md` and `docs/` describe user behaviour.
 
 ## Scope
 
 Gary runs on macOS 27.3 and later on Apple Silicon. Plugins are compiled-in pure-Rust crates
-implementing `GaryPlugin` from `gary-plugin-sdk` (built-in widgets live in `gary-widgets`), hosted
+implementing `GaryPlugin` from `gary-plugin-sdk` (built-in plugins live in `gary-plugins`), hosted
 directly by `gary-shell` on Rune.
 
 The code, its Tear property tests (`tear-pbt`), and its Tear models (`crates/gary-tear`) are the
@@ -21,10 +21,10 @@ Layers run downward. A crate depends only on crates below it.
 
 | Crate | What it is | Platform |
 |---|---|---|
-| `crates/gary` | Single binary composition root (`MacosPlatform` to `Arc<dyn Platform>`): CLI (`plugin list`, `enable`, `disable` over `builtin_widgets()` and `shell.json`), `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
+| `crates/gary` | Single binary composition root (`MacosPlatform` to `Arc<dyn Platform>`): CLI (`plugin list`, `enable`, `disable` over `builtin_plugins()` and `shell.json`), `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
 | `crates/garyd` | Headless Hyper key, global hotkey, and live theme bus daemon (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
 | `crates/gary-shell` | Rune host driver: multi-display bar, compiled-in `GaryPlugin` hosting, `run_live_shell_with_overlays` hook, `src/ui_lower/` `UiTree` lowering, zero-alloc symbol cache, timer scheduler, IPC bridge, `headless` layout and CPU PNG rasterization against `Platform` (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-widgets` | Empty strict built-in widget registry (`builtin_widgets()` returns `Vec::new()`; `BuiltinWidget::of::<P>()` ready for 1-line registration), enforced by strict crate-local `clippy.toml` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-plugins` | Empty strict built-in plugin registry (`builtin_plugins()` returns `Vec::new()`; `BuiltinPlugin::of::<P>()` ready for 1-line registration), enforced by strict crate-local `clippy.toml` (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins (`GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, `UiTree` with `UiTree::validate()`, `DynPluginSlot`; `testing` with `tear-pbt` `fuzz_plugin` behind `test-support`; strict crate-local `clippy.toml`) (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-ui` | Shared Tinted Glass Rune UI kit for native Rust clients (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-macos` | Sole macOS 27.3 Apple Silicon translation mapper implementing `Platform` and `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 27 arm64 |
@@ -68,7 +68,7 @@ Every source of nondeterminism is an explicit input.
 
 - No wall clock, monotonic clock, environment, randomness, thread, or sleep in pure crates
   (`clippy.toml` disallows the calls). Time arrives in `Input { now, wall, event }`.
-- `gary-plugin-sdk` and `gary-widgets` enforce stricter crate-local `clippy.toml` rules that also
+- `gary-plugin-sdk` and `gary-plugins` enforce stricter crate-local `clippy.toml` rules that also
   ban hidden mutable state (`HashMap`, `HashSet`, `Cell`, `RefCell`, `UnsafeCell`, `Mutex`, `RwLock`,
   `OnceLock`, `LazyLock`, and atomics), panics, and wildcard enum matches.
 - Never let `HashMap` or `HashSet` iteration order leak into behaviour or output: use `BTreeMap` or
@@ -100,7 +100,7 @@ Every source of nondeterminism is an explicit input.
    - `tear-pbt` stays strictly in `[dev-dependencies]` and never compiles into release builds.
 3. **Tear model tests** (`tear-host` in `crates/gary-tear`, run via `just tear`):
    - Six models (`shell-surfaces`, `shell-deep`, `shell-boot`, `socket-race`, `daemon-core`, and
-     `shell-driver` for native `GaryPlugin` widgets) verify stateful and concurrent subsystems against
+     `shell-driver` for native `GaryPlugin` plugins) verify stateful and concurrent subsystems against
      their contracts and `check_invariants()`.
 4. **`check_invariants`**. Every stateful type exposes `fn check_invariants(&self) -> Result<(), InvariantViolation>`.
 

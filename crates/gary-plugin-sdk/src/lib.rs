@@ -22,10 +22,11 @@ pub use plugin::{
     manifest_for,
 };
 pub use scalars::{
-    Align, Icon, Justify, Millis, NonNegF64, Percent, RequestId, Surface, SurfaceEvent, Tone,
-    Weight,
+    Align, Icon, Justify, Millis, NonNegF64, Percent, PluginPresence, RequestId, Surface,
+    SurfaceEvent, Tone, Weight,
 };
 pub use ui::{
-    ActionId, BarPill, DragPhase, EmptyAction, IconButton, Label, ListRow, NodeId, PanelTrailing,
-    ProgressTrack, Segmented, Slider, Stack, Switch, Symbol, Ui, UiEvent, UiNode, UiTree,
+    ActionId, DragPhase, EmptyAction, IconButton, Label, ListRow, MenuBarItem, NodeId,
+    PanelTrailing, ProgressTrack, Segmented, Slider, Stack, Switch, Symbol, Ui, UiEvent, UiNode,
+    UiTree,
 };

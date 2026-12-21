@@ -10,11 +10,12 @@ pub use mock::MockHost;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use gary_types::{
         AirPlayTarget, CapabilityName, ClockSnapshot, InvariantViolation, MediaKeyEvent,
-        TopicCapability, TopicPayload, WifiNetwork,
+        PluginKind, TopicCapability, TopicPayload, WifiNetwork,
     };
 
     const CLOCK_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Clock) {
@@ -28,8 +29,8 @@ mod tests {
         AsyncResult, DynPluginSlot, GaryPlugin, Input, Never, Runtime, RuntimeError, Topics,
         manifest_for,
     };
-    use crate::scalars::{Icon, Millis, Percent, RequestId, Surface, SurfaceEvent};
-    use crate::ui::{BarPill, ListRow, Slider, Symbol, Ui, UiEvent};
+    use crate::scalars::{Icon, Millis, Percent, PluginPresence, RequestId, Surface, SurfaceEvent};
+    use crate::ui::{ListRow, MenuBarItem, Slider, Symbol, Ui, UiEvent};
 
     #[test]
     fn boot_invariant_failure_rejects_runtime_new() {
@@ -42,7 +43,7 @@ mod tests {
             const NAME: &'static str = "Bad Boot";
             const CAPABILITIES: &'static [CapabilityName] = &[];
             const SUBSCRIBES: &'static [TopicCapability] = &[];
-            const SURFACES: &'static [Surface] = &[Surface::Bar];
+            const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
             fn init() -> (u32, Vec<Effect<Never>>) {
                 (99, Vec::new())
@@ -78,7 +79,7 @@ mod tests {
             const NAME: &'static str = "Guarded";
             const CAPABILITIES: &'static [CapabilityName] = &[];
             const SUBSCRIBES: &'static [TopicCapability] = &[CLOCK_TOPIC];
-            const SURFACES: &'static [Surface] = &[Surface::Bar];
+            const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
             fn init() -> (u32, Vec<Effect<Never>>) {
                 (0, Vec::new())
@@ -134,7 +135,7 @@ mod tests {
         #[derive(Clone, Debug)]
         enum Ev {
             Wifi,
-            OpenPopover,
+            OpenPanel,
         }
 
         struct RestrictedPlugin;
@@ -146,7 +147,7 @@ mod tests {
             const NAME: &'static str = "Restricted";
             const CAPABILITIES: &'static [CapabilityName] = &[];
             const SUBSCRIBES: &'static [TopicCapability] = &[];
-            const SURFACES: &'static [Surface] = &[Surface::Bar];
+            const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
             fn init() -> ((), Vec<Effect<Never>>) {
                 ((), Vec::new())
@@ -157,8 +158,8 @@ mod tests {
             fn step((): (), input: Input<Ev, Never>, _: &Topics) -> ((), Vec<Effect<Never>>) {
                 match input {
                     Input::Action(Ev::Wifi) => ((), vec![Effect::WifiScan(RequestId(1))]),
-                    Input::Action(Ev::OpenPopover) => {
-                        ((), vec![Effect::SurfaceSummon(Surface::Popover)])
+                    Input::Action(Ev::OpenPanel) => {
+                        ((), vec![Effect::SurfaceSummon(Surface::Panel)])
                     }
                     Input::Topic(_)
                     | Input::MediaKey(_)
@@ -176,12 +177,12 @@ mod tests {
             Err(RuntimeError::UndeclaredCapability(CapabilityName::WiFi))
         );
         assert_eq!(
-            rt.dispatch(Input::Action(Ev::OpenPopover)),
-            Err(RuntimeError::UndeclaredSurface(Surface::Popover))
+            rt.dispatch(Input::Action(Ev::OpenPanel)),
+            Err(RuntimeError::UndeclaredSurface(Surface::Panel))
         );
         assert_eq!(
-            rt.render(Surface::Popover),
-            Err(RuntimeError::UndeclaredSurface(Surface::Popover))
+            rt.render(Surface::Panel),
+            Err(RuntimeError::UndeclaredSurface(Surface::Panel))
         );
 
         let mut host = MockHost::new();
@@ -212,7 +213,7 @@ mod tests {
             const NAME: &'static str = "Timer";
             const CAPABILITIES: &'static [CapabilityName] = &[];
             const SUBSCRIBES: &'static [TopicCapability] = &[];
-            const SURFACES: &'static [Surface] = &[Surface::Bar];
+            const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
             fn init() -> (Vec<Key>, Vec<Effect<Key>>) {
                 (Vec::new(), Vec::new())
@@ -307,7 +308,7 @@ mod tests {
             const CAPABILITIES: &'static [CapabilityName] =
                 &[CapabilityName::Audio, CapabilityName::WiFi];
             const SUBSCRIBES: &'static [TopicCapability] = &[];
-            const SURFACES: &'static [Surface] = &[Surface::Popover];
+            const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
             fn init() -> (Vec<(RequestId, String)>, Vec<Effect<Never>>) {
                 (Vec::new(), Vec::new())
@@ -394,7 +395,7 @@ mod tests {
             const NAME: &'static str = "Simple";
             const CAPABILITIES: &'static [CapabilityName] = &[CapabilityName::Audio];
             const SUBSCRIBES: &'static [TopicCapability] = &[CLOCK_TOPIC];
-            const SURFACES: &'static [Surface] = &[Surface::Bar, Surface::Popover, Surface::Osd];
+            const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
             fn init() -> (u32, Vec<Effect<Never>>) {
                 (1, vec![Effect::LogInfo("booted".to_owned())])
@@ -414,20 +415,45 @@ mod tests {
             }
             fn render(_: &u32, surface: Surface, _: &Topics, ui: &mut Ui<u32>) {
                 match surface {
-                    Surface::Bar => {
-                        ui.bar_pill(BarPill::new("Simple").on_press(1), |ui| {
+                    Surface::MenuBarItem => {
+                        ui.menu_bar_item(MenuBarItem::new("Simple").on_press(1), |ui| {
                             ui.symbol(Symbol::new(Icon::Clock));
                         });
                     }
-                    Surface::Popover => {
-                        ui.popover(280.0, |ui| {
+                    Surface::Panel => {
+                        ui.panel(280.0, |ui| {
                             ui.slider(Slider::new(Percent::ZERO, "vol").on_change(|_| 2));
                             ui.list_row(ListRow::new("row").on_press(3));
                         });
                     }
-                    Surface::Osd => {
-                        ui.osd_pill(180.0, |_| {});
-                    }
+                    Surface::Osd => {}
+                }
+            }
+        }
+
+        struct OsdOnly;
+        impl GaryPlugin for OsdOnly {
+            type State = ();
+            type Event = Never;
+            type Timer = Never;
+            const ID: &'static str = "gary.osd";
+            const NAME: &'static str = "Osd";
+            const CAPABILITIES: &'static [CapabilityName] = &[];
+            const SUBSCRIBES: &'static [TopicCapability] = &[];
+            const PRESENCE: PluginPresence = PluginPresence::Osd;
+
+            fn init() -> ((), Vec<Effect<Never>>) {
+                ((), Vec::new())
+            }
+            fn check_invariants(_: &()) -> Result<(), InvariantViolation> {
+                Ok(())
+            }
+            fn step((): (), _: Input<Never, Never>, _: &Topics) -> ((), Vec<Effect<Never>>) {
+                ((), Vec::new())
+            }
+            fn render(_: &(), surface: Surface, _: &Topics, ui: &mut Ui<Never>) {
+                if surface == Surface::Osd {
+                    ui.osd(180.0, |_| {});
                 }
             }
         }
@@ -435,7 +461,16 @@ mod tests {
         let manifest = manifest_for::<Simple>().expect("manifest");
         manifest.check_invariants().expect("manifest invariants");
         assert_eq!(manifest.id.as_str(), "gary.simple");
-        assert_eq!(manifest.kinds.len(), 3);
+        assert_eq!(
+            manifest.kinds,
+            BTreeSet::from([PluginKind::BarWidget, PluginKind::Panel])
+        );
+
+        let osd_manifest = manifest_for::<OsdOnly>().expect("osd manifest");
+        osd_manifest
+            .check_invariants()
+            .expect("osd manifest invariants");
+        assert_eq!(osd_manifest.kinds, BTreeSet::from([PluginKind::Overlay]));
 
         let mut slot: Box<dyn DynPluginSlot> =
             Box::new(Runtime::<Simple>::new_slot().expect("slot"));
@@ -446,26 +481,42 @@ mod tests {
         );
         assert!(slot.take_initial_effects().is_empty());
 
-        let bar = slot.render(Surface::Bar).expect("bar").expect("tree");
-        let pop = slot.render(Surface::Popover).expect("pop").expect("tree");
-        let osd = slot.render(Surface::Osd).expect("osd").expect("tree");
+        let bar = slot
+            .render(Surface::MenuBarItem)
+            .expect("menu bar item")
+            .expect("tree");
+        let panel = slot.render(Surface::Panel).expect("panel").expect("tree");
+        assert_eq!(
+            slot.render(Surface::Osd),
+            Err(RuntimeError::UndeclaredSurface(Surface::Osd))
+        );
         assert!(!bar.nodes.is_empty());
-        assert!(!pop.nodes.is_empty());
-        assert!(!osd.nodes.is_empty());
-        let bar_re = slot.render(Surface::Bar).expect("bar 2").expect("tree");
+        assert!(!panel.nodes.is_empty());
+        let bar_re = slot
+            .render(Surface::MenuBarItem)
+            .expect("menu bar item 2")
+            .expect("tree");
         assert_eq!(bar, bar_re);
+
+        let mut osd_slot = Runtime::<OsdOnly>::new_slot().expect("osd slot");
+        let osd = osd_slot.render(Surface::Osd).expect("osd").expect("tree");
+        assert!(!osd.nodes.is_empty());
+        assert_eq!(
+            osd_slot.render(Surface::MenuBarItem),
+            Err(RuntimeError::UndeclaredSurface(Surface::MenuBarItem))
+        );
 
         let ev = bar
             .nodes
             .iter()
             .find_map(|n| {
-                if let crate::ui::UiNode::BarPill(p) = n {
+                if let crate::ui::UiNode::MenuBarItem(p) = n {
                     p.on_press.map(UiEvent::Press)
                 } else {
                     None
                 }
             })
-            .expect("bar press");
+            .expect("menu bar item press");
         assert!(slot.dispatch_ui_event(ev).expect("ui").is_empty());
         slot.check_invariants().expect("slot invariants");
     }
@@ -487,7 +538,7 @@ mod tests {
             const NAME: &'static str = "Buggy";
             const CAPABILITIES: &'static [CapabilityName] = &[];
             const SUBSCRIBES: &'static [TopicCapability] = &[];
-            const SURFACES: &'static [Surface] = &[Surface::Popover];
+            const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
             fn init() -> (Bug, Vec<Effect<Never>>) {
                 (Bug::Idle, Vec::new())
@@ -527,5 +578,55 @@ mod tests {
         })
         .expect_err("fuzzer must catch Buggy");
         assert!(err.message.contains("open then media key"), "got: {err}");
+    }
+
+    #[test]
+    fn plugin_presence_never_is_empty_or_combines_menu_bar_item_and_osd() {
+        struct MenuBarOnly;
+        impl GaryPlugin for MenuBarOnly {
+            type State = ();
+            type Event = Never;
+            type Timer = Never;
+            const ID: &'static str = "gary.menu-bar-only";
+            const NAME: &'static str = "Menu Bar Only";
+            const CAPABILITIES: &'static [CapabilityName] = &[];
+            const SUBSCRIBES: &'static [TopicCapability] = &[];
+            const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
+
+            fn init() -> ((), Vec<Effect<Never>>) {
+                ((), Vec::new())
+            }
+            fn check_invariants(_: &()) -> Result<(), InvariantViolation> {
+                Ok(())
+            }
+            fn step((): (), _: Input<Never, Never>, _: &Topics) -> ((), Vec<Effect<Never>>) {
+                ((), Vec::new())
+            }
+            fn render(_: &(), _: Surface, _: &Topics, _: &mut Ui<Never>) {}
+        }
+
+        let menu_bar_manifest = manifest_for::<MenuBarOnly>().expect("menu bar manifest");
+        menu_bar_manifest
+            .check_invariants()
+            .expect("menu bar manifest invariants");
+        assert_eq!(
+            menu_bar_manifest.kinds,
+            BTreeSet::from([PluginKind::BarWidget])
+        );
+
+        for presence in [
+            PluginPresence::MenuBarItem,
+            PluginPresence::MenuBarItemWithPanel,
+            PluginPresence::Osd,
+        ] {
+            let surfaces = presence.surfaces();
+            assert!(!surfaces.is_empty(), "{presence:?} must declare a surface");
+            let has_menu_bar_item = surfaces.contains(&Surface::MenuBarItem);
+            let has_osd = surfaces.contains(&Surface::Osd);
+            assert!(
+                !(has_menu_bar_item && has_osd),
+                "{presence:?} must not combine MenuBarItem and Osd"
+            );
+        }
     }
 }

@@ -1,11 +1,11 @@
-//! Disk config, palette, and theme loading paired with compiled-in native widget manifests.
+//! Disk config, palette, and theme loading paired with compiled-in native plugin manifests.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, Theme};
-use gary_widgets::BuiltinWidget;
+use gary_plugins::BuiltinPlugin;
 
 use crate::driver::ShellDriverError;
 
@@ -18,7 +18,7 @@ pub(crate) struct DiskState {
 
 pub(crate) fn load_disk_state(
     paths: &GaryPaths,
-    builtins: &[BuiltinWidget],
+    builtins: &[BuiltinPlugin],
 ) -> Result<DiskState, ShellDriverError> {
     let palette_path = paths.palette_config();
     let theme_path = paths.theme_config();
@@ -54,8 +54,8 @@ pub(crate) fn load_disk_state(
     };
 
     let mut catalog = BTreeMap::new();
-    for widget in builtins {
-        catalog.insert(widget.manifest.id.clone(), widget.manifest.clone());
+    for plugin in builtins {
+        catalog.insert(plugin.manifest.id.clone(), plugin.manifest.clone());
     }
 
     Ok(DiskState {

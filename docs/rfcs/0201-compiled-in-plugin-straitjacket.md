@@ -9,10 +9,10 @@ status: enforced
 
 ## Statements
 
-- **0201.1** MUST: Compile Plugins directly into Gary inside `crates/gary-widgets` against `gary-plugin-sdk` (`GaryPlugin`), with zero runtime JS, TypeScript, Wasmtime, or external package-store host in the Shell.
+- **0201.1** MUST: Compile Plugins directly into Gary inside `crates/gary-plugins` against `gary-plugin-sdk` (`GaryPlugin`), with zero runtime JS, TypeScript, Wasmtime, or external package-store host in the Shell.
 - **0201.2** MUST: Keep every `GaryPlugin` pure, deterministic, and isolated from Rune and macOS: one exhaustive `step` transition, explicit `check_invariants`, typed `Surface` and `Timer` keys, correlated `RequestId` async completions, pure-data `UiTree` lowered by `gary-shell::ui_lower`, and `fuzz_plugin` coverage.
 - **0201.3** MUST: Keep Menu Bar Items (with optional Panel), OSDs, and Gary Apps as distinct user presences within the Plugin ecosystem; a Menu Bar Item does not own an OSD, and keyboard-heavy Gary Apps use `gary-ui` and `garyd` rather than bloating `UiTree`.
-- **0201.4** MUST NOT: Add proc-macro DSLs, manifest codegen pipelines, or human review dossiers to the Plugin workflow; verification stays compile-time lints (`crates/gary-widgets/clippy.toml`), `fuzz_plugin`, and direct visual inspection in the running Shell.
+- **0201.4** MUST NOT: Add proc-macro DSLs, manifest codegen pipelines, or human review dossiers to the Plugin workflow; verification stays compile-time lints (`crates/gary-plugins/clippy.toml`), `fuzz_plugin`, and direct visual inspection in the running Shell.
 
 ## Rationale
 
@@ -26,5 +26,6 @@ Gary's Plugins are first-party desktop features written under tight compile-time
 
 ## What checks this
 
-- `crates/gary-widgets/clippy.toml` and `crates/gary-plugin-sdk/clippy.toml` (`#![forbid(unsafe_code)]`, banned panics/wildcards/hidden mutable state/clocks/env/fs/threads).
+- `crates/gary-plugins/clippy.toml` and `crates/gary-plugin-sdk/clippy.toml` (`#![forbid(unsafe_code)]`, banned panics/wildcards/hidden mutable state/clocks/env/fs/threads).
+- `gary_plugin_sdk::PluginPresence` (enforces `RFC-0201.3` at compile time: `MenuBarItem`, `MenuBarItemWithPanel`, or `Osd`, never combining Menu Bar Item and OSD).
 - `scripts/check` and `just tear`.

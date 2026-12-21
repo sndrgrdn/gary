@@ -21,7 +21,7 @@ use rune::{
 
 pub use artwork::ArtworkCache;
 use controls::{
-    render_bar_pill, render_empty_state, render_icon_button, render_progress_track,
+    render_empty_state, render_icon_button, render_menu_bar_item, render_progress_track,
     render_segmented, render_slider, render_toggle_switch,
 };
 pub use icons::{IconCache, render_icon_with_cache};
@@ -256,8 +256,8 @@ fn render_node(cx: &mut LowerCtx<'_>, id: NodeId, depth: usize, in_row: bool) ->
 
     let tokens = cx.tokens;
     match node {
-        UiNode::BarPill(p) => render_bar_pill(cx, p, depth),
-        UiNode::Popover(p) => {
+        UiNode::MenuBarItem(p) => render_menu_bar_item(cx, p, depth),
+        UiNode::Panel(p) => {
             let children = render_children(cx, &p.children, depth, false);
             el().px(14.0)
                 .py(14.0)
@@ -272,7 +272,7 @@ fn render_node(cx: &mut LowerCtx<'_>, id: NodeId, depth: usize, in_row: bool) ->
                     children,
                 ))
         }
-        UiNode::OsdPill(p) => {
+        UiNode::Osd(p) => {
             let children = render_children(cx, &p.children, depth, true);
             let content = row().w_full().items_center().gap(12.0).children(children);
             el().px(12.0)
@@ -430,7 +430,7 @@ mod tests {
     use gary_plugin_sdk::Percent;
     use gary_plugin_sdk::ui::{
         ArtworkProps, ColProps, EmptyAction, EmptyStateProps, Label, ListRowProps,
-        PanelHeaderProps, PopoverProps, ProgressTrack, SegmentedProps, SliderProps, SwitchProps,
+        PanelHeaderProps, PanelProps, ProgressTrack, SegmentedProps, SliderProps, SwitchProps,
     };
     use rune::{Cx, Env, GesturePhase, Runtime, WheelEvent};
 
@@ -449,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn lowers_valid_popover_and_stable_slider_keys_without_action_id() {
+    fn lowers_valid_panel_and_stable_slider_keys_without_action_id() {
         let tokens = ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()));
         let make_tree = |action_id: u32, value: f32| {
             let tree = UiTree {
@@ -465,7 +465,7 @@ mod tests {
                         tone: None,
                         on_change: Some(action_id),
                     }),
-                    UiNode::Popover(PopoverProps {
+                    UiNode::Panel(PanelProps {
                         width: 304.0,
                         children: vec![0, 1],
                     }),
@@ -499,7 +499,7 @@ mod tests {
     #[test]
     fn now_playing_row_col_truncating_label_constrains_layout_width() {
         let tokens = ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()));
-        let long_title = "A Very Long Track Title That Must Truncate Within The Popover Bounds Without Overflowing";
+        let long_title = "A Very Long Track Title That Must Truncate Within The Panel Bounds Without Overflowing";
         let tree = UiTree {
             nodes: vec![
                 UiNode::NowPlayingArtwork(ArtworkProps {
@@ -533,7 +533,7 @@ mod tests {
                     justify: None,
                     children: vec![0, 3],
                 }),
-                UiNode::Popover(PopoverProps {
+                UiNode::Panel(PanelProps {
                     width: 304.0,
                     children: vec![4],
                 }),
@@ -635,7 +635,7 @@ mod tests {
                     max_height: Some(160.0),
                     children: vec![0, 1, 2, 3, 4, 5],
                 }),
-                UiNode::Popover(PopoverProps {
+                UiNode::Panel(PanelProps {
                     width: 304.0,
                     children: vec![6],
                 }),

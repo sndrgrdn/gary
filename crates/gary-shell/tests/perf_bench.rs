@@ -9,11 +9,11 @@ use std::time::Instant as StdInstant;
 use gary_config::GaryPaths;
 use gary_core::{Event, Input, Shell};
 use gary_plugin_sdk::{
-    BarPill, CapabilityName, Effect, GaryPlugin, Icon, Input as PluginInput, InvariantViolation,
-    Label, Never, Runtime, Surface, Topics, Ui, manifest_for,
+    CapabilityName, Effect, GaryPlugin, Icon, Input as PluginInput, InvariantViolation, Label,
+    MenuBarItem, Never, PluginPresence, Runtime, Surface, Topics, Ui, manifest_for,
 };
 use gary_protocol::Request;
-use gary_shell::{BuiltinWidget, ShellDriver, ShellDriverConfig};
+use gary_shell::{BuiltinPlugin, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     CapabilityName as Cap, DisplayId, DisplayInfo, Instant, NotchRange, Pid, Platform, Rect,
@@ -54,7 +54,7 @@ impl GaryPlugin for BenchClock {
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [TopicCapability] =
         &[TopicCapability::try_new(CapabilityName::Clock).expect("clock")];
-    const SURFACES: &'static [Surface] = &[Surface::Bar];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         ("--:--".to_owned(), Vec::new())
@@ -77,8 +77,8 @@ impl GaryPlugin for BenchClock {
     }
 
     fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
-        if surface == Surface::Bar {
-            ui.bar_pill(BarPill::new("Clock"), |ui| {
+        if surface == Surface::MenuBarItem {
+            ui.menu_bar_item(MenuBarItem::new("Clock"), |ui| {
                 ui.symbol(gary_plugin_sdk::Symbol::new(Icon::Clock).size(13.0));
                 ui.label(Label::new(state));
             });
@@ -86,8 +86,8 @@ impl GaryPlugin for BenchClock {
     }
 }
 
-fn bench_clock_builtin() -> BuiltinWidget {
-    BuiltinWidget {
+fn bench_clock_builtin() -> BuiltinPlugin {
+    BuiltinPlugin {
         manifest: manifest_for::<BenchClock>().expect("manifest"),
         instantiate: || Ok(Box::new(Runtime::<BenchClock>::new_slot()?)),
     }

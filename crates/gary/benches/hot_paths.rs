@@ -26,11 +26,12 @@ use gary_config::{GaryPaths, Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::{Effect, Event, Input, Shell};
 use gary_macos::bench_alloc::{self, CountingAlloc};
 use gary_plugin_sdk::{
-    BarPill, Effect as PluginEffect, GaryPlugin, Input as PluginInput, InvariantViolation, Label,
-    Never, Runtime as PluginRuntime, Surface, Topics, Ui, manifest_for,
+    Effect as PluginEffect, GaryPlugin, Input as PluginInput, InvariantViolation, Label,
+    MenuBarItem, Never, PluginPresence, Runtime as PluginRuntime, Surface, Topics, Ui,
+    manifest_for,
 };
 use gary_protocol::{LineBuffer, MAX_MESSAGE_BYTES, Request, Response};
-use gary_shell::{BuiltinWidget, ShellDriver, ShellDriverConfig};
+use gary_shell::{BuiltinPlugin, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     CapabilityName, DisplayId, DisplayInfo, Instant, NotchRange, Pid, PluginId, PluginOrigin, Rect,
@@ -117,7 +118,7 @@ impl GaryPlugin for BenchWidget {
     const NAME: &'static str = "Bench Widget";
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [TopicCapability] = &[CLOCK_TOPIC];
-    const SURFACES: &'static [Surface] = &[Surface::Bar, Surface::Popover];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
     fn init() -> (Self::State, Vec<PluginEffect<Self::Timer>>) {
         ("12:00".to_owned(), Vec::new())
@@ -146,13 +147,13 @@ impl GaryPlugin for BenchWidget {
 
     fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
         match surface {
-            Surface::Bar => {
-                ui.bar_pill(BarPill::new("Bench"), |ui| {
+            Surface::MenuBarItem => {
+                ui.menu_bar_item(MenuBarItem::new("Bench"), |ui| {
                     ui.label(Label::new(state.clone()));
                 });
             }
-            Surface::Popover => {
-                ui.popover(200.0, |ui| {
+            Surface::Panel => {
+                ui.panel(200.0, |ui| {
                     ui.label(Label::new(state.clone()));
                 });
             }
@@ -161,8 +162,8 @@ impl GaryPlugin for BenchWidget {
     }
 }
 
-fn bench_builtin() -> BuiltinWidget {
-    BuiltinWidget {
+fn bench_builtin() -> BuiltinPlugin {
+    BuiltinPlugin {
         manifest: manifest_for::<BenchWidget>().unwrap(),
         instantiate: || Ok(Box::new(PluginRuntime::<BenchWidget>::new_slot()?)),
     }

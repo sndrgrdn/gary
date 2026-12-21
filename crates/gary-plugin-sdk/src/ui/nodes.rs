@@ -142,9 +142,9 @@ impl Label {
     }
 }
 
-/// Wire properties for a menu-bar pill container.
+/// Wire properties for a menu bar item container.
 #[derive(Clone, Debug, PartialEq)]
-pub struct BarPillProps {
+pub struct MenuBarItemProps {
     pub label: String,
     pub active: bool,
     pub gap: Option<f32>,
@@ -155,16 +155,16 @@ pub struct BarPillProps {
     pub children: Vec<NodeId>,
 }
 
-/// Wire properties for a popover surface container.
+/// Wire properties for a panel surface container.
 #[derive(Clone, Debug, PartialEq)]
-pub struct PopoverProps {
+pub struct PanelProps {
     pub width: f32,
     pub children: Vec<NodeId>,
 }
 
-/// Wire properties for an on-screen display pill container.
+/// Wire properties for an on-screen display container.
 #[derive(Clone, Debug, PartialEq)]
-pub struct OsdPillProps {
+pub struct OsdProps {
     pub width: f32,
     pub children: Vec<NodeId>,
 }
@@ -183,7 +183,7 @@ pub struct PanelHeaderProps {
     pub trailing: Option<PanelTrailing>,
 }
 
-/// Wire properties for an interactive popover list row.
+/// Wire properties for an interactive panel list row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListRowProps {
     pub label: String,
@@ -324,9 +324,9 @@ pub struct ArtworkProps {
 /// One node in a flat-arena [`UiTree`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum UiNode {
-    BarPill(BarPillProps),
-    Popover(PopoverProps),
-    OsdPill(OsdPillProps),
+    MenuBarItem(MenuBarItemProps),
+    Panel(PanelProps),
+    Osd(OsdProps),
     PanelHeader(PanelHeaderProps),
     SectionLabel(String),
     Hairline,
@@ -418,20 +418,20 @@ impl UiTree {
 
         let next_depth = depth.saturating_add(1);
         let children: &[NodeId] = match node {
-            UiNode::BarPill(p) => {
+            UiNode::MenuBarItem(p) => {
                 if p.label.trim().is_empty() {
-                    return Err("bar pill requires non-empty accessibility label".to_owned());
+                    return Err("menu bar item requires non-empty accessibility label".to_owned());
                 }
-                validate_opt_non_neg_f32("bar_pill.gap", p.gap)?;
-                validate_opt_non_neg_f32("bar_pill.px", p.px)?;
+                validate_opt_non_neg_f32("menu_bar_item.gap", p.gap)?;
+                validate_opt_non_neg_f32("menu_bar_item.px", p.px)?;
                 &p.children
             }
-            UiNode::Popover(p) => {
-                validate_non_neg_f32("popover.width", p.width)?;
+            UiNode::Panel(p) => {
+                validate_non_neg_f32("panel.width", p.width)?;
                 &p.children
             }
-            UiNode::OsdPill(p) => {
-                validate_non_neg_f32("osd_pill.width", p.width)?;
+            UiNode::Osd(p) => {
+                validate_non_neg_f32("osd.width", p.width)?;
                 &p.children
             }
             UiNode::PanelHeader(p) => {

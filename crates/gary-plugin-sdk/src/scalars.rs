@@ -195,31 +195,31 @@ impl fmt::Display for RequestId {
 /// Surface role rendered by a plugin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Surface {
-    Bar,
-    Popover,
+    MenuBarItem,
+    Panel,
     Osd,
 }
 
 impl Surface {
     /// Every supported plugin surface in declaration order.
-    pub const ALL: [Self; 3] = [Self::Bar, Self::Popover, Self::Osd];
+    pub const ALL: [Self; 3] = [Self::MenuBarItem, Self::Panel, Self::Osd];
 
     /// Wire name for this surface (`"bar"`, `"main"`, or `"osd"`).
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Bar => "bar",
-            Self::Popover => "main",
+            Self::MenuBarItem => "bar",
+            Self::Panel => "main",
             Self::Osd => "osd",
         }
     }
 
-    /// Parses `"bar"`, `"main"`, or `"osd"` into a [`Surface`].
+    /// Parses `"bar"`, `"main"`, `"panel"`, or `"osd"` into a [`Surface`].
     #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
-            "bar" => Some(Self::Bar),
-            "main" => Some(Self::Popover),
+            "bar" => Some(Self::MenuBarItem),
+            "main" | "panel" => Some(Self::Panel),
             "osd" => Some(Self::Osd),
             _ => None,
         }
@@ -227,8 +227,8 @@ impl Surface {
 
     pub(crate) const fn action_base(self) -> u32 {
         match self {
-            Self::Bar => 0,
-            Self::Popover => 1_000_000,
+            Self::MenuBarItem => 0,
+            Self::Panel => 1_000_000,
             Self::Osd => 2_000_000,
         }
     }
@@ -237,6 +237,26 @@ impl Surface {
 impl fmt::Display for Surface {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
+    }
+}
+
+/// Allowed user-presence shapes for a compiled-in plugin (`RFC-0201.3`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginPresence {
+    MenuBarItem,
+    MenuBarItemWithPanel,
+    Osd,
+}
+
+impl PluginPresence {
+    /// Returns the surfaces exposed by this presence.
+    #[must_use]
+    pub const fn surfaces(self) -> &'static [Surface] {
+        match self {
+            Self::MenuBarItem => &[Surface::MenuBarItem],
+            Self::MenuBarItemWithPanel => &[Surface::MenuBarItem, Surface::Panel],
+            Self::Osd => &[Surface::Osd],
+        }
     }
 }
 

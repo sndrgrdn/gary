@@ -114,7 +114,7 @@ impl SlotRuntime {
         tokens: &ThemeTokens,
         render_ctx: RenderCtx<'_>,
     ) -> rune::El {
-        self.render_surface_el(Surface::Bar.as_str(), tokens, render_ctx)
+        self.render_surface_el(Surface::MenuBarItem.as_str(), tokens, render_ctx)
             .key(crate::bar_layout::bar_widget_key(plugin))
     }
 

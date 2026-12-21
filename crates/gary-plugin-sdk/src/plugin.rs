@@ -14,7 +14,7 @@ use gary_types::{
 };
 
 use crate::effects::{Effect, HostEffect};
-use crate::scalars::{RequestId, Surface, SurfaceEvent};
+use crate::scalars::{PluginPresence, RequestId, Surface, SurfaceEvent};
 use crate::ui::{ActionMap, Ui, UiEvent, UiTree};
 
 /// Empty event or timer type for plugins that do not use interactive events or timers.
@@ -123,7 +123,7 @@ pub trait GaryPlugin: 'static {
     const NAME: &'static str;
     const CAPABILITIES: &'static [CapabilityName];
     const SUBSCRIBES: &'static [TopicCapability];
-    const SURFACES: &'static [Surface];
+    const PRESENCE: PluginPresence;
     const MEDIA_KEYS: &'static [MediaKey] = &[];
 
     /// Returns the initial plugin state and boot effects.
@@ -149,12 +149,12 @@ pub fn manifest_for<P: GaryPlugin>() -> Result<PluginManifest, ManifestError> {
     let mut kinds = BTreeSet::new();
     let mut surfaces: BTreeMap<PluginKind, BTreeSet<SurfaceName>> = BTreeMap::new();
 
-    for &surface in P::SURFACES {
+    for &surface in P::PRESENCE.surfaces() {
         match surface {
-            Surface::Bar => {
+            Surface::MenuBarItem => {
                 kinds.insert(PluginKind::BarWidget);
             }
-            Surface::Popover => {
+            Surface::Panel => {
                 kinds.insert(PluginKind::Panel);
                 surfaces
                     .entry(PluginKind::Panel)
@@ -395,7 +395,7 @@ impl<P: GaryPlugin> Runtime<P> {
 
     /// Renders `surface` after checking declaration and validates the emitted [`UiTree`].
     pub fn render(&mut self, surface: Surface) -> Result<Option<UiTree>, RuntimeError> {
-        if !P::SURFACES.contains(&surface) {
+        if !P::PRESENCE.surfaces().contains(&surface) {
             return Err(RuntimeError::UndeclaredSurface(surface));
         }
         let mut ui = Ui::for_surface(surface);
@@ -518,7 +518,7 @@ fn validate_effects<P: GaryPlugin>(effects: &[Effect<P::Timer>]) -> Result<(), R
             return Err(RuntimeError::UndeclaredCapability(cap));
         }
         if let Some(surface) = effect.target_surface()
-            && !P::SURFACES.contains(&surface)
+            && !P::PRESENCE.surfaces().contains(&surface)
         {
             return Err(RuntimeError::UndeclaredSurface(surface));
         }

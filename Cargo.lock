@@ -164,6 +164,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gary-plugins"
+version = "0.10.0-alpha.1"
+dependencies = [
+ "gary-config",
+ "gary-plugin-sdk",
+ "gary-types",
+ "tear-pbt",
+]
+
+[[package]]
 name = "gary-protocol"
 version = "0.10.0-alpha.1"
 dependencies = [
@@ -181,11 +191,11 @@ dependencies = [
  "gary-config",
  "gary-core",
  "gary-plugin-sdk",
+ "gary-plugins",
  "gary-protocol",
  "gary-socket",
  "gary-types",
  "gary-ui",
- "gary-widgets",
  "garyd",
  "garyd-core",
  "rune",
@@ -235,16 +245,6 @@ dependencies = [
  "gary-config",
  "gary-types",
  "rune",
-]
-
-[[package]]
-name = "gary-widgets"
-version = "0.10.0-alpha.1"
-dependencies = [
- "gary-config",
- "gary-plugin-sdk",
- "gary-types",
- "tear-pbt",
 ]
 
 [[package]]

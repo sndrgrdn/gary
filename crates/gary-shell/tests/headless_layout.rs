@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_config::{GaryPaths, ShellConfig};
 use gary_plugin_sdk::{
-    BarPill, CapabilityName, Effect, GaryPlugin, Icon, Input, InvariantViolation, Label, MediaKey,
-    Never, Runtime, Surface, Tone, Topics, Ui, Weight, manifest_for,
+    CapabilityName, Effect, GaryPlugin, Icon, Input, InvariantViolation, Label, MediaKey,
+    MenuBarItem, Never, PluginPresence, Runtime, Surface, Tone, Topics, Ui, Weight, manifest_for,
 };
 use gary_protocol::{Request, Response};
-use gary_shell::{BuiltinWidget, OverlayCommand, ShellDriver, ShellDriverConfig};
+use gary_shell::{BuiltinPlugin, OverlayCommand, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     BarSection, DisplayId, DisplayInfo, Instant, MediaKeyEvent, MediaKeyGate, Modifiers,
@@ -34,8 +34,8 @@ fn temp_paths(tag: &str) -> GaryPaths {
     GaryPaths::under_root(&root)
 }
 
-fn builtin<P: GaryPlugin>() -> BuiltinWidget {
-    BuiltinWidget {
+fn builtin<P: GaryPlugin>() -> BuiltinPlugin {
+    BuiltinPlugin {
         manifest: manifest_for::<P>().expect("manifest"),
         instantiate: || Ok(Box::new(Runtime::<P>::new_slot()?)),
     }
@@ -52,7 +52,7 @@ macro_rules! text_widget {
             const NAME: &'static str = $label;
             const CAPABILITIES: &'static [CapabilityName] = &[];
             const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
-            const SURFACES: &'static [Surface] = &[Surface::Bar];
+            const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
             fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
                 ((), Vec::new())
@@ -73,8 +73,8 @@ macro_rules! text_widget {
                 _topics: &Topics,
                 ui: &mut Ui<Self::Event>,
             ) {
-                if surface == Surface::Bar {
-                    ui.bar_pill(BarPill::new($label), |ui| {
+                if surface == Surface::MenuBarItem {
+                    ui.menu_bar_item(MenuBarItem::new($label), |ui| {
                         ui.label(Label::new($label).size(12.0));
                     });
                 }
@@ -98,7 +98,7 @@ impl GaryPlugin for HiddenWidget {
     const NAME: &'static str = "Hidden";
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
-    const SURFACES: &'static [Surface] = &[Surface::Bar];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         ((), Vec::new())
@@ -131,7 +131,7 @@ impl GaryPlugin for CardOverlay {
     const NAME: &'static str = "Test Card";
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
-    const SURFACES: &'static [Surface] = &[Surface::Popover];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         ((), Vec::new())
@@ -147,8 +147,8 @@ impl GaryPlugin for CardOverlay {
         (state, Vec::new())
     }
     fn render(_state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
-        if surface == Surface::Popover {
-            ui.popover(300.0, |ui| {
+        if surface == Surface::Panel {
+            ui.panel(300.0, |ui| {
                 ui.label(
                     Label::new("Headless Rune Card")
                         .size(16.0)
@@ -178,7 +178,7 @@ impl GaryPlugin for AnchorDemo {
     const NAME: &'static str = "Anchor Demo";
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
-    const SURFACES: &'static [Surface] = &[Surface::Bar, Surface::Popover];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         (false, Vec::new())
@@ -192,13 +192,11 @@ impl GaryPlugin for AnchorDemo {
         _topics: &Topics,
     ) -> (Self::State, Vec<Effect<Self::Timer>>) {
         match input {
-            Input::Action(AnchorEv::Toggle) => {
-                (state, vec![Effect::SurfaceToggle(Surface::Popover)])
-            }
-            Input::Surface(gary_plugin_sdk::SurfaceEvent::Opened(Surface::Popover)) => {
+            Input::Action(AnchorEv::Toggle) => (state, vec![Effect::SurfaceToggle(Surface::Panel)]),
+            Input::Surface(gary_plugin_sdk::SurfaceEvent::Opened(Surface::Panel)) => {
                 (true, Vec::new())
             }
-            Input::Surface(gary_plugin_sdk::SurfaceEvent::Closed(Surface::Popover)) => {
+            Input::Surface(gary_plugin_sdk::SurfaceEvent::Closed(Surface::Panel)) => {
                 (false, Vec::new())
             }
             _ => (state, Vec::new()),
@@ -206,9 +204,9 @@ impl GaryPlugin for AnchorDemo {
     }
     fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
         match surface {
-            Surface::Bar => {
-                ui.bar_pill(
-                    BarPill::new("anchor-pill")
+            Surface::MenuBarItem => {
+                ui.menu_bar_item(
+                    MenuBarItem::new("anchor-pill")
                         .active(*state)
                         .on_press(AnchorEv::Toggle),
                     |ui| {
@@ -216,8 +214,8 @@ impl GaryPlugin for AnchorDemo {
                     },
                 );
             }
-            Surface::Popover => {
-                ui.popover(316.0, |ui| {
+            Surface::Panel => {
+                ui.panel(316.0, |ui| {
                     ui.label(Label::new("Anchored Menu").size(13.0));
                 });
             }
@@ -235,7 +233,7 @@ impl GaryPlugin for OsdDemo {
     const NAME: &'static str = "OSD";
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
-    const SURFACES: &'static [Surface] = &[Surface::Osd];
+    const PRESENCE: PluginPresence = PluginPresence::Osd;
     const MEDIA_KEYS: &'static [MediaKey] = &[MediaKey::VolumeUp, MediaKey::BrightnessUp];
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
@@ -268,7 +266,7 @@ impl GaryPlugin for OsdDemo {
     fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
         if surface == Surface::Osd {
             let label = state.map_or("OSD", |ev| ev.key.as_str());
-            ui.osd_pill(200.0, |ui| {
+            ui.osd(200.0, |ui| {
                 ui.symbol(gary_plugin_sdk::Symbol::new(Icon::SpeakerWave2).size(14.0));
                 ui.label(Label::new(label).size(12.0));
             });

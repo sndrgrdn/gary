@@ -36,7 +36,7 @@ tested against the platform snapshots.
 
 - **Sole macOS implementation:** `crates/gary-macos` (`MacosPlatform`, `aarch64-apple-darwin` only,
   cached `OnceLock<SpiTable>`).
-- **Compile-time enforcement:** Neither `gary-core`, `garyd-core`, `gary-plugin-sdk`, `gary-widgets`,
+- **Compile-time enforcement:** Neither `gary-core`, `garyd-core`, `gary-plugin-sdk`, `gary-plugins`,
   `gary-ui`, nor `gary-shell` depends on `gary-macos`. Only
   `crates/gary` and `crates/garyd` depend on `gary-macos`; `crates/gary` instantiates
   `MacosPlatform` and injects `Arc<dyn Platform>` downward. When Apple changes a macOS API or SPI,

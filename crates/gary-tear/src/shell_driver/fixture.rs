@@ -5,10 +5,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_plugin_sdk::{
-    AsyncResult, BarPill, CapabilityName, Effect, GaryPlugin, Input, InvariantViolation, Label,
-    ListRow, MediaKey, Millis, RequestId, Runtime, Surface, SurfaceEvent, Topics, Ui, manifest_for,
+    AsyncResult, CapabilityName, Effect, GaryPlugin, Input, InvariantViolation, Label, ListRow,
+    MediaKey, MenuBarItem, Millis, PluginPresence, RequestId, Runtime, Surface, SurfaceEvent,
+    Topics, Ui, manifest_for,
 };
-use gary_shell::BuiltinWidget;
+use gary_shell::BuiltinPlugin;
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, PermissionsPort, Platform, PluginKind,
@@ -108,7 +109,7 @@ impl GaryPlugin for FixturePlugin {
     const NAME: &'static str = "Tear Fixture";
     const CAPABILITIES: &'static [CapabilityName] = &[CapabilityName::WiFi, CapabilityName::Power];
     const SUBSCRIBES: &'static [TopicCapability] = &[WIFI_TOPIC, CLOCK_TOPIC];
-    const SURFACES: &'static [Surface] = &[Surface::Bar, Surface::Popover];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
     const MEDIA_KEYS: &'static [MediaKey] = &[MediaKey::Play];
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
@@ -171,7 +172,7 @@ impl GaryPlugin for FixturePlugin {
         let mut effects = Vec::new();
         match input {
             Input::Action(FixtureEv::TogglePopover) => {
-                effects.push(Effect::SurfaceToggle(Surface::Popover));
+                effects.push(Effect::SurfaceToggle(Surface::Panel));
             }
             Input::Action(FixtureEv::ScrollStep(delta)) => {
                 state.scrolls = state.scrolls.saturating_add(delta);
@@ -223,11 +224,11 @@ impl GaryPlugin for FixturePlugin {
                     state.media_presses
                 )));
             }
-            Input::Surface(SurfaceEvent::Opened(Surface::Popover)) => {
+            Input::Surface(SurfaceEvent::Opened(Surface::Panel)) => {
                 state.popover = PopoverPhase::Open;
                 effects.push(Effect::LogInfo("fixture:surface-opened".to_owned()));
             }
-            Input::Surface(SurfaceEvent::Closed(Surface::Popover)) => {
+            Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
                 state.popover = PopoverPhase::Closed;
                 effects.push(Effect::LogInfo("fixture:surface-closed".to_owned()));
             }
@@ -288,9 +289,9 @@ impl GaryPlugin for FixturePlugin {
 
     fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
         match surface {
-            Surface::Bar => {
-                ui.bar_pill(
-                    BarPill::new(FIXTURE_BAR_KEY)
+            Surface::MenuBarItem => {
+                ui.menu_bar_item(
+                    MenuBarItem::new(FIXTURE_BAR_KEY)
                         .active(state.popover == PopoverPhase::Open)
                         .on_press(FixtureEv::TogglePopover)
                         .on_scroll(|dy| FixtureEv::ScrollStep(if dy >= 0.0 { 1 } else { -1 })),
@@ -310,8 +311,8 @@ impl GaryPlugin for FixturePlugin {
                     },
                 );
             }
-            Surface::Popover => {
-                ui.popover(260.0, |ui| {
+            Surface::Panel => {
+                ui.panel(260.0, |ui| {
                     ui.list_row(ListRow::new("arm-debounce").on_press(FixtureEv::ArmDebounce));
                     ui.list_row(
                         ListRow::new("cancel-debounce").on_press(FixtureEv::CancelDebounce),
@@ -392,11 +393,11 @@ impl Platform for ToggleFailPlatform {
     }
 }
 
-pub(super) fn fixture_builtin() -> Result<BuiltinWidget, Failure> {
+pub(super) fn fixture_builtin() -> Result<BuiltinPlugin, Failure> {
     let mut manifest = manifest_for::<FixturePlugin>()
         .map_err(|e| Failure::assert("fixture-mf", e.to_string()))?;
     manifest.keep_loaded.insert(PluginKind::Panel);
-    Ok(BuiltinWidget {
+    Ok(BuiltinPlugin {
         manifest,
         instantiate: || Ok(Box::new(Runtime::<FixturePlugin>::new_slot()?)),
     })

@@ -6,12 +6,14 @@ use gary_types::{CapabilityName, InvariantViolation, TopicCapability};
 
 use gary_plugin_sdk::effects::{Effect, HostEffect};
 use gary_plugin_sdk::plugin::{GaryPlugin, Input, Never, Topics};
-use gary_plugin_sdk::scalars::{Icon, Millis, NonNegF64, Percent, RequestId, Surface};
+use gary_plugin_sdk::scalars::{
+    Icon, Millis, NonNegF64, Percent, PluginPresence, RequestId, Surface,
+};
 use gary_plugin_sdk::testing::{FuzzConfig, Harness, fuzz_plugin};
 use gary_plugin_sdk::ui::{
-    ArtworkProps, BarPill, BarPillProps, ColProps, DragPhase, EmptyAction, EmptyStateProps,
-    IconButtonProps, Label, ListRowProps, MAX_SEGMENTED_OPTIONS, MAX_TREE_DEPTH, MAX_TREE_NODES,
-    NodeId, OsdPillProps, PanelHeaderProps, PanelTrailing, PopoverProps, ProgressTrack,
+    ArtworkProps, ColProps, DragPhase, EmptyAction, EmptyStateProps, IconButtonProps, Label,
+    ListRowProps, MAX_SEGMENTED_OPTIONS, MAX_TREE_DEPTH, MAX_TREE_NODES, MenuBarItem,
+    MenuBarItemProps, NodeId, OsdProps, PanelHeaderProps, PanelProps, PanelTrailing, ProgressTrack,
     SegmentedProps, Slider, SliderProps, Stack, StackProps, Switch, SwitchProps, Symbol, Ui,
     UiEvent, UiNode, UiTree,
 };
@@ -49,7 +51,7 @@ fn reference_tree_valid(tree: &UiTree) -> bool {
         }
         let next = depth + 1;
         match node {
-            UiNode::BarPill(p) => {
+            UiNode::MenuBarItem(p) => {
                 !p.label.trim().is_empty()
                     && ok_opt(p.gap)
                     && ok_opt(p.px)
@@ -57,13 +59,13 @@ fn reference_tree_valid(tree: &UiTree) -> bool {
                         .iter()
                         .all(|&c| dfs(tree, c, next, visited, ok_f32, ok_opt, ok_opt_pos))
             }
-            UiNode::Popover(p) => {
+            UiNode::Panel(p) => {
                 ok_f32(p.width)
                     && p.children
                         .iter()
                         .all(|&c| dfs(tree, c, next, visited, ok_f32, ok_opt, ok_opt_pos))
             }
-            UiNode::OsdPill(p) => {
+            UiNode::Osd(p) => {
                 ok_f32(p.width)
                     && p.children
                         .iter()
@@ -153,7 +155,7 @@ fn node_gen(max_ref: u32) -> Gen<UiNode> {
             child_list.clone(),
         ))
         .map(|(label, gap, px, children)| {
-            UiNode::BarPill(BarPillProps {
+            UiNode::MenuBarItem(MenuBarItemProps {
                 label,
                 active: false,
                 gap,
@@ -165,9 +167,9 @@ fn node_gen(max_ref: u32) -> Gen<UiNode> {
             })
         }),
         gens::tuple((hostile_f32_gen(), child_list.clone()))
-            .map(|(width, children)| UiNode::Popover(PopoverProps { width, children })),
+            .map(|(width, children)| UiNode::Panel(PanelProps { width, children })),
         gens::tuple((hostile_f32_gen(), child_list.clone()))
-            .map(|(width, children)| UiNode::OsdPill(OsdPillProps { width, children })),
+            .map(|(width, children)| UiNode::Osd(OsdProps { width, children })),
         gens::option(gens::u32_range(0..=max_ref)).map(|child| {
             UiNode::PanelHeader(PanelHeaderProps {
                 title: "Title".to_owned(),
@@ -478,7 +480,7 @@ fn action_map_resolve_enforces_kind_and_drag_cancel_semantics() {
         const NAME: &'static str = "ActionMap";
         const CAPABILITIES: &'static [CapabilityName] = &[];
         const SUBSCRIBES: &'static [TopicCapability] = &[];
-        const SURFACES: &'static [Surface] = &[Surface::Popover];
+        const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
         fn init() -> (Vec<Ev>, Vec<Effect<Never>>) {
             (Vec::new(), Vec::new())
@@ -503,8 +505,8 @@ fn action_map_resolve_enforces_kind_and_drag_cancel_semantics() {
         }
         fn render(_: &Vec<Ev>, _: Surface, _: &Topics, ui: &mut Ui<Ev>) {
             ui.col(Stack::gap(4.0), |ui| {
-                ui.bar_pill(
-                    BarPill::new("p")
+                ui.menu_bar_item(
+                    MenuBarItem::new("p")
                         .on_press(Ev::Press)
                         .on_middle_press(Ev::Middle)
                         .on_scroll(Ev::Scroll),
@@ -531,8 +533,8 @@ fn action_map_resolve_enforces_kind_and_drag_cancel_semantics() {
 
     property(g, |_cx, (val, phase, checked)| {
         let mut h = Harness::<Probe>::new();
-        let tree = h.render(Surface::Popover).expect("valid");
-        prop_assert_eq!(h.registered_ui_events(Surface::Popover).len(), 6);
+        let tree = h.render(Surface::Panel).expect("valid");
+        prop_assert_eq!(h.registered_ui_events(Surface::Panel).len(), 6);
 
         let toggle_id = tree
             .nodes
@@ -546,8 +548,8 @@ fn action_map_resolve_enforces_kind_and_drag_cancel_semantics() {
             })
             .expect("toggle id");
 
-        h.drag(Surface::Popover, "chg", val, phase);
-        h.drag(Surface::Popover, "drg", val, phase);
+        h.drag(Surface::Panel, "chg", val, phase);
+        h.drag(Surface::Panel, "drg", val, phase);
         h.dispatch_ui(UiEvent::Press(toggle_id));
         h.dispatch_ui(UiEvent::Toggle {
             action: toggle_id,
@@ -572,6 +574,7 @@ fn surface_roundtrip_and_fuzz_clean_plugin() {
     for s in Surface::ALL {
         assert_eq!(Surface::parse(s.as_str()), Some(s));
     }
+    assert_eq!(Surface::parse("panel"), Some(Surface::Panel));
     assert_eq!(Surface::parse("unknown"), None);
 
     struct Clean;
@@ -583,7 +586,7 @@ fn surface_roundtrip_and_fuzz_clean_plugin() {
         const NAME: &'static str = "Clean";
         const CAPABILITIES: &'static [CapabilityName] = &[];
         const SUBSCRIBES: &'static [TopicCapability] = &[];
-        const SURFACES: &'static [Surface] = &[Surface::Bar];
+        const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
         fn init() -> ((), Vec<Effect<Never>>) {
             ((), Vec::new())
@@ -595,7 +598,7 @@ fn surface_roundtrip_and_fuzz_clean_plugin() {
             ((), Vec::new())
         }
         fn render(_: &(), _: Surface, _: &Topics, ui: &mut Ui<Never>) {
-            ui.bar_pill(BarPill::new("Clean"), |ui| {
+            ui.menu_bar_item(MenuBarItem::new("Clean"), |ui| {
                 ui.symbol(Symbol::new(Icon::Clock));
             });
         }

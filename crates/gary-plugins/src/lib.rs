@@ -1,20 +1,20 @@
 #![forbid(unsafe_code)]
 
-//! Compiled-in native Gary shell widgets registered directly with `gary-shell`.
+//! Compiled-in native Gary shell plugins registered directly with `gary-shell`.
 //!
-//! This crate intentionally ships no built-in widgets yet. Register a new widget by adding its
-//! module and pushing `BuiltinWidget::of::<MyWidget>()?` in [`builtin_widgets`].
+//! This crate intentionally ships no built-in plugins yet. Register a new plugin by adding its
+//! module and pushing `BuiltinPlugin::of::<MyPlugin>()?` in [`builtin_plugins`].
 
 use gary_config::{ManifestError, PluginManifest};
 use gary_plugin_sdk::{DynPluginSlot, GaryPlugin, Runtime, RuntimeError, manifest_for};
 
-/// Descriptor pairing a built-in widget's validated manifest with its slot constructor.
-pub struct BuiltinWidget {
+/// Descriptor pairing a built-in plugin's validated manifest with its slot constructor.
+pub struct BuiltinPlugin {
     pub manifest: PluginManifest,
     pub instantiate: fn() -> Result<Box<dyn DynPluginSlot>, RuntimeError>,
 }
 
-impl BuiltinWidget {
+impl BuiltinPlugin {
     /// Builds a validated descriptor for a compiled-in [`GaryPlugin`].
     pub fn of<P: GaryPlugin>() -> Result<Self, ManifestError> {
         Ok(Self {
@@ -24,9 +24,9 @@ impl BuiltinWidget {
     }
 }
 
-/// Returns all compiled-in Gary widgets in deterministic registration order.
+/// Returns all compiled-in Gary plugins in deterministic registration order.
 #[must_use]
-pub fn builtin_widgets() -> Vec<BuiltinWidget> {
+pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
     Vec::new()
 }
 
@@ -35,13 +35,13 @@ mod tests {
     use super::*;
     use gary_plugin_sdk::testing::{FuzzConfig, fuzz_plugin};
     use gary_plugin_sdk::{
-        BarPill, CapabilityName, Effect, Input, InvariantViolation, Label, Never, Surface,
-        TopicCapability, Topics, Ui,
+        CapabilityName, Effect, Input, InvariantViolation, Label, MenuBarItem, Never,
+        PluginPresence, Surface, TopicCapability, Topics, Ui,
     };
 
-    struct DummyWidget;
+    struct DummyPlugin;
 
-    impl GaryPlugin for DummyWidget {
+    impl GaryPlugin for DummyPlugin {
         type State = u32;
         type Event = Never;
         type Timer = Never;
@@ -50,7 +50,7 @@ mod tests {
         const NAME: &'static str = "Dummy";
         const CAPABILITIES: &'static [CapabilityName] = &[];
         const SUBSCRIBES: &'static [TopicCapability] = &[];
-        const SURFACES: &'static [Surface] = &[Surface::Bar];
+        const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
         fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
             (0, Vec::new())
@@ -75,24 +75,24 @@ mod tests {
             ui: &mut Ui<Self::Event>,
         ) {
             match surface {
-                Surface::Bar => {
-                    ui.bar_pill(BarPill::new("Dummy"), |ui| {
+                Surface::MenuBarItem => {
+                    ui.menu_bar_item(MenuBarItem::new("Dummy"), |ui| {
                         ui.label(Label::new(state.to_string()));
                     });
                 }
-                Surface::Popover | Surface::Osd => {}
+                Surface::Panel | Surface::Osd => {}
             }
         }
     }
 
     #[test]
     fn builtin_registry_is_empty_by_default() {
-        assert!(builtin_widgets().is_empty());
+        assert!(builtin_plugins().is_empty());
     }
 
     #[test]
-    fn builtin_widget_of_validates_manifest_and_instantiates_slot() {
-        let entry = BuiltinWidget::of::<DummyWidget>().expect("valid dummy manifest");
+    fn builtin_plugin_of_validates_manifest_and_instantiates_slot() {
+        let entry = BuiltinPlugin::of::<DummyPlugin>().expect("valid dummy manifest");
         assert_eq!(entry.manifest.id.as_str(), "test.dummy");
         entry
             .manifest
@@ -105,13 +105,13 @@ mod tests {
     }
 
     #[test]
-    fn dummy_widget_passes_fuzz_plugin() {
-        let report = fuzz_plugin::<DummyWidget>(FuzzConfig {
+    fn dummy_plugin_passes_fuzz_plugin() {
+        let report = fuzz_plugin::<DummyPlugin>(FuzzConfig {
             seed: 7,
             runs: 64,
             max_steps: 16,
         })
-        .expect("dummy widget passes fuzz");
+        .expect("dummy plugin passes fuzz");
         assert_eq!(report.runs, 64);
     }
 }

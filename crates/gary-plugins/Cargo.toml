@@ -1,6 +1,6 @@
 [package]
-name = "gary-widgets"
-description = "Compiled-in native Gary shell widgets"
+name = "gary-plugins"
+description = "Compiled-in native Gary shell plugins"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

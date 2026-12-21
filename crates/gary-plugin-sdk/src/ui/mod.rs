@@ -6,19 +6,18 @@ use std::rc::Rc;
 
 pub(crate) use nodes::ActionBinding;
 pub use nodes::{
-    ActionId, ActionMap, ArtworkProps, BarPillProps, ColProps, DragPhase, EmptyAction,
-    EmptyStateProps, IconButtonProps, Label, ListRowProps, MAX_SEGMENTED_OPTIONS, MAX_TREE_DEPTH,
-    MAX_TREE_NODES, NodeId, OsdPillProps, PanelHeaderProps, PanelTrailing, PopoverProps,
-    ProgressTrack, SegmentedProps, SliderProps, StackProps, SwitchProps, Symbol, UiEvent, UiNode,
-    UiTree,
+    ActionId, ActionMap, ArtworkProps, ColProps, DragPhase, EmptyAction, EmptyStateProps,
+    IconButtonProps, Label, ListRowProps, MAX_SEGMENTED_OPTIONS, MAX_TREE_DEPTH, MAX_TREE_NODES,
+    MenuBarItemProps, NodeId, OsdProps, PanelHeaderProps, PanelProps, PanelTrailing, ProgressTrack,
+    SegmentedProps, SliderProps, StackProps, SwitchProps, Symbol, UiEvent, UiNode, UiTree,
 };
 
 use crate::scalars::{Align, Icon, Justify, Percent, Surface, Tone};
 
 const MAX_ACTIONS_PER_SURFACE: u32 = 999_999;
 
-/// Builder properties for a menu-bar pill container.
-pub struct BarPill<E> {
+/// Builder properties for a menu bar item container.
+pub struct MenuBarItem<E> {
     pub label: String,
     pub active: bool,
     pub gap: Option<f32>,
@@ -28,7 +27,7 @@ pub struct BarPill<E> {
     pub on_scroll: Option<Rc<dyn Fn(f32) -> E>>,
 }
 
-impl<E> BarPill<E> {
+impl<E> MenuBarItem<E> {
     #[must_use]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
@@ -110,7 +109,7 @@ impl Stack {
     }
 }
 
-/// Builder properties for an interactive popover list row.
+/// Builder properties for an interactive panel list row.
 pub struct ListRow<E> {
     pub label: String,
     pub icon: Option<Icon>,
@@ -441,8 +440,8 @@ impl<E: Clone> Ui<E> {
         self.capture_children(f).last().copied()
     }
 
-    /// Emits a menu-bar pill container wrapping child nodes emitted by `f`.
-    pub fn bar_pill(&mut self, props: BarPill<E>, f: impl FnOnce(&mut Self)) {
+    /// Emits a menu bar item container wrapping child nodes emitted by `f`.
+    pub fn menu_bar_item(&mut self, props: MenuBarItem<E>, f: impl FnOnce(&mut Self)) {
         let on_press = props
             .on_press
             .map(|e| self.alloc_action(ActionBinding::Press(e)));
@@ -453,7 +452,7 @@ impl<E: Clone> Ui<E> {
             .on_scroll
             .map(|m| self.alloc_action(ActionBinding::Scroll(m)));
         let children = self.capture_children(f);
-        self.push_node(UiNode::BarPill(BarPillProps {
+        self.push_node(UiNode::MenuBarItem(MenuBarItemProps {
             label: props.label,
             active: props.active,
             gap: props.gap,
@@ -465,16 +464,16 @@ impl<E: Clone> Ui<E> {
         }));
     }
 
-    /// Emits a popover container of width `width` wrapping child nodes emitted by `f`.
-    pub fn popover(&mut self, width: f32, f: impl FnOnce(&mut Self)) {
+    /// Emits a panel container of width `width` wrapping child nodes emitted by `f`.
+    pub fn panel(&mut self, width: f32, f: impl FnOnce(&mut Self)) {
         let children = self.capture_children(f);
-        self.push_node(UiNode::Popover(PopoverProps { width, children }));
+        self.push_node(UiNode::Panel(PanelProps { width, children }));
     }
 
-    /// Emits an on-screen display pill container of width `width`.
-    pub fn osd_pill(&mut self, width: f32, f: impl FnOnce(&mut Self)) {
+    /// Emits an on-screen display container of width `width`.
+    pub fn osd(&mut self, width: f32, f: impl FnOnce(&mut Self)) {
         let children = self.capture_children(f);
-        self.push_node(UiNode::OsdPill(OsdPillProps { width, children }));
+        self.push_node(UiNode::Osd(OsdProps { width, children }));
     }
 
     /// Emits a panel header with only a title.

@@ -1,3 +1,3 @@
-//! Compiled-in native Gary widgets registered directly with `gary-shell`.
+//! Compiled-in native Gary plugins registered directly with `gary-shell`.
 
-pub use gary_widgets::{BuiltinWidget, builtin_widgets};
+pub use gary_plugins::{BuiltinPlugin, builtin_plugins};

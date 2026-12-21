@@ -10,7 +10,7 @@ empty overlay hook so future overlays can attach without editing `gary-shell`),
 gary (composition root: MacosPlatform -> Arc<dyn Platform>)
   |
   +--> gary doctor / permissions [check|grant [name|all]|open [name]] / restore-after --> Platform
-  +--> gary plugin <list|enable|disable> --> gary_widgets::builtin_widgets() + shell.json
+  +--> gary plugin <list|enable|disable> --> gary_plugins::builtin_plugins() + shell.json
   +--> gary ping|quit|list|stats|summon|hide|toggle|reload|reload-config|trace|
   |         tree|click|hover|scroll|key|action|capture|frames|apply-theme|replay --> gary-socket IPC
   +--> gary app [--headless]
@@ -28,7 +28,7 @@ gary (composition root: MacosPlatform -> Arc<dyn Platform>)
          +--> gary-shell::feeds::TopicFeedScheduler
          |      (ref-counted feeds, typed TopicPayload dedup, wall-aligned clock, Topic::Plugin)
          +--> gary-shell::inspect            (Tree/Click/Hover/Scroll/Key/Action/Capture/Frames)
-         +--> gary-widgets::builtin_widgets  (empty strict registry; BuiltinWidget::of::<P>() ready for future widgets)
+         +--> gary-plugins::builtin_plugins  (empty strict registry; BuiltinPlugin::of::<P>() ready for future plugins)
          +--> gary-shell::ui_lower           (UiTree validation and lowering to Rune elements)
          +--> PlatformSymbolProvider         (zero-alloc-hit RwLock symbol cache -> Platform)
          +--> gary-shell::headless           (Rune layout + CPU PNG shared by CLI inspection and layout tests)
@@ -50,4 +50,4 @@ wall-aligned `clock`), deduplicating typed `TopicPayload` values before publicat
 travel as `Topic::Plugin` payloads into the same `StateHub` without polling.
 
 In tests, `FakePlatform` replaces `MacosPlatform` with zero `DriverMode` or `#[cfg(target_os)]`
-branches in `gary-shell` or `gary-widgets`.
+branches in `gary-shell` or `gary-plugins`.

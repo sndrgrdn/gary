@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-//! Rune desktop shell host driver connecting `gary-core`, `gary-plugin-sdk`, `gary-widgets`,
+//! Rune desktop shell host driver connecting `gary-core`, `gary-plugin-sdk`, `gary-plugins`,
 //! and `gary-socket` through `gary_types::Platform`.
 
 mod bar_layout;
@@ -18,7 +18,7 @@ mod scheduler;
 pub mod symbols;
 pub mod ui_lower;
 
-pub use builtins::{BuiltinWidget, builtin_widgets};
+pub use builtins::{BuiltinPlugin, builtin_plugins};
 pub use daemon_bridge::{DaemonBridge, DaemonBridgeMode};
 pub use driver::{
     DirtyOverlays, IpcInbox, OverlayCommand, ShellDriver, ShellDriverConfig, ShellDriverError,

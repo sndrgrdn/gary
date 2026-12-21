@@ -11,7 +11,7 @@ members = [
   "crates/garyd",
   "crates/gary-ui",
   "crates/gary-plugin-sdk",
-  "crates/gary-widgets",
+  "crates/gary-plugins",
   "crates/gary-macos",
   "crates/gary-shell",
   "crates/gary",
@@ -34,7 +34,7 @@ gary-core = { path = "crates/gary-core" }
 garyd-core = { path = "crates/garyd-core" }
 gary-client = { path = "crates/gary-client" }
 gary-plugin-sdk = { path = "crates/gary-plugin-sdk" }
-gary-widgets = { path = "crates/gary-widgets" }
+gary-plugins = { path = "crates/gary-plugins" }
 gary-ui = { path = "crates/gary-ui" }
 gary-macos = { path = "crates/gary-macos" }
 gary-shell = { path = "crates/gary-shell" }

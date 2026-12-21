@@ -24,12 +24,12 @@ use std::sync::{Arc, Mutex};
 use gary_config::GaryPaths;
 use gary_core::{Event, Input, Shell, TimerId, Tokens};
 use gary_plugin_sdk::UiEvent;
+use gary_plugins::BuiltinPlugin;
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
     BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId,
     PluginKind, Rgba, SlotKey, TopicPayload, WallTime,
 };
-use gary_widgets::BuiltinWidget;
 use rune::Tx;
 
 use crate::disk::load_disk_state;
@@ -50,7 +50,7 @@ pub struct ShellDriverConfig {
     pub paths: GaryPaths,
     pub own_pid: Pid,
     pub displays: Vec<DisplayInfo>,
-    pub extra_builtins: Vec<BuiltinWidget>,
+    pub extra_builtins: Vec<BuiltinPlugin>,
 }
 
 /// Error booting or driving [`ShellDriver`].
@@ -85,7 +85,7 @@ pub struct ShellDriver {
     pub(crate) paths: GaryPaths,
     pub(crate) own_pid: Pid,
     pub(crate) shell: Shell,
-    pub(crate) builtins: Vec<BuiltinWidget>,
+    pub(crate) builtins: Vec<BuiltinPlugin>,
     pub(crate) bar_slots: BTreeMap<BarSection, Vec<SlotKey>>,
     pub(crate) symbol_resolver: SymbolResolver,
     pub(crate) vms: BTreeMap<SlotKey, LoadedVm>,
@@ -128,9 +128,9 @@ pub struct ShellDriver {
 }
 
 impl ShellDriver {
-    /// Boots a [`ShellDriver`] from `cfg`, loading config, palette, theme, and compiled-in widgets.
+    /// Boots a [`ShellDriver`] from `cfg`, loading config, palette, theme, and compiled-in plugins.
     pub fn boot(cfg: ShellDriverConfig) -> Result<Self, ShellDriverError> {
-        let mut builtins = crate::builtins::builtin_widgets();
+        let mut builtins = crate::builtins::builtin_plugins();
         builtins.extend(cfg.extra_builtins);
         let disk = load_disk_state(&cfg.paths, &builtins)?;
         let bar_slots = build_bar_slots(&disk.config);

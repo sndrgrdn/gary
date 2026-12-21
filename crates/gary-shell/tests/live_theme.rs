@@ -8,12 +8,12 @@ use std::time::{Duration, SystemTime};
 
 use gary_config::{GaryPaths, Palette, Theme};
 use gary_plugin_sdk::{
-    BarPill, CapabilityName, Effect, GaryPlugin, Input, InvariantViolation, Label, Never, Runtime,
-    Surface, Tone, Topics, Ui, manifest_for,
+    CapabilityName, Effect, GaryPlugin, Input, InvariantViolation, Label, MenuBarItem, Never,
+    PluginPresence, Runtime, Surface, Tone, Topics, Ui, manifest_for,
 };
 use gary_protocol::{Request, Response};
 use gary_shell::headless::linear_color_to_hex;
-use gary_shell::{BuiltinWidget, OverlayCommand, ShellDriver, ShellDriverConfig};
+use gary_shell::{BuiltinPlugin, OverlayCommand, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     DisplayId, DisplayInfo, Instant, Pid, PluginId, PluginKind, Rect, SlotKey, WallTime,
@@ -62,7 +62,7 @@ impl GaryPlugin for ThemeProbe {
     const NAME: &'static str = "Theme Probe";
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [gary_plugin_sdk::TopicCapability] = &[];
-    const SURFACES: &'static [Surface] = &[Surface::Bar, Surface::Popover];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         ((), vec![Effect::LogInfo("probe-booted".to_owned())])
@@ -82,13 +82,13 @@ impl GaryPlugin for ThemeProbe {
 
     fn render(_state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
         match surface {
-            Surface::Bar => {
-                ui.bar_pill(BarPill::new("Probe"), |ui| {
+            Surface::MenuBarItem => {
+                ui.menu_bar_item(MenuBarItem::new("Probe"), |ui| {
                     ui.label(Label::new("widget-accent").tone(Tone::Accent));
                 });
             }
-            Surface::Popover => {
-                ui.popover(240.0, |ui| {
+            Surface::Panel => {
+                ui.panel(240.0, |ui| {
                     ui.label(Label::new("popover-accent").tone(Tone::Accent));
                 });
             }
@@ -97,14 +97,14 @@ impl GaryPlugin for ThemeProbe {
     }
 }
 
-fn theme_probe_builtin() -> BuiltinWidget {
-    BuiltinWidget {
+fn theme_probe_builtin() -> BuiltinPlugin {
+    BuiltinPlugin {
         manifest: manifest_for::<ThemeProbe>().expect("manifest"),
         instantiate: || Ok(Box::new(Runtime::<ThemeProbe>::new_slot()?)),
     }
 }
 
-fn boot_driver(paths: &GaryPaths, extra_builtins: Vec<BuiltinWidget>) -> ShellDriver {
+fn boot_driver(paths: &GaryPaths, extra_builtins: Vec<BuiltinPlugin>) -> ShellDriver {
     ShellDriver::boot(ShellDriverConfig {
         platform: Arc::new(FakePlatform::default()),
         drives_system: false,

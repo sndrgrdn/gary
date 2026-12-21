@@ -212,8 +212,9 @@ fn step_gen() -> Gen<FuzzStep> {
 type ReplayTranscript<S> = (S, Vec<HostEffect>, Vec<Vec<Option<UiTree>>>);
 
 fn render_all<P: GaryPlugin>(h: &mut Harness<P>) -> Result<Vec<Option<UiTree>>, String> {
-    let mut frame = Vec::with_capacity(P::SURFACES.len());
-    for &surface in P::SURFACES {
+    let surfaces = P::PRESENCE.surfaces();
+    let mut frame = Vec::with_capacity(surfaces.len());
+    for &surface in surfaces {
         frame.push(h.try_render(surface).map_err(|e| e.to_string())?);
     }
     Ok(frame)
@@ -270,8 +271,9 @@ fn replay_trace<P: GaryPlugin>(trace: &[FuzzStep]) -> Result<ReplayTranscript<P:
                 flag,
                 phase,
             } => {
+                let surfaces = P::PRESENCE.surfaces();
                 if let Some(&surface) =
-                    P::SURFACES.get(surface_index.checked_rem(P::SURFACES.len()).unwrap_or(0))
+                    surfaces.get(surface_index.checked_rem(surfaces.len()).unwrap_or(0))
                 {
                     let events = h.registered_ui_events(surface);
                     if let Some(&ev) =

@@ -11,12 +11,12 @@ use std::time::Duration;
 use gary_config::GaryPaths;
 use gary_core::Event;
 use gary_plugin_sdk::{
-    BarPill, CapabilityName, Effect, GaryPlugin, Icon, Input, InvariantViolation, Label, Runtime,
-    Surface, Topics, Ui, manifest_for,
+    CapabilityName, Effect, GaryPlugin, Icon, Input, InvariantViolation, Label, MenuBarItem,
+    PluginPresence, Runtime, Surface, Topics, Ui, manifest_for,
 };
 use gary_protocol::{MAX_MESSAGE_BYTES, ProcessExit, Request, Response};
 use gary_shell::driver::start_ipc_server;
-use gary_shell::{BuiltinWidget, ShellDriver, ShellDriverConfig};
+use gary_shell::{BuiltinPlugin, ShellDriver, ShellDriverConfig};
 use gary_socket::request_line;
 use gary_types::platform::fake::FakePlatform;
 use gary_types::topic_payload::ClockSnapshot;
@@ -48,7 +48,7 @@ impl GaryPlugin for TestClock {
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [TopicCapability] =
         &[TopicCapability::try_new(CapabilityName::Clock).expect("clock topic")];
-    const SURFACES: &'static [Surface] = &[Surface::Bar];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         ("--:--".to_owned(), Vec::new())
@@ -74,8 +74,8 @@ impl GaryPlugin for TestClock {
     }
 
     fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
-        if surface == Surface::Bar {
-            ui.bar_pill(BarPill::new("Clock"), |ui| {
+        if surface == Surface::MenuBarItem {
+            ui.menu_bar_item(MenuBarItem::new("Clock"), |ui| {
                 ui.symbol(gary_plugin_sdk::Symbol::new(Icon::Clock).size(13.0));
                 ui.label(Label::new(state));
             });
@@ -95,7 +95,7 @@ impl GaryPlugin for TestBattery {
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [TopicCapability] =
         &[TopicCapability::try_new(CapabilityName::Battery).expect("battery topic")];
-    const SURFACES: &'static [Surface] = &[Surface::Bar];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         (Some((100, false)), Vec::new())
@@ -130,7 +130,7 @@ impl GaryPlugin for TestBattery {
     }
 
     fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
-        if surface == Surface::Bar
+        if surface == Surface::MenuBarItem
             && let Some((pct, charging)) = state
         {
             let icon = if *charging {
@@ -138,7 +138,7 @@ impl GaryPlugin for TestBattery {
             } else {
                 Icon::BatteryFull
             };
-            ui.bar_pill(BarPill::new("Battery"), |ui| {
+            ui.menu_bar_item(MenuBarItem::new("Battery"), |ui| {
                 ui.symbol(gary_plugin_sdk::Symbol::new(icon).size(14.0));
                 ui.label(Label::new(format!("{pct}%")));
             });
@@ -146,8 +146,8 @@ impl GaryPlugin for TestBattery {
     }
 }
 
-fn builtin<P: GaryPlugin>() -> BuiltinWidget {
-    BuiltinWidget {
+fn builtin<P: GaryPlugin>() -> BuiltinPlugin {
+    BuiltinPlugin {
         manifest: manifest_for::<P>().expect("valid manifest"),
         instantiate: || Ok(Box::new(Runtime::<P>::new_slot()?)),
     }

@@ -4,12 +4,12 @@
 
 The Gary desktop ecosystem uses a single Cargo workspace (`/Users/sander/Developer/gary`) shipping a
 tiny headless base daemon (`garyd`), shared Rust libraries (`garyd-core`, `gary-client`, `gary-ui`),
-the zero-plugin `gary-shell` host with an empty `gary-widgets` registry, and a unified `gary` CLI.
+the zero-plugin `gary-shell` host with an empty `gary-plugins` registry, and a unified `gary` CLI.
 `gary-wm` remains a separate standalone repository integrating loosely over the `garyd` bus.
 
-The workspace intentionally ships zero built-in plugins or overlays today. `gary-widgets` exposes
-an empty strict registry (`builtin_widgets()` returns `Vec::new()` with `BuiltinWidget::of::<P>()`
-ready for one-line widget registration), and `gary-shell` preserves `run_live_shell_with_overlays`
+The workspace intentionally ships zero built-in plugins or overlays today. `gary-plugins` exposes
+an empty strict registry (`builtin_plugins()` returns `Vec::new()` with `BuiltinPlugin::of::<P>()`
+ready for one-line plugin registration), and `gary-shell` preserves `run_live_shell_with_overlays`
 as a clean extension hook for future overlays.
 
 ```text
@@ -34,7 +34,7 @@ as a clean extension hook for future overlays.
 ## Locked Decisions
 
 1. **Single Cargo workspace**: `garyd-core`, `gary-client`, `gary-ui`, `garyd`, `gary-plugin-sdk`,
-   `gary-widgets`, `gary-shell`, and `gary` live in `/Users/sander/Developer/gary`. Future overlays
+   `gary-plugins`, `gary-shell`, and `gary` live in `/Users/sander/Developer/gary`. Future overlays
    or standalone native clients can attach via `gary-shell::run_live_shell_with_overlays` or the
    `garyd` bus.
 2. **`keys.toml` owned by `garyd`**: Hyper key and declarative `app-shortcuts`
@@ -86,7 +86,7 @@ as a clean extension hook for future overlays.
 - Target gate when reintroduced: preview round-trip < 8 ms; zero disk writes during preview.
 
 ### Phase 4: `gary-bar` Migration and Unified `gary` CLI
-- Rename the desktop bar, popovers, and compiled-in plugin host to `gary-bar`, delegating Hyper
+- Rename the Menu Bar, Panels, and compiled-in plugin host to `gary-bar`, delegating Hyper
   key, global hotkeys, and live theme state to `garyd`.
 - Keep `gary` as the unified CLI talking to `garyd`.
 - **Gate**: Restarting `gary-bar` drops zero Hyper or hotkey events; full `scripts/check` and

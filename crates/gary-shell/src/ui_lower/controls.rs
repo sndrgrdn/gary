@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gary_plugin_sdk::ui::{
-    BarPillProps, DragPhase, EmptyStateProps, IconButtonProps, ProgressTrack, SegmentedProps,
+    DragPhase, EmptyStateProps, IconButtonProps, MenuBarItemProps, ProgressTrack, SegmentedProps,
     SliderProps, SwitchProps, UiEvent,
 };
 use gary_plugin_sdk::{Percent, Tone};
@@ -69,7 +69,11 @@ fn thumb_shadow() -> Shadow {
     }
 }
 
-pub(super) fn render_bar_pill(cx: &mut LowerCtx<'_>, p: &BarPillProps, depth: usize) -> El {
+pub(super) fn render_menu_bar_item(
+    cx: &mut LowerCtx<'_>,
+    p: &MenuBarItemProps,
+    depth: usize,
+) -> El {
     let tokens = cx.tokens;
     let pill_key = cx.next_key("bar-pill", &p.label);
     let children = render_children(cx, &p.children, depth, true);

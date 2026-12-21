@@ -1,5 +1,5 @@
 //! `gary plugin` CLI subcommands (`list`, `enable`, `disable`) over
-//! [`gary_shell::builtin_widgets`] and atomic `shell.json` updates.
+//! [`gary_shell::builtin_plugins`] and atomic `shell.json` updates.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_config::{GaryPaths, ShellConfig};
 use gary_protocol::ProcessExit;
-use gary_shell::builtin_widgets;
+use gary_shell::builtin_plugins;
 use gary_types::PluginId;
 
 static NEXT_SHELL_TMP: AtomicU64 = AtomicU64::new(1);
@@ -108,7 +108,7 @@ fn cmd_list(paths: &GaryPaths) -> ExitCode {
             return exit_with(ProcessExit::Error);
         }
     };
-    let builtins: Vec<String> = builtin_widgets()
+    let builtins: Vec<String> = builtin_plugins()
         .into_iter()
         .map(|b| b.manifest.id.to_string())
         .collect();

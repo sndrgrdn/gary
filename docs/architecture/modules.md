@@ -14,13 +14,13 @@ depend on `gary-macos` (`gary` injects `Arc<dyn Platform>` downward).
 | 6 | `garyd-core` | Pure deterministic state machine, `keys.toml` parser, and NDJSON wire protocol for `garyd` | pure Rust |
 | 7 | `gary-client` | Persistent NDJSON Unix-socket client for `garyd` with standalone `palette.toml` fallback | unix |
 | 8 | `gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins: re-exports `gary-types`, single exhaustive `GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, `UiTree` with `UiTree::validate()`, `DynPluginSlot`, `testing` with `tear-pbt` `fuzz_plugin` behind `test-support`, strict `clippy.toml` | pure Rust |
-| 9 | `gary-widgets` | Empty strict built-in widget registry (`builtin_widgets()` returns `Vec::new()`; `BuiltinWidget::of::<P>()` validates and registers future widgets in one line), enforced by strict crate-local `clippy.toml` | pure Rust |
+| 9 | `gary-plugins` | Empty strict built-in plugin registry (`builtin_plugins()` returns `Vec::new()`; `BuiltinPlugin::of::<P>()` validates and registers future plugins in one line), enforced by strict crate-local `clippy.toml` | pure Rust |
 | 10 | `gary-ui` | Shared Tinted Glass Rune UI kit for native Rust clients (`gary-shell` and future overlays) | pure Rust |
 | 11 | `gary-shell` | Rune host driver: 5-section notched bar, compiled-in `GaryPlugin` hosting, `run_live_shell_with_overlays` hook for future overlays, `src/ui_lower/` `UiTree` lowering, zero-alloc symbol cache, `TopicFeedScheduler`, IPC bridge, `headless` layout and CPU PNG subsystem against `Platform` | pure Rust |
 | 12 | `gary-macos` | The single macOS 27.3 Apple Silicon translation mapper implementing `Platform` and `PermissionsPort` (AppKit/SkyLight/DisplayServices/TCC/Vision) | macOS 27.3 arm64 |
 | 13 | `garyd` | Headless Hyper key, global hotkey, and live theme bus daemon | macOS 27.3 arm64 |
 | 14 | `gary` | Single executable composition root (`MacosPlatform` instantiation, CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app`) | macOS 27.3 arm64 |
-| test | `gary-tear` | 6 `tear-host` Tear models served from one binary (`shell-surfaces`, `shell-deep`, `shell-boot`, `socket-race`, `daemon-core`, and `shell-driver` for native `GaryPlugin` widgets), run via `just tear` | pure Rust (dev/test) |
+| test | `gary-tear` | 6 `tear-host` Tear models served from one binary (`shell-surfaces`, `shell-deep`, `shell-boot`, `socket-race`, `daemon-core`, and `shell-driver` for native `GaryPlugin` plugins), run via `just tear` | pure Rust (dev/test) |
 
 `gary-shell::headless` runs Rune's layout, text shaping, and `CpuPainter` CPU rasterizer in-process
 with no GPU, WindowServer, or Screen Recording permission. It is shared by `gary tree`,

@@ -15,11 +15,12 @@ use std::time::Duration;
 use gary_config::GaryPaths;
 use gary_core::Event;
 use gary_plugin_sdk::{
-    AsyncResult, BarPill, CapabilityName, Effect, GaryPlugin, Input, InvariantViolation, Label,
-    MediaKey, Millis, RequestId, Runtime, Surface, SurfaceEvent, Topics, Ui, manifest_for,
+    AsyncResult, CapabilityName, Effect, GaryPlugin, Input, InvariantViolation, Label, MediaKey,
+    MenuBarItem, Millis, PluginPresence, RequestId, Runtime, Surface, SurfaceEvent, Topics, Ui,
+    manifest_for,
 };
 use gary_protocol::{Request, Response};
-use gary_shell::{BuiltinWidget, OverlayCommand, ShellDriver, ShellDriverConfig};
+use gary_shell::{BuiltinPlugin, OverlayCommand, ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     DisplayId, DisplayInfo, Instant, MediaKeyEvent, Modifiers, Pid, Platform, PluginId, PluginKind,
@@ -39,8 +40,8 @@ fn temp_paths(tag: &str) -> GaryPaths {
     GaryPaths::under_root(&root)
 }
 
-fn builtin<P: GaryPlugin>() -> BuiltinWidget {
-    BuiltinWidget {
+fn builtin<P: GaryPlugin>() -> BuiltinPlugin {
+    BuiltinPlugin {
         manifest: manifest_for::<P>().expect("valid manifest"),
         instantiate: || Ok(Box::new(Runtime::<P>::new_slot()?)),
     }
@@ -96,7 +97,7 @@ impl GaryPlugin for StatefulWidget {
     const CAPABILITIES: &'static [CapabilityName] = &[CapabilityName::WiFi, CapabilityName::Power];
     const SUBSCRIBES: &'static [TopicCapability] =
         &[TopicCapability::try_new(CapabilityName::WiFi).expect("wifi")];
-    const SURFACES: &'static [Surface] = &[Surface::Bar, Surface::Popover];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
     const MEDIA_KEYS: &'static [MediaKey] = &[MediaKey::Play];
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
@@ -138,7 +139,7 @@ impl GaryPlugin for StatefulWidget {
         let mut effects = Vec::new();
         match input {
             Input::Action(StatefulEv::TogglePopover) => {
-                effects.push(Effect::SurfaceToggle(Surface::Popover));
+                effects.push(Effect::SurfaceToggle(Surface::Panel));
             }
             Input::Action(StatefulEv::Scrolled(delta)) => {
                 state.scrolls += delta;
@@ -175,11 +176,11 @@ impl GaryPlugin for StatefulWidget {
                 state.last_media = Some(ev.key);
                 effects.push(Effect::LogInfo(format!("media-key:{}", ev.key.as_str())));
             }
-            Input::Surface(SurfaceEvent::Opened(Surface::Popover)) => {
+            Input::Surface(SurfaceEvent::Opened(Surface::Panel)) => {
                 state.popover_open = true;
                 effects.push(Effect::LogInfo("popover-opened".to_owned()));
             }
-            Input::Surface(SurfaceEvent::Closed(Surface::Popover)) => {
+            Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
                 state.popover_open = false;
                 effects.push(Effect::LogInfo("popover-closed".to_owned()));
             }
@@ -214,9 +215,9 @@ impl GaryPlugin for StatefulWidget {
 
     fn render(state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
         match surface {
-            Surface::Bar => {
-                ui.bar_pill(
-                    BarPill::new("Stateful")
+            Surface::MenuBarItem => {
+                ui.menu_bar_item(
+                    MenuBarItem::new("Stateful")
                         .active(state.popover_open)
                         .on_press(StatefulEv::TogglePopover)
                         .on_scroll(|dy| StatefulEv::Scrolled(if dy >= 0.0 { 1 } else { -1 })),
@@ -231,8 +232,8 @@ impl GaryPlugin for StatefulWidget {
                     },
                 );
             }
-            Surface::Popover => {
-                ui.popover(260.0, |ui| {
+            Surface::Panel => {
+                ui.panel(260.0, |ui| {
                     ui.list_row(
                         gary_plugin_sdk::ListRow::new("arm-timer").on_press(StatefulEv::ArmTimer),
                     );
@@ -270,7 +271,7 @@ impl GaryPlugin for BadBootWidget {
     const NAME: &'static str = "Bad Boot";
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [TopicCapability] = &[];
-    const SURFACES: &'static [Surface] = &[Surface::Bar];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         ((), Vec::new())
@@ -309,7 +310,7 @@ impl GaryPlugin for FloodTimerWidget {
     const NAME: &'static str = "Flood";
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [TopicCapability] = &[];
-    const SURFACES: &'static [Surface] = &[Surface::Bar];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         (0, Vec::new())
@@ -342,8 +343,8 @@ impl GaryPlugin for FloodTimerWidget {
     }
 
     fn render(_state: &Self::State, surface: Surface, _topics: &Topics, ui: &mut Ui<Self::Event>) {
-        if surface == Surface::Bar {
-            ui.bar_pill(BarPill::new("Flood").on_press(()), |ui| {
+        if surface == Surface::MenuBarItem {
+            ui.menu_bar_item(MenuBarItem::new("Flood").on_press(()), |ui| {
                 ui.label(Label::new("flood"));
             });
         }
@@ -804,7 +805,7 @@ impl GaryPlugin for OverBudgetWidget {
     const NAME: &'static str = "Over Budget";
     const CAPABILITIES: &'static [CapabilityName] = &[];
     const SUBSCRIBES: &'static [TopicCapability] = &[];
-    const SURFACES: &'static [Surface] = &[Surface::Bar];
+    const PRESENCE: PluginPresence = PluginPresence::MenuBarItem;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         let effects = (0..65u32)
