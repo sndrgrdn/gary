@@ -71,7 +71,7 @@ Every source of nondeterminism is an explicit input.
 
 ## Rust
 
-- Edition 2024, pinned toolchain (`1.100.1`), default `rustfmt`. `scripts/check` runs clippy with
+- Edition 2024, pinned toolchain (`1.100.1`), default `rustfmt`. `just check` runs clippy with
   `-D warnings` under the workspace lints.
 - **No panics outside tests.** No `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!`, slice indexing,
   or checked-failure arithmetic on reachable input. Return `Option`/`Result` or make the case
@@ -108,6 +108,7 @@ Simulated platform support sits behind `sim` / `test-support` features and never
 
 ## Verification
 
-- `scripts/check` is the single gate: fmt, file size, clippy (`--all-features` and shipped config),
-  tests, doc tests, and `git diff --check`. Run `scripts/check -p <crate>` while owning one crate.
-- `just tear` runs `PBT_PROFILE=nightly` Tear properties and the 500-run Tear model suite (`crates/gary-tear`).
+`Justfile` is the single entry point for build, check, test, Tear, and Tart VM commands.
+
+- Run `just check` before reporting (`just check -p <crate>` while owning one crate).
+- Run `just tear` for nightly Tear properties and the 500-run model suite (`crates/gary-tear`).

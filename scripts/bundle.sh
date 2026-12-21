@@ -24,14 +24,7 @@ elif [[ "${1:-}" == "--soak" ]]; then
     CARGO_FLAGS=(--profile soak)
 fi
 
-PKGS=(-p gary -p garyd)
-if command -v mbx >/dev/null 2>&1; then
-    mbx build "${CARGO_FLAGS[@]}" "${PKGS[@]}"
-elif command -v mise >/dev/null 2>&1; then
-    mise exec -- cargo build "${CARGO_FLAGS[@]}" "${PKGS[@]}"
-else
-    cargo build "${CARGO_FLAGS[@]}" "${PKGS[@]}"
-fi
+cargo build "${CARGO_FLAGS[@]}" -p gary -p garyd
 
 APP=build/Gary.app
 rm -rf "$APP"

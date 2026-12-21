@@ -1,24 +1,24 @@
 build:
-    mise exec -- mbx build --workspace
+    cargo build --workspace
 
-# Formatting, code shape, clippy, and every test (mbx + cargo-nextest).
+# Formatting, code shape, clippy, and every test.
 check *args:
     scripts/check {{args}}
 
-# Every test across the workspace with all features via cargo-nextest + mbx.
+# Every test across the workspace with all features.
 test *args:
-    mise exec -- mbx nextest run --locked --workspace --all-features {{args}}
+    cargo nextest run --locked --workspace --all-features {{args}}
 
 # Run Tear property tests (nightly profile) and 500-run Tear model suite.
 tear *args:
-    PBT_PROFILE=nightly mise exec -- mbx nextest run --locked --workspace --all-features
-    mise exec -- mbx build -p gary-tear
+    PBT_PROFILE=nightly cargo nextest run --locked --workspace --all-features
+    cargo build -p gary-tear
     bunx --bun @anomaly/tear test --host target/debug/gary-tear --masks run --runs 500 {{args}}
 
 # Inspect Mr. Boxington cache savings and last build critical path.
 build-stats:
-    mise exec -- mbx stats
-    mise exec -- mbx analyze
+    mbx stats
+    mbx analyze
 
 # Live macOS 27 Tart VM verification harness (never touches the desk Mac).
 vm-setup:
