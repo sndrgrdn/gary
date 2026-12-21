@@ -8,8 +8,7 @@ use rune::{Align, Color, El, TextStyle, TxHandler, WheelHandler, col, el, row, t
 use crate::error::WasmError;
 use crate::icons::render_icon;
 use crate::slot::gary::plugin::ui;
-
-const MAX_TREE_DEPTH: usize = 64;
+use crate::slot::{MAX_TREE_DEPTH, ValidatedTree};
 
 /// Callback invoked by Rune interactive controls when a Wasm UI event fires.
 pub type UiEventSink = Rc<dyn Fn(ui::UiEvent)>;
@@ -61,14 +60,14 @@ fn map_weight(weight: Option<ui::Weight>) -> f32 {
 }
 
 /// Lowers `tree` into a static (non-interactive) Rune [`El`] styled with `tokens`.
-pub fn render_tree_to_el(tokens: &ThemeTokens, tree: &ui::Tree) -> Result<El, WasmError> {
+pub fn render_tree_to_el(tokens: &ThemeTokens, tree: &ValidatedTree) -> Result<El, WasmError> {
     render_tree_to_el_interactive(tokens, tree, None)
 }
 
 /// Lowers `tree` into a Rune [`El`] styled with `tokens`, wiring UI events to `on_event` when set.
 pub fn render_tree_to_el_interactive(
     tokens: &ThemeTokens,
-    tree: &ui::Tree,
+    tree: &ValidatedTree,
     on_event: Option<UiEventSink>,
 ) -> Result<El, WasmError> {
     render_node(tokens, tree, tree.root, 0, on_event.as_ref())
@@ -408,7 +407,7 @@ mod tests {
     #[test]
     fn lowers_valid_popover_and_rejects_out_of_bounds_node() {
         let tokens = ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()));
-        let valid = ui::Tree {
+        let valid = ValidatedTree::parse(ui::Tree {
             nodes: vec![
                 ui::Node::PanelHeader(ui::PanelHeaderProps {
                     title: "Sound".to_owned(),
@@ -429,7 +428,8 @@ mod tests {
                 }),
             ],
             root: 2,
-        };
+        })
+        .expect("valid tree");
         assert!(render_tree_to_el(&tokens, &valid).is_ok());
 
         let invalid = ui::Tree {
@@ -437,7 +437,7 @@ mod tests {
             root: 99,
         };
         assert!(matches!(
-            render_tree_to_el(&tokens, &invalid),
+            ValidatedTree::parse(invalid),
             Err(WasmError::InvalidTree(_))
         ));
     }

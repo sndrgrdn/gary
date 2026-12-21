@@ -13,6 +13,18 @@ use gary_wasm::{HostCommand, UiEvent, UiEventSink, WasmEngine, WasmPluginSlot};
 
 use crate::driver::{LoadedVm, ManifestBindings, ShellDriver, SlotRuntime};
 
+fn push_wasm_ui_event(
+    queue: &Rc<RefCell<Vec<(SlotKey, UiEvent)>>>,
+    wake: &Option<Arc<dyn Fn() + Send + Sync>>,
+    slot: SlotKey,
+    ev: UiEvent,
+) {
+    queue.borrow_mut().push((slot, ev));
+    if let Some(cb) = wake {
+        cb();
+    }
+}
+
 impl ShellDriver {
     /// Installs a wake callback fired whenever a live Wasm UI control queues an event.
     pub fn set_ui_wake(&mut self, wake: Arc<dyn Fn() + Send + Sync>) {
@@ -21,26 +33,29 @@ impl ShellDriver {
 
     /// Queues a Wasm UI event to be dispatched on the next flush/frame turn.
     pub fn enqueue_wasm_ui_event(&mut self, slot: SlotKey, ev: UiEvent) {
-        self.wasm_ui_queue.borrow_mut().push((slot, ev));
-        if let Some(ref wake) = self.ui_wake {
-            wake();
-        }
+        push_wasm_ui_event(&self.wasm_ui_queue, &self.ui_wake, slot, ev);
     }
 
     pub(crate) fn wasm_event_sink(&self, slot: &SlotKey) -> UiEventSink {
         let queue = Rc::clone(&self.wasm_ui_queue);
         let slot_key = slot.clone();
         let wake = self.ui_wake.clone();
-        Rc::new(move |ev| {
-            queue.borrow_mut().push((slot_key.clone(), ev));
-            if let Some(ref cb) = wake {
-                cb();
-            }
-        })
+        Rc::new(move |ev| push_wasm_ui_event(&queue, &wake, slot_key.clone(), ev))
     }
 
     pub(crate) fn clear_wasm_timers_for(&mut self, slot: &SlotKey) {
         self.wasm_timers.retain(|(owner, _), _| owner != slot);
+    }
+
+    fn fail_wasm_start(
+        &mut self,
+        slot: SlotKey,
+        vm: VmId,
+        reason: String,
+        next: &mut VecDeque<Event>,
+    ) {
+        self.evict_loaded_slot(&slot, next);
+        next.push_back(Event::VmFailed { slot, vm, reason });
     }
 
     pub(crate) fn start_wasm_slot(
@@ -52,12 +67,12 @@ impl ShellDriver {
         next: &mut VecDeque<Event>,
     ) {
         let Some(root) = self.plugin_roots.get(&slot.plugin).cloned() else {
-            self.evict_loaded_slot(&slot, next);
-            next.push_back(Event::VmFailed {
+            self.fail_wasm_start(
                 slot,
-                vm: vm_id,
-                reason: "plugin root directory not found".to_owned(),
-            });
+                vm_id,
+                "plugin root directory not found".to_owned(),
+                next,
+            );
             return;
         };
         let wasm_path = root.join(&desired.entry_point);
@@ -66,12 +81,7 @@ impl ShellDriver {
             match WasmEngine::with_cache_dir(Some(&cache_dir)) {
                 Ok(engine) => self.wasm_engine = Some(engine),
                 Err(err) => {
-                    self.evict_loaded_slot(&slot, next);
-                    next.push_back(Event::VmFailed {
-                        slot,
-                        vm: vm_id,
-                        reason: err.to_string(),
-                    });
+                    self.fail_wasm_start(slot, vm_id, err.to_string(), next);
                     return;
                 }
             }
@@ -89,23 +99,13 @@ impl ShellDriver {
         ) {
             Ok(s) => s,
             Err(err) => {
-                self.evict_loaded_slot(&slot, next);
-                next.push_back(Event::VmFailed {
-                    slot,
-                    vm: vm_id,
-                    reason: err.to_string(),
-                });
+                self.fail_wasm_start(slot, vm_id, err.to_string(), next);
                 return;
             }
         };
 
         if let Err(err) = wasm_slot.seed_platform_topics(None) {
-            self.evict_loaded_slot(&slot, next);
-            next.push_back(Event::VmFailed {
-                slot,
-                vm: vm_id,
-                reason: err.to_string(),
-            });
+            self.fail_wasm_start(slot, vm_id, err.to_string(), next);
             return;
         }
         let boot_cmds = wasm_slot.drain_commands();
@@ -168,17 +168,12 @@ impl ShellDriver {
         next: &mut VecDeque<Event>,
     ) {
         for cmd in commands {
+            let toggle = matches!(&cmd, HostCommand::ScreenToggle(_));
             match cmd {
-                HostCommand::ScreenSummon(surface) => {
+                HostCommand::ScreenSummon(surface) | HostCommand::ScreenToggle(surface) => {
                     if let Ok(surf) = SurfaceName::parse(&surface) {
                         let addr = SurfaceAddress::new(slot.plugin.clone(), surf);
-                        self.handle_surface_request(now, slot, addr, false, next);
-                    }
-                }
-                HostCommand::ScreenToggle(surface) => {
-                    if let Ok(surf) = SurfaceName::parse(&surface) {
-                        let addr = SurfaceAddress::new(slot.plugin.clone(), surf);
-                        self.handle_surface_request(now, slot, addr, true, next);
+                        self.handle_surface_request(now, slot, addr, toggle, next);
                     }
                 }
                 HostCommand::ScreenHide(surface) => {

@@ -193,7 +193,7 @@ impl Platform for FakePlatform {
         self.mutate_record(|g| g.desktop.set_brightness(display, level))
     }
     fn set_menubar_hidden(&self, hidden: bool) -> bool {
-        self.mutate_record(|g| g.desktop.set_menubar_hidden(hidden))
+        self.mutate_record(|_| FakeMutation::SetMenuBarHidden(hidden))
     }
     fn get_dock_autohide(&self) -> Option<bool> {
         self.with_state(|g| g.desktop.dock_autohide)
@@ -202,10 +202,10 @@ impl Platform for FakePlatform {
         self.mutate_record(|g| g.desktop.set_dock_autohide(enabled))
     }
     fn set_dock_reserve(&self, reserve: Option<(DockEdge, f64)>) -> bool {
-        self.mutate_record(|g| g.desktop.set_dock_reserve(reserve))
+        self.mutate_record(|_| FakeMutation::SetDockReserve(reserve))
     }
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
-        desktop::rasterize_symbol(name, point_size, scale)
+        desktop::fake_raster(!name.is_empty(), point_size, scale, 128, 255)
     }
     fn rasterize_app_icon(
         &self,
@@ -213,7 +213,13 @@ impl Platform for FakePlatform {
         point_size: f64,
         scale: usize,
     ) -> Option<RasterImage> {
-        desktop::rasterize_app_icon(app_path, point_size, scale)
+        desktop::fake_raster(
+            !app_path.as_os_str().is_empty(),
+            point_size,
+            scale,
+            512,
+            200,
+        )
     }
     fn system_snapshot(&self) -> SystemSnapshot {
         system::system_snapshot()
@@ -248,7 +254,7 @@ impl Platform for FakePlatform {
     }
     fn audio_snapshot(&self) -> AudioSnapshot {
         self.with_state(|g| g.audio.snapshot())
-            .unwrap_or_else(|| media::audio_snapshot_for(0.5, false))
+            .unwrap_or_else(|| AudioState::default().snapshot())
     }
     fn set_audio_volume(&self, scope: AudioScope, volume: f32) -> bool {
         self.mutate_record(|g| g.audio.set_volume(scope, volume))
@@ -567,11 +573,11 @@ mod tests {
         ] {
             assert!(fake.set_brightness(None, raw));
             assert!(fake.set_audio_volume(AudioScope::Output, raw));
+            assert!(fake.set_audio_volume(AudioScope::Input, raw));
+            let snap = fake.audio_snapshot();
             assert_eq!(fake.get_brightness(None), Some(expected));
-            assert_eq!(
-                fake.audio_snapshot().output.and_then(|o| o.volume),
-                Some(expected)
-            );
+            assert_eq!(snap.output.and_then(|o| o.volume), Some(expected));
+            assert_eq!(snap.input.and_then(|i| i.volume), Some(expected));
             assert!(fake.check_invariants().is_ok());
         }
     }
@@ -603,19 +609,30 @@ mod tests {
             gens::tuple((scope, hostile_f32_gen())),
             |_cx, (scope, raw)| {
                 let fake = FakePlatform::new();
+                let before = fake.audio_snapshot();
                 assert!(fake.set_audio_volume(scope, raw));
                 prop_assert!(fake.check_invariants().is_ok());
 
-                let stored = fake
-                    .audio_snapshot()
-                    .output
-                    .and_then(|o| o.volume)
-                    .expect("output volume present");
+                let after = fake.audio_snapshot();
+                let (stored, other_before, other_after) = match scope {
+                    AudioScope::Output => (
+                        after.output.and_then(|o| o.volume),
+                        before.input.and_then(|i| i.volume),
+                        after.input.and_then(|i| i.volume),
+                    ),
+                    AudioScope::Input => (
+                        after.input.and_then(|i| i.volume),
+                        before.output.and_then(|o| o.volume),
+                        after.output.and_then(|o| o.volume),
+                    ),
+                };
+                let stored = stored.expect("scoped volume present");
                 prop_assert!(stored.is_finite() && (0.0..=1.0).contains(&stored));
                 prop_assert_eq!(stored, clamp_unit(raw));
                 if !raw.is_finite() {
                     prop_assert_eq!(stored, 0.0);
                 }
+                prop_assert_eq!(other_after, other_before);
 
                 let mutations = fake.take_mutations();
                 prop_assert_eq!(mutations, vec![FakeMutation::SetAudioVolume(scope, stored)]);
@@ -640,7 +657,25 @@ mod tests {
                         let _ = fake.set_audio_volume(scope, v);
                     }
                     Op::SetMuted(scope, muted) => {
-                        let _ = fake.set_audio_muted(scope, muted);
+                        let before = fake.audio_snapshot();
+                        prop_assert!(fake.set_audio_muted(scope, muted));
+                        let after = fake.audio_snapshot();
+                        match scope {
+                            AudioScope::Output => {
+                                prop_assert_eq!(after.output.and_then(|o| o.muted), Some(muted));
+                                prop_assert_eq!(
+                                    after.input.and_then(|i| i.muted),
+                                    before.input.and_then(|i| i.muted)
+                                );
+                            }
+                            AudioScope::Input => {
+                                prop_assert_eq!(after.input.and_then(|i| i.muted), Some(muted));
+                                prop_assert_eq!(
+                                    after.output.and_then(|o| o.muted),
+                                    before.output.and_then(|o| o.muted)
+                                );
+                            }
+                        }
                     }
                     Op::WriteClipboardText(text) => {
                         prop_assert!(fake.write_clipboard_text(&text));

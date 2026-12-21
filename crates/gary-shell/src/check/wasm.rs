@@ -8,7 +8,7 @@ use gary_config::{PluginManifest, Theme};
 use gary_types::{CapabilityName, Platform, PluginKind, SlotKey};
 use gary_ui::ThemeTokens;
 use gary_wasm::{
-    ClockSnapshot, MediaKey, MediaKeyEvent, Modifiers, SurfaceEvent, UiTree, WasmEngine,
+    ClockSnapshot, MediaKey, MediaKeyEvent, Modifiers, SurfaceEvent, ValidatedTree, WasmEngine,
     WasmPluginSlot, render_tree_to_el,
 };
 use rune::{Cx, El, col, text};
@@ -28,7 +28,7 @@ pub(super) struct WasmCheckCx<'a> {
 }
 
 struct WasmPreviewState {
-    tree: UiTree,
+    tree: ValidatedTree,
     theme: Theme,
 }
 
@@ -49,6 +49,21 @@ fn deterministic_clock() -> ClockSnapshot {
         second: 0,
         text: "09:41".to_owned(),
         formatted: "09:41".to_owned(),
+    }
+}
+
+fn render_or_record_error(
+    slot: &mut WasmPluginSlot,
+    slot_key: &SlotKey,
+    surface_name: &str,
+    errors: &mut Vec<String>,
+) -> Option<Option<ValidatedTree>> {
+    match slot.render(surface_name) {
+        Ok(t) => Some(t),
+        Err(err) => {
+            errors.push(format!("{slot_key} render({surface_name}) failed: {err}"));
+            None
+        }
     }
 }
 
@@ -112,14 +127,10 @@ pub(super) fn check_wasm_slot(
                 ));
                 continue;
             }
-            let mut rendered_tree = match slot.render(&surface_name) {
-                Ok(t) => t,
-                Err(err) => {
-                    cx.report
-                        .errors
-                        .push(format!("{slot_key} render({surface_name}) failed: {err}"));
-                    continue;
-                }
+            let Some(mut rendered_tree) =
+                render_or_record_error(&mut slot, &slot_key, &surface_name, &mut cx.report.errors)
+            else {
+                continue;
             };
             if rendered_tree.is_none() && surface_name == "osd" {
                 if let Err(err) = slot.on_media_key(MediaKeyEvent {
@@ -132,22 +143,17 @@ pub(super) fn check_wasm_slot(
                     ));
                     continue;
                 }
-                rendered_tree = match slot.render(&surface_name) {
-                    Ok(t) => t,
-                    Err(err) => {
-                        cx.report
-                            .errors
-                            .push(format!("{slot_key} render({surface_name}) failed: {err}"));
-                        continue;
-                    }
+                let Some(retried) = render_or_record_error(
+                    &mut slot,
+                    &slot_key,
+                    &surface_name,
+                    &mut cx.report.errors,
+                ) else {
+                    continue;
                 };
+                rendered_tree = retried;
             }
-            let new_errs: Vec<&str> = slot
-                .error_logs()
-                .iter()
-                .skip(before_errs)
-                .map(String::as_str)
-                .collect();
+            let new_errs: Vec<&str> = slot.error_logs().into_iter().skip(before_errs).collect();
             if !new_errs.is_empty() {
                 for msg in new_errs {
                     cx.report

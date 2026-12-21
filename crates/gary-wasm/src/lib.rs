@@ -18,7 +18,7 @@ pub use slot::gary::plugin::events::{
     MediaKey, MediaKeyEvent, Modifiers, SurfaceEvent, TopicUpdate,
 };
 pub use slot::gary::plugin::ui::{Tree as UiTree, UiEvent};
-pub use slot::{HostCommand, WasmEngine, WasmPluginSlot};
+pub use slot::{HostCommand, ValidatedTree, WasmEngine, WasmPluginSlot};
 
 pub(crate) fn clamp_unit(value: f32) -> f32 {
     if value.is_finite() {

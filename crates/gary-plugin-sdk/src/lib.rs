@@ -37,9 +37,22 @@ pub use ui::{
 #[macro_export]
 macro_rules! export_plugin {
     ($plugin_ty:ty) => {
-        #[allow(unsafe_code)]
+        #[allow(unsafe_code, clippy::disallowed_types)]
         mod __gary_plugin_export {
             use super::*;
+
+            thread_local! {
+                static RUNTIME: ::std::cell::RefCell<Option<$crate::Runtime<$plugin_ty>>> =
+                    const { ::std::cell::RefCell::new(None) };
+            }
+
+            fn with_runtime<R>(f: impl FnOnce(&mut $crate::Runtime<$plugin_ty>) -> R) -> R {
+                RUNTIME.with(|slot| {
+                    let mut borrowed = slot.borrow_mut();
+                    let rt = borrowed.get_or_insert_with($crate::Runtime::new);
+                    f(rt)
+                })
+            }
 
             struct Component;
 
@@ -47,27 +60,39 @@ macro_rules! export_plugin {
                 fn render(
                     surface: String,
                 ) -> Option<$crate::__wasm_bridge::gary::plugin::ui::Tree> {
-                    $crate::__wasm_bridge::dispatch_render::<$plugin_ty>(surface)
+                    with_runtime(|rt| {
+                        $crate::__wasm_bridge::dispatch_render::<$plugin_ty>(rt, surface)
+                    })
                 }
 
                 fn on_topic(update: $crate::__wasm_bridge::gary::plugin::events::TopicUpdate) {
-                    $crate::__wasm_bridge::dispatch_on_topic::<$plugin_ty>(update);
+                    with_runtime(|rt| {
+                        $crate::__wasm_bridge::dispatch_on_topic::<$plugin_ty>(rt, update);
+                    });
                 }
 
                 fn on_ui_event(ev: $crate::__wasm_bridge::gary::plugin::ui::UiEvent) {
-                    $crate::__wasm_bridge::dispatch_on_ui_event::<$plugin_ty>(ev);
+                    with_runtime(|rt| {
+                        $crate::__wasm_bridge::dispatch_on_ui_event::<$plugin_ty>(rt, ev);
+                    });
                 }
 
                 fn on_media_key(ev: $crate::__wasm_bridge::gary::plugin::events::MediaKeyEvent) {
-                    $crate::__wasm_bridge::dispatch_on_media_key::<$plugin_ty>(ev);
+                    with_runtime(|rt| {
+                        $crate::__wasm_bridge::dispatch_on_media_key::<$plugin_ty>(rt, ev);
+                    });
                 }
 
                 fn on_surface(ev: $crate::__wasm_bridge::gary::plugin::events::SurfaceEvent) {
-                    $crate::__wasm_bridge::dispatch_on_surface::<$plugin_ty>(ev);
+                    with_runtime(|rt| {
+                        $crate::__wasm_bridge::dispatch_on_surface::<$plugin_ty>(rt, ev);
+                    });
                 }
 
                 fn on_timer(token: u64) {
-                    $crate::__wasm_bridge::dispatch_on_timer::<$plugin_ty>(token);
+                    with_runtime(|rt| {
+                        $crate::__wasm_bridge::dispatch_on_timer::<$plugin_ty>(rt, token);
+                    });
                 }
             }
 

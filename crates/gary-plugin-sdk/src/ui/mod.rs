@@ -43,7 +43,7 @@ impl<E: Clone> Ui<E> {
 
     fn alloc_action(&mut self, binding: ActionBinding<E>) -> ActionId {
         let id = self.next_action_id;
-        self.next_action_id = self.next_action_id.wrapping_add(1);
+        self.next_action_id = self.next_action_id.checked_add(1).unwrap_or(1);
         self.actions.insert(id, binding);
         id
     }

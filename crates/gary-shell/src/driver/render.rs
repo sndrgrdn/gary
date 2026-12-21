@@ -225,6 +225,7 @@ impl ShellDriver {
         {
             cx.foreground(rgba_to_rune_color(color));
         }
+        let tokens = gary_ui::ThemeTokens::from_theme(theme);
         let render_sec = |section: BarSection, item_gap: f32| {
             let mut group = rune::row()
                 .key(bar_section_key(section))
@@ -235,8 +236,12 @@ impl ShellDriver {
                 for key in slots {
                     if let Some(loaded) = self.vms.get(key) {
                         let sink = loaded.runtime.is_wasm().then(|| self.wasm_event_sink(key));
-                        group =
-                            group.child(loaded.runtime.render_bar_el(&key.plugin, theme, cx, sink));
+                        group = group.child(loaded.runtime.render_bar_el(
+                            &key.plugin,
+                            &tokens,
+                            cx,
+                            sink,
+                        ));
                     }
                 }
             }

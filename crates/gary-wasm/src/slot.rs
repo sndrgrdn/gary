@@ -1,6 +1,7 @@
 //! Wasmtime Component Model engine, capability-gated host traits, and per-slot plugin instance.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -32,6 +33,50 @@ pub enum HostCommand {
     TimerCancel(u64),
 }
 
+pub(crate) const MAX_TREE_DEPTH: usize = 64;
+
+/// A [`ui::Tree`] verified to be non-empty, in-bounds, acyclic, and within [`MAX_TREE_DEPTH`].
+#[derive(Debug, Clone)]
+pub struct ValidatedTree(ui::Tree);
+
+impl ValidatedTree {
+    /// Parses and validates a raw WIT [`ui::Tree`].
+    pub fn parse(tree: ui::Tree) -> Result<Self, WasmError> {
+        validate_tree(&tree)?;
+        Ok(Self(tree))
+    }
+}
+
+impl Deref for ValidatedTree {
+    type Target = ui::Tree;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogLevel {
+    Info,
+    Warn,
+    Error,
+}
+
+impl LogLevel {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "INFO",
+            Self::Warn => "WARN",
+            Self::Error => "ERROR",
+        }
+    }
+}
+
+struct LogEntry {
+    level: LogLevel,
+    message: String,
+}
+
 struct SlotState {
     wasi: WasiCtx,
     table: ResourceTable,
@@ -40,8 +85,7 @@ struct SlotState {
     holder: String,
     commands: Vec<HostCommand>,
     next_timer_token: u64,
-    logs: Vec<String>,
-    error_logs: Vec<String>,
+    logs: Vec<LogEntry>,
 }
 
 impl SlotState {
@@ -59,7 +103,6 @@ impl SlotState {
             commands: Vec::new(),
             next_timer_token: 1,
             logs: Vec::new(),
-            error_logs: Vec::new(),
         }
     }
 
@@ -106,7 +149,15 @@ fn format_utc_clock(unix: i64, pattern: &str) -> String {
 
 impl audio::Host for SlotState {
     fn latest(&mut self) -> audio::Snapshot {
-        audio_snapshot_to_wit(self.platform.audio_snapshot())
+        if self.allowed_uses.contains(&CapabilityName::Audio) {
+            audio_snapshot_to_wit(self.platform.audio_snapshot())
+        } else {
+            audio::Snapshot {
+                devices: Vec::new(),
+                output: None,
+                input: None,
+            }
+        }
     }
 
     fn set_volume(&mut self, volume: f32, scope: audio::Scope) -> Result<(), String> {
@@ -161,7 +212,13 @@ impl audio::Host for SlotState {
 
 impl brightness::Host for SlotState {
     fn latest(&mut self) -> brightness::Snapshot {
-        brightness_snapshot_to_wit(self.platform.brightness_snapshot())
+        if self.allowed_uses.contains(&CapabilityName::Brightness) {
+            brightness_snapshot_to_wit(self.platform.brightness_snapshot())
+        } else {
+            brightness::Snapshot {
+                displays: Vec::new(),
+            }
+        }
     }
 
     fn set(&mut self, level: f32, display: Option<String>) -> Result<(), String> {
@@ -184,7 +241,17 @@ impl brightness::Host for SlotState {
 
 impl bluetooth::Host for SlotState {
     fn latest(&mut self) -> bluetooth::Snapshot {
-        bluetooth_snapshot_to_wit(self.platform.bluetooth_snapshot())
+        if self.allowed_uses.contains(&CapabilityName::Bluetooth) {
+            bluetooth_snapshot_to_wit(self.platform.bluetooth_snapshot())
+        } else {
+            bluetooth::Snapshot {
+                available: false,
+                permission: String::new(),
+                power: None,
+                devices: Vec::new(),
+                nearby: Vec::new(),
+            }
+        }
     }
 
     fn set_power(&mut self, enabled: bool) -> Result<(), String> {
@@ -244,16 +311,24 @@ impl timer::Host for SlotState {
 
 impl log::Host for SlotState {
     fn info(&mut self, message: String) {
-        self.logs.push(format!("INFO: {message}"));
+        self.logs.push(LogEntry {
+            level: LogLevel::Info,
+            message,
+        });
     }
 
     fn warn(&mut self, message: String) {
-        self.logs.push(format!("WARN: {message}"));
+        self.logs.push(LogEntry {
+            level: LogLevel::Warn,
+            message,
+        });
     }
 
     fn error(&mut self, message: String) {
-        self.logs.push(format!("ERROR: {message}"));
-        self.error_logs.push(message);
+        self.logs.push(LogEntry {
+            level: LogLevel::Error,
+            message,
+        });
     }
 }
 
@@ -301,6 +376,7 @@ impl WasmEngine {
 pub struct WasmPluginSlot {
     store: Store<SlotState>,
     plugin: Plugin,
+    tree_cache: BTreeMap<String, Option<ValidatedTree>>,
 }
 
 impl WasmPluginSlot {
@@ -333,10 +409,14 @@ impl WasmPluginSlot {
         );
         let plugin = Plugin::instantiate(&mut store, &component, &engine.linker)
             .map_err(|e| WasmError::Instantiate(e.to_string()))?;
-        Ok(Self { store, plugin })
+        Ok(Self {
+            store,
+            plugin,
+            tree_cache: BTreeMap::new(),
+        })
     }
 
-    /// Seeds current platform snapshots (and an optional deterministic clock snapshot).
+    /// Seeds platform snapshots allowed by `allowed_uses` (and an optional deterministic clock snapshot).
     pub fn seed_platform_topics(
         &mut self,
         clock: Option<clock::Snapshot>,
@@ -344,27 +424,52 @@ impl WasmPluginSlot {
         if let Some(c) = clock {
             self.on_topic(&events::TopicUpdate::Clock(c))?;
         }
-        let audio = audio_snapshot_to_wit(self.store.data().platform.audio_snapshot());
-        self.on_topic(&events::TopicUpdate::Audio(audio))?;
-        let brightness =
-            brightness_snapshot_to_wit(self.store.data().platform.brightness_snapshot());
-        self.on_topic(&events::TopicUpdate::Brightness(brightness))?;
-        let bluetooth = bluetooth_snapshot_to_wit(self.store.data().platform.bluetooth_snapshot());
-        self.on_topic(&events::TopicUpdate::Bluetooth(bluetooth))?;
+        let has_audio = self
+            .store
+            .data()
+            .allowed_uses
+            .contains(&CapabilityName::Audio);
+        let has_brightness = self
+            .store
+            .data()
+            .allowed_uses
+            .contains(&CapabilityName::Brightness);
+        let has_bluetooth = self
+            .store
+            .data()
+            .allowed_uses
+            .contains(&CapabilityName::Bluetooth);
+        if has_audio {
+            let audio = audio_snapshot_to_wit(self.store.data().platform.audio_snapshot());
+            self.on_topic(&events::TopicUpdate::Audio(audio))?;
+        }
+        if has_brightness {
+            let brightness =
+                brightness_snapshot_to_wit(self.store.data().platform.brightness_snapshot());
+            self.on_topic(&events::TopicUpdate::Brightness(brightness))?;
+        }
+        if has_bluetooth {
+            let bluetooth =
+                bluetooth_snapshot_to_wit(self.store.data().platform.bluetooth_snapshot());
+            self.on_topic(&events::TopicUpdate::Bluetooth(bluetooth))?;
+        }
         Ok(())
     }
 
-    /// Renders `surface` and validates node bounds and acyclicity.
-    pub fn render(&mut self, surface: &str) -> Result<Option<ui::Tree>, WasmError> {
+    /// Renders `surface` (returning the cached validated tree when no input events occurred).
+    pub fn render(&mut self, surface: &str) -> Result<Option<ValidatedTree>, WasmError> {
+        if let Some(cached) = self.tree_cache.get(surface) {
+            return Ok(cached.clone());
+        }
         let maybe_tree = self
             .plugin
             .gary_plugin_lifecycle()
             .call_render(&mut self.store, surface)
             .map_err(|e| WasmError::Call(e.to_string()))?;
-        if let Some(ref tree) = maybe_tree {
-            validate_tree(tree)?;
-        }
-        Ok(maybe_tree)
+        let validated = maybe_tree.map(ValidatedTree::parse).transpose()?;
+        self.tree_cache
+            .insert(surface.to_owned(), validated.clone());
+        Ok(validated)
     }
 
     /// Verifies host-side slot state invariants.
@@ -372,22 +477,11 @@ impl WasmPluginSlot {
         let data = self.store.data();
         ensure(data.next_timer_token >= 1, "WasmPluginSlot", || {
             format!("next_timer_token {} < 1", data.next_timer_token)
-        })?;
-        ensure(
-            data.error_logs.len() <= data.logs.len(),
-            "WasmPluginSlot",
-            || {
-                format!(
-                    "error_logs ({}) exceeds logs ({})",
-                    data.error_logs.len(),
-                    data.logs.len()
-                )
-            },
-        )?;
-        Ok(())
+        })
     }
 
     pub fn on_topic(&mut self, update: &events::TopicUpdate) -> Result<(), WasmError> {
+        self.tree_cache.clear();
         self.plugin
             .gary_plugin_lifecycle()
             .call_on_topic(&mut self.store, update)
@@ -395,6 +489,7 @@ impl WasmPluginSlot {
     }
 
     pub fn on_ui_event(&mut self, ev: ui::UiEvent) -> Result<(), WasmError> {
+        self.tree_cache.clear();
         self.plugin
             .gary_plugin_lifecycle()
             .call_on_ui_event(&mut self.store, ev)
@@ -402,6 +497,7 @@ impl WasmPluginSlot {
     }
 
     pub fn on_media_key(&mut self, ev: events::MediaKeyEvent) -> Result<(), WasmError> {
+        self.tree_cache.clear();
         self.plugin
             .gary_plugin_lifecycle()
             .call_on_media_key(&mut self.store, ev)
@@ -409,6 +505,7 @@ impl WasmPluginSlot {
     }
 
     pub fn on_surface(&mut self, ev: &events::SurfaceEvent) -> Result<(), WasmError> {
+        self.tree_cache.clear();
         self.plugin
             .gary_plugin_lifecycle()
             .call_on_surface(&mut self.store, ev)
@@ -416,6 +513,7 @@ impl WasmPluginSlot {
     }
 
     pub fn on_timer(&mut self, token: u64) -> Result<(), WasmError> {
+        self.tree_cache.clear();
         self.plugin
             .gary_plugin_lifecycle()
             .call_on_timer(&mut self.store, token)
@@ -426,16 +524,25 @@ impl WasmPluginSlot {
         std::mem::take(&mut self.store.data_mut().commands)
     }
 
-    /// Drains all buffered log lines and clears `error_logs` to preserve `error_logs.len() <= logs.len()`.
+    /// Drains all buffered log lines formatted with their severity prefix.
     pub fn drain_logs(&mut self) -> Vec<String> {
-        let data = self.store.data_mut();
-        data.error_logs.clear();
-        std::mem::take(&mut data.logs)
+        self.store
+            .data_mut()
+            .logs
+            .drain(..)
+            .map(|entry| format!("{}: {}", entry.level.as_str(), entry.message))
+            .collect()
     }
 
     #[must_use]
-    pub fn error_logs(&self) -> &[String] {
-        &self.store.data().error_logs
+    pub fn error_logs(&self) -> Vec<&str> {
+        self.store
+            .data()
+            .logs
+            .iter()
+            .filter(|entry| entry.level == LogLevel::Error)
+            .map(|entry| entry.message.as_str())
+            .collect()
     }
 }
 
@@ -450,31 +557,54 @@ fn validate_tree(tree: &ui::Tree) -> Result<(), WasmError> {
             tree.nodes.len()
         )));
     }
-    let mut visiting = BTreeSet::new();
-    let mut visited = BTreeSet::new();
-    validate_node(tree, tree.root, &mut visiting, &mut visited)
+    let mut state = vec![0u8; tree.nodes.len()];
+    let _height = validate_node(tree, tree.root, 0, &mut state)?;
+    Ok(())
 }
 
 fn validate_node(
     tree: &ui::Tree,
     id: ui::NodeId,
-    visiting: &mut BTreeSet<ui::NodeId>,
-    visited: &mut BTreeSet<ui::NodeId>,
-) -> Result<(), WasmError> {
-    if visited.contains(&id) {
-        return Ok(());
+    depth: usize,
+    state: &mut [u8],
+) -> Result<usize, WasmError> {
+    if depth > MAX_TREE_DEPTH {
+        return Err(WasmError::InvalidTree(
+            "ui tree nesting exceeded depth limit".to_owned(),
+        ));
     }
-    if !visiting.insert(id) {
-        return Err(WasmError::InvalidTree(format!(
-            "cycle detected at node {id}"
-        )));
-    }
-    let Some(node) = tree.nodes.get(id as usize) else {
+    let idx = id as usize;
+    let Some(mark) = state.get(idx).copied() else {
         return Err(WasmError::InvalidTree(format!(
             "child node {id} out of bounds (len={})",
             tree.nodes.len()
         )));
     };
+    if mark >= 2 {
+        let height = (mark - 2) as usize;
+        if depth + height > MAX_TREE_DEPTH {
+            return Err(WasmError::InvalidTree(
+                "ui tree nesting exceeded depth limit".to_owned(),
+            ));
+        }
+        return Ok(height);
+    }
+    if mark == 1 {
+        return Err(WasmError::InvalidTree(format!(
+            "cycle detected at node {id}"
+        )));
+    }
+    let Some(node) = tree.nodes.get(idx) else {
+        return Err(WasmError::InvalidTree(format!(
+            "child node {id} out of bounds (len={})",
+            tree.nodes.len()
+        )));
+    };
+    if let Some(slot) = state.get_mut(idx) {
+        *slot = 1;
+    }
+    let mut max_child_height = 0usize;
+    let mut has_child = false;
     let children: &[ui::NodeId] = match node {
         ui::Node::BarPill(p) => &p.children,
         ui::Node::Popover(p) => &p.children,
@@ -482,13 +612,17 @@ fn validate_node(
         ui::Node::Row(p) | ui::Node::Col(p) => &p.children,
         ui::Node::PanelHeader(p) => {
             if let Some(trailing) = p.trailing {
-                validate_node(tree, trailing, visiting, visited)?;
+                max_child_height =
+                    max_child_height.max(validate_node(tree, trailing, depth + 1, state)?);
+                has_child = true;
             }
             &[]
         }
         ui::Node::ListRow(p) => {
             if let Some(trailing) = p.trailing {
-                validate_node(tree, trailing, visiting, visited)?;
+                max_child_height =
+                    max_child_height.max(validate_node(tree, trailing, depth + 1, state)?);
+                has_child = true;
             }
             &[]
         }
@@ -504,11 +638,14 @@ fn validate_node(
         | ui::Node::Spacer => &[],
     };
     for child in children {
-        validate_node(tree, *child, visiting, visited)?;
+        max_child_height = max_child_height.max(validate_node(tree, *child, depth + 1, state)?);
+        has_child = true;
     }
-    visiting.remove(&id);
-    visited.insert(id);
-    Ok(())
+    let height = if has_child { max_child_height + 1 } else { 0 };
+    if let Some(slot) = state.get_mut(idx) {
+        *slot = 2u8.saturating_add(height as u8);
+    }
+    Ok(height)
 }
 
 #[cfg(test)]
@@ -558,6 +695,58 @@ mod tests {
             root: 0,
         };
         assert!(validate_tree(&cyclic).is_err());
+
+        let mut deep_nodes = Vec::with_capacity(MAX_TREE_DEPTH + 2);
+        deep_nodes.push(ui::Node::Hairline);
+        for i in 0..=MAX_TREE_DEPTH {
+            deep_nodes.push(ui::Node::Col(ui::StackProps {
+                gap: 0.0,
+                align: None,
+                justify: None,
+                children: vec![i as u32],
+            }));
+        }
+        let too_deep = ui::Tree {
+            root: (deep_nodes.len() - 1) as u32,
+            nodes: deep_nodes,
+        };
+        assert!(validate_tree(&too_deep).is_err());
+
+        let mut dag_nodes = vec![ui::Node::Hairline];
+        for i in 0..10 {
+            dag_nodes.push(ui::Node::Col(ui::StackProps {
+                gap: 0.0,
+                align: None,
+                justify: None,
+                children: vec![i as u32],
+            }));
+        }
+        let shared = 10u32;
+        for i in 0..56 {
+            let child = if i == 0 {
+                shared
+            } else {
+                (dag_nodes.len() - 1) as u32
+            };
+            dag_nodes.push(ui::Node::Col(ui::StackProps {
+                gap: 0.0,
+                align: None,
+                justify: None,
+                children: vec![child],
+            }));
+        }
+        let deep_tail = (dag_nodes.len() - 1) as u32;
+        dag_nodes.push(ui::Node::Col(ui::StackProps {
+            gap: 0.0,
+            align: None,
+            justify: None,
+            children: vec![shared, deep_tail],
+        }));
+        let dag_too_deep = ui::Tree {
+            root: (dag_nodes.len() - 1) as u32,
+            nodes: dag_nodes,
+        };
+        assert!(validate_tree(&dag_too_deep).is_err());
     }
 
     #[tear_pbt::test]

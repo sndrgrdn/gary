@@ -11,10 +11,13 @@ pub use mock::MockHost;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Icon, MediaKeyEvent, Millis, Percent, SurfaceEvent};
+    use crate::domain::{
+        BrightnessSnapshot, DisplayLevel, Icon, MediaKeyEvent, Millis, Percent, SurfaceEvent,
+        Topics,
+    };
     use crate::effects::Effects;
     use crate::plugin::{GaryPlugin, InvariantViolation};
-    use crate::ui::{BarPill, Ui};
+    use crate::ui::{BarPill, StackProps, Ui, UiNode, UiTree};
     use tear_pbt::prelude::*;
 
     #[tear_pbt::test]
@@ -156,5 +159,141 @@ mod tests {
             "expected <= 3 steps, got {err}"
         );
         assert!(err.error.contains("opened then received media key"));
+    }
+
+    #[test]
+    fn alloc_action_wraps_past_zero() {
+        let mut ui = Ui::<()>::new(u32::MAX);
+        ui.bar_pill(
+            BarPill::new("pill").on_press(()).on_middle_press(()),
+            |_| {},
+        );
+        let (_, actions, next_id) = ui.finish();
+        assert_eq!(next_id, 2);
+        let ids: Vec<u32> = actions
+            .registered_events()
+            .into_iter()
+            .map(|ev| match ev {
+                crate::ui::UiEvent::Press(id)
+                | crate::ui::UiEvent::MiddlePress(id)
+                | crate::ui::UiEvent::Scroll { action: id, .. }
+                | crate::ui::UiEvent::Toggle { action: id, .. }
+                | crate::ui::UiEvent::Change { action: id, .. } => id,
+            })
+            .collect();
+        assert!(ids.contains(&u32::MAX));
+        assert!(ids.contains(&1));
+        assert!(!ids.contains(&0));
+    }
+
+    #[test]
+    fn primary_display_prefers_controllable_builtin() {
+        let display = |id: &str, builtin: bool, brightness: Option<f32>| DisplayLevel {
+            id: id.to_owned(),
+            builtin,
+            brightness: brightness.map(Percent::clamped),
+            control: None,
+        };
+
+        let mut topics = Topics {
+            brightness: Some(BrightnessSnapshot {
+                displays: vec![
+                    display("ext-none", false, None),
+                    display("builtin-none", true, None),
+                    display("ext-ok", false, Some(0.5)),
+                    display("builtin-ok", true, Some(0.7)),
+                ],
+            }),
+            ..Topics::default()
+        };
+        assert_eq!(
+            topics.primary_display().map(|d| d.id.as_str()),
+            Some("builtin-ok")
+        );
+
+        topics.brightness = Some(BrightnessSnapshot {
+            displays: vec![
+                display("builtin-none", true, None),
+                display("ext-ok", false, Some(0.5)),
+            ],
+        });
+        assert_eq!(
+            topics.primary_display().map(|d| d.id.as_str()),
+            Some("ext-ok")
+        );
+
+        topics.brightness = Some(BrightnessSnapshot {
+            displays: vec![display("builtin-none", true, None)],
+        });
+        assert_eq!(topics.primary_display(), None);
+    }
+
+    #[test]
+    fn ui_tree_validate_handles_cycles_diamonds_and_depth_cap() {
+        let chain = |depth: usize| {
+            let mut nodes = vec![UiNode::Spacer];
+            for parent in 0..depth {
+                nodes.push(UiNode::Row(StackProps {
+                    gap: 0.0,
+                    align: None,
+                    justify: None,
+                    children: vec![u32::try_from(parent).expect("fits in u32")],
+                }));
+            }
+            UiTree {
+                root: u32::try_from(depth).expect("fits in u32"),
+                nodes,
+            }
+        };
+
+        assert!(chain(64).validate().is_ok());
+        assert!(
+            chain(65)
+                .validate()
+                .expect_err("depth 65 exceeds cap")
+                .contains("depth limit")
+        );
+
+        let cycle = UiTree {
+            root: 0,
+            nodes: vec![UiNode::Row(StackProps {
+                gap: 0.0,
+                align: None,
+                justify: None,
+                children: vec![0],
+            })],
+        };
+        assert!(
+            cycle
+                .validate()
+                .expect_err("cycle must fail")
+                .contains("cycle")
+        );
+
+        let diamond = UiTree {
+            root: 3,
+            nodes: vec![
+                UiNode::Spacer,
+                UiNode::Row(StackProps {
+                    gap: 0.0,
+                    align: None,
+                    justify: None,
+                    children: vec![0],
+                }),
+                UiNode::Col(StackProps {
+                    gap: 0.0,
+                    align: None,
+                    justify: None,
+                    children: vec![0],
+                }),
+                UiNode::Row(StackProps {
+                    gap: 0.0,
+                    align: None,
+                    justify: None,
+                    children: vec![1, 2],
+                }),
+            ],
+        };
+        assert!(diamond.validate().is_ok());
     }
 }

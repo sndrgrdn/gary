@@ -1,8 +1,20 @@
 //! Lucide-style stroke SVG definitions and Rune rasterizer for typed WIT icons.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
 use rune::{Color, El, Pixels, SurfaceFit, SvgRasterOptions, el, svg_rgba_with_options};
 
 use crate::slot::gary::plugin::ui;
+
+const ICON_CACHE_LIMIT: usize = 256;
+
+type IconCacheKey = (u8, u32, [u8; 3]);
+
+thread_local! {
+    static ICON_CACHE: RefCell<BTreeMap<IconCacheKey, Pixels>> =
+        const { RefCell::new(BTreeMap::new()) };
+}
 
 fn linear_channel_to_srgb_u8(c: f32) -> u8 {
     let c = crate::clamp_unit(c);
@@ -14,13 +26,35 @@ fn linear_channel_to_srgb_u8(c: f32) -> u8 {
     (s.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
-fn color_to_srgb_hex(color: Color) -> String {
-    format!(
-        "#{:02x}{:02x}{:02x}",
+fn color_to_srgb_rgb(color: Color) -> [u8; 3] {
+    [
         linear_channel_to_srgb_u8(color.r),
         linear_channel_to_srgb_u8(color.g),
         linear_channel_to_srgb_u8(color.b),
-    )
+    ]
+}
+
+const fn icon_cache_key(icon: ui::Icon) -> u8 {
+    match icon {
+        ui::Icon::SpeakerSlash => 0,
+        ui::Icon::SpeakerWave1 => 1,
+        ui::Icon::SpeakerWave2 | ui::Icon::SpeakerWave3 => 2,
+        ui::Icon::Headphones => 3,
+        ui::Icon::AirplayAudio => 4,
+        ui::Icon::BluetoothWave => 5,
+        ui::Icon::Display => 6,
+        ui::Icon::Iphone => 7,
+        ui::Icon::Mic => 8,
+        ui::Icon::HifiSpeaker => 9,
+        ui::Icon::Checkmark => 10,
+        ui::Icon::SunMax => 11,
+        ui::Icon::SunMin => 12,
+        ui::Icon::Clock => 13,
+        ui::Icon::Wifi => 14,
+        ui::Icon::BatteryFull => 15,
+        ui::Icon::Warning => 16,
+        ui::Icon::Settings => 17,
+    }
 }
 
 fn icon_svg_body(icon: ui::Icon) -> &'static str {
@@ -75,18 +109,37 @@ fn icon_svg_body(icon: ui::Icon) -> &'static str {
 }
 
 pub(crate) fn render_icon(icon: ui::Icon, size: f32, color: Color) -> El {
-    let hex = color_to_srgb_hex(color);
+    let rgb = color_to_srgb_rgb(color);
+    let px = (size * 2.0).round().max(16.0) as u32;
+    let key = (icon_cache_key(icon), px, rgb);
+    let cached = ICON_CACHE.with(|cache| cache.borrow().get(&key).cloned());
+    if let Some(pixels) = cached {
+        return el()
+            .size(size, size)
+            .shrink_by(0.0)
+            .pixels_fit(&pixels, SurfaceFit::Fit);
+    }
+
+    let hex = format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2]);
     let body = icon_svg_body(icon);
     let svg = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{hex}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{body}</svg>"#
     );
-    let px = (size * 2.0).round().max(16.0) as u32;
     let opts = SvgRasterOptions::new(px);
     match svg_rgba_with_options(svg.as_bytes(), &opts) {
-        Ok((w, h, rgba)) => el()
-            .size(size, size)
-            .shrink_by(0.0)
-            .pixels_fit(&Pixels::from_rgba(w, h, rgba), SurfaceFit::Fit),
+        Ok((w, h, rgba)) => {
+            let pixels = Pixels::from_rgba(w, h, rgba);
+            ICON_CACHE.with(|cache| {
+                let mut map = cache.borrow_mut();
+                if map.len() >= ICON_CACHE_LIMIT {
+                    map.clear();
+                }
+                map.insert(key, pixels.clone());
+            });
+            el().size(size, size)
+                .shrink_by(0.0)
+                .pixels_fit(&pixels, SurfaceFit::Fit)
+        }
         Err(_) => el()
             .size((size * 0.6).max(4.0), (size * 0.6).max(4.0))
             .radius(size * 0.3)

@@ -8,12 +8,13 @@ use crate::platform::{
 
 use super::{FakeMutation, clamp_unit};
 
-pub(super) struct AudioState {
+#[derive(Clone, Copy)]
+pub(super) struct AudioChannel {
     volume: f32,
     muted: bool,
 }
 
-impl Default for AudioState {
+impl Default for AudioChannel {
     fn default() -> Self {
         Self {
             volume: 0.5,
@@ -22,27 +23,55 @@ impl Default for AudioState {
     }
 }
 
+#[derive(Default)]
+pub(super) struct AudioState {
+    output: AudioChannel,
+    input: AudioChannel,
+}
+
 impl AudioState {
+    fn channel_mut(&mut self, scope: AudioScope) -> &mut AudioChannel {
+        match scope {
+            AudioScope::Output => &mut self.output,
+            AudioScope::Input => &mut self.input,
+        }
+    }
+
     pub(super) fn snapshot(&self) -> AudioSnapshot {
-        audio_snapshot_for(self.volume, self.muted)
+        audio_snapshot_for(self.output, self.input)
     }
 
     pub(super) fn set_volume(&mut self, scope: AudioScope, volume: f32) -> FakeMutation {
         let clamped = clamp_unit(volume);
-        self.volume = clamped;
+        self.channel_mut(scope).volume = clamped;
         FakeMutation::SetAudioVolume(scope, clamped)
     }
 
     pub(super) fn set_muted(&mut self, scope: AudioScope, muted: bool) -> FakeMutation {
-        self.muted = muted;
+        self.channel_mut(scope).muted = muted;
         FakeMutation::SetAudioMuted(scope, muted)
     }
 
     pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {
         ensure(
-            self.volume.is_finite() && (0.0..=1.0).contains(&self.volume),
+            self.output.volume.is_finite() && (0.0..=1.0).contains(&self.output.volume),
             "FakePlatform",
-            || format!("audio volume {} out of range 0..=1", self.volume),
+            || {
+                format!(
+                    "output audio volume {} out of range 0..=1",
+                    self.output.volume
+                )
+            },
+        )?;
+        ensure(
+            self.input.volume.is_finite() && (0.0..=1.0).contains(&self.input.volume),
+            "FakePlatform",
+            || {
+                format!(
+                    "input audio volume {} out of range 0..=1",
+                    self.input.volume
+                )
+            },
         )
     }
 }
@@ -70,23 +99,38 @@ impl ConnectivityState {
     }
 }
 
-pub(super) fn audio_snapshot_for(volume: f32, muted: bool) -> AudioSnapshot {
+pub(super) fn audio_snapshot_for(output: AudioChannel, input: AudioChannel) -> AudioSnapshot {
     AudioSnapshot {
-        devices: vec![AudioDeviceSummary {
-            id: "builtin-out".to_owned(),
-            name: "MacBook Pro Speakers".to_owned(),
-            transport: "builtIn".to_owned(),
-            output: true,
-            input: false,
-        }],
+        devices: vec![
+            AudioDeviceSummary {
+                id: "builtin-out".to_owned(),
+                name: "MacBook Pro Speakers".to_owned(),
+                transport: "builtIn".to_owned(),
+                output: true,
+                input: false,
+            },
+            AudioDeviceSummary {
+                id: "builtin-in".to_owned(),
+                name: "MacBook Pro Microphone".to_owned(),
+                transport: "builtIn".to_owned(),
+                output: false,
+                input: true,
+            },
+        ],
         output: Some(AudioDeviceState {
             id: "builtin-out".to_owned(),
             name: "MacBook Pro Speakers".to_owned(),
             transport: "builtIn".to_owned(),
-            volume: Some(volume),
-            muted: Some(muted),
+            volume: Some(output.volume),
+            muted: Some(output.muted),
         }),
-        input: None,
+        input: Some(AudioDeviceState {
+            id: "builtin-in".to_owned(),
+            name: "MacBook Pro Microphone".to_owned(),
+            transport: "builtIn".to_owned(),
+            volume: Some(input.volume),
+            muted: Some(input.muted),
+        }),
         microphone: Vec::new(),
         apps: Vec::new(),
         equalizer: None,

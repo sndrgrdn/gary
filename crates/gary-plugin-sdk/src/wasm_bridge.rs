@@ -15,8 +15,6 @@ mod bindings {
     });
 }
 
-use std::cell::RefCell;
-
 pub use bindings::*;
 
 use crate::domain::{
@@ -28,15 +26,6 @@ use crate::domain::{
 use crate::effects::Effect;
 use crate::plugin::{EffectRunner, GaryPlugin, Input, Runtime};
 use crate::ui::{UiEvent, UiNode, UiTree};
-
-trait ErasedGuest {
-    fn render(&mut self, surface: String) -> Option<gary::plugin::ui::Tree>;
-    fn on_topic(&mut self, update: gary::plugin::events::TopicUpdate);
-    fn on_ui_event(&mut self, ev: gary::plugin::ui::UiEvent);
-    fn on_media_key(&mut self, ev: gary::plugin::events::MediaKeyEvent);
-    fn on_surface(&mut self, ev: gary::plugin::events::SurfaceEvent);
-    fn on_timer(&mut self, token: u64);
-}
 
 struct WasmEffectRunner;
 
@@ -112,83 +101,56 @@ fn dispatch_logged<P: GaryPlugin>(rt: &mut Runtime<P>, input: Input<P::Event>) {
     }
 }
 
-impl<P: GaryPlugin> ErasedGuest for Runtime<P> {
-    fn render(&mut self, surface: String) -> Option<gary::plugin::ui::Tree> {
-        match Runtime::render(self, &surface) {
-            Ok(Some(tree)) => Some(tree_to_wit(tree)),
-            Ok(None) => None,
-            Err(err) => {
-                gary::plugin::log::error(&err.to_string());
-                None
-            }
-        }
-    }
-
-    fn on_topic(&mut self, update: gary::plugin::events::TopicUpdate) {
-        dispatch_logged(self, Input::Topic(topic_from_wit(update)));
-    }
-
-    fn on_ui_event(&mut self, ev: gary::plugin::ui::UiEvent) {
-        let mut runner = WasmEffectRunner;
-        if let Err(err) = self.dispatch_ui_event(ui_event_from_wit(ev), &mut runner) {
+pub fn dispatch_render<P: GaryPlugin>(
+    rt: &mut Runtime<P>,
+    surface: String,
+) -> Option<gary::plugin::ui::Tree> {
+    match rt.render(&surface) {
+        Ok(Some(tree)) => Some(tree_to_wit(tree)),
+        Ok(None) => None,
+        Err(err) => {
             gary::plugin::log::error(&err.to_string());
+            None
         }
     }
+}
 
-    fn on_media_key(&mut self, ev: gary::plugin::events::MediaKeyEvent) {
-        if self.topics().audio.is_none() {
-            self.topics_mut().audio = Some(audio_from_wit(gary::plugin::audio::latest()));
-        }
-        if self.topics().brightness.is_none() {
-            self.topics_mut().brightness =
-                Some(brightness_from_wit(gary::plugin::brightness::latest()));
-        }
-        dispatch_logged(self, Input::MediaKey(media_key_from_wit(ev)));
-    }
+pub fn dispatch_on_topic<P: GaryPlugin>(
+    rt: &mut Runtime<P>,
+    update: gary::plugin::events::TopicUpdate,
+) {
+    dispatch_logged(rt, Input::Topic(topic_from_wit(update)));
+}
 
-    fn on_surface(&mut self, ev: gary::plugin::events::SurfaceEvent) {
-        dispatch_logged(self, Input::Surface(surface_from_wit(ev)));
-    }
-
-    fn on_timer(&mut self, token: u64) {
-        dispatch_logged(self, Input::TimerFired(token));
+pub fn dispatch_on_ui_event<P: GaryPlugin>(rt: &mut Runtime<P>, ev: gary::plugin::ui::UiEvent) {
+    let mut runner = WasmEffectRunner;
+    if let Err(err) = rt.dispatch_ui_event(ui_event_from_wit(ev), &mut runner) {
+        gary::plugin::log::error(&err.to_string());
     }
 }
 
-thread_local! {
-    static GUEST: RefCell<Option<Box<dyn ErasedGuest>>> = const { RefCell::new(None) };
+pub fn dispatch_on_media_key<P: GaryPlugin>(
+    rt: &mut Runtime<P>,
+    ev: gary::plugin::events::MediaKeyEvent,
+) {
+    if rt.topics().audio.is_none() {
+        rt.topics_mut().audio = Some(audio_from_wit(gary::plugin::audio::latest()));
+    }
+    if rt.topics().brightness.is_none() {
+        rt.topics_mut().brightness = Some(brightness_from_wit(gary::plugin::brightness::latest()));
+    }
+    dispatch_logged(rt, Input::MediaKey(media_key_from_wit(ev)));
 }
 
-fn with_guest<P: GaryPlugin, R>(f: impl FnOnce(&mut dyn ErasedGuest) -> R) -> R {
-    GUEST.with(|slot| {
-        let mut borrowed = slot.borrow_mut();
-        let guest = borrowed.get_or_insert_with(|| Box::new(Runtime::<P>::new()));
-        f(guest.as_mut())
-    })
+pub fn dispatch_on_surface<P: GaryPlugin>(
+    rt: &mut Runtime<P>,
+    ev: gary::plugin::events::SurfaceEvent,
+) {
+    dispatch_logged(rt, Input::Surface(surface_from_wit(ev)));
 }
 
-pub fn dispatch_render<P: GaryPlugin>(surface: String) -> Option<gary::plugin::ui::Tree> {
-    with_guest::<P, _>(|g| g.render(surface))
-}
-
-pub fn dispatch_on_topic<P: GaryPlugin>(update: gary::plugin::events::TopicUpdate) {
-    with_guest::<P, _>(|g| g.on_topic(update));
-}
-
-pub fn dispatch_on_ui_event<P: GaryPlugin>(ev: gary::plugin::ui::UiEvent) {
-    with_guest::<P, _>(|g| g.on_ui_event(ev));
-}
-
-pub fn dispatch_on_media_key<P: GaryPlugin>(ev: gary::plugin::events::MediaKeyEvent) {
-    with_guest::<P, _>(|g| g.on_media_key(ev));
-}
-
-pub fn dispatch_on_surface<P: GaryPlugin>(ev: gary::plugin::events::SurfaceEvent) {
-    with_guest::<P, _>(|g| g.on_surface(ev));
-}
-
-pub fn dispatch_on_timer<P: GaryPlugin>(token: u64) {
-    with_guest::<P, _>(|g| g.on_timer(token));
+pub fn dispatch_on_timer<P: GaryPlugin>(rt: &mut Runtime<P>, token: u64) {
+    dispatch_logged(rt, Input::TimerFired(token));
 }
 
 const fn scope_to_wit(scope: Scope) -> gary::plugin::audio::Scope {

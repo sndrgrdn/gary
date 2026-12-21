@@ -87,7 +87,6 @@ impl InputState {
 
 pub(super) struct PermissionsState {
     states: BTreeMap<Permission, PermissionState>,
-    auto_grant_on_request: bool,
 }
 
 impl Default for PermissionsState {
@@ -96,10 +95,7 @@ impl Default for PermissionsState {
         for p in Permission::ALL {
             states.insert(p, PermissionState::NotDetermined);
         }
-        Self {
-            states,
-            auto_grant_on_request: true,
-        }
+        Self { states }
     }
 }
 
@@ -112,16 +108,11 @@ impl PermissionsState {
     }
 
     pub(super) fn request(&mut self, perm: Permission) -> (PermissionState, FakeMutation) {
-        let state = if self.auto_grant_on_request {
-            self.states.insert(perm, PermissionState::Granted);
-            PermissionState::Granted
-        } else {
-            self.states
-                .get(&perm)
-                .copied()
-                .unwrap_or(PermissionState::Denied)
-        };
-        (state, FakeMutation::RequestPermission(perm))
+        self.states.insert(perm, PermissionState::Granted);
+        (
+            PermissionState::Granted,
+            FakeMutation::RequestPermission(perm),
+        )
     }
 
     pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {

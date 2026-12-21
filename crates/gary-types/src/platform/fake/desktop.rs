@@ -1,14 +1,12 @@
 //! Desktop, display, dock, menu bar, wallpaper, tray, raster, and screen-capture fake state.
 
-use std::path::Path;
-
 use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
 use crate::id::DisplayId;
 use crate::invariant::{InvariantViolation, ensure};
 use crate::platform::{
-    DockEdge, RasterImage, ScreenArea, ScreenCaptureOptions, ScreenRecordOptions, TrayItem,
-    TraySnapshot, WallpaperInfo,
+    RasterImage, ScreenArea, ScreenCaptureOptions, ScreenRecordOptions, TrayItem, TraySnapshot,
+    WallpaperInfo,
 };
 
 use super::{FakeMutation, clamp_unit};
@@ -16,9 +14,7 @@ use super::{FakeMutation, clamp_unit};
 pub(super) struct DesktopState {
     pub(super) displays: Vec<DisplayInfo>,
     pub(super) brightness: f32,
-    menubar_hidden: bool,
     pub(super) dock_autohide: bool,
-    dock_reserve: Option<(DockEdge, f64)>,
     wallpaper_path: Option<String>,
     pub(super) wallpaper_band_avg: Rgba,
 }
@@ -28,9 +24,7 @@ impl Default for DesktopState {
         Self {
             displays: Vec::new(),
             brightness: 0.75,
-            menubar_hidden: false,
             dock_autohide: false,
-            dock_reserve: None,
             wallpaper_path: Some("/System/Library/Desktop Pictures/Solid.png".to_owned()),
             wallpaper_band_avg: Rgba::from_u8(24, 24, 28, 255),
         }
@@ -48,19 +42,9 @@ impl DesktopState {
         FakeMutation::SetBrightness(display.cloned(), clamped)
     }
 
-    pub(super) fn set_menubar_hidden(&mut self, hidden: bool) -> FakeMutation {
-        self.menubar_hidden = hidden;
-        FakeMutation::SetMenuBarHidden(hidden)
-    }
-
     pub(super) fn set_dock_autohide(&mut self, enabled: bool) -> FakeMutation {
         self.dock_autohide = enabled;
         FakeMutation::SetDockAutoHide(enabled)
-    }
-
-    pub(super) fn set_dock_reserve(&mut self, reserve: Option<(DockEdge, f64)>) -> FakeMutation {
-        self.dock_reserve = reserve;
-        FakeMutation::SetDockReserve(reserve)
     }
 
     pub(super) fn wallpapers(&self) -> Vec<WallpaperInfo> {
@@ -97,24 +81,6 @@ pub(super) fn window_level(layer: SurfaceLayer) -> isize {
         SurfaceLayer::Overlay => 25,
         SurfaceLayer::Notch => 26,
     }
-}
-
-pub(super) fn rasterize_symbol(name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
-    fake_raster(!name.is_empty(), point_size, scale, 128, 255)
-}
-
-pub(super) fn rasterize_app_icon(
-    app_path: &Path,
-    point_size: f64,
-    scale: usize,
-) -> Option<RasterImage> {
-    fake_raster(
-        !app_path.as_os_str().is_empty(),
-        point_size,
-        scale,
-        512,
-        200,
-    )
 }
 
 pub(super) fn tray_snapshot() -> TraySnapshot {
@@ -169,7 +135,7 @@ pub(super) fn prepare_record(
     Ok((path, mutation))
 }
 
-fn fake_raster(
+pub(super) fn fake_raster(
     valid: bool,
     point_size: f64,
     scale: usize,

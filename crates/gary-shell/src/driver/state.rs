@@ -42,13 +42,13 @@ impl SlotRuntime {
     pub(crate) fn render_bar_el<S: 'static>(
         &self,
         plugin: &PluginId,
-        theme: &Theme,
+        tokens: &ThemeTokens,
         cx: &mut rune::Cx<S>,
         sink: Option<UiEventSink>,
     ) -> rune::El {
         match self {
             Self::Script(vm) => vm.view(cx),
-            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", theme, sink)
+            Self::Wasm(slot) => render_wasm_slot_el(slot, "bar", tokens, sink)
                 .key(crate::bar_layout::wasm_bar_widget_key(plugin)),
         }
     }
@@ -62,7 +62,10 @@ impl SlotRuntime {
     ) -> rune::El {
         match self {
             Self::Script(vm) => crate::headless::surface_el(vm, surface, cx),
-            Self::Wasm(slot) => render_wasm_slot_el(slot, surface, theme, sink),
+            Self::Wasm(slot) => {
+                let tokens = ThemeTokens::from_theme(theme);
+                render_wasm_slot_el(slot, surface, &tokens, sink)
+            }
         }
     }
 }
@@ -70,7 +73,7 @@ impl SlotRuntime {
 fn render_wasm_slot_el(
     slot: &Rc<RefCell<WasmPluginSlot>>,
     surface: &str,
-    theme: &Theme,
+    tokens: &ThemeTokens,
     sink: Option<UiEventSink>,
 ) -> rune::El {
     let Ok(mut guard) = slot.try_borrow_mut() else {
@@ -81,8 +84,7 @@ fn render_wasm_slot_el(
         Ok(None) | Err(_) => return rune::el(),
     };
     drop(guard);
-    let tokens = ThemeTokens::from_theme(theme);
-    render_tree_to_el_interactive(&tokens, &tree, sink).unwrap_or_else(|_| rune::el())
+    render_tree_to_el_interactive(tokens, &tree, sink).unwrap_or_else(|_| rune::el())
 }
 
 /// Live plugin slot plus the exact host bindings it was booted with.

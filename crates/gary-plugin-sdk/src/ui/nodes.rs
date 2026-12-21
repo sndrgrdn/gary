@@ -1,9 +1,11 @@
 //! Flat-arena UI node types, validation, events, and action maps.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use crate::domain::{Align, Icon, Justify, Percent, Tone, Weight};
+
+const MAX_TREE_DEPTH: usize = 64;
 
 /// Index into [`UiTree::nodes`].
 pub type NodeId = u32;
@@ -163,30 +165,30 @@ impl UiTree {
             return Err(format!("root node {} out of bounds (len={len})", self.root));
         }
 
-        let mut visiting = BTreeSet::new();
-        let mut visited = BTreeSet::new();
-        self.validate_node(self.root, &mut visiting, &mut visited)
+        let mut marks = vec![0u8; len];
+        self.validate_node(self.root, 0, &mut marks)
     }
 
-    fn validate_node(
-        &self,
-        id: NodeId,
-        visiting: &mut BTreeSet<NodeId>,
-        visited: &mut BTreeSet<NodeId>,
-    ) -> Result<(), String> {
-        if visited.contains(&id) {
-            return Ok(());
+    fn validate_node(&self, id: NodeId, depth: usize, marks: &mut [u8]) -> Result<(), String> {
+        if depth > MAX_TREE_DEPTH {
+            return Err(format!(
+                "ui tree nesting exceeded depth limit ({MAX_TREE_DEPTH})"
+            ));
         }
-        if !visiting.insert(id) {
-            return Err(format!("cycle detected at node {id}"));
-        }
-        let Some(node) = self.nodes.get(id as usize) else {
+        let (Some(node), Some(mark)) = (self.nodes.get(id as usize), marks.get_mut(id as usize))
+        else {
             return Err(format!(
                 "child node {id} out of bounds (len={})",
                 self.nodes.len()
             ));
         };
+        match *mark {
+            2 => return Ok(()),
+            1 => return Err(format!("cycle detected at node {id}")),
+            _ => *mark = 1,
+        }
 
+        let next_depth = depth.saturating_add(1);
         let children: &[NodeId] = match node {
             UiNode::BarPill(p) => {
                 if p.label.trim().is_empty() {
@@ -198,13 +200,13 @@ impl UiTree {
             UiNode::OsdPill(p) => &p.children,
             UiNode::PanelHeader(p) => {
                 if let Some(trailing) = p.trailing {
-                    self.validate_node(trailing, visiting, visited)?;
+                    self.validate_node(trailing, next_depth, marks)?;
                 }
                 &[]
             }
             UiNode::ListRow(p) => {
                 if let Some(trailing) = p.trailing {
-                    self.validate_node(trailing, visiting, visited)?;
+                    self.validate_node(trailing, next_depth, marks)?;
                 }
                 &[]
             }
@@ -236,11 +238,12 @@ impl UiTree {
             | UiNode::Spacer => &[],
         };
         for child in children {
-            self.validate_node(*child, visiting, visited)?;
+            self.validate_node(*child, next_depth, marks)?;
         }
 
-        visiting.remove(&id);
-        visited.insert(id);
+        if let Some(mark) = marks.get_mut(id as usize) {
+            *mark = 2;
+        }
         Ok(())
     }
 }

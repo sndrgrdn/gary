@@ -401,16 +401,11 @@ impl Topics {
     }
 
     #[must_use]
-    pub fn clock_formatted(&self) -> Option<&str> {
-        self.clock.as_ref().map(|c| c.formatted.as_str())
-    }
-
-    #[must_use]
     pub fn primary_display(&self) -> Option<&DisplayLevel> {
         let displays = &self.brightness.as_ref()?.displays;
         displays
             .iter()
-            .find(|d| d.builtin)
-            .or_else(|| displays.first())
+            .find(|d| d.builtin && d.brightness.is_some())
+            .or_else(|| displays.iter().find(|d| d.brightness.is_some()))
     }
 }

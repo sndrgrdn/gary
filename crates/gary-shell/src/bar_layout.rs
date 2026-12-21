@@ -24,6 +24,7 @@ impl BarSnapshot {
         {
             cx.foreground(rgba_to_rune_color(color));
         }
+        let tokens = gary_ui::ThemeTokens::from_theme(&self.theme);
         let render_sec = |section: BarSection, item_gap: f32| {
             let mut group = rune::row()
                 .key(bar_section_key(section))
@@ -32,7 +33,7 @@ impl BarSnapshot {
                 .gap(item_gap);
             if let Some(entries) = self.sections.get(&section) {
                 for (plugin, runtime) in entries {
-                    group = group.child(runtime.render_bar_el(plugin, &self.theme, cx, None));
+                    group = group.child(runtime.render_bar_el(plugin, &tokens, cx, None));
                 }
             }
             group
