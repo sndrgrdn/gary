@@ -6,6 +6,8 @@ use gary_plugin_sdk::{
     Surface, SurfaceEvent, Switch, Symbol, Tone, TopicCapability, Topics, Ui,
 };
 
+use crate::request_seq::RequestSeq;
+
 const BLUETOOTH_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Bluetooth) {
     Some(cap) => cap,
     None => panic!("bluetooth publishes a topic"),
@@ -45,22 +47,33 @@ impl PendingOp {
     }
 }
 
-/// Explicit state machine for [`BluetoothPlugin`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BluetoothState {
-    pub pending: PendingOp,
-    pub discovering: bool,
-    pub next_req: u64,
+/// Explicit nearby-device discovery state for [`BluetoothPlugin`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DiscoveryPhase {
+    #[default]
+    Idle,
+    Active,
 }
 
-impl Default for BluetoothState {
-    fn default() -> Self {
-        Self {
-            pending: PendingOp::Idle,
-            discovering: false,
-            next_req: 1,
+impl DiscoveryPhase {
+    const fn is_active(self) -> bool {
+        matches!(self, Self::Active)
+    }
+
+    const fn toggled(self) -> Self {
+        match self {
+            Self::Idle => Self::Active,
+            Self::Active => Self::Idle,
         }
     }
+}
+
+/// Explicit state machine for [`BluetoothPlugin`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BluetoothState {
+    pub pending: PendingOp,
+    pub discovery: DiscoveryPhase,
+    pub requests: RequestSeq,
 }
 
 /// UI actions emitted by [`BluetoothPlugin`].
@@ -94,23 +107,14 @@ impl GaryPlugin for BluetoothPlugin {
     }
 
     fn check_invariants(state: &Self::State) -> Result<(), gary_types::InvariantViolation> {
-        if state.next_req == 0 {
-            return Err(gary_types::InvariantViolation::new(
-                "BluetoothPlugin",
-                "next_req must be >= 1",
-            ));
-        }
         match &state.pending {
             PendingOp::Idle => Ok(()),
             PendingOp::Connecting { id, address }
             | PendingOp::Disconnecting { id, address }
             | PendingOp::Pairing { id, address } => {
-                if id.0 == 0 || id.0 >= state.next_req {
-                    return Err(gary_types::InvariantViolation::new(
-                        "BluetoothPlugin",
-                        format!("pending request id {} outside 1..{}", id.0, state.next_req),
-                    ));
-                }
+                state
+                    .requests
+                    .check_in_range("BluetoothPlugin", "pending", *id)?;
                 if address.is_empty() {
                     return Err(gary_types::InvariantViolation::new(
                         "BluetoothPlugin",
@@ -150,7 +154,7 @@ impl GaryPlugin for BluetoothPlugin {
                 if !state.pending.is_idle() || address.is_empty() {
                     return (state, Vec::new());
                 }
-                let Some(id) = alloc_request_id(&mut state) else {
+                let Some(id) = state.requests.alloc() else {
                     return (state, Vec::new());
                 };
                 let effect = if connected {
@@ -172,7 +176,7 @@ impl GaryPlugin for BluetoothPlugin {
                 if !state.pending.is_idle() || address.is_empty() {
                     return (state, Vec::new());
                 }
-                let Some(id) = alloc_request_id(&mut state) else {
+                let Some(id) = state.requests.alloc() else {
                     return (state, Vec::new());
                 };
                 state.pending = PendingOp::Pairing {
@@ -182,9 +186,9 @@ impl GaryPlugin for BluetoothPlugin {
                 (state, vec![Effect::BluetoothPair { id, address }])
             }
             Input::Action(BluetoothEvent::ToggleDiscovery) => {
-                let next = !state.discovering;
-                state.discovering = next;
-                (state, vec![Effect::BluetoothDiscover(next)])
+                state.discovery = state.discovery.toggled();
+                let active = state.discovery.is_active();
+                (state, vec![Effect::BluetoothDiscover(active)])
             }
             Input::Action(BluetoothEvent::RequestAccess) => {
                 (state, vec![Effect::BluetoothRequestAccess])
@@ -203,24 +207,20 @@ impl GaryPlugin for BluetoothPlugin {
                 (state, effects)
             }
             Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
-                if state.discovering {
-                    state.discovering = false;
-                    (state, vec![Effect::BluetoothDiscover(false)])
-                } else {
-                    (state, Vec::new())
-                }
+                let effects = stop_discovery(&mut state).into_iter().collect();
+                (state, effects)
             }
             Input::Surface(
                 SurfaceEvent::Opened(_) | SurfaceEvent::Closed(Surface::MenuBarItem | Surface::Osd),
             ) => (state, Vec::new()),
             Input::Topic(_) => {
                 let active = topics.bluetooth.as_deref().is_some_and(is_powered);
-                if state.discovering && !active {
-                    state.discovering = false;
-                    (state, vec![Effect::BluetoothDiscover(false)])
+                let effects = if active {
+                    Vec::new()
                 } else {
-                    (state, Vec::new())
-                }
+                    stop_discovery(&mut state).into_iter().collect()
+                };
+                (state, effects)
             }
             Input::MediaKey(_) => (state, Vec::new()),
             Input::TimerFired(timer) => match timer {},
@@ -289,13 +289,7 @@ impl GaryPlugin for BluetoothPlugin {
                     let busy = !state.pending.is_idle();
                     render_paired_devices(ui, &snap.devices, &state.pending, busy);
                     ui.hairline();
-                    render_nearby_devices(
-                        ui,
-                        &snap.nearby,
-                        &state.pending,
-                        state.discovering,
-                        busy,
-                    );
+                    render_nearby_devices(ui, &snap.nearby, &state.pending, state.discovery, busy);
                 });
             }
             Surface::Osd => {}
@@ -311,18 +305,20 @@ fn is_powered(snap: &BluetoothSnapshot) -> bool {
     is_ready(snap) && snap.power == Some(true)
 }
 
-fn alloc_request_id(state: &mut BluetoothState) -> Option<RequestId> {
-    let next = state.next_req.checked_add(1)?;
-    let id = RequestId(state.next_req);
-    state.next_req = next;
-    Some(id)
+fn stop_discovery(state: &mut BluetoothState) -> Option<Effect<Never>> {
+    match state.discovery {
+        DiscoveryPhase::Active => {
+            state.discovery = DiscoveryPhase::Idle;
+            Some(Effect::BluetoothDiscover(false))
+        }
+        DiscoveryPhase::Idle => None,
+    }
 }
 
 fn power_effects(state: &mut BluetoothState, enabled: bool) -> Vec<Effect<Never>> {
     let mut effects = vec![Effect::BluetoothSetPower(enabled)];
-    if !enabled && state.discovering {
-        state.discovering = false;
-        effects.push(Effect::BluetoothDiscover(false));
+    if !enabled {
+        effects.extend(stop_discovery(state));
     }
     effects
 }
@@ -388,13 +384,12 @@ fn render_nearby_devices(
     ui: &mut Ui<BluetoothEvent>,
     nearby: &[BluetoothNearbyDevice],
     pending: &PendingOp,
-    discovering: bool,
+    discovery: DiscoveryPhase,
     busy: bool,
 ) {
-    let discover_label = if discovering {
-        "Stop discovery"
-    } else {
-        "Discover devices"
+    let (discover_label, active, empty_msg) = match discovery {
+        DiscoveryPhase::Active => ("Stop discovery", true, "Searching for nearby devices…"),
+        DiscoveryPhase::Idle => ("Discover devices", false, "No nearby devices"),
     };
     ui.row_between(|ui| {
         ui.section_label("Nearby");
@@ -402,17 +397,12 @@ fn render_nearby_devices(
             IconButton::new(Icon::Refresh, discover_label)
                 .size(22.0)
                 .icon_size(12.0)
-                .active(discovering)
+                .active(active)
                 .on_press(BluetoothEvent::ToggleDiscovery),
         );
     });
     if nearby.is_empty() {
-        let msg = if discovering {
-            "Searching for nearby devices…"
-        } else {
-            "No nearby devices"
-        };
-        ui.label(Label::new(msg).size(12.0).tone(Tone::FgMuted));
+        ui.label(Label::new(empty_msg).size(12.0).tone(Tone::FgMuted));
         return;
     }
     ui.col(Stack::gap(2.0), |ui| {
@@ -623,7 +613,7 @@ mod tests {
                 let panel = h.render(Surface::Panel).expect("panel renders");
                 let discover_btn = find_icon_button(&panel, "Discover devices").expect("discover");
                 h.dispatch_ui(UiEvent::Press(discover_btn));
-                prop_assert!(h.state().discovering);
+                prop_assert_eq!(h.state().discovery, DiscoveryPhase::Active);
                 h.observe(&[HostEffect::BluetoothDiscover(true)]);
 
                 let expected_req = RequestId(1);
@@ -705,10 +695,10 @@ mod tests {
                     h.observe(&[]);
                 }
 
-                // Closing panel while discovering resets flag and emits BluetoothDiscover(false).
+                // Closing panel while discovering resets phase and emits BluetoothDiscover(false).
                 h.try_surface(SurfaceEvent::Closed(Surface::Panel))
                     .expect("panel close");
-                prop_assert!(!h.state().discovering);
+                prop_assert_eq!(h.state().discovery, DiscoveryPhase::Idle);
                 h.observe(&[HostEffect::BluetoothDiscover(false)]);
 
                 // Closing again while idle emits nothing.

@@ -1,6 +1,6 @@
 //! Synchronous zero-wait Tear model for the built-in `gary.wm` plugin.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -60,6 +60,21 @@ fn build_workspaces(ids: &[String], focused: Option<usize>) -> Vec<WorkspaceInfo
         .collect()
 }
 
+fn ignore_peer_closed(res: std::io::Result<()>) -> Result<(), std::io::Error> {
+    match res {
+        Ok(()) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::BrokenPipe | ErrorKind::ConnectionReset | ErrorKind::NotConnected
+            ) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
 /// Synchronous app wrapper: `harness` drops first so `WmBridge` stops before `listener`/`held_subs`.
 pub struct WmApp {
     harness: PluginHarness,
@@ -95,27 +110,39 @@ impl WmApp {
         })
     }
 
-    fn drain_socket_commands(&mut self) -> Vec<String> {
+    fn drain_socket_commands(&mut self) -> Result<Vec<String>, Failure> {
         let mut commands = Vec::new();
-        while let Ok((stream, _)) = self.listener.accept() {
-            let _ignored = stream.set_nonblocking(false);
+        loop {
+            let (stream, _) = match self.listener.accept() {
+                Ok(pair) => pair,
+                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                Err(err) => return Err(Failure::assert("accept-wm-sock", err.to_string())),
+            };
+            stream
+                .set_nonblocking(false)
+                .map_err(|e| Failure::assert("wm-sock-nonblock", e.to_string()))?;
             let mut reader = BufReader::new(stream);
             let mut line = String::new();
-            if reader.read_line(&mut line).is_err() {
-                continue;
-            }
+            reader
+                .read_line(&mut line)
+                .map_err(|e| Failure::assert("wm-sock-read", e.to_string()))?;
             let cmd = line.trim();
             let mut stream = reader.into_inner();
             if cmd == "subscribe workspaces" {
-                let _ignored = stream.write_all(b"ok\n").and_then(|()| stream.flush());
+                stream
+                    .write_all(b"ok\n")
+                    .and_then(|()| stream.flush())
+                    .map_err(|e| Failure::assert("wm-sock-sub-reply", e.to_string()))?;
                 self.held_subs.push(stream);
             } else if !cmd.is_empty() {
-                let _ignored = stream.write_all(b"ok\n");
-                let _ignored = stream.shutdown(Shutdown::Both);
+                ignore_peer_closed(stream.write_all(b"ok\n").and_then(|()| stream.flush()))
+                    .map_err(|e| Failure::assert("wm-sock-cmd-reply", e.to_string()))?;
+                ignore_peer_closed(stream.shutdown(Shutdown::Both))
+                    .map_err(|e| Failure::assert("wm-sock-shutdown", e.to_string()))?;
                 commands.push(cmd.to_owned());
             }
         }
-        commands
+        Ok(commands)
     }
 
     fn publish_wm_snapshot(&mut self) -> Result<(), Failure> {
@@ -197,19 +224,36 @@ impl WmApp {
                 Ok(json!({ "count": ids.len() }))
             }
             WmAction::ClickWorkspace { id } => {
-                let _ignored = self.drain_socket_commands();
-                let _ignored = self.harness.click(BAR_TARGET, format!("Workspace {id}"))?;
-                let commands = self.drain_socket_commands();
-                let expected_cmd = format!("workspace {id}");
+                let stale = self.drain_socket_commands()?;
+                if !stale.is_empty() {
+                    return Err(Failure::assert(
+                        "stale-wm-commands",
+                        format!("unexpected commands before click: {stale:?}"),
+                    ));
+                }
+                let click_reply = self.harness.click(BAR_TARGET, format!("Workspace {id}"))?;
                 let should_send =
                     self.enabled && self.connected && self.workspaces.iter().any(|ws| ws.id == id);
-                let got_send = commands.iter().any(|cmd| cmd == &expected_cmd);
-                if got_send != should_send {
-                    return Err(Failure::assert(
+                let handled = click_reply.get("handled").and_then(Value::as_bool);
+                if handled != Some(should_send) {
+                    return Err(Failure::mismatch(
+                        "click-workspace-handled",
+                        Some(should_send),
+                        handled,
+                    ));
+                }
+                let commands = self.drain_socket_commands()?;
+                let expected_cmd = format!("workspace {id}");
+                let expected_slice: Vec<&str> = should_send
+                    .then_some(expected_cmd.as_str())
+                    .into_iter()
+                    .collect();
+                let actual_slice: Vec<&str> = commands.iter().map(String::as_str).collect();
+                if actual_slice != expected_slice {
+                    return Err(Failure::mismatch(
                         "switch-command",
-                        format!(
-                            "expected send={should_send} for {expected_cmd:?}, got {commands:?}"
-                        ),
+                        format!("{expected_slice:?}"),
+                        format!("{actual_slice:?}"),
                     ));
                 }
                 Ok(json!({ "clicked": id, "sent": should_send }))

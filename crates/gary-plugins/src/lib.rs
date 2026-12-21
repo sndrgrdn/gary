@@ -15,6 +15,7 @@ pub mod network;
 pub mod now_playing;
 pub mod osd;
 pub mod power;
+pub mod request_seq;
 pub mod weather;
 pub mod wm;
 

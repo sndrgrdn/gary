@@ -84,8 +84,16 @@ fn shell_config_json(enabled: bool) -> String {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum BarPointer {
+    #[default]
+    Outside,
+    OnBar,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum PanelPointer {
+    #[default]
     Elsewhere,
     Title,
     Subtitle,
@@ -97,9 +105,7 @@ pub struct NowPlayingApp {
     enabled: bool,
     panel_open: bool,
     track: Option<NowPlayingSnapshot>,
-    hovered_bar: Option<String>,
-    hovered_panel: Option<String>,
-    pointer_on_bar: bool,
+    bar_pointer: BarPointer,
     panel_pointer: PanelPointer,
 }
 
@@ -115,9 +121,7 @@ impl NowPlayingApp {
             enabled: true,
             panel_open: false,
             track: None,
-            hovered_bar: None,
-            hovered_panel: None,
-            pointer_on_bar: false,
+            bar_pointer: BarPointer::Outside,
             panel_pointer: PanelPointer::Elsewhere,
         })
     }
@@ -208,10 +212,10 @@ impl NowPlayingApp {
                 ));
             }
         }
-        let expected_key = expect_pill
-            .then(|| self.bar_marquee_key())
-            .flatten()
-            .filter(|k| self.hovered_bar.as_deref() == Some(k.as_str()));
+        let expected_key = match (expect_pill, self.bar_pointer) {
+            (true, BarPointer::OnBar) => self.bar_marquee_key(),
+            (true, BarPointer::Outside) | (false, BarPointer::Outside | BarPointer::OnBar) => None,
+        };
         assert_marquee_tracks("bar-marquee-tracks", &elements, expected_key.as_deref())
     }
 
@@ -245,13 +249,12 @@ impl NowPlayingApp {
                         format!("expected panel button {toggle:?}"),
                     ));
                 }
-                let title_key = self.panel_title_marquee_key();
-                let sub_key = self.panel_subtitle_marquee_key();
-                let expected_key = self
-                    .hovered_panel
-                    .as_deref()
-                    .filter(|h| title_key.as_deref() == Some(*h) || sub_key.as_deref() == Some(*h));
-                assert_marquee_tracks("panel-marquee-tracks", &elements, expected_key)?;
+                let expected_key = match self.panel_pointer {
+                    PanelPointer::Elsewhere => None,
+                    PanelPointer::Title => self.panel_title_marquee_key(),
+                    PanelPointer::Subtitle => self.panel_subtitle_marquee_key(),
+                };
+                assert_marquee_tracks("panel-marquee-tracks", &elements, expected_key.as_deref())?;
             }
             None => {
                 let has_empty = elements
@@ -381,9 +384,7 @@ impl NowPlayingApp {
     }
 
     fn clear_hover(&mut self) {
-        self.hovered_bar = None;
-        self.hovered_panel = None;
-        self.pointer_on_bar = false;
+        self.bar_pointer = BarPointer::Outside;
         self.panel_pointer = PanelPointer::Elsewhere;
     }
 
@@ -408,19 +409,6 @@ impl NowPlayingApp {
                 };
                 self.fake.set_now_playing(snap.clone());
                 self.track = Some(snap);
-                let next_bar = self.bar_marquee_key();
-                self.hovered_bar = if self.pointer_on_bar {
-                    next_bar
-                } else {
-                    self.hovered_bar
-                        .take()
-                        .filter(|h| next_bar.as_ref() == Some(h))
-                };
-                self.hovered_panel = match self.panel_pointer {
-                    PanelPointer::Elsewhere => None,
-                    PanelPointer::Title => self.panel_title_marquee_key(),
-                    PanelPointer::Subtitle => self.panel_subtitle_marquee_key(),
-                };
                 self.tick();
                 self.assert_bar_matches()?;
                 self.assert_panel_matches()?;
@@ -429,8 +417,6 @@ impl NowPlayingApp {
             NowPlayingAction::ClearTrack => {
                 self.fake.set_now_playing(NowPlayingSnapshot::default());
                 self.track = None;
-                self.hovered_bar = None;
-                self.hovered_panel = None;
                 self.tick();
                 self.assert_bar_matches()?;
                 self.assert_panel_matches()?;
@@ -444,8 +430,7 @@ impl NowPlayingApp {
                     if was_open {
                         self.clear_hover();
                     } else {
-                        self.pointer_on_bar = true;
-                        self.hovered_bar = self.bar_marquee_key();
+                        self.bar_pointer = BarPointer::OnBar;
                     }
                     self.assert_bar_matches()?;
                     self.assert_panel_matches()?;
@@ -458,8 +443,7 @@ impl NowPlayingApp {
                 {
                     let before = self.snapshot_geometry()?;
                     let res = self.hover_marquee(BAR_TARGET, &key, "hover-bar-unhandled")?;
-                    self.pointer_on_bar = true;
-                    self.hovered_bar = Some(key);
+                    self.bar_pointer = BarPointer::OnBar;
                     self.assert_bar_matches()?;
                     self.assert_hover_cycle_invariance("hover-bar", &before)?;
                     return Ok(res);
@@ -470,8 +454,7 @@ impl NowPlayingApp {
                 if self.enabled && self.active_title().is_some() {
                     let before = self.snapshot_geometry()?;
                     let res = self.harness.hover(BAR_TARGET, "bar.root".to_owned())?;
-                    self.pointer_on_bar = false;
-                    self.hovered_bar = None;
+                    self.bar_pointer = BarPointer::Outside;
                     self.assert_bar_matches()?;
                     let after = self.snapshot_geometry()?;
                     assert_geometry_unchanged("unhover-bar", &before, &after, false)?;
@@ -488,7 +471,6 @@ impl NowPlayingApp {
                     let res =
                         self.hover_marquee(PANEL_TARGET, &key, "hover-panel-title-unhandled")?;
                     self.panel_pointer = PanelPointer::Title;
-                    self.hovered_panel = Some(key);
                     self.assert_panel_matches()?;
                     self.assert_hover_cycle_invariance("hover-panel-title", &before)?;
                     return Ok(res);
@@ -504,7 +486,6 @@ impl NowPlayingApp {
                     let res =
                         self.hover_marquee(PANEL_TARGET, &key, "hover-panel-subtitle-unhandled")?;
                     self.panel_pointer = PanelPointer::Subtitle;
-                    self.hovered_panel = Some(key);
                     self.assert_panel_matches()?;
                     self.assert_hover_cycle_invariance("hover-panel-subtitle", &before)?;
                     return Ok(res);
@@ -516,7 +497,6 @@ impl NowPlayingApp {
                     let before = self.snapshot_geometry()?;
                     let res = self.harness.hover(PANEL_TARGET, "Previous".to_owned())?;
                     self.panel_pointer = PanelPointer::Elsewhere;
-                    self.hovered_panel = None;
                     self.assert_panel_matches()?;
                     let after = self.snapshot_geometry()?;
                     assert_geometry_unchanged("unhover-panel", &before, &after, false)?;
@@ -529,7 +509,6 @@ impl NowPlayingApp {
                 let res = self.harness.click(PANEL_TARGET, label.clone())?;
                 if res.get("events").and_then(Value::as_u64).unwrap_or(0) > 0 {
                     self.panel_pointer = PanelPointer::Elsewhere;
-                    self.hovered_panel = None;
                 }
                 let expected = if self.enabled && self.active_title().is_some() {
                     let playing = self.track.as_ref().is_some_and(|t| t.is_playing);

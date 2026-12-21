@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,14 +72,13 @@ impl SocketApp {
                 let part2 = "end\n";
                 stream
                     .write_all(part1.as_bytes())
+                    .and_then(|()| stream.flush())
                     .map_err(|e| Failure::assert("slow-w1", e.to_string()))?;
-                std::thread::yield_now();
                 stream
                     .write_all(part2.as_bytes())
                     .map_err(|e| Failure::assert("slow-w2", e.to_string()))?;
                 drop(stream.shutdown(std::net::Shutdown::Write));
                 let mut buf = String::new();
-                use std::io::Read;
                 stream
                     .read_to_string(&mut buf)
                     .map_err(|e| Failure::assert("slow-read", e.to_string()))?;

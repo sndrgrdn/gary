@@ -8,6 +8,8 @@ use gary_plugin_sdk::{
 };
 use gary_types::AudioDeviceState;
 
+use crate::request_seq::RequestSeq;
+
 const AUDIO_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Audio) {
     Some(cap) => cap,
     None => panic!("audio publishes a topic"),
@@ -36,21 +38,11 @@ pub enum ScrubPhase {
 }
 
 /// Pure state machine state for [`AudioPlugin`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioState {
     pub airplay: AirplayPhase,
     pub scrub: ScrubPhase,
-    pub next_req: u64,
-}
-
-impl Default for AudioState {
-    fn default() -> Self {
-        Self {
-            airplay: AirplayPhase::Idle,
-            scrub: ScrubPhase::Idle,
-            next_req: 1,
-        }
-    }
+    pub requests: RequestSeq,
 }
 
 /// UI actions emitted by [`AudioPlugin`].
@@ -84,22 +76,10 @@ impl GaryPlugin for AudioPlugin {
     }
 
     fn check_invariants(state: &Self::State) -> Result<(), InvariantViolation> {
-        if state.next_req == 0 {
-            return Err(InvariantViolation::new(
-                "AudioPlugin",
-                "next_req must be >= 1",
-            ));
-        }
-        if let AirplayPhase::Loading(req) = state.airplay
-            && (req.0 == 0 || req.0 >= state.next_req)
-        {
-            return Err(InvariantViolation::new(
-                "AudioPlugin",
-                format!(
-                    "in-flight airplay request {} outside 1..{}",
-                    req.0, state.next_req
-                ),
-            ));
+        if let AirplayPhase::Loading(req) = state.airplay {
+            state
+                .requests
+                .check_in_range("AudioPlugin", "airplay", req)?;
         }
         Ok(())
     }
@@ -156,19 +136,15 @@ impl GaryPlugin for AudioPlugin {
             Input::Action(AudioEvent::SelectDevice(scope, id)) => {
                 (state, vec![Effect::AudioSetDefaultDevice { id, scope }])
             }
-            Input::Action(AudioEvent::SelectAirplay(name)) => match alloc_request(state.next_req) {
-                Some((id, next_req)) => {
-                    state.next_req = next_req;
-                    (state, vec![Effect::AudioSelectAirplay { id, name }])
-                }
+            Input::Action(AudioEvent::SelectAirplay(name)) => match state.requests.alloc() {
+                Some(id) => (state, vec![Effect::AudioSelectAirplay { id, name }]),
                 None => (
                     state,
                     vec![Effect::LogWarn("audio request id exhausted".to_owned())],
                 ),
             },
-            Input::Action(AudioEvent::RefreshAirplay) => match alloc_request(state.next_req) {
-                Some((id, next_req)) => {
-                    state.next_req = next_req;
+            Input::Action(AudioEvent::RefreshAirplay) => match state.requests.alloc() {
+                Some(id) => {
                     state.airplay = AirplayPhase::Loading(id);
                     (state, vec![Effect::AudioLoadAirplay(id)])
                 }
@@ -387,11 +363,6 @@ fn render_airplay_section(ui: &mut Ui<AudioEvent>, phase: &AirplayPhase) {
             }
         }
     }
-}
-
-fn alloc_request(next_req: u64) -> Option<(RequestId, u64)> {
-    let next = next_req.checked_add(1)?;
-    Some((RequestId(next_req), next))
 }
 
 fn channel_state(topics: &Topics, scope: AudioScope) -> Option<&AudioDeviceState> {
@@ -849,7 +820,7 @@ mod tests {
                         let (row_id, selected) =
                             find_list_row(&panel, &first.name).expect("airplay row");
                         prop_assert_eq!(selected, first.selected);
-                        let expected_sel_id = RequestId(h.state().next_req);
+                        let expected_sel_id = h.state().requests.next_req();
                         h.dispatch_ui(UiEvent::Press(row_id));
                         h.observe(&[HostEffect::AudioSelectAirplay {
                             id: expected_sel_id,

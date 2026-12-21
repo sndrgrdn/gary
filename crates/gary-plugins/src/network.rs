@@ -6,6 +6,8 @@ use gary_plugin_sdk::{
     Tone, TopicCapability, Topics, Ui, WifiNetwork, WifiSnapshot,
 };
 
+use crate::request_seq::RequestSeq;
+
 const WIFI_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::WiFi) {
     Some(cap) => cap,
     None => panic!("wifi publishes a topic"),
@@ -37,21 +39,11 @@ pub enum PendingOp {
 }
 
 /// Explicit state machine for [`NetworkPlugin`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkState {
     pub scan: ScanPhase,
     pub pending: PendingOp,
-    pub next_req: u64,
-}
-
-impl Default for NetworkState {
-    fn default() -> Self {
-        Self {
-            scan: ScanPhase::Idle,
-            pending: PendingOp::Idle,
-            next_req: 1,
-        }
-    }
+    pub requests: RequestSeq,
 }
 
 /// Interactive events emitted by [`NetworkPlugin`] surfaces.
@@ -85,29 +77,15 @@ impl GaryPlugin for NetworkPlugin {
     }
 
     fn check_invariants(state: &Self::State) -> Result<(), InvariantViolation> {
-        if state.next_req == 0 {
-            return Err(InvariantViolation::new(
-                "NetworkState",
-                "next_req must be >= 1",
-            ));
-        }
-        if let ScanPhase::Scanning(id) = state.scan
-            && (id.0 == 0 || id.0 >= state.next_req)
-        {
-            return Err(InvariantViolation::new(
-                "NetworkState",
-                format!("scan RequestId {} outside 1..{}", id.0, state.next_req),
-            ));
+        if let ScanPhase::Scanning(id) = state.scan {
+            state.requests.check_in_range("NetworkState", "scan", id)?;
         }
         match &state.pending {
             PendingOp::Idle => Ok(()),
             PendingOp::Joining { id, ssid } | PendingOp::Forgetting { id, ssid } => {
-                if id.0 == 0 || id.0 >= state.next_req {
-                    return Err(InvariantViolation::new(
-                        "NetworkState",
-                        format!("pending RequestId {} outside 1..{}", id.0, state.next_req),
-                    ));
-                }
+                state
+                    .requests
+                    .check_in_range("NetworkState", "pending", *id)?;
                 if ssid.trim().is_empty() {
                     return Err(InvariantViolation::new(
                         "NetworkState",
@@ -134,7 +112,7 @@ impl GaryPlugin for NetworkPlugin {
             }
             Input::Action(NetworkEvent::SetPower(enabled)) => set_power(state, enabled),
             Input::Action(NetworkEvent::Scan) => {
-                let Some(id) = alloc_req(&mut state) else {
+                let Some(id) = state.requests.alloc() else {
                     return (state, Vec::new());
                 };
                 state.scan = ScanPhase::Scanning(id);
@@ -145,7 +123,7 @@ impl GaryPlugin for NetworkPlugin {
                 if ssid.is_empty() {
                     return (state, Vec::new());
                 }
-                let Some(id) = alloc_req(&mut state) else {
+                let Some(id) = state.requests.alloc() else {
                     return (state, Vec::new());
                 };
                 state.pending = PendingOp::Joining {
@@ -166,7 +144,7 @@ impl GaryPlugin for NetworkPlugin {
                 if ssid.is_empty() {
                     return (state, Vec::new());
                 }
-                let Some(id) = alloc_req(&mut state) else {
+                let Some(id) = state.requests.alloc() else {
                     return (state, Vec::new());
                 };
                 state.pending = PendingOp::Forgetting {
@@ -213,12 +191,6 @@ impl GaryPlugin for NetworkPlugin {
             Surface::Osd => {}
         }
     }
-}
-
-fn alloc_req(state: &mut NetworkState) -> Option<RequestId> {
-    let id = state.next_req;
-    state.next_req = id.checked_add(1)?;
-    Some(RequestId(id))
 }
 
 fn set_power(mut state: NetworkState, enabled: bool) -> (NetworkState, Vec<Effect<Never>>) {
@@ -754,11 +726,11 @@ mod tests {
                     h.observe(&[HostEffect::LogWarn("wifi forget failed: busy".to_owned())]);
                 }
 
-                let next_before = h.state().next_req;
+                let next_before = h.state().requests.next_req();
                 h.send(Input::Action(NetworkEvent::Join("   ".to_owned())));
                 h.send(Input::Action(NetworkEvent::Forget(String::new())));
                 h.observe(&[]);
-                prop_assert_eq!(h.state().next_req, next_before);
+                prop_assert_eq!(h.state().requests.next_req(), next_before);
 
                 h.send(Input::Action(NetworkEvent::SetPower(false)));
                 h.observe(&[HostEffect::WifiSetPower(false)]);
