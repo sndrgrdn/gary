@@ -263,13 +263,13 @@ fn ax_find_all(
     }
 }
 
-pub(super) fn parse_sound_device_name(identifier: &str) -> Option<&str> {
+fn parse_sound_device_name(identifier: &str) -> Option<&str> {
     identifier
         .strip_prefix(SOUND_DEVICE_PREFIX)
         .filter(|n| !n.is_empty())
 }
 
-pub(super) fn filter_airplay_targets(
+fn filter_airplay_targets(
     outputs: &[AirPlayTarget],
     local: &BTreeSet<String>,
 ) -> Vec<AirPlayTarget> {

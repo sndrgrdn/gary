@@ -1,17 +1,16 @@
 //! Single macOS 27.3 Apple Silicon implementation of [`gary_types::Platform`].
 
 use gary_types::{
-    AppInfo, AppsSnapshot, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
-    BluetoothSnapshot, BrightnessDisplay, BrightnessSnapshot, ClipboardSnapshot,
-    DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, DockSnapshot, FocusSnapshot,
+    AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessDisplay,
+    BrightnessSnapshot, DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, FocusSnapshot,
     MediaCommand, MediaKey, NowPlayingSnapshot, PermissionsPort, Pid, Platform, PowerAction,
-    RasterImage, Rgba, SessionSnapshot, SurfaceLayer, SystemSnapshot, WifiSnapshot,
+    RasterImage, Rgba, SurfaceLayer, WifiSnapshot,
 };
 
 use crate::permissions::MacosPermissions;
 use crate::{
-    apps, audio, audio_taps, battery, bluetooth, clipboard, display, hotkeys, hyperkey, mediakeys,
-    nowplaying, power, spi, symbols, system, telemetry, wallpaper, wifi,
+    airplay, apps, audio, battery, bluetooth, display, hyperkey, mediakeys, nowplaying, power, spi,
+    symbols, telemetry, wallpaper, wifi,
 };
 
 /// The single macOS 27.3 translation adapter ("the mapper") implementing [`Platform`].
@@ -78,18 +77,6 @@ impl Platform for MacosPlatform {
         display::snapshot_displays()
     }
 
-    fn read_clipboard_text(&self) -> Option<String> {
-        clipboard::read_text()
-    }
-
-    fn write_clipboard_text(&self, text: &str) -> bool {
-        clipboard::write_text(text)
-    }
-
-    fn clipboard_snapshot(&self) -> ClipboardSnapshot {
-        clipboard::clipboard_snapshot()
-    }
-
     fn get_brightness(&self, display: Option<&DisplayId>) -> Option<f32> {
         spi::get_builtin_brightness(Self::resolve_cg_display_id(display)?)
     }
@@ -124,19 +111,8 @@ impl Platform for MacosPlatform {
         spi::set_dock_reserve(reserve)
     }
 
-    fn dock_snapshot(&self) -> DockSnapshot {
-        DockSnapshot {
-            autohide: spi::get_dock_autohide().unwrap_or(false),
-            rect: spi::get_dock_rect().map(|(r, _, _)| r),
-        }
-    }
-
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         symbols::rasterize_sf_symbol(name, point_size, scale)
-    }
-
-    fn system_snapshot(&self) -> SystemSnapshot {
-        system::system_snapshot()
     }
 
     fn local_utc_offset_secs(&self) -> i32 {
@@ -155,11 +131,7 @@ impl Platform for MacosPlatform {
         battery::battery_snapshot()
     }
 
-    fn apps_snapshot(&self) -> AppsSnapshot {
-        apps::apps_snapshot()
-    }
-
-    fn activate_app(&self, app: &str) -> Result<AppInfo, String> {
+    fn activate_app(&self, app: &str) -> Result<(), String> {
         apps::activate_app(app)
     }
 
@@ -195,10 +167,6 @@ impl Platform for MacosPlatform {
         telemetry::focus_snapshot()
     }
 
-    fn session_snapshot(&self) -> SessionSnapshot {
-        telemetry::session_snapshot()
-    }
-
     fn wifi_snapshot(&self) -> WifiSnapshot {
         wifi::wifi_snapshot()
     }
@@ -224,7 +192,7 @@ impl Platform for MacosPlatform {
         keys: std::collections::BTreeSet<gary_types::Hotkey>,
         on_press: Option<std::sync::Arc<dyn Fn(gary_types::Hotkey) + Send + Sync>>,
     ) -> Result<(), String> {
-        hotkeys::set_global_hotkeys(keys, on_press)
+        hyperkey::set_global_hotkeys(keys, on_press)
     }
 
     fn set_media_key_claims(
@@ -252,11 +220,11 @@ impl Platform for MacosPlatform {
     }
 
     fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {
-        audio_taps::airplay_targets()
+        airplay::airplay_targets()
     }
 
     fn select_airplay(&self, name: &str) -> Result<(), String> {
-        audio_taps::select_airplay(name)
+        airplay::select_airplay(name)
     }
 
     fn wifi_set_power(&self, enabled: bool) -> Result<(), String> {

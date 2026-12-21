@@ -4,8 +4,6 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::geometry::Rect;
-
 /// Validated screen edge for Dock space reservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -48,16 +46,6 @@ pub struct RasterImage {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
-}
-
-/// Read-only system health snapshot.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SystemSnapshot {
-    pub load_1m: f64,
-    pub load_5m: f64,
-    pub load_15m: f64,
-    pub cpu_count: usize,
 }
 
 /// Persisted crash-recovery snapshot of OS desktop state claimed by Gary.
@@ -105,26 +93,6 @@ impl Default for BatterySnapshot {
             source: "ac".to_owned(),
         }
     }
-}
-
-/// One running desktop application.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppInfo {
-    pub app: Option<String>,
-    pub name: String,
-    pub pid: i32,
-    pub path: Option<String>,
-    pub active: bool,
-    pub hidden: bool,
-}
-
-/// Snapshot of frontmost and running applications (`apps` topic).
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AppsSnapshot {
-    pub frontmost: Option<AppInfo>,
-    pub running: Vec<AppInfo>,
 }
 
 /// Audio direction scope for volume/mute/device operations.
@@ -179,10 +147,6 @@ pub struct AudioSnapshot {
     pub input: Option<AudioDeviceState>,
     #[serde(default)]
     pub microphone: Vec<AudioMicUser>,
-    #[serde(default)]
-    pub apps: Vec<AudioApp>,
-    #[serde(default)]
-    pub equalizer: Option<Equalizer>,
 }
 
 /// Brightness reading for one display (`brightness` topic).
@@ -202,43 +166,6 @@ pub struct BrightnessSnapshot {
     pub displays: Vec<BrightnessDisplay>,
 }
 
-/// Snapshot of pasteboard metadata (`clipboard` topic).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ClipboardSnapshot {
-    pub count: isize,
-    pub has_text: bool,
-    #[serde(default)]
-    pub types: Vec<String>,
-    #[serde(default = "default_clipboard_access")]
-    pub access: String,
-    #[serde(default)]
-    pub has_image: bool,
-    #[serde(default)]
-    pub has_files: bool,
-}
-
-impl Default for ClipboardSnapshot {
-    fn default() -> Self {
-        Self {
-            count: 0,
-            has_text: false,
-            types: Vec::new(),
-            access: default_clipboard_access(),
-            has_image: false,
-            has_files: false,
-        }
-    }
-}
-
-/// Snapshot of Dock auto-hide and geometry (`dock` topic/state).
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DockSnapshot {
-    pub autohide: bool,
-    pub rect: Option<Rect>,
-}
-
 /// Snapshot of macOS Focus / Do Not Disturb mode (`focus` topic).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,23 +174,6 @@ pub struct FocusSnapshot {
     pub active: bool,
     pub mode: Option<String>,
     pub name: Option<String>,
-}
-
-/// Snapshot of desktop session lock state (`session` topic).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SessionSnapshot {
-    pub locked: bool,
-    pub active: bool,
-}
-
-impl Default for SessionSnapshot {
-    fn default() -> Self {
-        Self {
-            locked: false,
-            active: true,
-        }
-    }
 }
 
 /// Snapshot of active Wi-Fi interface (`wifi` topic).
@@ -464,92 +374,6 @@ pub struct AudioMicUser {
     pub bundle_id: Option<String>,
 }
 
-/// Process actively producing audio output, paired with its Gary per-app volume multiplier (`0..=1`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AudioApp {
-    pub pid: i32,
-    pub name: String,
-    pub bundle_id: Option<String>,
-    pub path: Option<String>,
-    pub volume: f32,
-}
-
-/// Parametric biquad filter shape for one [`EqualizerBand`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum EqualizerBandType {
-    Peak,
-    LowShelf,
-    HighShelf,
-}
-
-/// One parametric equalizer filter band.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EqualizerBand {
-    #[serde(rename = "type")]
-    pub kind: EqualizerBandType,
-    pub frequency: f64,
-    #[serde(default)]
-    pub gain: Option<f64>,
-    #[serde(default)]
-    pub q: Option<f64>,
-}
-
-/// Parametric system equalizer specification (`audio.setEqualizer`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Equalizer {
-    #[serde(default)]
-    pub preamp: Option<f64>,
-    pub bands: Vec<EqualizerBand>,
-}
-
-impl Equalizer {
-    pub const MAX_BANDS: usize = 16;
-
-    /// Validates all band bounds (`bands <= 16`, finite values, `20..=20000` Hz, `-30..=30` dB, `q` in `0.1..=20.0`).
-    pub fn validate(&self) -> Result<(), String> {
-        if self.bands.len() > Self::MAX_BANDS {
-            return Err(format!(
-                "equalizer supports at most {} bands (got {})",
-                Self::MAX_BANDS,
-                self.bands.len()
-            ));
-        }
-        if let Some(preamp) = self.preamp
-            && (!preamp.is_finite() || !(-30.0..=30.0).contains(&preamp))
-        {
-            return Err(format!(
-                "equalizer preamp must be between -30 and 30 dB (got {preamp})"
-            ));
-        }
-        for (idx, band) in self.bands.iter().enumerate() {
-            if !band.frequency.is_finite() || !(20.0..=20_000.0).contains(&band.frequency) {
-                return Err(format!(
-                    "equalizer band {idx} frequency must be between 20 and 20000 Hz"
-                ));
-            }
-            if let Some(gain) = band.gain
-                && (!gain.is_finite() || !(-30.0..=30.0).contains(&gain))
-            {
-                return Err(format!(
-                    "equalizer band {idx} gain must be between -30 and 30 dB"
-                ));
-            }
-            if let Some(q) = band.q
-                && (!q.is_finite() || !(0.1..=20.0).contains(&q))
-            {
-                return Err(format!(
-                    "equalizer band {idx} q must be between 0.1 and 20.0"
-                ));
-            }
-        }
-        Ok(())
-    }
-}
-
 /// One AirPlay output route returned by `audio.airplay()`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -595,8 +419,4 @@ fn default_location_status() -> String {
 
 fn default_bt_permission() -> String {
     "notDetermined".to_owned()
-}
-
-fn default_clipboard_access() -> String {
-    "default".to_owned()
 }

@@ -1,19 +1,14 @@
 #![allow(unsafe_code)]
 
-//! Native, zero-subprocess macOS telemetry snapshots (Focus/DND stat-cached, Session RAII,
-//! SCDynamicStore Wi-Fi, local UTC offset, NowPlaying, Notifications).
+//! Native, zero-subprocess macOS telemetry snapshots (Focus/DND stat-cached, local UTC offset).
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use gary_types::{FocusSnapshot, SessionSnapshot};
-use objc2_core_foundation::{CFBoolean, CFString};
-
-use crate::cache::TtlCache;
-use crate::spi;
+use gary_types::FocusSnapshot;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct FileStamp {
@@ -34,7 +29,6 @@ struct FocusCache {
 }
 
 static FOCUS_CACHE: Mutex<Option<FocusCache>> = Mutex::new(None);
-static SESSION_CACHE: TtlCache<SessionSnapshot> = TtlCache::new(Duration::from_millis(250));
 static FOCUS_PATHS: OnceLock<Option<FocusPaths>> = OnceLock::new();
 
 fn focus_paths() -> Option<&'static FocusPaths> {
@@ -262,30 +256,6 @@ pub fn focus_snapshot() -> FocusSnapshot {
         drop(prev);
     }
     snap
-}
-
-/// Checks whether the macOS screen is locked (`CGSessionCopyCurrentDictionary`) with RAII + 250ms cache.
-#[must_use]
-pub fn session_snapshot() -> SessionSnapshot {
-    SESSION_CACHE
-        .get_or_refresh(|| -> SessionSnapshot {
-            let Some(dict) = spi::cg_session_copy_dict() else {
-                return SessionSnapshot::default();
-            };
-            let k_locked = CFString::from_str("CGSSessionScreenIsLocked");
-            let k_on_console = CFString::from_str("kCGSSessionOnConsoleKey");
-            let locked = dict
-                .get(&k_locked)
-                .and_then(|v| v.downcast::<CFBoolean>().ok())
-                .is_some_and(|b| b.value());
-            let active = dict
-                .get(&k_on_console)
-                .and_then(|v| v.downcast::<CFBoolean>().ok())
-                .is_none_or(|b| b.value());
-            SessionSnapshot { locked, active }
-        })
-        .as_ref()
-        .clone()
 }
 
 /// Returns the local timezone offset from UTC in seconds via `localtime_r` (`tm_gmtoff`).

@@ -1,16 +1,13 @@
 #![allow(unsafe_code)]
 
-//! CoreAudio devices, volume/mute, default routing, and audio process enumeration via `SpiTable`.
+//! CoreAudio devices, volume/mute, default routing, and microphone-user enumeration via `SpiTable`.
 
 use std::collections::BTreeSet;
-use std::ffi::{CStr, c_int, c_void};
+use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::OnceLock;
 use std::time::Duration;
 
-use gary_types::{
-    AudioApp, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
-};
+use gary_types::{AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot};
 use objc2_app_kit::NSRunningApplication;
 use objc2_core_foundation::{CFRetained, CFString, CFType};
 
@@ -18,9 +15,6 @@ use crate::cache::TtlCache;
 use crate::spi::{self, AudioObjectPropertyAddress};
 
 static AUDIO_CACHE: TtlCache<AudioSnapshot> = TtlCache::new(Duration::from_millis(500));
-
-/// UID prefix for private aggregate devices created by Gary's CoreAudio process taps.
-pub(crate) const TAP_DEVICE_PREFIX: &str = "com.sndrgrdn.gary.tap.";
 
 const fn fourcc(bytes: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*bytes)
@@ -36,22 +30,16 @@ const SEL_DEVICES: u32 = fourcc(b"dev#");
 const SEL_DEFAULT_OUT: u32 = fourcc(b"dOut");
 const SEL_DEFAULT_IN: u32 = fourcc(b"dIn ");
 const SEL_PROCESS_OBJECTS: u32 = fourcc(b"prs#");
-const SEL_TRANSLATE_PID: u32 = fourcc(b"id2p");
 const SEL_DEVICE_UID: u32 = fourcc(b"uid ");
 const SEL_OBJECT_NAME: u32 = fourcc(b"lnam");
 const SEL_TRANSPORT_TYPE: u32 = fourcc(b"tran");
 const SEL_IS_HIDDEN: u32 = fourcc(b"hidn");
 const SEL_STREAMS: u32 = fourcc(b"stm#");
-const SEL_NOMINAL_SAMPLE_RATE: u32 = fourcc(b"nsrt");
 const SEL_MUTE: u32 = fourcc(b"mute");
 const SEL_VIRTUAL_MAIN_VOL: u32 = fourcc(b"vmvc");
 const SEL_PROCESS_PID: u32 = fourcc(b"ppid");
 const SEL_PROCESS_BUNDLE_ID: u32 = fourcc(b"pbid");
 const SEL_PROCESS_RUNNING_IN: u32 = fourcc(b"piri");
-const SEL_PROCESS_RUNNING_OUT: u32 = fourcc(b"piro");
-
-type FnProcName = unsafe extern "C" fn(c_int, *mut c_void, u32) -> c_int;
-static PROC_NAME_FN: OnceLock<Option<FnProcName>> = OnceLock::new();
 
 struct DeviceMeta {
     id: u32,
@@ -98,7 +86,7 @@ fn transport_label(code: u32) -> &'static str {
 }
 
 fn is_visible_device(uid: &str, is_hidden: bool) -> bool {
-    !uid.is_empty() && !uid.starts_with(TAP_DEVICE_PREFIX) && !is_hidden
+    !uid.is_empty() && !is_hidden
 }
 
 fn round_volume(volume: f32) -> f32 {
@@ -221,35 +209,12 @@ fn has_streams(id: u32, scope: u32) -> bool {
     unsafe { get_size(id, &raw const addr, 0, std::ptr::null(), &raw mut size) == 0 && size > 0 }
 }
 
-pub(crate) fn device_uid(id: u32) -> Option<String> {
+fn device_uid(id: u32) -> Option<String> {
     get_cfstring(id, SEL_DEVICE_UID, SCOPE_GLOBAL)
 }
 
-pub(crate) fn translate_pid_to_process_object(pid: i32) -> Option<u32> {
-    let get = spi::table().audio_get_data?;
-    let addr = prop_addr(SEL_TRANSLATE_PID, SCOPE_GLOBAL);
-    let mut obj = K_AUDIO_OBJECT_UNKNOWN;
-    let mut size = std::mem::size_of::<u32>() as u32;
-    // SAFETY: Passes valid `pid_t` qualifier and aligned `AudioObjectID` out-pointer.
-    let status = unsafe {
-        get(
-            K_AUDIO_OBJECT_SYSTEM,
-            &raw const addr,
-            std::mem::size_of::<i32>() as u32,
-            (&raw const pid).cast(),
-            &raw mut size,
-            (&raw mut obj).cast(),
-        )
-    };
-    (status == 0 && obj != K_AUDIO_OBJECT_UNKNOWN).then_some(obj)
-}
-
-pub(crate) fn process_object_list() -> Vec<u32> {
+fn process_object_list() -> Vec<u32> {
     get_u32_list(K_AUDIO_OBJECT_SYSTEM, SEL_PROCESS_OBJECTS, SCOPE_GLOBAL)
-}
-
-pub(crate) fn is_process_running_output(process_obj: u32) -> bool {
-    get_pod(process_obj, SEL_PROCESS_RUNNING_OUT, SCOPE_GLOBAL, 0u32) == Some(1)
 }
 
 fn read_device_meta(id: u32) -> Option<DeviceMeta> {
@@ -284,17 +249,6 @@ fn all_visible_devices() -> Vec<DeviceMeta> {
     devices
 }
 
-/// Returns `(device_id, device_uid, nominal_sample_rate)` for the current default output device.
-#[must_use]
-pub(crate) fn default_output_device_info() -> Option<(u32, String, f64)> {
-    let id = default_device_id(AudioScope::Output)?;
-    let uid = device_uid(id)?;
-    let rate = get_pod(id, SEL_NOMINAL_SAMPLE_RATE, SCOPE_GLOBAL, 0.0f64)
-        .filter(|r| r.is_finite())
-        .unwrap_or(0.0);
-    Some((id, uid, rate))
-}
-
 pub(crate) fn local_non_airplay_output_names() -> BTreeSet<String> {
     all_visible_devices()
         .into_iter()
@@ -303,32 +257,9 @@ pub(crate) fn local_non_airplay_output_names() -> BTreeSet<String> {
         .collect()
 }
 
-fn proc_name_for_pid(pid: i32) -> String {
-    let func = *PROC_NAME_FN.get_or_init(|| {
-        // SAFETY: `proc_name` in libproc matches `FnProcName`.
-        unsafe { crate::spi::dlsym_fn::<FnProcName>(std::ptr::null_mut(), "proc_name") }
-    });
-    let Some(proc_name) = func else {
-        return format!("pid {pid}");
-    };
-    let mut buf = [0u8; 256];
-    // SAFETY: Passes valid writable buffer and exact byte length to `proc_name`.
-    let written = unsafe { proc_name(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
-    if written > 0
-        && let Some(nul) = buf.iter().position(|&b| b == 0)
-        && let Some(slice) = buf.get(..=nul)
-        && let Ok(cstr) = CStr::from_bytes_with_nul(slice)
-        && let Ok(text) = cstr.to_str()
-        && !text.is_empty()
-    {
-        return text.to_owned();
-    }
-    format!("pid {pid}")
-}
-
-fn read_processes() -> (Vec<AudioMicUser>, Vec<AudioApp>) {
+fn read_mic_users() -> Vec<AudioMicUser> {
     let my_pid = std::process::id() as i32;
-    let (mut microphone, mut apps) = (Vec::new(), Vec::new());
+    let mut microphone = Vec::new();
 
     for proc_obj in process_object_list() {
         let Some(pid) = get_pod(proc_obj, SEL_PROCESS_PID, SCOPE_GLOBAL, 0i32) else {
@@ -338,9 +269,7 @@ fn read_processes() -> (Vec<AudioMicUser>, Vec<AudioApp>) {
             continue;
         }
         let recording = get_pod(proc_obj, SEL_PROCESS_RUNNING_IN, SCOPE_GLOBAL, 0u32) == Some(1);
-        let app_volume = crate::audio_taps::tapped_app_volume(pid)
-            .or_else(|| is_process_running_output(proc_obj).then_some(1.0));
-        if !recording && app_volume.is_none() {
+        if !recording {
             continue;
         }
         let running = NSRunningApplication::runningApplicationWithProcessIdentifier(pid);
@@ -354,41 +283,18 @@ fn read_processes() -> (Vec<AudioMicUser>, Vec<AudioApp>) {
             .and_then(NSRunningApplication::bundleIdentifier)
             .map(|s| s.to_string())
             .filter(|s| !s.is_empty());
-        let app_path = running
-            .as_deref()
-            .and_then(NSRunningApplication::bundleURL)
-            .and_then(|u| u.path())
-            .map(|s| s.to_string())
-            .filter(|s| !s.is_empty());
         let bundle_id = get_cfstring(proc_obj, SEL_PROCESS_BUNDLE_ID, SCOPE_GLOBAL)
             .filter(|s| !s.is_empty())
             .or(app_bundle);
 
-        if recording {
-            microphone.push(AudioMicUser {
-                pid,
-                app: localized.clone(),
-                bundle_id: bundle_id.clone(),
-            });
-        }
-        if let Some(vol) = app_volume {
-            apps.push(AudioApp {
-                pid,
-                name: localized.unwrap_or_else(|| proc_name_for_pid(pid)),
-                bundle_id,
-                path: app_path,
-                volume: round_volume(vol),
-            });
-        }
+        microphone.push(AudioMicUser {
+            pid,
+            app: localized,
+            bundle_id,
+        });
     }
 
-    apps.sort_by(|a, b| {
-        a.name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
-            .then_with(|| a.pid.cmp(&b.pid))
-    });
-    (microphone, apps)
+    microphone
 }
 
 fn device_state(scope: AudioScope) -> Option<AudioDeviceState> {
@@ -407,7 +313,7 @@ fn device_state(scope: AudioScope) -> Option<AudioDeviceState> {
     })
 }
 
-/// Samples CoreAudio devices, default output/input endpoints, active audio apps, mic users, and EQ.
+/// Samples CoreAudio devices, default output/input endpoints, and active microphone users.
 #[must_use]
 pub fn audio_snapshot() -> AudioSnapshot {
     AUDIO_CACHE
@@ -427,14 +333,11 @@ fn read_audio_native() -> AudioSnapshot {
             input: d.input,
         })
         .collect();
-    let (microphone, apps) = read_processes();
     AudioSnapshot {
         devices,
         output: device_state(AudioScope::Output),
         input: device_state(AudioScope::Input),
-        microphone,
-        apps,
-        equalizer: crate::audio_taps::current_equalizer(),
+        microphone: read_mic_users(),
     }
 }
 
@@ -479,7 +382,7 @@ pub fn set_default_device(scope: AudioScope, device_id: &str) -> bool {
     if ok {
         AUDIO_CACHE.invalidate();
         if matches!(scope, AudioScope::Output) {
-            crate::audio_taps::invalidate_inflight();
+            crate::airplay::invalidate_inflight();
         }
     }
     ok

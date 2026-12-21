@@ -5,14 +5,13 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use gary_types::platform::{
-    AppsSnapshot, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
-    ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot, SessionSnapshot,
-    SystemSnapshot, WeatherHour, WeatherSnapshot, WifiSnapshot,
+    AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
+    FocusSnapshot, NowPlayingSnapshot, WeatherHour, WeatherSnapshot, WifiSnapshot, WmSnapshot,
 };
 use gary_types::{
-    CAPS_LOCK_KEYCODE, ClockSnapshot, DisplayId, DisplayInfo, HID_USAGE_CAPS_LOCK, HID_USAGE_F18,
+    CAPS_LOCK_KEYCODE, ClockSnapshot, DisplayId, HID_USAGE_CAPS_LOCK, HID_USAGE_F18,
     HyperKeyDecision, HyperKeyEvent, HyperKeyGate, HyperKeyMapping, HyperKeySpec, HyperKeyTap,
-    HyperKeyTrigger, KeyName, MediaKey, MediaKeyGate, ModifierSide, Modifiers, PluginId, Rect,
+    HyperKeyTrigger, KeyName, MediaKey, MediaKeyGate, ModifierSide, Modifiers, PluginId,
     SurfaceAddress, SurfaceName, TopicPayload, hyper_flags,
 };
 use serde_json::{Value, json};
@@ -391,7 +390,7 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
     ]);
     property(
         (
-            gens::u8_range(0..=18),
+            gens::u8_range(0..=11),
             hostile,
             gens::bool(),
             gens::u32_range(0..=u32::MAX),
@@ -402,22 +401,16 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
             let n = cg % 10_000;
             let t: Arc<str> = Arc::from(format!("{:02}:{:02}", n % 24, n % 60));
             let p = match tag {
-                0 => TopicPayload::Apps(Arc::new(AppsSnapshot::default())),
-                1 => TopicPayload::Audio(Arc::new(AudioSnapshot::default())),
-                2 => TopicPayload::Battery(Arc::new(BatterySnapshot {
+                0 => TopicPayload::Audio(Arc::new(AudioSnapshot::default())),
+                1 => TopicPayload::Battery(Arc::new(BatterySnapshot {
                     present: flag,
                     percent: Some(f64::from(n % 101)),
                     charging: !flag,
                     source: s,
                 })),
-                3 => TopicPayload::Bluetooth(Arc::new(BluetoothSnapshot::default())),
-                4 => TopicPayload::Brightness(Arc::new(BrightnessSnapshot::default())),
-                5 => TopicPayload::Clipboard(Arc::new(ClipboardSnapshot {
-                    count: n as isize,
-                    has_text: flag,
-                    ..Default::default()
-                })),
-                7 => TopicPayload::Clock(ClockSnapshot {
+                2 => TopicPayload::Bluetooth(Arc::new(BluetoothSnapshot::default())),
+                3 => TopicPayload::Brightness(Arc::new(BrightnessSnapshot::default())),
+                4 => TopicPayload::Clock(ClockSnapshot {
                     unix: i64::from(n),
                     hour: i64::from(n % 24),
                     minute: i64::from(n % 60),
@@ -426,42 +419,19 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
                     text: Arc::clone(&t),
                     formatted: t,
                 }),
-                8 => TopicPayload::Dock(Arc::new(DockSnapshot {
-                    autohide: flag,
-                    rect: Some(Rect::new(0.0, 0.0, 100.0, 40.0)),
-                })),
-                9 => TopicPayload::Focus(Arc::new(FocusSnapshot {
+                5 => TopicPayload::Focus(Arc::new(FocusSnapshot {
                     available: true,
                     active: flag,
                     mode: None,
                     name: Some(s),
                 })),
-                10 => TopicPayload::NotificationsEmpty,
-                11 => TopicPayload::NowPlaying(Arc::new(NowPlayingSnapshot {
+                6 => TopicPayload::NowPlaying(Arc::new(NowPlayingSnapshot {
                     title: Some(s),
                     is_playing: flag,
                     ..Default::default()
                 })),
-                12 => TopicPayload::Screen(Arc::new(vec![DisplayInfo {
-                    id: DisplayId::parse(format!("cg-{n}")).expect("cg"),
-                    index: 0,
-                    frame: Rect::new(0.0, 0.0, 1440.0, 900.0),
-                    band: 24.0,
-                    notch: None,
-                    refresh_rate: 120,
-                }])),
-                13 => TopicPayload::Session(Arc::new(SessionSnapshot {
-                    locked: flag,
-                    active: !flag,
-                })),
-                14 => TopicPayload::System(Arc::new(SystemSnapshot {
-                    load_1m: 0.5,
-                    load_5m: 0.25,
-                    load_15m: 0.1,
-                    cpu_count: (n as usize) + 1,
-                })),
-                15 => TopicPayload::Wifi(Arc::new(WifiSnapshot::default())),
-                16 => TopicPayload::Weather(Arc::new(WeatherSnapshot {
+                7 => TopicPayload::Power(awake_mode),
+                8 => TopicPayload::Weather(Arc::new(WeatherSnapshot {
                     temperature_c: 7.0,
                     weather_code: 2,
                     condition: "PARTLY CLOUDY".to_owned(),
@@ -471,7 +441,8 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
                         temperature_c: 6.0,
                     }],
                 })),
-                17 => TopicPayload::Power(awake_mode),
+                9 => TopicPayload::Wifi(Arc::new(WifiSnapshot::default())),
+                10 => TopicPayload::Wm(Arc::new(WmSnapshot::default())),
                 _ => TopicPayload::from(json!({ "custom": s, "flag": flag })),
             };
             let to_json = p.to_json();
@@ -479,9 +450,6 @@ fn topic_payload_serialize_matches_to_json_and_ids_reject_hostile_inputs() {
             let parsed: Value =
                 serde_json::from_str(&serde_json::to_string(&p).expect("str")).expect("de");
             prop_assert_eq!(parsed, to_json);
-            if matches!(p, TopicPayload::NotificationsEmpty) {
-                prop_assert_eq!(to_json, json!({ "items": [] }));
-            }
 
             let seg_ok = |seg: &str| {
                 let b = seg.as_bytes();

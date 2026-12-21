@@ -576,8 +576,6 @@ mod tests {
                 muted: Some(in_muted),
             }),
             microphone: Vec::new(),
-            apps: Vec::new(),
-            equalizer: None,
         }
     }
 

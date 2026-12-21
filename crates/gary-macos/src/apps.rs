@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 
-//! Running/installed macOS application enumeration and focus/lifecycle control (`NSWorkspace`).
+//! Running/installed macOS application activation and focus restoration (`NSWorkspace`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use block2::RcBlock;
-use gary_types::{AppInfo, AppsSnapshot, Pid};
+use gary_types::Pid;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration,
@@ -45,67 +45,13 @@ fn canonical_path(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
-fn to_app_info(app: &NSRunningApplication) -> AppInfo {
-    let bundle = app.bundleIdentifier().map(|s| s.to_string());
-    let name = app
-        .localizedName()
-        .map(|s| s.to_string())
-        .or_else(|| bundle.clone())
-        .unwrap_or_else(|| "Unknown".to_owned());
-    let path = app
-        .bundleURL()
-        .and_then(|u| u.path())
-        .map(|s| s.to_string());
-    AppInfo {
-        app: bundle,
-        name,
-        pid: app.processIdentifier(),
-        path,
-        active: app.isActive(),
-        hidden: app.isHidden(),
-    }
-}
-
-fn matches_app(app: &NSRunningApplication, needle: &str, canonical_target: Option<&Path>) -> bool {
-    if let Some(target_path) = canonical_target {
-        return app
-            .bundleURL()
-            .and_then(|u| u.path())
-            .is_some_and(|p| canonical_path(Path::new(&p.to_string())) == target_path);
-    }
-    app.bundleIdentifier()
-        .is_some_and(|b| b.to_string().eq_ignore_ascii_case(needle))
-        || app
-            .localizedName()
-            .is_some_and(|n| n.to_string().eq_ignore_ascii_case(needle))
-}
-
-/// Enumerates all regular/running macOS applications and the active frontmost app.
-#[must_use]
-pub fn apps_snapshot() -> AppsSnapshot {
-    autoreleasepool(|_| {
-        let ws = NSWorkspace::sharedWorkspace();
-        let frontmost = ws.frontmostApplication().map(|a| to_app_info(&a));
-        let running = ws
-            .runningApplications()
-            .iter()
-            .map(|a| to_app_info(&a))
-            .collect();
-        AppsSnapshot { frontmost, running }
-    })
-}
-
 /// Activates or launches an app via LaunchServices (`NSWorkspace::openApplicationAtURL`),
 /// which works reliably from headless/accessory processes on macOS 14+ and reports real errors.
-fn open_app_via_launch_services(
-    ws: &NSWorkspace,
-    url: &NSURL,
-    target: &str,
-) -> Result<AppInfo, String> {
+fn open_app_via_launch_services(ws: &NSWorkspace, url: &NSURL, target: &str) -> Result<(), String> {
     let config = NSWorkspaceOpenConfiguration::configuration();
     config.setActivates(true);
 
-    let (tx, rx) = mpsc::sync_channel::<Result<AppInfo, String>>(1);
+    let (tx, rx) = mpsc::sync_channel::<Result<(), String>>(1);
     let block = RcBlock::new(move |app: *mut NSRunningApplication, err: *mut NSError| {
         autoreleasepool(|_| {
             // SAFETY: LaunchServices passes either a valid borrowed `NSError`, a valid borrowed
@@ -113,8 +59,8 @@ fn open_app_via_launch_services(
             let res = unsafe {
                 if let Some(e) = err.as_ref() {
                     Err(e.localizedDescription().to_string())
-                } else if let Some(a) = app.as_ref() {
-                    Ok(to_app_info(a))
+                } else if !app.is_null() {
+                    Ok(())
                 } else {
                     Err("LaunchServices returned neither application nor error".to_owned())
                 }
@@ -135,7 +81,7 @@ fn open_app_via_launch_services(
     }
 }
 
-fn open_app_dock_style(target: &str) -> Result<AppInfo, String> {
+fn open_app_dock_style(target: &str) -> Result<(), String> {
     let ws = NSWorkspace::sharedWorkspace();
 
     if is_path_target(target) {
@@ -167,18 +113,21 @@ fn open_app_dock_style(target: &str) -> Result<AppInfo, String> {
     if !status.success() {
         return Err(format!("open -a {target} exited with {status}"));
     }
+    Ok(())
+}
 
-    if let Some(app) = find_running_app(target) {
-        return Ok(to_app_info(&app));
+fn matches_app(app: &NSRunningApplication, needle: &str, canonical_target: Option<&Path>) -> bool {
+    if let Some(target_path) = canonical_target {
+        return app
+            .bundleURL()
+            .and_then(|u| u.path())
+            .is_some_and(|p| canonical_path(Path::new(&p.to_string())) == target_path);
     }
-    Ok(AppInfo {
-        app: None,
-        name: target.to_owned(),
-        pid: 0,
-        path: None,
-        active: false,
-        hidden: false,
-    })
+    app.bundleIdentifier()
+        .is_some_and(|b| b.to_string().eq_ignore_ascii_case(needle))
+        || app
+            .localizedName()
+            .is_some_and(|n| n.to_string().eq_ignore_ascii_case(needle))
 }
 
 fn find_running_app(target: &str) -> Option<objc2::rc::Retained<NSRunningApplication>> {
@@ -253,13 +202,13 @@ fn has_onscreen_window(pid: i32) -> bool {
 
 /// Activates an application via LaunchServices (works from headless/accessory `garyd` on
 /// macOS 14+ where `activateWithOptions` silently fails) and propagates activation errors.
-pub fn activate_app(target: &str) -> Result<AppInfo, String> {
+pub fn activate_app(target: &str) -> Result<(), String> {
     autoreleasepool(|_| {
         let ws = NSWorkspace::sharedWorkspace();
         if let Some(app) = find_running_app(target) {
             let pid = app.processIdentifier();
             if app.isActive() && !app.isHidden() && has_onscreen_window(pid) {
-                return Ok(to_app_info(&app));
+                return Ok(());
             }
             if app.isHidden() {
                 let _ = app.unhide();
@@ -271,7 +220,7 @@ pub fn activate_app(target: &str) -> Result<AppInfo, String> {
             let activated =
                 app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
             if activated {
-                return Ok(to_app_info(&app));
+                return Ok(());
             }
             return Err(format!("failed to activate {target}"));
         }

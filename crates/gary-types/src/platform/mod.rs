@@ -9,13 +9,11 @@ pub mod dto;
 pub mod fake;
 
 pub use dto::{
-    AirPlayTarget, AppInfo, AppsSnapshot, AudioApp, AudioDeviceState, AudioDeviceSummary,
-    AudioMicUser, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothDevice,
-    BluetoothNearbyDevice, BluetoothSnapshot, BrightnessDisplay, BrightnessSnapshot,
-    CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
-    EqualizerBand, EqualizerBandType, FocusSnapshot, MediaCommand, NowPlayingSnapshot, PowerAction,
-    RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, WeatherHour, WeatherSnapshot,
-    WifiNetwork, WifiSnapshot, WmSnapshot, WorkspaceInfo,
+    AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
+    AwakeMode, BatterySnapshot, BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot,
+    BrightnessDisplay, BrightnessSnapshot, CapabilityProbe, DiagnosticsSnapshot, DockEdge,
+    FocusSnapshot, MediaCommand, NowPlayingSnapshot, PowerAction, RasterImage, RestoreState,
+    WeatherHour, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot, WorkspaceInfo,
 };
 
 use crate::color::Rgba;
@@ -37,21 +35,6 @@ pub trait Platform: Send + Sync + 'static {
 
     /// Enumerates all currently active displays with primary display at index `0`.
     fn snapshot_displays(&self) -> Vec<DisplayInfo>;
-
-    /// Reads the current plain-text string from the system clipboard.
-    fn read_clipboard_text(&self) -> Option<String>;
-
-    /// Replaces the system clipboard plain-text contents.
-    fn write_clipboard_text(&self, text: &str) -> bool;
-
-    /// Reads lightweight clipboard change-counter metadata.
-    fn clipboard_snapshot(&self) -> ClipboardSnapshot {
-        ClipboardSnapshot {
-            count: 0,
-            has_text: self.read_clipboard_text().is_some(),
-            ..ClipboardSnapshot::default()
-        }
-    }
 
     /// Reads display brightness (`0.0..=1.0`) for `display` (or primary display if `None`).
     fn get_brightness(&self, display: Option<&DisplayId>) -> Option<f32>;
@@ -89,19 +72,8 @@ pub trait Platform: Send + Sync + 'static {
     /// Reserves or releases space on a Dock edge.
     fn set_dock_reserve(&self, reserve: Option<(DockEdge, f64)>) -> bool;
 
-    /// Reads current Dock state (autohide + geometry).
-    fn dock_snapshot(&self) -> DockSnapshot {
-        DockSnapshot {
-            autohide: self.get_dock_autohide().unwrap_or(false),
-            rect: None,
-        }
-    }
-
     /// Rasterizes a named vector symbol (SF Symbol on macOS) into premultiplied RGBA8 pixels.
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage>;
-
-    /// Samples read-only CPU load averages and logical core count.
-    fn system_snapshot(&self) -> SystemSnapshot;
 
     /// Local timezone offset from UTC in seconds (0 in pure deterministic tests).
     fn local_utc_offset_secs(&self) -> i32 {
@@ -116,13 +88,8 @@ pub trait Platform: Send + Sync + 'static {
         BatterySnapshot::default()
     }
 
-    /// Lists running and frontmost desktop applications (`apps` topic).
-    fn apps_snapshot(&self) -> AppsSnapshot {
-        AppsSnapshot::default()
-    }
-
     /// Activates a running application by bundle identifier or name.
-    fn activate_app(&self, _app: &str) -> Result<AppInfo, String> {
+    fn activate_app(&self, _app: &str) -> Result<(), String> {
         Err("apps.activate unavailable on this platform".to_owned())
     }
 
@@ -164,11 +131,6 @@ pub trait Platform: Send + Sync + 'static {
     /// Samples active Focus / Do Not Disturb mode (`focus` topic).
     fn focus_snapshot(&self) -> FocusSnapshot {
         FocusSnapshot::default()
-    }
-
-    /// Samples desktop lock/session state (`session` topic).
-    fn session_snapshot(&self) -> SessionSnapshot {
-        SessionSnapshot::default()
     }
 
     /// Samples active Wi-Fi status (`wifi` topic).

@@ -10,7 +10,6 @@ use crate::platform::{AudioScope, AwakeMode, DockEdge, MediaCommand, PowerAction
 /// Recorded host mutation observed on [`super::FakePlatform`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum FakeMutation {
-    WriteClipboard(String),
     SetBrightness(Option<DisplayId>, f32),
     SetMenuBarHidden(bool),
     SetDockAutoHide(bool),

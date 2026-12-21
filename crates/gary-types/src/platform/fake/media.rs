@@ -76,8 +76,6 @@ impl AudioState {
             output,
             input,
             microphone: Vec::new(),
-            apps: Vec::new(),
-            equalizer: None,
         }
     }
 

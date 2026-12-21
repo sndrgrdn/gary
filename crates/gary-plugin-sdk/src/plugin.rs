@@ -74,14 +74,7 @@ impl Topics {
             TopicPayload::Weather(snap) => self.weather = Some(Arc::clone(snap)),
             TopicPayload::Wifi(snap) => self.wifi = Some(Arc::clone(snap)),
             TopicPayload::Wm(snap) => self.wm = Some(Arc::clone(snap)),
-            TopicPayload::Apps(_)
-            | TopicPayload::Clipboard(_)
-            | TopicPayload::Dock(_)
-            | TopicPayload::NotificationsEmpty
-            | TopicPayload::Screen(_)
-            | TopicPayload::Session(_)
-            | TopicPayload::System(_)
-            | TopicPayload::Json(_) => {}
+            TopicPayload::Json(_) => {}
         }
     }
 }

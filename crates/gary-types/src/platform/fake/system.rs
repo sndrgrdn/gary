@@ -1,4 +1,4 @@
-//! Clipboard, input, permissions, apps, focus, diagnostics, and system fake state.
+//! Input, permissions, focus, and diagnostics fake state.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -6,42 +6,11 @@ use std::sync::Arc;
 use crate::input::Hotkey;
 use crate::invariant::{InvariantViolation, ensure};
 use crate::permissions::{Permission, PermissionState};
-use crate::platform::{
-    AppInfo, AppsSnapshot, BatterySnapshot, CapabilityProbe, ClipboardSnapshot,
-    DiagnosticsSnapshot, FocusSnapshot, SystemSnapshot,
-};
+use crate::platform::{BatterySnapshot, CapabilityProbe, DiagnosticsSnapshot, FocusSnapshot};
 
 use super::FakeMutation;
 
 type HotkeyCallback = Arc<dyn Fn(Hotkey) + Send + Sync>;
-
-#[derive(Default)]
-pub(super) struct ClipboardState {
-    pub(super) text: Option<String>,
-    count: isize,
-}
-
-impl ClipboardState {
-    pub(super) fn snapshot(&self) -> ClipboardSnapshot {
-        ClipboardSnapshot {
-            count: self.count,
-            has_text: self.text.is_some(),
-            ..ClipboardSnapshot::default()
-        }
-    }
-
-    pub(super) fn write_text(&mut self, text: &str) -> FakeMutation {
-        self.text = Some(text.to_owned());
-        self.count = self.count.saturating_add(1);
-        FakeMutation::WriteClipboard(text.to_owned())
-    }
-
-    pub(super) fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        ensure(self.count >= 0, "FakePlatform", || {
-            format!("negative clipboard count {}", self.count)
-        })
-    }
-}
 
 #[derive(Default)]
 pub(super) struct InputState {
@@ -141,15 +110,6 @@ pub(super) fn check_battery_invariants(
     Ok(())
 }
 
-pub(super) fn system_snapshot() -> SystemSnapshot {
-    SystemSnapshot {
-        load_1m: 0.5,
-        load_5m: 0.4,
-        load_15m: 0.3,
-        cpu_count: 8,
-    }
-}
-
 pub(super) fn diagnostics(display_count: usize) -> DiagnosticsSnapshot {
     DiagnosticsSnapshot {
         features: vec![CapabilityProbe {
@@ -158,32 +118,6 @@ pub(super) fn diagnostics(display_count: usize) -> DiagnosticsSnapshot {
         }],
         symbols_available: true,
         display_count,
-    }
-}
-
-pub(super) fn apps_snapshot() -> AppsSnapshot {
-    let finder = AppInfo {
-        app: Some("com.apple.finder".to_owned()),
-        name: "Finder".to_owned(),
-        pid: 500,
-        path: Some("/System/Library/CoreServices/Finder.app".to_owned()),
-        active: true,
-        hidden: false,
-    };
-    AppsSnapshot {
-        frontmost: Some(finder.clone()),
-        running: vec![finder],
-    }
-}
-
-pub(super) fn fake_app(app: &str) -> AppInfo {
-    AppInfo {
-        app: Some(app.to_owned()),
-        name: app.to_owned(),
-        pid: 700,
-        path: None,
-        active: true,
-        hidden: false,
     }
 }
 

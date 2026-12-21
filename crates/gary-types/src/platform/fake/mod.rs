@@ -15,23 +15,21 @@ use crate::input::{Hotkey, HyperKeySpec};
 use crate::invariant::InvariantViolation;
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
-    AirPlayTarget, AppInfo, AppsSnapshot, AudioDeviceSummary, AudioScope, AudioSnapshot, AwakeMode,
-    BatterySnapshot, BluetoothSnapshot, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge,
-    FocusSnapshot, MediaCommand, NowPlayingSnapshot, Platform, PowerAction, RasterImage,
-    SystemSnapshot, WifiNetwork, WifiSnapshot,
+    AirPlayTarget, AudioDeviceSummary, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
+    BluetoothSnapshot, DiagnosticsSnapshot, DockEdge, FocusSnapshot, MediaCommand,
+    NowPlayingSnapshot, Platform, PowerAction, RasterImage, WifiNetwork, WifiSnapshot,
 };
 
 pub use mutations::FakeMutation;
 
 use desktop::DesktopState;
 use media::{AudioState, ConnectivityState};
-use system::{ClipboardState, InputState, PermissionsState};
+use system::{InputState, PermissionsState};
 
 struct Inner {
     desktop: DesktopState,
     audio: AudioState,
     connectivity: ConnectivityState,
-    clipboard: ClipboardState,
     input: InputState,
     permissions: PermissionsState,
     awake_mode: AwakeMode,
@@ -45,7 +43,6 @@ impl Default for Inner {
             desktop: DesktopState::default(),
             audio: AudioState::default(),
             connectivity: ConnectivityState::default(),
-            clipboard: ClipboardState::default(),
             input: InputState::default(),
             permissions: PermissionsState::default(),
             awake_mode: AwakeMode::Off,
@@ -160,7 +157,6 @@ impl FakePlatform {
             .map_err(|_| InvariantViolation::new("FakePlatform", "state lock poisoned"))?;
         g.desktop.check_invariants()?;
         g.audio.check_invariants()?;
-        g.clipboard.check_invariants()?;
         g.input.check_invariants()?;
         g.permissions.check_invariants()?;
         drop(g);
@@ -208,16 +204,6 @@ impl Platform for FakePlatform {
         self.with_state(|g| g.desktop.displays.clone())
             .unwrap_or_default()
     }
-    fn read_clipboard_text(&self) -> Option<String> {
-        self.with_state(|g| g.clipboard.text.clone()).flatten()
-    }
-    fn write_clipboard_text(&self, text: &str) -> bool {
-        self.mutate_record(|g| g.clipboard.write_text(text))
-    }
-    fn clipboard_snapshot(&self) -> ClipboardSnapshot {
-        self.with_state(|g| g.clipboard.snapshot())
-            .unwrap_or_default()
-    }
     fn get_brightness(&self, _display: Option<&DisplayId>) -> Option<f32> {
         self.with_state(|g| g.desktop.brightness)
     }
@@ -239,21 +225,15 @@ impl Platform for FakePlatform {
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         desktop::fake_raster(!name.is_empty(), point_size, scale, 128, 255)
     }
-    fn system_snapshot(&self) -> SystemSnapshot {
-        system::system_snapshot()
-    }
     fn diagnostics(&self) -> DiagnosticsSnapshot {
         system::diagnostics(self.with_state(|g| g.desktop.displays.len()).unwrap_or(0))
     }
     fn battery_snapshot(&self) -> BatterySnapshot {
         system::default_battery()
     }
-    fn apps_snapshot(&self) -> AppsSnapshot {
-        system::apps_snapshot()
-    }
-    fn activate_app(&self, app: &str) -> Result<AppInfo, String> {
+    fn activate_app(&self, app: &str) -> Result<(), String> {
         self.record(FakeMutation::ActivateApp(app.to_owned()));
-        Ok(system::fake_app(app))
+        Ok(())
     }
     fn restore_app_focus(&self, pid: Pid) -> bool {
         self.record(FakeMutation::RestoreAppFocus(pid));
@@ -467,7 +447,6 @@ mod tests {
         SetMuted(AudioScope, bool),
         SeekMedia(f64),
         SetStayAwake(AwakeMode),
-        WriteClipboardText(String),
         CheckPerm(Permission),
         RequestPerm(Permission),
         OpenSettings(Option<Permission>),
@@ -493,7 +472,6 @@ mod tests {
             gens::tuple((scope, gens::bool())).map(|(s, m)| Op::SetMuted(s, m)),
             hostile_f64_gen().map(Op::SeekMedia),
             awake_mode_gen().map(Op::SetStayAwake),
-            gens::string().max_len(24).map(Op::WriteClipboardText),
             perm.clone().map(Op::CheckPerm),
             perm.map(Op::RequestPerm),
             opt_perm.map(Op::OpenSettings),
@@ -694,7 +672,6 @@ mod tests {
         property(gens::vec(op_gen(), 1..=40), |_cx, ops| {
             let fake = FakePlatform::new();
             let hits = Arc::new(AtomicUsize::new(0));
-            let mut expected_clip_count: isize = 0;
 
             for op in ops {
                 match op {
@@ -731,11 +708,6 @@ mod tests {
                     Op::SetStayAwake(mode) => {
                         prop_assert!(fake.set_stay_awake(mode).is_ok());
                         prop_assert_eq!(fake.stay_awake_mode(), mode);
-                    }
-                    Op::WriteClipboardText(text) => {
-                        prop_assert!(fake.write_clipboard_text(&text));
-                        expected_clip_count = expected_clip_count.saturating_add(1);
-                        prop_assert_eq!(fake.clipboard_snapshot().count, expected_clip_count);
                     }
                     Op::CheckPerm(perm) => {
                         let _ = fake.permissions().check(perm);

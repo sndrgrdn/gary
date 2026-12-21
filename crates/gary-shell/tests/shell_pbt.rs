@@ -8,14 +8,15 @@ use gary_shell::TopicFeedScheduler;
 use gary_shell::headless::{bgra_premul_to_straight_rgba, linear_color_to_hex};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    AudioScope, CapabilityName, Instant, Platform, Topic, TopicCapability, TopicPayload, WallTime,
+    AudioScope, CapabilityName, Instant, NowPlayingSnapshot, Platform, Topic, TopicCapability,
+    TopicPayload, WallTime,
 };
 use rune::Color;
 use tear_pbt::prelude::*;
 
 const MUTABLE: [CapabilityName; 4] = [
     CapabilityName::Brightness,
-    CapabilityName::Clipboard,
+    CapabilityName::NowPlaying,
     CapabilityName::Audio,
     CapabilityName::Bluetooth,
 ];
@@ -30,7 +31,7 @@ enum FeedOp {
     Stop(usize),
     AdvanceMs(u64),
     SetBrightness(u8),
-    WriteClipboard(String),
+    SetNowPlaying(String),
     SetAudio(u8, bool),
     SetBluetooth(bool),
 }
@@ -38,7 +39,7 @@ enum FeedOp {
 fn snapshot_for(p: &FakePlatform, cap: CapabilityName) -> TopicPayload {
     match cap {
         CapabilityName::Brightness => TopicPayload::Brightness(p.brightness_snapshot().into()),
-        CapabilityName::Clipboard => TopicPayload::Clipboard(p.clipboard_snapshot().into()),
+        CapabilityName::NowPlaying => TopicPayload::NowPlaying(p.now_playing_snapshot().into()),
         CapabilityName::Audio => TopicPayload::Audio(p.audio_snapshot().into()),
         _ => TopicPayload::Bluetooth(p.bluetooth_snapshot().into()),
     }
@@ -61,7 +62,7 @@ fn scheduler_deduplicates_unchanged_emits_on_mutation_and_resets_on_restart() {
         gens::u8_range(0..=10).map(FeedOp::SetBrightness),
         gens::ascii_printable()
             .max_len(16)
-            .map(FeedOp::WriteClipboard),
+            .map(FeedOp::SetNowPlaying),
         gens::tuple((gens::u8_range(0..=10), gens::bool())).map(|(v, m)| FeedOp::SetAudio(v, m)),
         gens::bool().map(FeedOp::SetBluetooth),
     ]);
@@ -121,8 +122,12 @@ fn scheduler_deduplicates_unchanged_emits_on_mutation_and_resets_on_restart() {
                 FeedOp::SetBrightness(s) => {
                     p.set_brightness(None, f32::from(s) / 10.0);
                 }
-                FeedOp::WriteClipboard(text) => {
-                    p.write_clipboard_text(&text);
+                FeedOp::SetNowPlaying(title) => {
+                    p.set_now_playing(NowPlayingSnapshot {
+                        title: Some(title),
+                        is_playing: true,
+                        ..NowPlayingSnapshot::default()
+                    });
                 }
                 FeedOp::SetAudio(v, muted) => {
                     p.set_audio_volume(AudioScope::Output, f32::from(v) / 10.0);

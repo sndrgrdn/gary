@@ -2,14 +2,11 @@
 
 use std::sync::Arc;
 
-use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::geometry::DisplayInfo;
 use crate::platform::{
-    AppsSnapshot, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
-    ClipboardSnapshot, DockSnapshot, FocusSnapshot, NowPlayingSnapshot, SessionSnapshot,
-    SystemSnapshot, WeatherSnapshot, WifiSnapshot, WmSnapshot,
+    AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
+    FocusSnapshot, NowPlayingSnapshot, WeatherSnapshot, WifiSnapshot, WmSnapshot,
 };
 
 /// Wall-clock snapshot published on the `clock` topic.
@@ -28,51 +25,31 @@ pub struct ClockSnapshot {
 /// Typed payload for a built-in capability topic.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TopicPayload {
-    Apps(Arc<AppsSnapshot>),
     Audio(Arc<AudioSnapshot>),
     Battery(Arc<BatterySnapshot>),
     Bluetooth(Arc<BluetoothSnapshot>),
     Brightness(Arc<BrightnessSnapshot>),
-    Clipboard(Arc<ClipboardSnapshot>),
     Clock(ClockSnapshot),
-    Dock(Arc<DockSnapshot>),
     Focus(Arc<FocusSnapshot>),
-    NotificationsEmpty,
     NowPlaying(Arc<NowPlayingSnapshot>),
     Power(AwakeMode),
-    Screen(Arc<Vec<DisplayInfo>>),
-    Session(Arc<SessionSnapshot>),
-    System(Arc<SystemSnapshot>),
     Weather(Arc<WeatherSnapshot>),
     Wifi(Arc<WifiSnapshot>),
     Wm(Arc<WmSnapshot>),
     Json(Arc<serde_json::Value>),
 }
 
-const EMPTY_ITEMS: [(); 0] = [];
-
 impl Serialize for TopicPayload {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Apps(value) => value.as_ref().serialize(serializer),
             Self::Audio(value) => value.as_ref().serialize(serializer),
             Self::Battery(value) => value.as_ref().serialize(serializer),
             Self::Bluetooth(value) => value.as_ref().serialize(serializer),
             Self::Brightness(value) => value.as_ref().serialize(serializer),
-            Self::Clipboard(value) => value.as_ref().serialize(serializer),
             Self::Clock(value) => value.serialize(serializer),
-            Self::Dock(value) => value.as_ref().serialize(serializer),
             Self::Focus(value) => value.as_ref().serialize(serializer),
-            Self::NotificationsEmpty => {
-                let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("items", &EMPTY_ITEMS)?;
-                map.end()
-            }
             Self::NowPlaying(value) => value.as_ref().serialize(serializer),
             Self::Power(mode) => mode.serialize(serializer),
-            Self::Screen(value) => value.as_ref().serialize(serializer),
-            Self::Session(value) => value.as_ref().serialize(serializer),
-            Self::System(value) => value.as_ref().serialize(serializer),
             Self::Weather(value) => value.as_ref().serialize(serializer),
             Self::Wifi(value) => value.as_ref().serialize(serializer),
             Self::Wm(value) => value.as_ref().serialize(serializer),

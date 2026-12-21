@@ -32,13 +32,12 @@ pub use input::{
 pub use invariant::{InvariantViolation, ensure};
 pub use permissions::{Permission, PermissionReport, PermissionState, PermissionsPort};
 pub use platform::{
-    AirPlayTarget, AppInfo, AppsSnapshot, AudioApp, AudioDeviceState, AudioDeviceSummary,
-    AudioMicUser, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothDevice,
-    BluetoothNearbyDevice, BluetoothSnapshot, BrightnessDisplay, BrightnessSnapshot,
-    CapabilityProbe, ClipboardSnapshot, DiagnosticsSnapshot, DockEdge, DockSnapshot, Equalizer,
-    EqualizerBand, EqualizerBandType, FocusSnapshot, MediaCommand, NowPlayingSnapshot, Platform,
-    PowerAction, RasterImage, RestoreState, SessionSnapshot, SystemSnapshot, WeatherHour,
-    WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot, WorkspaceInfo,
+    AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
+    AwakeMode, BatterySnapshot, BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot,
+    BrightnessDisplay, BrightnessSnapshot, CapabilityProbe, DiagnosticsSnapshot, DockEdge,
+    FocusSnapshot, MediaCommand, NowPlayingSnapshot, Platform, PowerAction, RasterImage,
+    RestoreState, WeatherHour, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
+    WorkspaceInfo,
 };
 pub use time::{Instant, WallTime, nanos};
 pub use topic_payload::{ClockSnapshot, TopicPayload};

@@ -16,7 +16,7 @@ macro_rules! capability_table {
 
         impl CapabilityName {
             /// Every built-in capability in declaration order.
-            pub const ALL: [Self; 34] = [$(Self::$variant,)*];
+            pub const ALL: [Self; 12] = [$(Self::$variant,)*];
 
             #[must_use]
             pub const fn as_str(self) -> &'static str {
@@ -53,37 +53,15 @@ macro_rules! capability_table {
 }
 
 capability_table! {
-    Apps => "apps", true, true;
     Audio => "audio", true, true;
     Battery => "battery", false, true;
     Bluetooth => "bluetooth", true, true;
     Brightness => "brightness", true, true;
-    Calendar => "calendar", true, true;
-    Clipboard => "clipboard", true, true;
     Clock => "clock", false, true;
-    ColorPicker => "colorpicker", true, false;
-    Dock => "dock", true, false;
-    Exec => "exec", true, false;
-    Files => "files", true, false;
     Focus => "focus", false, true;
-    Hotkeys => "hotkeys", true, false;
-    HyperKey => "hyperkey", true, false;
     MediaKeys => "mediakeys", false, false;
-    MenuBar => "menubar", true, false;
-    Network => "network", true, false;
-    Notifications => "notifications", true, true;
-    Notify => "notify", true, false;
     NowPlaying => "nowplaying", true, true;
-    Paste => "paste", true, false;
-    Permissions => "permissions", true, true;
     Power => "power", true, true;
-    Screen => "screen", true, false;
-    Session => "session", false, true;
-    System => "system", false, true;
-    Toast => "toast", true, false;
-    Tray => "tray", true, true;
-    Vision => "vision", true, false;
-    Wallpaper => "wallpaper", true, false;
     Weather => "weather", false, true;
     WiFi => "wifi", true, true;
     Wm => "wm", true, true;

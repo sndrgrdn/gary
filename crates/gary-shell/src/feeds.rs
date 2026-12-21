@@ -115,17 +115,18 @@ impl TopicFeedScheduler {
         match topic {
             Topic::Plugin(_) => Some(Duration::from_secs(2)),
             Topic::Capability(tc) => match tc.get() {
-                CapabilityName::Power | CapabilityName::Weather | CapabilityName::Wm => None,
-                CapabilityName::Clock
-                | CapabilityName::Audio
-                | CapabilityName::Brightness
-                | CapabilityName::System => Some(Duration::from_secs(1)),
+                CapabilityName::Power
+                | CapabilityName::Weather
+                | CapabilityName::Wm
+                | CapabilityName::MediaKeys => None,
+                CapabilityName::Clock | CapabilityName::Audio | CapabilityName::Brightness => {
+                    Some(Duration::from_secs(1))
+                }
                 CapabilityName::NowPlaying => Some(Duration::from_millis(100)),
-                CapabilityName::Apps
-                | CapabilityName::Clipboard
-                | CapabilityName::Focus
-                | CapabilityName::Session => Some(Duration::from_millis(500)),
-                _ => Some(Duration::from_secs(2)),
+                CapabilityName::Focus => Some(Duration::from_millis(500)),
+                CapabilityName::Battery | CapabilityName::Bluetooth | CapabilityName::WiFi => {
+                    Some(Duration::from_secs(2))
+                }
             },
         }
     }
@@ -157,15 +158,6 @@ fn sample_topic_if_changed(
         return None;
     };
     match tc.get() {
-        CapabilityName::Apps => update_arc_variant(
-            slot,
-            platform.apps_snapshot(),
-            |p| match p {
-                TopicPayload::Apps(v) => Some(v.as_ref()),
-                _ => None,
-            },
-            TopicPayload::Apps,
-        ),
         CapabilityName::Audio => update_arc_variant(
             slot,
             platform.audio_snapshot(),
@@ -202,29 +194,11 @@ fn sample_topic_if_changed(
             },
             TopicPayload::Brightness,
         ),
-        CapabilityName::Clipboard => update_arc_variant(
-            slot,
-            platform.clipboard_snapshot(),
-            |p| match p {
-                TopicPayload::Clipboard(v) => Some(v.as_ref()),
-                _ => None,
-            },
-            TopicPayload::Clipboard,
-        ),
         CapabilityName::Clock => {
             let payload = clock_snapshot_from_wall(wall, platform.local_utc_offset_secs(), slot)?;
             *slot = Some(payload.clone());
             Some(payload)
         }
-        CapabilityName::Dock => update_arc_variant(
-            slot,
-            platform.dock_snapshot(),
-            |p| match p {
-                TopicPayload::Dock(v) => Some(v.as_ref()),
-                _ => None,
-            },
-            TopicPayload::Dock,
-        ),
         CapabilityName::Focus => update_arc_variant(
             slot,
             platform.focus_snapshot(),
@@ -243,33 +217,6 @@ fn sample_topic_if_changed(
             },
             TopicPayload::NowPlaying,
         ),
-        CapabilityName::Screen => update_arc_variant(
-            slot,
-            platform.snapshot_displays(),
-            |p| match p {
-                TopicPayload::Screen(v) => Some(v.as_ref()),
-                _ => None,
-            },
-            TopicPayload::Screen,
-        ),
-        CapabilityName::Session => update_arc_variant(
-            slot,
-            platform.session_snapshot(),
-            |p| match p {
-                TopicPayload::Session(v) => Some(v.as_ref()),
-                _ => None,
-            },
-            TopicPayload::Session,
-        ),
-        CapabilityName::System => update_arc_variant(
-            slot,
-            platform.system_snapshot(),
-            |p| match p {
-                TopicPayload::System(v) => Some(v.as_ref()),
-                _ => None,
-            },
-            TopicPayload::System,
-        ),
         CapabilityName::WiFi => update_arc_variant(
             slot,
             platform.wifi_snapshot(),
@@ -279,30 +226,8 @@ fn sample_topic_if_changed(
             },
             TopicPayload::Wifi,
         ),
-        CapabilityName::Notifications => {
-            if matches!(slot.as_ref(), Some(TopicPayload::NotificationsEmpty)) {
-                return None;
-            }
-            *slot = Some(TopicPayload::NotificationsEmpty);
-            Some(TopicPayload::NotificationsEmpty)
-        }
-        CapabilityName::Calendar
-        | CapabilityName::ColorPicker
-        | CapabilityName::Exec
-        | CapabilityName::Files
-        | CapabilityName::Hotkeys
-        | CapabilityName::HyperKey
-        | CapabilityName::MediaKeys
-        | CapabilityName::MenuBar
-        | CapabilityName::Network
-        | CapabilityName::Notify
-        | CapabilityName::Paste
-        | CapabilityName::Permissions
+        CapabilityName::MediaKeys
         | CapabilityName::Power
-        | CapabilityName::Toast
-        | CapabilityName::Tray
-        | CapabilityName::Vision
-        | CapabilityName::Wallpaper
         | CapabilityName::Weather
         | CapabilityName::Wm => None,
     }

@@ -8,13 +8,10 @@
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_int, c_void};
-use std::ptr::NonNull;
 use std::sync::OnceLock;
 
 use gary_types::{CapabilityProbe, DockEdge, Rect};
-use objc2_core_foundation::{
-    CFBoolean, CFDictionary, CFRetained, CFString, CFType, CGPoint, CGRect, CGSize,
-};
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CGPoint, CGRect, CGSize};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -40,7 +37,6 @@ type FnAxTrustedOpts = unsafe extern "C" fn(*const c_void) -> u8;
 type FnCgPreflightScreen = unsafe extern "C" fn() -> u8;
 type FnCgRequestScreen = unsafe extern "C" fn() -> u8;
 type FnCgPreflightPost = unsafe extern "C" fn() -> u8;
-type FnCgSessionDict = unsafe extern "C" fn() -> *const c_void;
 
 type FnIopmFind = unsafe extern "C" fn(u32) -> u32;
 type FnIopmSleep = unsafe extern "C" fn(u32) -> c_int;
@@ -125,7 +121,6 @@ spi_symbols! {
     cg_preflight_screen: FnCgPreflightScreen => (CORE_GRAPHICS, "CGPreflightScreenCaptureAccess"),
     cg_request_screen: FnCgRequestScreen => (CORE_GRAPHICS, "CGRequestScreenCaptureAccess"),
     cg_preflight_post: FnCgPreflightPost => (CORE_GRAPHICS, "CGPreflightPostEventAccess"),
-    cg_session_dict: FnCgSessionDict => (CORE_GRAPHICS, "CGSessionCopyCurrentDictionary"),
 
     pub(crate) iopm_find: FnIopmFind => (IOKIT, "IOPMFindPowerManagement"),
     pub(crate) iopm_sleep: FnIopmSleep => (IOKIT, "IOPMSleepSystem"),
@@ -484,17 +479,6 @@ pub fn cg_preflight_post_event() -> bool {
         // SAFETY: Read-only CoreGraphics post-event preflight query returning C `Boolean` (`u8`).
         unsafe { func() != 0 }
     })
-}
-
-/// Safe RAII wrapper over `CGSessionCopyCurrentDictionary` (`+1` retained `CFDictionary`).
-#[must_use]
-pub fn cg_session_copy_dict() -> Option<CFRetained<CFDictionary<CFString, CFType>>> {
-    let func = table().cg_session_dict?;
-    // SAFETY: Read-only query returning a `+1` retained `CFDictionaryRef` (or null).
-    let ptr = unsafe { func() };
-    let nn = NonNull::new(ptr.cast_mut())?;
-    // SAFETY: Non-null `+1` retained `CFDictionary` wrapped immediately in `CFRetained`.
-    Some(unsafe { CFRetained::from_raw(nn.cast()) })
 }
 
 /// Read-only `TCCAccessPreflight` query (`0` = granted, `1` = denied, `2` = unknown).

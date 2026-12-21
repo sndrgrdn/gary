@@ -13,7 +13,7 @@ use gary_shell::BuiltinPlugin;
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
     DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, PermissionsPort, Platform, RasterImage,
-    Rect, SurfaceLayer, SystemSnapshot, TopicCapability, TopicPayload, WifiNetwork, WifiSnapshot,
+    Rect, SurfaceLayer, TopicCapability, TopicPayload, WifiNetwork, WifiSnapshot,
 };
 use tear_host::Failure;
 
@@ -341,12 +341,6 @@ impl Platform for ToggleFailPlatform {
     fn snapshot_displays(&self) -> Vec<DisplayInfo> {
         self.inner.snapshot_displays()
     }
-    fn read_clipboard_text(&self) -> Option<String> {
-        self.inner.read_clipboard_text()
-    }
-    fn write_clipboard_text(&self, text: &str) -> bool {
-        self.inner.write_clipboard_text(text)
-    }
     fn get_brightness(&self, display: Option<&DisplayId>) -> Option<f32> {
         self.inner.get_brightness(display)
     }
@@ -367,9 +361,6 @@ impl Platform for ToggleFailPlatform {
     }
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         self.inner.rasterize_symbol(name, point_size, scale)
-    }
-    fn system_snapshot(&self) -> SystemSnapshot {
-        self.inner.system_snapshot()
     }
     fn diagnostics(&self) -> DiagnosticsSnapshot {
         self.inner.diagnostics()
