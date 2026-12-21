@@ -2,6 +2,7 @@
 //! bar overlays, dynamic plugin surface overlays, zero-idle-wake `Condvar` +
 //! `AppHandle::wake()` scheduler, desktop pointer menu-bar reveal, and FS config watcher).
 
+mod bridge;
 mod insets;
 mod overlays;
 
@@ -14,15 +15,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
-use gary_config::GaryPaths;
 use gary_core::Event;
 use gary_protocol::ProcessExit;
 use gary_socket::SocketError;
 use gary_types::{
-    AwakeMode, CapabilityName, DisplayId, Instant, MediaKey, Permission, PermissionState, Platform,
-    PluginId, Rect, SurfaceName, Topic, TopicCapability, TopicPayload,
+    CapabilityName, DisplayId, Instant, MediaKey, Permission, PermissionState, PluginId, Rect,
+    SurfaceName, Topic, TopicCapability, TopicPayload,
 };
 use rune::{App, AppHandle, AppSpec, Cx, DisplayTarget, El, NativeDisplayId, OverlayHandle, Tx};
+
+pub use bridge::LiveShellBridge;
+use bridge::{BackgroundSignal, BridgeCallbacks};
 
 use crate::daemon_bridge::{DaemonBridge, DaemonBridgeEvent};
 use crate::driver::{
@@ -109,128 +112,6 @@ pub(super) enum PointerMonitor {
     Pending,
     Active(Box<dyn Any>),
     Failed(String),
-}
-
-pub(super) enum BackgroundSignal {
-    ConfigChanged,
-    DaemonTheme {
-        theme: gary_config::Theme,
-        preview: bool,
-    },
-    DaemonAction(String),
-    PowerChanged(AwakeMode),
-    Quit,
-    PointerNearTop {
-        display_id: DisplayId,
-        near_top: bool,
-    },
-    OutsidePress,
-    DesktopClick {
-        x: f64,
-        y: f64,
-    },
-    SurfaceKey {
-        plugin: PluginId,
-        key: String,
-    },
-    MediaKey(gary_types::MediaKeyEvent),
-}
-
-type ActionCallback = Rc<dyn Fn(&str)>;
-type ThemeCallback = Rc<dyn Fn(&gary_config::Theme)>;
-
-#[derive(Clone, Default)]
-struct BridgeCallbacks {
-    action: Rc<RefCell<Option<ActionCallback>>>,
-    theme: Rc<RefCell<Option<ThemeCallback>>>,
-}
-
-/// UI-thread handle allowing attached overlays (such as the launcher) to subscribe to live
-/// daemon actions and theme changes, read shell context, and control Stay Awake/reload/quit.
-#[derive(Clone)]
-pub struct LiveShellBridge {
-    driver: Rc<RefCell<ShellDriver>>,
-    platform: Arc<dyn Platform>,
-    paths: GaryPaths,
-    bg_tx: mpsc::Sender<BackgroundSignal>,
-    app_handle: Arc<OnceLock<AppHandle<LiveAppState>>>,
-    displays_for_ptr: Arc<[(DisplayId, Rect)]>,
-    last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
-    callbacks: BridgeCallbacks,
-}
-
-impl LiveShellBridge {
-    /// Registers a UI-thread callback invoked for every `BusMessage::Action` delivered by `garyd`.
-    pub fn on_action(&self, cb: impl Fn(&str) + 'static) {
-        *self.callbacks.action.borrow_mut() = Some(Rc::new(cb));
-    }
-
-    /// Registers a UI-thread callback invoked after the live shell applies a theme change.
-    pub fn on_theme(&self, cb: impl Fn(&gary_config::Theme) + 'static) {
-        *self.callbacks.theme.borrow_mut() = Some(Rc::new(cb));
-    }
-
-    /// Returns the currently active shell [`gary_config::Theme`].
-    #[must_use]
-    pub fn theme(&self) -> gary_config::Theme {
-        self.driver.borrow().shell().theme().clone()
-    }
-
-    /// Returns the shared [`Platform`] handle backing the live shell.
-    #[must_use]
-    pub fn platform(&self) -> Arc<dyn Platform> {
-        Arc::clone(&self.platform)
-    }
-
-    /// Returns the resolved [`GaryPaths`] for the live shell.
-    #[must_use]
-    pub fn paths(&self) -> GaryPaths {
-        self.paths.clone()
-    }
-
-    /// Updates the OS Stay Awake assertion and publishes `TopicPayload::Power` through
-    /// `ShellDriver` so subscribers such as `gary.indicators` refresh immediately.
-    pub fn set_stay_awake(&self, mode: AwakeMode) {
-        if let Err(err) = self.platform.set_stay_awake(mode) {
-            eprintln!("gary: stay awake: {err}");
-        }
-        let actual = self.platform.stay_awake_mode();
-        drop(self.bg_tx.send(BackgroundSignal::PowerChanged(actual)));
-        self.wake();
-    }
-
-    /// Enqueues a disk config/theme reload on the live shell loop.
-    pub fn reload_config(&self) {
-        drop(self.bg_tx.send(BackgroundSignal::ConfigChanged));
-        self.wake();
-    }
-
-    /// Enqueues a clean shell exit on the live shell loop.
-    pub fn quit(&self) {
-        drop(self.bg_tx.send(BackgroundSignal::Quit));
-        self.wake();
-    }
-
-    /// Returns the frame of the display containing the most recently observed pointer position,
-    /// falling back to the primary display frame.
-    #[must_use]
-    pub fn display_frame_for_pointer(&self) -> Option<Rect> {
-        let ptr = self.last_pointer.lock().ok().and_then(|g| *g);
-        if let Some((px, py)) = ptr
-            && let Some((_, rect)) = self.displays_for_ptr.iter().find(|(_, rect)| {
-                px >= rect.min_x() && px <= rect.max_x() && py >= rect.min_y() && py <= rect.max_y()
-            })
-        {
-            return Some(*rect);
-        }
-        self.displays_for_ptr.first().map(|(_, rect)| *rect)
-    }
-
-    fn wake(&self) {
-        if let Some(h) = self.app_handle.get() {
-            h.wake();
-        }
-    }
 }
 
 #[derive(Default)]
@@ -558,10 +439,8 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
                     (prev, drv.shell().theme().clone())
                 };
                 dirty = true;
-                if prev != next
-                    && let Some(cb) = state.bridge_callbacks.theme.borrow().clone()
-                {
-                    cb(&next);
+                if prev != next {
+                    state.bridge_callbacks.emit_theme(&next);
                 }
             }
             BackgroundSignal::DaemonTheme { theme, preview } => {
@@ -571,14 +450,10 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
                     drv.shell().theme().clone()
                 };
                 dirty = true;
-                if let Some(cb) = state.bridge_callbacks.theme.borrow().clone() {
-                    cb(&applied);
-                }
+                state.bridge_callbacks.emit_theme(&applied);
             }
             BackgroundSignal::DaemonAction(action) => {
-                if let Some(cb) = state.bridge_callbacks.action.borrow().clone() {
-                    cb(&action);
-                }
+                state.bridge_callbacks.emit_action(&action);
             }
             other => {
                 let mut drv = state.driver.borrow_mut();
@@ -771,16 +646,16 @@ where
     let last_pointer = Arc::new(Mutex::new(None));
     let bridge_callbacks = BridgeCallbacks::default();
 
-    let bridge = LiveShellBridge {
-        driver: Rc::clone(&driver),
-        platform: Arc::clone(&platform_for_cleanup),
-        paths: paths_for_bridge,
-        bg_tx: bg_tx.clone(),
-        app_handle: Arc::clone(&app_handle_once),
-        displays_for_ptr: Arc::clone(&display_rects),
-        last_pointer: Arc::clone(&last_pointer),
-        callbacks: bridge_callbacks.clone(),
-    };
+    let bridge = LiveShellBridge::new(
+        Rc::clone(&driver),
+        Arc::clone(&platform_for_cleanup),
+        paths_for_bridge,
+        bg_tx.clone(),
+        Arc::clone(&app_handle_once),
+        Arc::clone(&display_rects),
+        Arc::clone(&last_pointer),
+        bridge_callbacks.clone(),
+    );
 
     let mut spec = AppSpec::without_init("Gary", (1.0, 1.0), live_root_view);
     spec.poll = Some(live_poll);

@@ -288,7 +288,7 @@ fn run_app(
     let displays = platform.snapshot_displays();
 
     if !headless {
-        return match gary_shell::run_live_shell_with_daemon(
+        return match gary_shell::live::run_live_shell_with_bridge(
             ShellDriverConfig {
                 platform,
                 drives_system: true,
@@ -298,6 +298,11 @@ fn run_app(
                 extra_builtins: Vec::new(),
             },
             Some(daemon_socket),
+            |app, bridge| {
+                vec![Box::new(gary_launcher::attach_launcher_overlay(
+                    app, bridge,
+                ))]
+            },
         ) {
             Ok(code) => exit_with(code),
             Err(ShellDriverError::AlreadyRunning(_)) => exit_with(ProcessExit::AlreadyRunning),

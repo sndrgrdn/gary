@@ -16,10 +16,11 @@ depend on `gary-macos` (`gary` injects `Arc<dyn Platform>` downward).
 | 8 | `gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins: re-exports `gary-types`, single exhaustive `GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, recursive `UiTree`, `DynPluginSlot`, `testing::Harness` behind `test-support`, strict `clippy.toml` | pure Rust |
 | 9 | `gary-plugins` | Strict built-in plugin registry (`gary.menu`; `BuiltinPlugin::of::<P>()` validates and registers plugins in one line), enforced by strict crate-local `clippy.toml` | pure Rust |
 | 10 | `gary-ui` | Shared Tinted Glass Rune UI kit for native Rust clients (`gary-shell` and future overlays) | pure Rust |
-| 11 | `gary-shell` | Rune host driver: 5-section notched bar, compiled-in `GaryPlugin` hosting, `run_live_shell_with_overlays` hook for future overlays, `src/ui_lower/` `UiTree` lowering, zero-alloc symbol cache, `TopicFeedScheduler`, IPC bridge, `headless` layout and CPU PNG subsystem against `Platform` | pure Rust |
-| 12 | `gary-macos` | The single macOS 27.3 Apple Silicon translation mapper implementing `Platform` and `PermissionsPort` (AppKit/SkyLight/DisplayServices/TCC/Vision) | macOS 27.3 arm64 |
-| 13 | `garyd` | Headless Hyper key, global hotkey, and live theme bus daemon | macOS 27.3 arm64 |
-| 14 | `gary` | Single executable composition root (`MacosPlatform` instantiation, CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app`) | macOS 27.3 arm64 |
+| 11 | `gary-shell` | Rune host driver: 5-section notched bar, compiled-in `GaryPlugin` hosting, `run_live_shell_with_bridge` hook and `LiveShellBridge` (`src/live/bridge.rs`) for attached overlays, `src/ui_lower/` `UiTree` lowering, zero-alloc symbol cache, `TopicFeedScheduler`, IPC bridge, `headless` layout and CPU PNG subsystem against `Platform` | pure Rust |
+| 12 | `gary-launcher` | Spotlight Tinted Glass launcher: pure math evaluator, smart conversions (`src/convert/`), cached ECB FX fetcher (`src/fx.rs`), atomic frecency store, fuzzy ranking, `LauncherMachine`, and Rune overlay (`src/overlay.rs`) attached via `LiveShellBridge` | pure Rust |
+| 13 | `gary-macos` | The single macOS 27.3 Apple Silicon translation mapper implementing `Platform` and `PermissionsPort` (AppKit/SkyLight/DisplayServices/TCC/Vision) | macOS 27.3 arm64 |
+| 14 | `garyd` | Headless Hyper key, global hotkey, and live theme bus daemon | macOS 27.3 arm64 |
+| 15 | `gary` | Single executable composition root (`MacosPlatform` instantiation, CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app` attaching `gary-launcher`) | macOS 27.3 arm64 |
 | test | `gary-tear` | 6 `tear-host` Tear models served from one binary (`shell-surfaces`, `shell-deep`, `shell-boot`, `socket-race`, `daemon-core`, and `shell-driver` for native `GaryPlugin` plugins), run via `just tear` | pure Rust (dev/test) |
 
 `gary-shell::headless` runs Rune's layout, text shaping, and `CpuPainter` CPU rasterizer in-process
