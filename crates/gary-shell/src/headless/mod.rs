@@ -302,9 +302,8 @@ impl HeadlessEngine {
         entry.rt.set_viewport(logical_size, scale);
         entry.rt.set_system_dark(dark);
         entry.rt.state.builder = Some(builder);
-        entry.rt.invalidate();
-        let _ = entry.rt.step_headless(0.0);
         entry.rt.settle_all();
+        let _ = entry.rt.step_headless(0.0);
         if need_text_atlas {
             let _ = entry.rt.frame(0.0);
         }
