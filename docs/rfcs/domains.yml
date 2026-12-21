@@ -1,0 +1,9 @@
+- block: "00"
+  domain: process
+  covers: How Gary records, reviews, and checks architectural rules and domain language
+- block: "01"
+  domain: runtime
+  covers: Daemon, Shell, Theme, Displays, and the macOS translation boundary
+- block: "02"
+  domain: plugins
+  covers: Plugins, Menu Bar Items, Panels, OSDs, Gary Apps, and the plugin straitjacket
