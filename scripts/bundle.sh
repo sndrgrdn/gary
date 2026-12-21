@@ -14,15 +14,23 @@ BUILD="${BUILD:-1}"
 IDENTITY="${IDENTITY:-$(developer_id)}"
 IDENTITY="${IDENTITY:-Sander Local Signing}"
 TIMESTAMP="${TIMESTAMP:---timestamp=none}"
-PROFILE=release
-CARGO_FLAGS=(--release)
-if [[ "${1:-}" == "--debug" ]]; then
-    PROFILE=debug
-    CARGO_FLAGS=()
-elif [[ "${1:-}" == "--soak" ]]; then
-    PROFILE=soak
-    CARGO_FLAGS=(--profile soak)
-fi
+PROFILE=soak
+CARGO_FLAGS=(--profile soak)
+case "${1:-}" in
+    ""|--soak) ;;
+    --release)
+        PROFILE=release
+        CARGO_FLAGS=(--release)
+        ;;
+    --debug)
+        PROFILE=debug
+        CARGO_FLAGS=()
+        ;;
+    *)
+        echo "usage: scripts/bundle.sh [--soak|--release|--debug]" >&2
+        exit 2
+        ;;
+esac
 
 cargo build "${CARGO_FLAGS[@]}" -p gary -p garyd
 

@@ -11,7 +11,7 @@ APP=build/Gary.app
 zip="Gary-$version.zip"
 
 echo "==> Building and signing Gary $version with $identity"
-VERSION="$version" BUILD="$(git rev-list --count HEAD)" IDENTITY="$identity" TIMESTAMP=--timestamp scripts/bundle.sh
+VERSION="$version" BUILD="$(git rev-list --count HEAD)" IDENTITY="$identity" TIMESTAMP=--timestamp scripts/bundle.sh --release
 codesign --verify --deep --strict "$APP"
 
 mkdir -p dist
