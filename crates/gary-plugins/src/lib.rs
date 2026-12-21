@@ -5,6 +5,7 @@
 //! Register a new plugin by adding its module and pushing `register::<MyPlugin>()`
 //! in [`builtin_plugins`].
 
+pub mod clock;
 pub mod indicators;
 pub mod menu;
 pub mod now_playing;
@@ -41,6 +42,7 @@ fn register<P: GaryPlugin>() -> BuiltinPlugin {
 #[must_use]
 pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
     vec![
+        register::<clock::ClockPlugin>(),
         register::<indicators::IndicatorsPlugin>(),
         register::<menu::MenuPlugin>(),
         register::<now_playing::NowPlayingPlugin>(),

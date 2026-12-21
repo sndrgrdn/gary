@@ -1,0 +1,471 @@
+//! Synchronous zero-wait Tear model for the built-in `gary.clock` plugin.
+
+use std::sync::Arc;
+
+use gary_core::Event;
+use gary_protocol::Request;
+use gary_types::platform::fake::FakePlatform;
+use gary_types::{
+    CapabilityName, ClockSnapshot, Platform, SurfaceAddress, Topic, TopicCapability, TopicPayload,
+    WallTime,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
+
+use crate::plugin_harness::PluginHarness;
+
+const CLOCK_ID: &str = "gary.clock";
+const BAR_TARGET: &str = "builtin.bar";
+const PANEL_TARGET: &str = "gary.clock:main";
+const MIN_OFFSET_MONTHS: i32 = -1200;
+const MAX_OFFSET_MONTHS: i32 = 1200;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op")]
+pub enum ClockAction {
+    PublishClock {
+        unix: i64,
+        hour: i64,
+        minute: i64,
+        utc_offset_secs: i32,
+    },
+    ClickBar,
+    ClickPrevMonth,
+    ClickNextMonth,
+    ClickToday,
+    EscapePanel,
+    SetEnabled {
+        enabled: bool,
+    },
+}
+
+fn shell_config_json(enabled: bool) -> String {
+    if enabled {
+        format!(r#"{{ "enabled": ["{CLOCK_ID}"], "bar": {{ "right": ["{CLOCK_ID}"] }} }}"#)
+    } else {
+        r#"{ "enabled": [] }"#.to_owned()
+    }
+}
+
+fn expected_date(unix: i64, utc_offset_secs: i32) -> (i64, u8, u8, u8) {
+    let days = unix
+        .saturating_add(i64::from(utc_offset_secs))
+        .div_euclid(86_400);
+    let z = days.saturating_add(719_468);
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe.saturating_add(era.saturating_mul(400));
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u8;
+    let year = if month <= 2 { y.saturating_add(1) } else { y };
+    let weekday = days.saturating_add(3).rem_euclid(7) as u8;
+    (year, month, day, weekday)
+}
+
+fn shift_year_month(year: i64, month: u8, offset: i32) -> (i64, u8) {
+    let total = year * 12 + i64::from(month - 1) + i64::from(offset);
+    (total.div_euclid(12), total.rem_euclid(12) as u8 + 1)
+}
+
+fn expected_bar_text(snap: &ClockSnapshot) -> String {
+    let (_, month, day, weekday) = expected_date(snap.unix, snap.utc_offset_secs);
+    let wday = match weekday {
+        0 => "Mon",
+        1 => "Tue",
+        2 => "Wed",
+        3 => "Thu",
+        4 => "Fri",
+        5 => "Sat",
+        _ => "Sun",
+    };
+    let mon = match month {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    };
+    format!(
+        "{wday} {day} {mon}  {:02}:{:02}",
+        snap.hour.rem_euclid(24),
+        snap.minute.rem_euclid(60),
+    )
+}
+
+fn expected_month_title(snap: &ClockSnapshot, offset: i32) -> String {
+    let (year, month, _, _) = expected_date(snap.unix, snap.utc_offset_secs);
+    let (disp_year, disp_month) = shift_year_month(year, month, offset);
+    let name = match disp_month {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        _ => "December",
+    };
+    format!("{name} {disp_year}")
+}
+
+pub struct ClockApp {
+    harness: PluginHarness,
+    enabled: bool,
+    panel_open: bool,
+    offset_months: i32,
+    clock: Option<ClockSnapshot>,
+}
+
+impl ClockApp {
+    fn open() -> Result<Self, Failure> {
+        let fake = Arc::new(FakePlatform::new());
+        let platform: Arc<dyn Platform> = fake;
+        let harness = PluginHarness::boot(
+            "clock",
+            &shell_config_json(true),
+            platform,
+            4545,
+            |_| Ok(()),
+        )?;
+        Ok(Self {
+            harness,
+            enabled: true,
+            panel_open: false,
+            offset_months: 0,
+            clock: None,
+        })
+    }
+
+    fn publish_clock(&mut self, snap: ClockSnapshot) -> Result<(), Failure> {
+        let tc = TopicCapability::try_new(CapabilityName::Clock)
+            .ok_or_else(|| Failure::assert("clock-cap", "clock capability has no topic"))?;
+        self.harness.now_ms += 10;
+        let now = self.harness.now();
+        self.harness.driver_mut().dispatch(
+            now,
+            WallTime::EPOCH,
+            Event::TopicPublished {
+                topic: Topic::Capability(tc),
+                value: TopicPayload::Clock(snap),
+            },
+        );
+        self.harness
+            .driver_mut()
+            .flush_plugin_events(now, WallTime::EPOCH);
+        Ok(())
+    }
+
+    fn assert_bar_matches(&mut self) -> Result<(), Failure> {
+        let elements = self.harness.bar_elements()?;
+        let has_pill = elements
+            .iter()
+            .any(|el| el.get("label").and_then(Value::as_str) == Some("Clock"));
+        let expect_pill = self.enabled && self.clock.is_some();
+        if has_pill != expect_pill {
+            return Err(Failure::mismatch("bar-pill", expect_pill, has_pill));
+        }
+        if let Some(snap) = self.clock.as_ref().filter(|_| self.enabled) {
+            let expected = expected_bar_text(snap);
+            let has_text = elements
+                .iter()
+                .any(|el| el.get("text").and_then(Value::as_str) == Some(expected.as_str()));
+            if !has_text {
+                return Err(Failure::assert(
+                    "missing-bar-text",
+                    format!("expected bar text {expected:?}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn assert_panel_matches(&mut self) -> Result<(), Failure> {
+        if !self.enabled || !self.panel_open {
+            return Ok(());
+        }
+        let elements = self.harness.surface_elements(PANEL_TARGET)?;
+        match self.clock.as_ref() {
+            Some(snap) => {
+                let title = expected_month_title(snap, self.offset_months);
+                let has_title = elements
+                    .iter()
+                    .any(|el| el.get("text").and_then(Value::as_str) == Some(title.as_str()));
+                if !has_title {
+                    return Err(Failure::assert(
+                        "missing-month-title",
+                        format!("expected month title {title:?}"),
+                    ));
+                }
+                let has_today = elements
+                    .iter()
+                    .any(|el| el.get("label").and_then(Value::as_str) == Some("Today"));
+                let expect_today = self.offset_months != 0;
+                if has_today != expect_today {
+                    return Err(Failure::mismatch("today-button", expect_today, has_today));
+                }
+                for label in ["Previous month", "Next month"] {
+                    let has_btn = elements
+                        .iter()
+                        .any(|el| el.get("label").and_then(Value::as_str) == Some(label));
+                    if !has_btn {
+                        return Err(Failure::assert(
+                            "missing-nav-button",
+                            format!("expected button {label:?}"),
+                        ));
+                    }
+                }
+            }
+            None => {
+                let has_empty = elements
+                    .iter()
+                    .any(|el| el.get("text").and_then(Value::as_str) == Some("Clock unavailable"));
+                if !has_empty {
+                    return Err(Failure::assert(
+                        "missing-empty-state",
+                        "expected 'Clock unavailable' in panel",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&mut self, action: ClockAction) -> Result<Value, Failure> {
+        match action {
+            ClockAction::PublishClock {
+                unix,
+                hour,
+                minute,
+                utc_offset_secs,
+            } => {
+                let formatted: Arc<str> = Arc::from(format!(
+                    "{:02}:{:02}",
+                    hour.rem_euclid(24),
+                    minute.rem_euclid(60)
+                ));
+                let snap = ClockSnapshot {
+                    unix,
+                    hour,
+                    minute,
+                    second: 0,
+                    utc_offset_secs,
+                    text: Arc::clone(&formatted),
+                    formatted,
+                };
+                self.clock = Some(snap.clone());
+                self.publish_clock(snap)?;
+                self.assert_bar_matches()?;
+                self.assert_panel_matches()?;
+                Ok(json!({ "published": true }))
+            }
+            ClockAction::ClickBar => {
+                let res = self.harness.click(BAR_TARGET, "Clock".to_owned())?;
+                if self.enabled && self.clock.is_some() {
+                    self.panel_open = !self.panel_open;
+                    if !self.panel_open {
+                        self.offset_months = 0;
+                    }
+                    self.assert_panel_matches()?;
+                }
+                Ok(res)
+            }
+            ClockAction::ClickPrevMonth => {
+                let res = self
+                    .harness
+                    .click(PANEL_TARGET, "Previous month".to_owned())?;
+                if self.enabled && self.clock.is_some() {
+                    self.offset_months =
+                        self.offset_months.saturating_sub(1).max(MIN_OFFSET_MONTHS);
+                    self.assert_panel_matches()?;
+                }
+                Ok(res)
+            }
+            ClockAction::ClickNextMonth => {
+                let res = self.harness.click(PANEL_TARGET, "Next month".to_owned())?;
+                if self.enabled && self.clock.is_some() {
+                    self.offset_months =
+                        self.offset_months.saturating_add(1).min(MAX_OFFSET_MONTHS);
+                    self.assert_panel_matches()?;
+                }
+                Ok(res)
+            }
+            ClockAction::ClickToday => {
+                let res = self.harness.click(PANEL_TARGET, "Today".to_owned())?;
+                if self.enabled && self.clock.is_some() && self.offset_months != 0 {
+                    self.offset_months = 0;
+                    self.assert_panel_matches()?;
+                }
+                Ok(res)
+            }
+            ClockAction::EscapePanel => {
+                let target = SurfaceAddress::parse(PANEL_TARGET)
+                    .map_err(|e| Failure::assert("addr", e.to_string()))?;
+                let res = self.harness.ipc(Request::Key {
+                    target,
+                    key: "Escape".to_owned(),
+                })?;
+                let handled = res.get("handled").and_then(Value::as_bool) == Some(true);
+                let expect_handled = self.enabled && self.panel_open;
+                if handled != expect_handled {
+                    return Err(Failure::mismatch("escape-handled", expect_handled, handled));
+                }
+                if expect_handled {
+                    let now = self.harness.now();
+                    self.harness
+                        .driver_mut()
+                        .flush_plugin_events(now, WallTime::EPOCH);
+                    self.panel_open = false;
+                    self.offset_months = 0;
+                }
+                Ok(res)
+            }
+            ClockAction::SetEnabled { enabled } => {
+                self.enabled = enabled;
+                if !enabled {
+                    self.panel_open = false;
+                    self.offset_months = 0;
+                }
+                self.harness.reload_config(&shell_config_json(enabled))?;
+                if enabled && let Some(snap) = self.clock.clone() {
+                    self.publish_clock(snap)?;
+                } else {
+                    let now = self.harness.now();
+                    self.harness
+                        .driver_mut()
+                        .flush_plugin_events(now, WallTime::EPOCH);
+                }
+                self.assert_bar_matches()?;
+                Ok(json!({ "enabled": enabled }))
+            }
+        }
+    }
+}
+
+struct ClockHost;
+
+impl Host for ClockHost {
+    type App = ClockApp;
+    type Action = ClockAction;
+    type Reply = Value;
+    type Snap = Value;
+
+    fn open(&self, _ctx: &HostCtx) -> Result<ClockApp, Failure> {
+        ClockApp::open()
+    }
+
+    fn act(
+        &self,
+        app: &mut ClockApp,
+        action: ClockAction,
+        _ctx: &HostCtx,
+    ) -> Result<Value, Failure> {
+        app.apply(action)
+    }
+
+    fn observe(&self, app: &ClockApp, _ctx: &HostCtx) -> Option<Value> {
+        Some(json!({
+            "enabled": app.enabled,
+            "panelOpen": app.panel_open,
+            "offsetMonths": app.offset_months,
+            "hasClock": app.clock.is_some(),
+        }))
+    }
+}
+
+pub struct GaryClockTest;
+
+impl Test for GaryClockTest {
+    type State = ();
+    type Action = ClockAction;
+
+    fn info(&self) -> TestInfo {
+        TestInfo {
+            id: "gary-clock".to_owned(),
+            description: Some(
+                "gary.clock menu bar item and calendar panel: synchronous topic updates, month navigation, jump today, Escape reset, enable/disable"
+                    .to_owned(),
+            ),
+            max_steps: Some(15),
+            bug: None,
+            services: None,
+            hosts: vec!["clock".to_owned()],
+            concurrency: None,
+            allow_pending: None,
+            processes: None,
+            cover: None,
+        }
+    }
+
+    fn hosts(&self) -> Hosts {
+        Hosts::new().host("clock", ClockHost)
+    }
+
+    fn state(&self) {}
+
+    fn choices(&self, _w: &World<'_, ()>) -> Vec<Choice<ClockAction>> {
+        vec![
+            Choice::exact(ClockAction::PublishClock {
+                // 2026-11-23 14:49 UTC (Monday)
+                unix: 1_795_445_340,
+                hour: 14,
+                minute: 49,
+                utc_offset_secs: 0,
+            })
+            .weight(3),
+            Choice::exact(ClockAction::PublishClock {
+                // 2026-12-31 23:30 UTC +02:00 -> 2027-01-01 local
+                unix: 1_798_759_800,
+                hour: 1,
+                minute: 30,
+                utc_offset_secs: 7_200,
+            })
+            .weight(2),
+            Choice::exact(ClockAction::PublishClock {
+                // 2026-01-01 00:30 UTC -05:00 -> 2025-12-31 local
+                unix: 1_767_227_400,
+                hour: 19,
+                minute: 30,
+                utc_offset_secs: -18_000,
+            }),
+            Choice::exact(ClockAction::PublishClock {
+                // 2024-02-29 09:05 UTC (leap day)
+                unix: 1_709_197_500,
+                hour: 9,
+                minute: 5,
+                utc_offset_secs: 0,
+            }),
+            Choice::exact(ClockAction::ClickBar).weight(3),
+            Choice::exact(ClockAction::ClickPrevMonth).weight(2),
+            Choice::exact(ClockAction::ClickNextMonth).weight(2),
+            Choice::exact(ClockAction::ClickToday).weight(2),
+            Choice::exact(ClockAction::EscapePanel),
+            Choice::exact(ClockAction::SetEnabled { enabled: false }),
+            Choice::exact(ClockAction::SetEnabled { enabled: true }),
+        ]
+    }
+
+    fn act(&self, w: &mut World<'_, ()>, action: ClockAction) -> Result<(), Failure> {
+        w.send("clock", action);
+        Ok(())
+    }
+
+    fn check(&self, w: &World<'_, ()>) -> Result<(), Failure> {
+        let app = w.app::<ClockApp>("clock");
+        app.harness.check_plugin_invariants(CLOCK_ID, app.enabled)
+    }
+}
