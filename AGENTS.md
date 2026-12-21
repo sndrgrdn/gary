@@ -1,17 +1,19 @@
 # Gary Contributor Guide
 
 This file is the engineering contract for Gary (`Gary.app`, `com.sndrgrdn.gary`), a programmable macOS
-desktop shell built in Rust on [Rune](https://github.com/anomalyco/rune) and the Wasmtime Component
-Model (`gary-wasm`). `README.md` and `docs/` describe user behaviour.
+desktop shell built in Rust on [Rune](https://github.com/anomalyco/rune) with compiled-in Rust
+plugins (`gary-plugin-sdk` and `gary-widgets`). `README.md` and `docs/` describe user behaviour.
 
 ## Scope
 
-Gary runs on macOS 27.3 and later on Apple Silicon. Plugins are Rust Wasm Component modules (`.wasm`)
-built with `gary-plugin-sdk` against `wit/gary.wit` and hosted by `gary-wasm`. Do not author new
-TypeScript/TSX/JS/JSX or PsychoScript plugin code.
+Gary runs on macOS 27.3 and later on Apple Silicon. Plugins are compiled-in pure-Rust crates
+implementing `GaryPlugin` from `gary-plugin-sdk` (built-in widgets live in `gary-widgets`), hosted
+directly by `gary-shell` on Rune.
 
 The code, its Tear property tests (`tear-pbt`), and its Tear models (`crates/gary-tear`) are the
 specification: each behaviour is stated by the test, property, or model beside it.
+
+Before changing code, read the statements of its domain in `docs/rfcs/INDEX.md`. Open an RFC only for its reasoning.
 
 ## Layout
 
@@ -19,27 +21,26 @@ Layers run downward. A crate depends only on crates below it.
 
 | Crate | What it is | Platform |
 |---|---|---|
-| `crates/gary` | Single binary composition root (`MacosPlatform` -> `Arc<dyn Platform>`): CLI, `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
-| `crates/gary-shell` | Rune host driver: multi-display bar, prewarmed VMs, zero-alloc symbol cache, timer scheduler, IPC bridge against `Platform` (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-wasm` | Wasmtime Component Model host runtime, capability-gated WIT bindings, and `gary-ui` lowering (`#![forbid(unsafe_code)]`; headless PNG rasterization lives in `gary-shell::headless`) | pure Rust |
-| `crates/gary-plugin-sdk` | Straitjacket Rust SDK for Wasm Component plugins (`wit/gary.wit`, `GaryPlugin`, `Effects`; `testing` behind `test-support`) | pure Rust / `wasm32-wasip2` |
-| `crates/gary-script` | Legacy PsychoScript/TS VM runtime, pending removal; do not add new features (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-caps` | Legacy PsychoScript/TS capability bindings, pending removal; do not add new features (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-macos` | Sole macOS 27.3 Apple Silicon translation mapper implementing `Platform` + `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 27 arm64 |
-| `crates/gary-core` | Pure shell coordinator, `StateHub`, and explicit state machines (`M0..M7, M10..M11`), plus `sim::SimHost` | pure Rust |
-| `crates/gary-socket` | The CLI Unix socket: `rustix` `poll` server and client | unix |
-| `crates/gary-pkg` | Managed plugin package store (git, npm, local folder, atomic staging) | any |
-| `crates/gary-protocol` | NDJSON IPC protocol, CLI command vocabulary, replay records, bounded `LineBuffer` | any |
-| `crates/gary-config` | `manifest.json` (v2), `shell.json`, `theme.json`, `palette.toml`, package sources, paths | any |
-| `crates/gary-types` | Newtypes, geometry, color/WCAG contrast, hotkeys, media/hyper keys, `RestartBudget`, time, `InvariantViolation` | any |
+| `crates/gary` | Single binary composition root (`MacosPlatform` to `Arc<dyn Platform>`): CLI (`plugin list`, `enable`, `disable` over `builtin_widgets()` and `shell.json`), `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
+| `crates/garyd` | Headless Hyper key, global hotkey, and live theme bus daemon (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
+| `crates/gary-shell` | Rune host driver: multi-display bar, compiled-in `GaryPlugin` hosting, `run_live_shell_with_overlays` hook, `src/ui_lower/` `UiTree` lowering, zero-alloc symbol cache, timer scheduler, IPC bridge, `headless` layout and CPU PNG rasterization against `Platform` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-widgets` | Empty strict built-in widget registry (`builtin_widgets()` returns `Vec::new()`; `BuiltinWidget::of::<P>()` ready for 1-line registration), enforced by strict crate-local `clippy.toml` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins (`GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, `UiTree` with `UiTree::validate()`, `DynPluginSlot`; `testing` with `tear-pbt` `fuzz_plugin` behind `test-support`; strict crate-local `clippy.toml`) (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-ui` | Shared Tinted Glass Rune UI kit for native Rust clients (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-macos` | Sole macOS 27.3 Apple Silicon translation mapper implementing `Platform` and `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 27 arm64 |
+| `crates/gary-core` | Pure shell coordinator, `StateHub`, and explicit state machines (`M0..M7, M10..M11`), plus `sim::SimHost` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/garyd-core` | Pure deterministic state machine, `keys.toml` parser, and NDJSON wire protocol for `garyd` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-client` | Persistent NDJSON Unix-socket client for `garyd` with standalone `palette.toml` fallback (`#![forbid(unsafe_code)]`) | unix |
+| `crates/gary-socket` | The CLI Unix socket: `rustix` `poll` server and client (`#![forbid(unsafe_code)]`) | unix |
+| `crates/gary-protocol` | NDJSON IPC protocol, CLI command vocabulary, replay records, bounded `LineBuffer` (`#![forbid(unsafe_code)]`) | any |
+| `crates/gary-config` | `manifest.json` (v2), `shell.json`, `theme.json`, `palette.toml`, paths (`#![forbid(unsafe_code)]`) | any |
+| `crates/gary-types` | Newtypes, geometry, color/WCAG contrast, hotkeys, media/hyper keys, `RestartBudget`, time, `InvariantViolation` (`#![forbid(unsafe_code)]`) | any |
 
-- Everything except `gary-macos` is `#![forbid(unsafe_code)]` (`gary-plugin-sdk` is
-  `#![forbid(unsafe_code)]` on native builds and isolates `wit-bindgen` FFI shims strictly under
-  `cfg(target_arch = "wasm32")`). Only `crates/gary` depends on
-  `gary-macos`, injecting `Arc<dyn Platform>` downward. Every crate above `gary-macos` talks
-  strictly to `gary_types::Platform` and `gary_types::PermissionsPort`.
+- Every crate except `gary-macos` is `#![forbid(unsafe_code)]`. Only `crates/gary` and `crates/garyd`
+  depend on `gary-macos`; `crates/gary` injects `Arc<dyn Platform>` downward. Every crate above
+  `gary-macos` talks strictly to `gary_types::Platform` and `gary_types::PermissionsPort`.
 - Native handles (`CGImage`, `AXUIElement`, `CFRunLoop`, Objective-C objects) stay in `gary-macos`.
-- `docs/architecture/` documents the shell's design: modules, every state machine, events and effects,
+- `docs/architecture/` documents the shell design: modules, every state machine, events and effects,
   ports, the simulated macOS, wiring, and risks. Read it before changing `gary-core`, and update it in
   the same change.
 
@@ -48,8 +49,7 @@ Layers run downward. A crate depends only on crates below it.
 No implicit state machines. Any behaviour with modes or phases is an explicit state machine: root
 lifecycle, plugin slot load/reload/restart, surface mounting and parking, builtin bar and contrast
 resampling, menu-bar reveal, `StateHub` subscriptions and replay, system claims (menubar/dock/hyperkey),
-input gates (hyper/media/hotkeys), config sync, onboarding/permissions, diagnostics/trace, and
-supervisor supervision.
+input gates (hyper/media/hotkeys), config sync, diagnostics/trace, and supervisor supervision.
 
 - **No encoded state.** Do not encode state in combinations of `bool`s, `Option`s, timestamps, counters,
   generation numbers, or ad-hoc flags.
@@ -58,8 +58,8 @@ supervisor supervision.
   - One total transition function `step(&mut self, cx: &mut Cx<'_>, event: Event) -> Vec<Effect>` with
     an exhaustive `match` and no `_` arm over internal enums.
   - Effects are returned as data for the caller to run, never performed inside transitions.
-  - Timers and asynchronous completions arrive as events carrying monotonic `Token` / `RequestId`s;
-    stale fires are ignored by matching tokens rather than cancel flags.
+  - Timers and asynchronous completions arrive as events carrying monotonic `Token` or `RequestId`
+    values; stale fires are ignored by matching tokens rather than cancel flags.
 - Document each machine in `docs/architecture/state-machines.md` and at its definition.
 
 ## Determinism
@@ -68,7 +68,10 @@ Every source of nondeterminism is an explicit input.
 
 - No wall clock, monotonic clock, environment, randomness, thread, or sleep in pure crates
   (`clippy.toml` disallows the calls). Time arrives in `Input { now, wall, event }`.
-- Never let `HashMap`/`HashSet` iteration order leak into behaviour or output: use `BTreeMap` /
+- `gary-plugin-sdk` and `gary-widgets` enforce stricter crate-local `clippy.toml` rules that also
+  ban hidden mutable state (`HashMap`, `HashSet`, `Cell`, `RefCell`, `UnsafeCell`, `Mutex`, `RwLock`,
+  `OnceLock`, `LazyLock`, and atomics), panics, and wildcard enum matches.
+- Never let `HashMap` or `HashSet` iteration order leak into behaviour or output: use `BTreeMap` or
   `BTreeSet`, or sort explicitly.
 - Same inputs produce bit-for-bit identical outputs on every run and machine.
 
@@ -77,7 +80,7 @@ Every source of nondeterminism is an explicit input.
 - Edition 2024, pinned toolchain (`1.100.1`), default `rustfmt`. `just check` runs clippy with
   `-D warnings` under the workspace lints.
 - **No panics outside tests.** No `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!`, slice indexing,
-  or checked-failure arithmetic on reachable input. Return `Option`/`Result` or make the case
+  or checked-failure arithmetic on reachable input. Return `Option` or `Result` or make the case
   unrepresentable. Where an invariant truly rules failure out, use `#[expect(clippy::expect_used, reason = "...")]` on the smallest scope.
 - Errors are enums implementing `std::error::Error` and `Display` by hand.
 - `unsafe` lives in `gary-macos` only, opted in per module with `#![allow(unsafe_code)]`. Every block
@@ -96,10 +99,12 @@ Every source of nondeterminism is an explicit input.
    - Draw small, collision-rich domains plus hostile inputs; test both accept and reject directions.
    - `tear-pbt` stays strictly in `[dev-dependencies]` and never compiles into release builds.
 3. **Tear model tests** (`tear-host` in `crates/gary-tear`, run via `just tear`):
-   - Stateful and concurrent subsystems (`Shell`, `ShellDriver`, `PackageStore`, `gary-socket`, `PluginVm`, `@gary/files`) are verified by stateless/minimal-state Tear models checking real contracts and `check_invariants()`.
+   - Six models (`shell-surfaces`, `shell-deep`, `shell-boot`, `socket-race`, `daemon-core`, and
+     `shell-driver` for native `GaryPlugin` widgets) verify stateful and concurrent subsystems against
+     their contracts and `check_invariants()`.
 4. **`check_invariants`**. Every stateful type exposes `fn check_invariants(&self) -> Result<(), InvariantViolation>`.
 
-Simulated platform support sits behind `sim` / `test-support` features and never compiles into default release builds.
+Simulated platform support sits behind `sim` and `test-support` features and never compiles into default release builds.
 
 ## Live-system safety
 
