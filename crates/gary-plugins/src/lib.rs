@@ -11,6 +11,7 @@ pub mod clock;
 pub mod indicators;
 pub mod menu;
 pub mod network;
+pub mod monitor;
 pub mod now_playing;
 pub mod power;
 pub mod wm;
@@ -52,6 +53,7 @@ pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
         register::<indicators::IndicatorsPlugin>(),
         register::<menu::MenuPlugin>(),
         register::<network::NetworkPlugin>(),
+        register::<monitor::MonitorPlugin>(),
         register::<now_playing::NowPlayingPlugin>(),
         register::<power::PowerPlugin>(),
         register::<wm::WmPlugin>(),
