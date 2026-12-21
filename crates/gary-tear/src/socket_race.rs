@@ -77,6 +77,7 @@ impl SocketApp {
                 stream
                     .write_all(part2.as_bytes())
                     .map_err(|e| Failure::assert("slow-w2", e.to_string()))?;
+                drop(stream.shutdown(std::net::Shutdown::Write));
                 let mut buf = String::new();
                 use std::io::Read;
                 stream

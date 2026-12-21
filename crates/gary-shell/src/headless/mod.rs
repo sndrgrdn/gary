@@ -303,9 +303,10 @@ impl HeadlessEngine {
         entry.rt.set_system_dark(dark);
         entry.rt.state.builder = Some(builder);
         entry.rt.settle_all();
-        let _ = entry.rt.step_headless(0.0);
         if need_text_atlas {
             let _ = entry.rt.frame(0.0);
+        } else {
+            let _ = entry.rt.step_headless(0.0);
         }
         let out = f(&mut entry.rt);
         // Drop captured state immediately so no `SlotRuntime` or `BarSnapshot` is retained.

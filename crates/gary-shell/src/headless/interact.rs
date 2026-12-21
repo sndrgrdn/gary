@@ -146,7 +146,6 @@ fn apply_headless_interaction(
     rt: &mut Runtime<CachedHeadlessState>,
     interaction: HeadlessInteraction<'_>,
 ) -> bool {
-    let _ = rt.frame(INTERACT_DT);
     match interaction {
         HeadlessInteraction::Click(query) => {
             let elements = rt.elements();
@@ -156,7 +155,7 @@ fn apply_headless_interaction(
             rt.pointer_move(cx, cy);
             rt.pointer_down(cx, cy);
             rt.pointer_up(cx, cy);
-            let _ = rt.frame(INTERACT_DT);
+            let _ = rt.step_headless(INTERACT_DT);
             true
         }
         HeadlessInteraction::Hover(query) => {
@@ -165,7 +164,7 @@ fn apply_headless_interaction(
                 return false;
             };
             rt.pointer_move(cx, cy);
-            let _ = rt.frame(INTERACT_DT);
+            let _ = rt.step_headless(INTERACT_DT);
             true
         }
         HeadlessInteraction::Scroll { dx, dy } => {
@@ -186,7 +185,7 @@ fn apply_headless_interaction(
                 return false;
             };
             rt.wheel_xy(cx, cy, dx, dy);
-            let _ = rt.frame(INTERACT_DT);
+            let _ = rt.step_headless(INTERACT_DT);
             rt.wheel_ended();
             true
         }

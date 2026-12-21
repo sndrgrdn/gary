@@ -3,7 +3,8 @@
 
 mod fixture;
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -147,10 +148,15 @@ impl DriverApp {
 
     fn drain_new_logs(&mut self) -> String {
         self.driver.drain_plugin_logs();
-        let all = fs::read_to_string(&self.paths.log_path).unwrap_or_default();
-        let start = self.log_cursor.min(all.len());
-        let delta = all.get(start..).unwrap_or_default().to_owned();
-        self.log_cursor = all.len();
+        let Ok(mut file) = File::open(&self.paths.log_path) else {
+            return String::new();
+        };
+        if file.seek(SeekFrom::Start(self.log_cursor as u64)).is_err() {
+            return String::new();
+        }
+        let mut delta = String::new();
+        let _ignored = file.read_to_string(&mut delta);
+        self.log_cursor = self.log_cursor.saturating_add(delta.len());
         delta
     }
 

@@ -80,6 +80,7 @@ pub use crate::ipc::{
 /// instances (one runtime per enabled plugin), timers, topic feeds, and Rune views.
 pub struct ShellDriver {
     pub(crate) platform: Arc<dyn Platform>,
+    pub(crate) drives_system: bool,
     pub(crate) paths: GaryPaths,
     pub(crate) shell: Shell,
     pub(crate) builtins: Vec<BuiltinPlugin>,
@@ -154,6 +155,7 @@ impl ShellDriver {
 
         let mut driver = Self {
             platform: cfg.platform,
+            drives_system: cfg.drives_system,
             paths: cfg.paths,
             shell,
             builtins,

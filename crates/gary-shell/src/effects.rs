@@ -69,7 +69,7 @@ impl ShellDriver {
                 let is_wm =
                     matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Wm);
                 self.feeds.start(topic, now);
-                if is_wm && self.wm_bridge.is_none() {
+                if is_wm && self.drives_system && self.wm_bridge.is_none() {
                     self.wm_bridge = Some(crate::wm_bridge::WmBridge::start(
                         self.paths.wm_socket(),
                         std::sync::Arc::clone(&self.ui_wake),
