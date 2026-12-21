@@ -202,12 +202,16 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
             let app_handle_for_surf = Arc::clone(&state.app_handle);
             let handle = app_h.overlay(move || {
                 let mut spec = OverlaySpec::new("gary-surface", (width, height), surface_view)
-                    .interactive(true)
+                    .interactive(focusable)
                     .macos_level(level)
                     .options(OverlayOptions {
                         display: target,
                         placement: Some(placement),
-                        input: OverlayInput::All,
+                        input: if focusable {
+                            OverlayInput::All
+                        } else {
+                            OverlayInput::None
+                        },
                         keys: if focusable {
                             KeyPolicy::OnDemand
                         } else {
