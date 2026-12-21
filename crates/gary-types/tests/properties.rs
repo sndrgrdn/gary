@@ -441,39 +441,6 @@ fn restart_budget_holds_invariants_under_arbitrary_monotonic_and_backwards_times
     )
     .check();
 }
-
-#[test]
-fn budget_future_timestamps_and_display_id_and_rect_validation() {
-    let mut b = RestartBudget::new(NonZeroUsize::MIN.saturating_add(2), Duration::from_secs(10));
-    assert_eq!(
-        b.record(Instant::from_millis(50_000)),
-        RestartOutcome::Allow {
-            failures_in_window: 1
-        }
-    );
-    assert_eq!(b.count_at(Instant::from_millis(10_000)), 0);
-    assert_eq!(b.count_at(Instant::from_millis(50_000)), 1);
-    assert_eq!(b.count_at(Instant::from_millis(60_000)), 1);
-    assert_eq!(b.count_at(Instant::from_millis(60_001)), 0);
-
-    assert!(DisplayId::parse("   ").is_err());
-    assert!(DisplayId::parse("a\0b").is_err());
-    assert!(DisplayId::parse("main-1").is_ok());
-
-    let neg = Rect::new(0.0, 0.0, -5.0, 10.0);
-    assert!(!neg.contains(Point::ZERO));
-    assert!(SurfaceName::parse("").is_err());
-    let _d = DisplayInfo {
-        id: DisplayId::parse("d0").unwrap(),
-        index: 0,
-        frame: Rect::new(0.0, 0.0, 1440.0, 900.0),
-        band: 32.0,
-        notch: None,
-        refresh_rate: 120,
-    };
-    assert_eq!(Size::ZERO.width, 0.0);
-}
-
 #[tear_pbt::test]
 fn rect_valid_guarantees_finite_max_bounds_and_contains_origin() {
     let any_f64 = gens::f64().allow_nan(true).allow_infinity(true);

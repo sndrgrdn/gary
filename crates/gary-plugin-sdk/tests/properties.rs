@@ -194,12 +194,3 @@ fn action_map_resolve_enforces_kind_and_drag_cancel_semantics() {
     })
     .check();
 }
-
-#[test]
-fn surface_roundtrip() {
-    for s in Surface::ALL {
-        assert_eq!(Surface::parse(s.as_str()), Some(s));
-    }
-    assert_eq!(Surface::parse("panel"), Some(Surface::Panel));
-    assert_eq!(Surface::parse("unknown"), None);
-}

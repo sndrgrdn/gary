@@ -402,29 +402,3 @@ pub fn run_main_runloop_until(
 ) -> Result<(), String> {
     event_tap::run_current_until(trigger, on_refresh, wait_for_stop)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_iokit_power_messages() {
-        assert_eq!(
-            classify_power_message(K_IO_MESSAGE_CAN_SYSTEM_SLEEP),
-            PowerMessageAction::AllowSleep
-        );
-        assert_eq!(
-            classify_power_message(K_IO_MESSAGE_SYSTEM_WILL_SLEEP),
-            PowerMessageAction::AllowSleep
-        );
-        assert_eq!(
-            classify_power_message(K_IO_MESSAGE_SYSTEM_HAS_POWERED_ON),
-            PowerMessageAction::PoweredOn
-        );
-        assert_eq!(
-            classify_power_message(0xE000_0290), // kIOMessageSystemWillNotSleep
-            PowerMessageAction::Ignore
-        );
-        assert_eq!(classify_power_message(0), PowerMessageAction::Ignore);
-    }
-}

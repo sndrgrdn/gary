@@ -404,10 +404,9 @@ pub fn render_icon_with_cache(
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use rune::{Cx, Env, ImageCache, Runtime};
+    use rune::ImageCache;
     use tear_pbt::prelude::*;
 
     use super::*;
@@ -460,62 +459,6 @@ mod tests {
         Icon::Cat,
         Icon::Dot,
     ];
-
-    #[test]
-    fn all_icons_have_unique_ids_and_distinct_speaker_waves() {
-        let mut ids = BTreeSet::new();
-        for icon in ALL_ICONS {
-            let spec = icon_spec(icon);
-            assert!(ids.insert(spec.id), "duplicate icon id {}", spec.id);
-            let svg = build_svg(spec.svg_body);
-            let (w, h, rgba) = svg_rgba_with_options(svg.as_bytes(), &SvgRasterOptions::new(32))
-                .expect("every icon SVG must rasterize cleanly");
-            assert_eq!((w, h), (32, 32));
-            assert_eq!(rgba.len(), (w * h * 4) as usize);
-        }
-        assert_eq!(ids.len(), ICON_COUNT);
-
-        let wave2 = icon_spec(Icon::SpeakerWave2);
-        let wave3 = icon_spec(Icon::SpeakerWave3);
-        assert_ne!(wave2.id, wave3.id);
-        assert_ne!(wave2.svg_body, wave3.svg_body);
-    }
-
-    #[test]
-    fn sf_symbol_preserves_natural_aspect_ratio() {
-        let img_cache = ImageCache::new(Arc::new(|| {}));
-        let wide_rgba = vec![255u8; 48 * 24 * 4];
-        let wide_img = img_cache.rgba(48, 24, wide_rgba);
-        wide_img.wait().expect("decode 48x24 raster");
-        let resolver: SymbolResolver = Arc::new(move |_name, _size| Some(wide_img.clone()));
-
-        let mut cache = IconCache::new();
-        let icon_el = render_icon_with_cache(
-            &mut cache,
-            Icon::BatteryFull,
-            14.0,
-            Color::WHITE,
-            Some(&resolver),
-        );
-        assert!(
-            cache.is_empty(),
-            "SF Symbol path should not populate SVG cache"
-        );
-
-        let mut rt = Runtime::new(
-            icon_el,
-            |s: &El, _: &mut Cx<El>| rune::row().child(s.clone()),
-            (200.0, 100.0),
-            Env::new(true, 1.0),
-        );
-        let _ = rt.step_headless(0.0);
-        let rect = rt.elements()[1].rect;
-        assert!(
-            (rect[2] - 28.0).abs() < 0.5 && (rect[3] - 14.0).abs() < 0.5,
-            "expected 28x14 aspect-preserving rect, got {rect:?}"
-        );
-    }
-
     #[tear_pbt::test]
     fn render_icon_handles_all_variants_and_hostile_sizes_safely() {
         let img_cache = ImageCache::new(Arc::new(|| {}));

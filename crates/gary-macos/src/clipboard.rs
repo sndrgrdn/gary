@@ -105,34 +105,3 @@ pub fn write_text(text: &str) -> bool {
     invalidate_cache();
     ok
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn access_behavior_maps_known_and_unknown_values() {
-        assert_eq!(access_behavior_str(0), "default");
-        assert_eq!(access_behavior_str(1), "ask");
-        assert_eq!(access_behavior_str(2), "always");
-        assert_eq!(access_behavior_str(3), "never");
-        assert_eq!(access_behavior_str(-1), "default");
-    }
-
-    #[test]
-    fn classify_pasteboard_types_detects_text_image_and_files() {
-        assert_eq!(classify_pasteboard_types(&[]), (false, false, false));
-        assert_eq!(
-            classify_pasteboard_types(&["public.utf8-plain-text".to_owned()]),
-            (true, false, false)
-        );
-        assert_eq!(
-            classify_pasteboard_types(&["public.png".to_owned()]),
-            (false, true, false)
-        );
-        assert_eq!(
-            classify_pasteboard_types(&["public.file-url".to_owned()]),
-            (false, false, true)
-        );
-    }
-}

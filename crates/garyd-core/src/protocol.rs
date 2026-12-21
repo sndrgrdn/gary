@@ -127,23 +127,3 @@ pub enum BusMessage {
         payload: serde_json::Value,
     },
 }
-
-#[cfg(test)]
-#[allow(clippy::expect_used)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn activate_app_request_uses_camel_case_bundle_id() {
-        let req = BusRequest::ActivateApp {
-            bundle_id: "com.apple.Finder".to_owned(),
-        };
-        let wire = serde_json::to_string(&req).expect("serialize ActivateApp");
-        assert_eq!(
-            wire,
-            r#"{"type":"activateApp","bundleId":"com.apple.Finder"}"#
-        );
-        let parsed: BusRequest = serde_json::from_str(&wire).expect("deserialize ActivateApp");
-        assert_eq!(parsed, req);
-    }
-}

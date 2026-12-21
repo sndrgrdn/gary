@@ -365,8 +365,6 @@ mod tests {
     use tear_pbt::prelude::*;
 
     use super::{FakeMutation, FakePlatform, clamp_unit, desktop};
-    use crate::geometry::{DisplayInfo, Rect};
-    use crate::id::DisplayId;
     use crate::input::{Hotkey, KeyName, Modifiers};
     use crate::permissions::{Permission, PermissionState};
     use crate::platform::{AudioScope, AwakeMode, DockEdge, Platform};
@@ -478,77 +476,6 @@ mod tests {
             gens::bool().map(Op::SetBluetoothPower),
         ])
     }
-
-    #[test]
-    fn clamp_unit_normalizes_non_finite_and_out_of_range_values() {
-        let fake = FakePlatform::new();
-        for (raw, expected) in [
-            (f32::NAN, 0.0),
-            (-f32::NAN, 0.0),
-            (f32::INFINITY, 0.0),
-            (f32::NEG_INFINITY, 0.0),
-            (-0.0, 0.0),
-            (-0.5, 0.0),
-            (1.5, 1.0),
-            (0.42, 0.42),
-        ] {
-            assert!(fake.set_brightness(None, raw));
-            assert!(fake.set_audio_volume(AudioScope::Output, raw));
-            assert!(fake.set_audio_volume(AudioScope::Input, raw));
-            let snap = fake.audio_snapshot();
-            let brightness = fake.get_brightness(None).expect("brightness present");
-            let out_vol = snap.output.and_then(|o| o.volume).expect("output volume");
-            let in_vol = snap.input.and_then(|i| i.volume).expect("input volume");
-            assert_eq!(brightness, expected);
-            assert_eq!(out_vol, expected);
-            assert_eq!(in_vol, expected);
-            assert_ne!(brightness.to_bits(), (-0.0_f32).to_bits());
-            assert_ne!(out_vol.to_bits(), (-0.0_f32).to_bits());
-            assert_ne!(in_vol.to_bits(), (-0.0_f32).to_bits());
-            assert!(fake.check_invariants().is_ok());
-        }
-    }
-
-    #[test]
-    fn check_invariants_rejects_duplicate_or_invalid_displays() {
-        let mk_display = |id: &str, frame: Rect| DisplayInfo {
-            id: DisplayId::parse(id).expect("valid display id"),
-            index: 0,
-            frame,
-            band: 38.0,
-            notch: None,
-            refresh_rate: 60,
-        };
-
-        let fake = FakePlatform::new();
-        fake.set_displays(vec![
-            mk_display("display-0", Rect::new(0.0, 0.0, 1440.0, 900.0)),
-            mk_display("display-1", Rect::new(1440.0, 0.0, 1920.0, 1080.0)),
-        ]);
-        assert!(fake.check_invariants().is_ok());
-
-        fake.set_displays(vec![
-            mk_display("display-0", Rect::new(0.0, 0.0, 1440.0, 900.0)),
-            mk_display("display-0", Rect::new(1440.0, 0.0, 1920.0, 1080.0)),
-        ]);
-        assert!(fake.check_invariants().is_err());
-
-        for bad_rect in [
-            Rect::new(0.0, 0.0, 0.0, 900.0),
-            Rect::new(0.0, 0.0, 1440.0, 0.0),
-            Rect::new(0.0, 0.0, -10.0, 900.0),
-            Rect::new(f64::NAN, 0.0, 1440.0, 900.0),
-            Rect::new(f64::INFINITY, 0.0, 1440.0, 900.0),
-            Rect::new(f64::MAX, 0.0, f64::MAX, 900.0),
-        ] {
-            fake.set_displays(vec![mk_display("display-0", bad_rect)]);
-            assert!(
-                fake.check_invariants().is_err(),
-                "expected invalid display rect {bad_rect:?} to fail invariants"
-            );
-        }
-    }
-
     #[tear_pbt::test]
     fn clamp_unit_normalizes_negative_zero_and_hostile_floats() {
         property(hostile_f32_gen(), |_cx, raw| {

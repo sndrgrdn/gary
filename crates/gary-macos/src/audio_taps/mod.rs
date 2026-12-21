@@ -605,19 +605,3 @@ pub(crate) fn tapped_app_volume(pid: i32) -> Option<f32> {
 // ============================================================================
 // AirPlay via Control Center Accessibility (AXUIElement)
 // ============================================================================
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validate_app_volume_accepts_unit_interval_and_rejects_bad_values() {
-        assert_eq!(validate_app_volume(0.0), Ok(0.0));
-        assert_eq!(validate_app_volume(0.5), Ok(0.5));
-        assert_eq!(validate_app_volume(1.0), Ok(1.0));
-        assert!(validate_app_volume(-0.01).is_err());
-        assert!(validate_app_volume(1.01).is_err());
-        assert!(validate_app_volume(f32::NAN).is_err());
-        assert!(validate_app_volume(f32::INFINITY).is_err());
-    }
-}

@@ -19,15 +19,5 @@ gary-types = { workspace = true }
 garyd-core = { workspace = true }
 serde_json = { workspace = true }
 
-[dev-dependencies]
-gary-plugin-sdk = { workspace = true }
-gary-types = { path = "../gary-types", features = ["test-support"] }
-garyd = { path = "../garyd" }
-rune = { workspace = true }
-
-[[bench]]
-name = "hot_paths"
-harness = false
-
 [lints]
 workspace = true

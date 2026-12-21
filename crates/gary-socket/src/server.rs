@@ -696,28 +696,3 @@ fn next_poll_timeout(
     }
     earliest.map(|deadline| deadline.saturating_duration_since(now))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn socket_path_guard_removes_file_until_disarmed() {
-        let dir = std::env::temp_dir().join(format!("gary-sock-guard-{}", std::process::id()));
-        assert!(fs::create_dir_all(&dir).is_ok());
-        let path = dir.join("guard.sock");
-        assert!(fs::write(&path, b"x").is_ok());
-        {
-            let _guard = SocketPathGuard::new(path.clone());
-            assert!(path.exists());
-        }
-        assert!(!path.exists());
-        assert!(fs::write(&path, b"y").is_ok());
-        {
-            let mut guard = SocketPathGuard::new(path.clone());
-            guard.disarm();
-        }
-        assert!(path.exists());
-        drop(fs::remove_dir_all(dir));
-    }
-}

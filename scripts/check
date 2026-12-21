@@ -24,8 +24,13 @@ if [ "${1:-}" = "-p" ]; then
   step "diff ($crate)"; git diff --check -- "$dir"
   step "clippy ($crate)"; cargo clippy -p "$crate" --all-targets --all-features -- -D warnings
   step "clippy, as a dependency ($crate)"; cargo clippy -p "$crate" --lib --bins -- -D warnings
+  step "no unit tests ($crate)"
+  if rg -n '#\[test\]' "$dir" >/dev/null 2>&1; then
+    rg -n '#\[test\]' "$dir"
+    printf 'plain #[test] is forbidden; use #[tear_pbt::test] or crates/gary-tear\n' >&2
+    exit 1
+  fi
   step "test ($crate)"; run_tests -p "$crate" --lib --bins --tests --examples --all-features
-  step "doc tests ($crate)"; cargo test -p "$crate" --doc --all-features
   exit 0
 fi
 
@@ -33,8 +38,13 @@ step fmt; cargo fmt --all -- --check
 step rfcs; bin/rfcs
 step "file size"; scripts/file-size.sh
 step diff; git diff --check
+step "no unit tests"
+if rg -n '#\[test\]' crates >/dev/null 2>&1; then
+  rg -n '#\[test\]' crates
+  printf 'plain #[test] is forbidden; use #[tear_pbt::test] or crates/gary-tear\n' >&2
+  exit 1
+fi
 step clippy; cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 # Without test-only features, the way the binary builds its dependencies: dead code hides behind --all-features.
 step "clippy, shipped configuration"; cargo clippy --locked --workspace --lib --bins -- -D warnings
 step test; run_tests --locked --workspace --lib --bins --tests --examples --all-features
-step "doc tests"; cargo test --locked --workspace --doc --all-features

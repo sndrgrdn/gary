@@ -11,7 +11,6 @@ pub mod apps;
 pub mod audio;
 pub mod audio_taps;
 pub mod battery;
-pub mod bench_alloc;
 pub mod bluetooth;
 mod cache;
 pub mod clipboard;

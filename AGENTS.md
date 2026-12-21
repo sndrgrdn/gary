@@ -24,7 +24,7 @@ Layers run downward. A crate depends only on crates below it.
 | `crates/gary` | Single binary composition root (`MacosPlatform` to `Arc<dyn Platform>`): CLI (`plugin list`, `enable`, `disable` over `builtin_plugins()` and `shell.json`), `permissions`, `doctor`, `restore-after`, `supervise`, `app` (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
 | `crates/garyd` | Headless Hyper key, global hotkey, and live theme bus daemon (`#![forbid(unsafe_code)]`) | macOS 27 arm64 |
 | `crates/gary-shell` | Rune host driver: multi-display bar, compiled-in `GaryPlugin` hosting, `run_live_shell_with_overlays` hook, `src/ui_lower/` `UiTree` lowering, zero-alloc symbol cache, timer scheduler, IPC bridge, `headless` layout and CPU PNG rasterization against `Platform` (`#![forbid(unsafe_code)]`) | pure Rust |
-| `crates/gary-plugins` | Strict built-in plugin registry (`gary.menu`; `BuiltinPlugin::of::<P>()` for 1-line registration), enforced by strict crate-local `clippy.toml` (`#![forbid(unsafe_code)]`) | pure Rust |
+| `crates/gary-plugins` | Strict built-in plugin registry (`gary.menu`, `gary.wm`; `BuiltinPlugin::of::<P>()` for 1-line registration), enforced by strict crate-local `clippy.toml` (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-plugin-sdk` | Pure-Rust straitjacket SDK for compiled-in plugins (`GaryPlugin::step`, typed `Surface` and `Timer` keys, correlated `RequestId` async effects, recursive `UiTree`, `DynPluginSlot`; `testing::Harness` behind `test-support`; strict crate-local `clippy.toml`) (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-ui` | Shared Tinted Glass Rune UI kit for native Rust clients (`#![forbid(unsafe_code)]`) | pure Rust |
 | `crates/gary-macos` | Sole macOS 27.3 Apple Silicon translation mapper implementing `Platform` and `PermissionsPort` (cached `OnceLock` SPI table, AppKit/SkyLight/TCC/Vision) | macOS 27 arm64 |
@@ -91,20 +91,24 @@ Every source of nondeterminism is an explicit input.
   `scripts/file-size.sh`), and split into a module folder before approaching 800.
 - Personal paths, hostnames, and credentials stay out of code, scripts, and fixtures.
 
-## Testing
+## Tear only (no unit tests)
 
-1. **Unit and integration tests** pin behaviour in each crate's `tests/` suite (or `#[cfg(test)]`).
-2. **Tear property tests** (`tear-pbt`, `#[tear_pbt::test]` under `cargo test` / `nextest`):
-   - One property per test, grounded in a documented contract, signature, or invariant.
-   - Draw small, collision-rich domains plus hostile inputs; test both accept and reject directions.
-   - `tear-pbt` stays strictly in `[dev-dependencies]` and never compiles into release builds.
-3. **Tear model tests** (`tear-host` in `crates/gary-tear`, run via `just tear`):
-   - Six models (`shell-surfaces`, `shell-deep`, `shell-boot`, `socket-race`, `daemon-core`, and
-     `shell-driver` for native `GaryPlugin` plugins) verify stateful and concurrent subsystems against
-     their contracts and `check_invariants()`.
-4. **`check_invariants`**. Every stateful type exposes `fn check_invariants(&self) -> Result<(), InvariantViolation>`.
+Application code is truth; hand-written unit and integration tests are a poor replica (matching `anomalyco/opencode/packages/desktop/AGENTS.md`):
+
+- No `#[test]`, no `#[cfg(test)]` unit-test blocks, no example `tests/*.rs` files, no golden snapshots, and no test benchmarks (`scripts/check` rejects `#[test]`).
+- Automated testing is strictly Tear:
+  1. **Tear property tests** (`tear-pbt`, `#[tear_pbt::test]` under `cargo nextest`): one property per pure contract with collision-rich and hostile inputs. `tear-pbt` stays strictly in `[dev-dependencies]`.
+  2. **Tear model tests** (`tear-host` in `crates/gary-tear`): verify stateful and concurrent subsystems and plugins (`shell-surfaces`, `shell-deep`, `shell-boot`, `socket-race`, `daemon-core`, `shell-driver`, `gary-wm`) against their contracts and `check_invariants()`.
+  3. **`check_invariants`**: every stateful type exposes `fn check_invariants(&self) -> Result<(), InvariantViolation>`.
+- Verify UI and runtime changes by building and running Gary live, and run Tear targeted to the specific model you changed (`just tear-model <id>`).
 
 Simulated platform support sits behind `sim` and `test-support` features and never compiles into default release builds.
+
+## Rust best practices
+
+- Lift `.lock()` / `.read()` / `.write()` into standalone `let` bindings outside `if let` / `while let` / `match` headers, and drop heavy values outside locks.
+- Deserialize directly without cloning `serde_json::Value` where possible (`T::deserialize(&val)` or typed structs), skip `format!` on hot lookup keys, freeze immutable tails to `Arc<str>` / `Box<[T]>`, compact with `Vec::retain`, and use `Option<NonZeroU32>` where natural.
+- Never add persistent `.backdrop_blur()` on macOS Metal overlays (flips `framebufferOnly = false` and pins AGX blit slabs; transient overlays only).
 
 ## Live-system safety
 
@@ -119,4 +123,5 @@ Simulated platform support sits behind `sim` and `test-support` features and nev
 `Justfile` is the single entry point for build, check, test, Tear, and Tart VM commands.
 
 - Run `just check` before reporting (`just check -p <crate>` while owning one crate).
-- Run `just tear` for nightly Tear properties and the 500-run model suite (`crates/gary-tear`).
+- Run `just tear-model <id>` for the specific Tear model you changed (e.g. `just tear-model gary-wm`).
+- Run `just tear` for nightly Tear properties and the full 500-run model suite (`crates/gary-tear`).

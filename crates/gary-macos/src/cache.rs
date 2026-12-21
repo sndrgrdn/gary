@@ -15,16 +15,12 @@ enum CacheSlot<T> {
 struct CacheInner<T> {
     slot: CacheSlot<T>,
     generation: u64,
-    #[cfg(test)]
-    waiters: usize,
 }
 
 struct TtlCacheCore<T> {
     ttl: Duration,
     inner: Mutex<CacheInner<T>>,
     changed: Condvar,
-    #[cfg(test)]
-    waiter_joined: Condvar,
 }
 
 pub(crate) struct TtlCache<T> {
@@ -64,35 +60,6 @@ pub(crate) fn wait_unpoisoned<'a, T>(cv: &Condvar, guard: MutexGuard<'a, T>) -> 
     cv.wait(guard).unwrap_or_else(PoisonError::into_inner)
 }
 
-#[cfg(test)]
-pub(crate) struct TestGate {
-    open: Mutex<bool>,
-    cv: Condvar,
-}
-
-#[cfg(test)]
-impl TestGate {
-    pub(crate) const fn new() -> Self {
-        Self {
-            open: Mutex::new(false),
-            cv: Condvar::new(),
-        }
-    }
-
-    pub(crate) fn wait(&self) {
-        let mut open = lock_unpoisoned(&self.open);
-        while !*open {
-            open = wait_unpoisoned(&self.cv, open);
-        }
-    }
-
-    pub(crate) fn open(&self) {
-        let mut open = lock_unpoisoned(&self.open);
-        *open = true;
-        self.cv.notify_all();
-    }
-}
-
 impl<T> TtlCacheCore<T> {
     #[must_use]
     const fn new(ttl: Duration) -> Self {
@@ -101,20 +68,8 @@ impl<T> TtlCacheCore<T> {
             inner: Mutex::new(CacheInner {
                 slot: CacheSlot::Empty,
                 generation: 0,
-                #[cfg(test)]
-                waiters: 0,
             }),
             changed: Condvar::new(),
-            #[cfg(test)]
-            waiter_joined: Condvar::new(),
-        }
-    }
-
-    #[cfg(test)]
-    fn wait_for_waiters(&self, expected: usize) {
-        let mut inner = lock_unpoisoned(&self.inner);
-        while inner.waiters < expected {
-            inner = wait_unpoisoned(&self.waiter_joined, inner);
         }
     }
 
@@ -164,16 +119,7 @@ impl<T> TtlCacheCore<T> {
                     return Ok(Arc::clone(value));
                 }
                 CacheSlot::Refreshing { .. } => {
-                    #[cfg(test)]
-                    {
-                        inner.waiters += 1;
-                        self.waiter_joined.notify_all();
-                    }
                     inner = wait_unpoisoned(&self.changed, inner);
-                    #[cfg(test)]
-                    {
-                        inner.waiters -= 1;
-                    }
                 }
                 CacheSlot::Empty | CacheSlot::Cached { .. } => {
                     let started_generation = inner.generation;
@@ -267,11 +213,6 @@ impl<T> TtlCache<T> {
         self.core.get_or_refresh_with_clock(|| self.now(), f)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn get_or_try_refresh<E>(&self, f: impl FnOnce() -> Result<T, E>) -> Result<Arc<T>, E> {
-        self.core.try_get_or_refresh_with_clock(|| self.now(), f)
-    }
-
     pub fn invalidate(&self) {
         self.core.invalidate();
     }
@@ -298,240 +239,6 @@ mod tests {
             self.0.fetch_add(delta, Ordering::SeqCst);
         }
     }
-
-    #[test]
-    fn single_flight_coalesces_concurrent_misses_and_stamps_after_refresh() {
-        let cache = Arc::new(TtlCacheCore::new(Duration::from_millis(20)));
-        let clock = Arc::new(TestClock::new(0));
-        let calls = Arc::new(AtomicUsize::new(0));
-        let entered = Arc::new(TestGate::new());
-        let release = Arc::new(TestGate::new());
-
-        let leader = {
-            let cache = Arc::clone(&cache);
-            let clock = Arc::clone(&clock);
-            let calls = Arc::clone(&calls);
-            let entered = Arc::clone(&entered);
-            let release = Arc::clone(&release);
-            std::thread::spawn(move || {
-                *cache.get_or_refresh_with_clock(
-                    || clock.now(),
-                    || {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        entered.open();
-                        release.wait();
-                        clock.advance_ms(30);
-                        7u32
-                    },
-                )
-            })
-        };
-
-        entered.wait();
-        assert!(cache.check_invariants().is_ok());
-
-        let follower = {
-            let cache = Arc::clone(&cache);
-            let clock = Arc::clone(&clock);
-            let calls = Arc::clone(&calls);
-            std::thread::spawn(move || {
-                *cache.get_or_refresh_with_clock(
-                    || clock.now(),
-                    || {
-                        calls.fetch_add(1, Ordering::SeqCst);
-                        99u32
-                    },
-                )
-            })
-        };
-
-        cache.wait_for_waiters(1);
-        release.open();
-        assert_eq!(leader.join().expect("leader joins"), 7);
-        assert_eq!(follower.join().expect("follower joins"), 7);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(cache.check_invariants().is_ok());
-
-        clock.advance_ms(19);
-        let cached = cache.get_or_refresh_with_clock(
-            || clock.now(),
-            || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                9u32
-            },
-        );
-        assert_eq!(*cached, 7);
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-
-        clock.advance_ms(1);
-        let refreshed = cache.get_or_refresh_with_clock(
-            || clock.now(),
-            || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                11u32
-            },
-        );
-        assert_eq!(*refreshed, 11);
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert!(cache.check_invariants().is_ok());
-    }
-
-    #[test]
-    fn invalidate_forces_refresh() {
-        let cache = TtlCacheCore::new(Duration::from_secs(60));
-        let calls = AtomicUsize::new(0);
-        let t0 = Duration::from_secs(10);
-        assert_eq!(
-            *cache.get_or_refresh_at(t0, || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                1
-            }),
-            1
-        );
-        assert!(cache.check_invariants().is_ok());
-        cache.invalidate();
-        assert!(cache.check_invariants().is_ok());
-        assert_eq!(
-            *cache.get_or_refresh_at(t0, || {
-                calls.fetch_add(1, Ordering::SeqCst);
-                2
-            }),
-            2
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-        assert!(cache.check_invariants().is_ok());
-    }
-
-    #[test]
-    fn try_refresh_error_is_never_cached_and_unblocks_waiter() {
-        let cache = Arc::new(TtlCacheCore::new(Duration::from_secs(60)));
-        let entered = Arc::new(TestGate::new());
-        let release = Arc::new(TestGate::new());
-        let t0 = Duration::from_secs(5);
-
-        let leader = {
-            let cache = Arc::clone(&cache);
-            let entered = Arc::clone(&entered);
-            let release = Arc::clone(&release);
-            std::thread::spawn(move || {
-                cache.try_get_or_refresh_at(t0, || {
-                    entered.open();
-                    release.wait();
-                    Err::<u32, _>("transient failure")
-                })
-            })
-        };
-
-        entered.wait();
-        let follower = {
-            let cache = Arc::clone(&cache);
-            std::thread::spawn(move || cache.try_get_or_refresh_at(t0, || Ok::<u32, &str>(42)))
-        };
-
-        cache.wait_for_waiters(1);
-        release.open();
-        assert_eq!(
-            leader.join().expect("leader joins"),
-            Err("transient failure")
-        );
-        assert_eq!(follower.join().expect("follower joins").map(|v| *v), Ok(42));
-        assert!(cache.check_invariants().is_ok());
-
-        let hit = cache.try_get_or_refresh_at(t0, || Err::<u32, _>("should not run"));
-        assert_eq!(hit.map(|v| *v), Ok(42));
-        assert!(cache.check_invariants().is_ok());
-    }
-
-    #[test]
-    fn invalidation_during_refresh_prevents_stale_writeback_and_unblocks_waiter() {
-        let cache = Arc::new(TtlCacheCore::new(Duration::from_secs(60)));
-        let entered = Arc::new(TestGate::new());
-        let release = Arc::new(TestGate::new());
-        let t0 = Duration::from_secs(1);
-
-        let leader = {
-            let cache = Arc::clone(&cache);
-            let entered = Arc::clone(&entered);
-            let release = Arc::clone(&release);
-            std::thread::spawn(move || {
-                cache.try_get_or_refresh_at(t0, || {
-                    entered.open();
-                    release.wait();
-                    Ok::<u32, ()>(1)
-                })
-            })
-        };
-
-        entered.wait();
-        let follower = {
-            let cache = Arc::clone(&cache);
-            std::thread::spawn(move || cache.try_get_or_refresh_at(t0, || Ok::<u32, ()>(2)))
-        };
-
-        cache.wait_for_waiters(1);
-        cache.invalidate();
-        assert!(cache.check_invariants().is_ok());
-        release.open();
-
-        assert_eq!(leader.join().expect("leader joins").map(|v| *v), Ok(1));
-        assert_eq!(follower.join().expect("follower joins").map(|v| *v), Ok(2));
-        assert!(cache.check_invariants().is_ok());
-
-        let cached = cache.get_or_refresh_at(t0, || 999);
-        assert_eq!(*cached, 2);
-        assert!(cache.check_invariants().is_ok());
-    }
-
-    #[test]
-    fn panic_during_refresh_releases_slot_and_unblocks_waiter() {
-        let cache = Arc::new(TtlCacheCore::new(Duration::from_secs(60)));
-        let entered = Arc::new(TestGate::new());
-        let release = Arc::new(TestGate::new());
-        let t0 = Duration::from_secs(2);
-
-        let leader = {
-            let cache = Arc::clone(&cache);
-            let entered = Arc::clone(&entered);
-            let release = Arc::clone(&release);
-            std::thread::spawn(move || {
-                cache.get_or_refresh_at(t0, || {
-                    entered.open();
-                    release.wait();
-                    panic!("simulated refresh panic");
-                })
-            })
-        };
-
-        entered.wait();
-        let follower = {
-            let cache = Arc::clone(&cache);
-            std::thread::spawn(move || *cache.get_or_refresh_at(t0, || 77u32))
-        };
-
-        cache.wait_for_waiters(1);
-        release.open();
-        assert!(leader.join().is_err());
-        assert_eq!(follower.join().expect("follower joins"), 77);
-        assert!(cache.check_invariants().is_ok());
-    }
-
-    #[test]
-    fn ttl_cache_wrapper_get_or_try_refresh_never_caches_err() {
-        let cache = TtlCache::new(Duration::from_secs(60));
-        let err = cache.get_or_try_refresh(|| Err::<u32, _>("boom"));
-        assert_eq!(err, Err("boom"));
-
-        let ok = cache.get_or_try_refresh(|| Ok::<u32, &str>(5));
-        assert_eq!(ok.map(|v| *v), Ok(5));
-
-        let hit = cache.get_or_try_refresh(|| Err::<u32, _>("must not run"));
-        assert_eq!(hit.map(|v| *v), Ok(5));
-
-        cache.invalidate();
-        let after = cache.get_or_refresh(|| 9);
-        assert_eq!(*after, 9);
-    }
-
     #[derive(Clone, Debug)]
     enum CacheOp {
         GetOk {

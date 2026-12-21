@@ -93,14 +93,11 @@ dependencies = [
  "gary-config",
  "gary-core",
  "gary-macos",
- "gary-plugin-sdk",
  "gary-protocol",
  "gary-shell",
  "gary-socket",
  "gary-types",
- "garyd",
  "garyd-core",
- "rune",
  "serde_json",
 ]
 
@@ -250,7 +247,6 @@ dependencies = [
 name = "garyd"
 version = "0.10.0-alpha.1"
 dependencies = [
- "gary-client",
  "gary-config",
  "gary-macos",
  "gary-types",

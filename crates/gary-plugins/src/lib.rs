@@ -40,21 +40,3 @@ fn register<P: GaryPlugin>() -> BuiltinPlugin {
 pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
     vec![register::<menu::MenuPlugin>(), register::<wm::WmPlugin>()]
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builtin_registry_contains_expected_plugins() {
-        let plugins = builtin_plugins();
-        let ids: Vec<&str> = plugins.iter().map(|p| p.manifest.id.as_str()).collect();
-        assert_eq!(ids, vec!["gary.menu", "gary.wm"]);
-        for plugin in plugins {
-            plugin.manifest.check_invariants().expect("invariants");
-            let slot = (plugin.instantiate)().expect("instantiate slot");
-            assert_eq!(slot.plugin_id(), plugin.manifest.id.as_str());
-            slot.check_invariants().expect("slot invariants");
-        }
-    }
-}

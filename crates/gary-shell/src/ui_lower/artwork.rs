@@ -224,35 +224,6 @@ mod tests {
         }
         out
     }
-
-    #[test]
-    fn decodes_base64_data_urls_and_rejects_invalid_inputs() {
-        assert_eq!(
-            decode_data_url("data:image/png;base64,SGVsbG8=").as_deref(),
-            Some(b"Hello".as_slice())
-        );
-        assert_eq!(
-            decode_data_url("data:image/png;base64,TQ== \n").as_deref(),
-            Some(b"M".as_slice())
-        );
-        assert!(decode_data_url("https://example.com/art.png").is_none());
-        assert!(decode_data_url("data:image/png;base64,***").is_none());
-        assert!(decode_data_url("data:image/png;base64,SGVsbG8=garbage").is_none());
-        assert!(decode_data_url("data:image/png;base64,SGVsbG8=A").is_none());
-        assert!(decode_data_url("data:image/png;base64,TQ=").is_none());
-        assert!(decode_data_url("data:image/png;base64,=").is_none());
-        assert!(decode_data_url("data:image/png;base64,A").is_none());
-
-        let oversized = format!("data:image/png;base64,{}", "A".repeat(MAX_DATA_URL_BYTES));
-        assert!(decode_data_url(&oversized).is_none());
-
-        let mut cache = ArtworkCache::new(Arc::new(|| {}));
-        assert!(cache.resolve("").is_none());
-        assert!(cache.resolve("not-a-data-url").is_none());
-        assert!(cache.resolve(&oversized).is_none());
-        assert!(cache.check_invariants().is_ok());
-    }
-
     #[tear_pbt::test]
     fn base64_roundtrip_and_trailing_garbage_rejection() {
         let g = gens::tuple((

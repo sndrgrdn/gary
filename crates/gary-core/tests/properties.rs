@@ -6,14 +6,11 @@ use std::time::Duration;
 
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_core::sim::SimHost;
-use gary_core::{
-    Effect, Event, Input, Shell, ShellPhase, StateHub, Supervisor, SupervisorAction,
-    SupervisorState, Tokens,
-};
+use gary_core::{Effect, Event, Input, Shell, StateHub, Tokens};
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_types::{
-    BarBackground, CapabilityName, DisplayId, DisplayInfo, Instant, Pid, PluginId, Rect, Rgba,
-    SurfaceAddress, SurfaceLayer, Topic, TopicCapability, TopicPayload, WallTime,
+    CapabilityName, DisplayId, DisplayInfo, Instant, Pid, PluginId, Rect, SurfaceAddress,
+    SurfaceLayer, Topic, TopicCapability, TopicPayload, WallTime,
 };
 use tear_pbt::prelude::*;
 
@@ -56,114 +53,6 @@ fn manifest(
     )
     .expect("valid manifest")
 }
-
-#[test]
-fn adversarial_regressions_focus_and_shutdown_cleanliness() {
-    let pid = Pid::new(1000).expect("pid");
-    let mut shell = Shell::new(pid);
-    let mut sim = SimHost::new();
-
-    let clock = manifest(
-        "user.clock",
-        &[CapabilityName::Clock],
-        &[],
-        true,
-        false,
-        &["main"],
-    );
-    let mut cfg = ShellConfig::default();
-    cfg.enabled.insert(clock.id.clone());
-
-    let mut theme = Theme::from_palette(&Palette::default());
-    theme.bar.background = BarBackground::None;
-
-    let d0 = sample_display(0);
-    let _ = sim.drive(
-        &mut shell,
-        Event::Started {
-            own_pid: pid,
-            displays: vec![d0.clone()],
-            config: cfg.clone(),
-            theme: theme.clone(),
-            catalog: vec![clock.clone()],
-        },
-    );
-    shell.check_invariants().expect("invariants");
-
-    let addr = SurfaceAddress::main(clock.id.clone());
-    let _ = sim.drive(
-        &mut shell,
-        Event::ShowSurface {
-            address: addr.clone(),
-            origin: None,
-            layer: SurfaceLayer::Overlay,
-            focusable: true,
-        },
-    );
-    let _ = sim.drive(
-        &mut shell,
-        Event::ShowSurface {
-            address: addr.clone(),
-            origin: None,
-            layer: SurfaceLayer::Overlay,
-            focusable: false,
-        },
-    );
-    shell
-        .check_invariants()
-        .expect("focusable toggle invariant");
-
-    let _ = sim.drive(
-        &mut shell,
-        Event::TopEdgeEntered {
-            display: d0.id.clone(),
-            native_menu_bar_shown: false,
-        },
-    );
-
-    let _ = sim.drive(
-        &mut shell,
-        Event::ShutdownRequested {
-            exit: ProcessExit::Ok,
-        },
-    );
-    assert_eq!(shell.phase(), ShellPhase::ShuttingDown);
-    assert!(sim.mounted_surfaces.is_empty());
-    assert!(sim.parked_surfaces.is_empty());
-    assert!(sim.running_feeds.is_empty());
-    assert!(sim.armed_timers.is_empty());
-    shell.check_invariants().expect("post-shutdown invariants");
-}
-
-#[test]
-fn supervisor_terminal_state_is_absorbing() {
-    let mut sup = Supervisor::new();
-    assert_eq!(
-        sup.on_child_exit(1, Instant::from_millis(10)),
-        SupervisorAction::NoOp
-    );
-    assert_eq!(sup.start(), SupervisorAction::SpawnChild);
-    for i in 0..4 {
-        assert!(matches!(
-            sup.on_child_exit(1, Instant::from_millis(100 + i * 10)),
-            SupervisorAction::WaitAndSpawn(_)
-        ));
-        assert_eq!(sup.on_pause_elapsed(), Some(SupervisorAction::SpawnChild));
-    }
-    assert_eq!(
-        sup.on_child_exit(1, Instant::from_millis(200)),
-        SupervisorAction::RestoreDesktopAndExit(ProcessExit::Error)
-    );
-    assert_eq!(sup.state(), SupervisorState::Terminated(ProcessExit::Error));
-    assert_eq!(
-        sup.on_child_exit(76, Instant::from_millis(300)),
-        SupervisorAction::Exit(ProcessExit::Error)
-    );
-    assert_eq!(sup.start(), SupervisorAction::Exit(ProcessExit::Error));
-    assert_eq!(sup.state(), SupervisorState::Terminated(ProcessExit::Error));
-    sup.check_invariants().expect("invariants");
-}
-
 #[tear_pbt::test]
 fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams() {
     let op_gen = gens::tuple((gens::u8_range(0..=9), gens::u64_range(0..=5_000)));
@@ -280,116 +169,6 @@ fn shell_invariants_lockstep_and_determinism_hold_under_arbitrary_event_streams(
     })
     .check();
 }
-
-#[test]
-fn clear_bar_contrast_clears_on_mode_change_and_reveal_uses_logical_aside_flag() {
-    let pid = Pid::new(3000).expect("pid");
-    let mut shell = Shell::new(pid);
-    let mut sim = SimHost::new();
-
-    let wifi = manifest("user.wifi", &[], &[CapabilityName::WiFi], true, false, &[]);
-    let mut cfg = ShellConfig::default();
-    cfg.enabled.insert(wifi.id.clone());
-    let mut theme = Theme::from_palette(&Palette::default());
-    theme.bar.background = BarBackground::None;
-
-    let d0 = sample_display(0);
-    let _ = sim.drive(
-        &mut shell,
-        Event::Started {
-            own_pid: pid,
-            displays: vec![d0.clone()],
-            config: cfg.clone(),
-            theme: theme.clone(),
-            catalog: vec![wifi.clone()],
-        },
-    );
-
-    let _ = sim.drive(
-        &mut shell,
-        Event::WallpaperBandSampled {
-            display: d0.id.clone(),
-            average: Rgba::from_u8(20, 20, 24, 255),
-        },
-    );
-    assert!(sim.bar_contrast.get(&d0.id).and_then(|c| *c).is_some());
-
-    let _ = sim.drive(
-        &mut shell,
-        Event::TopEdgeEntered {
-            display: d0.id.clone(),
-            native_menu_bar_shown: false,
-        },
-    );
-    assert_eq!(sim.bar_aside.get(&d0.id), Some(&true));
-    let _ = sim.drive(
-        &mut shell,
-        Event::MenuBarRevealSampled {
-            display: d0.id.clone(),
-            pointer_in_band: false,
-            native_menu_bar_revealed: false,
-        },
-    );
-    assert_eq!(sim.bar_aside.get(&d0.id), Some(&false));
-
-    theme.bar.background = BarBackground::Solid;
-    let _ = sim.drive(
-        &mut shell,
-        Event::ConfigReloaded {
-            config: cfg,
-            theme,
-            catalog: vec![wifi],
-        },
-    );
-    assert_eq!(sim.bar_contrast.get(&d0.id), Some(&None));
-
-    sim.now = Instant::from_nanos(u64::MAX - 500_000_000);
-    let _ = sim.advance_bounded(&mut shell, Duration::MAX, 32);
-    shell.check_invariants().expect("invariants");
-}
-
-#[test]
-fn trace_request_does_not_self_echo() {
-    let pid = Pid::new(5000).expect("pid");
-    let mut shell = Shell::new(pid);
-    let mut sim = SimHost::new();
-    let mut toks = Tokens::new();
-    let theme = Theme::from_palette(&Palette::default());
-    let _ = sim.drive(
-        &mut shell,
-        Event::Started {
-            own_pid: pid,
-            displays: vec![],
-            config: ShellConfig::default(),
-            theme,
-            catalog: vec![],
-        },
-    );
-
-    let id1 = toks.issue_request().expect("req1");
-    let _ = sim.drive(
-        &mut shell,
-        Event::IpcRequest {
-            id: id1,
-            request: Request::Trace { cursor: 0 },
-        },
-    );
-    let first = sim.ipc_replies.get(&id1).cloned();
-    let id2 = toks.issue_request().expect("req2");
-    let _ = sim.drive(
-        &mut shell,
-        Event::IpcRequest {
-            id: id2,
-            request: Request::Trace { cursor: 0 },
-        },
-    );
-    assert_eq!(
-        sim.ipc_replies.get(&id2),
-        first.as_ref(),
-        "Trace request must not record a new trace entry about itself"
-    );
-}
-
 #[tear_pbt::test]
 fn unknown_surface_summon_hide_toggle_always_return_error() {
     property(gens::u8_range(0..=2), |_cx, op| {

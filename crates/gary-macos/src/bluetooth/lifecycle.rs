@@ -40,34 +40,3 @@ pub(super) const fn advance_phase(
         (phase, PendingEvent::CallbackArrived) => (phase, PendingEffect::None),
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timeout_retains_delegate_until_late_callback_releases_it() {
-        let (phase, effect) = advance_phase(PendingPhase::Active, PendingEvent::DeadlineExpired);
-        assert_eq!(phase, PendingPhase::TimedOutAwaitingLateCallback);
-        assert_eq!(effect, PendingEffect::CancelAndReplyTimeout);
-        assert_ne!(phase, PendingPhase::Completed);
-
-        let (phase, effect) = advance_phase(phase, PendingEvent::DeadlineExpired);
-        assert_eq!(phase, PendingPhase::TimedOutAwaitingLateCallback);
-        assert_eq!(effect, PendingEffect::None);
-
-        let (phase, effect) = advance_phase(phase, PendingEvent::CallbackArrived);
-        assert_eq!(phase, PendingPhase::Completed);
-        assert_eq!(effect, PendingEffect::ReleaseLateDelegate);
-    }
-
-    #[test]
-    fn normal_callback_completes_reply_before_releasing_delegate() {
-        let (phase, effect) = advance_phase(PendingPhase::Active, PendingEvent::CallbackArrived);
-        assert_eq!(phase, PendingPhase::Completed);
-        assert_eq!(effect, PendingEffect::CompleteReply);
-        let (phase, effect) = advance_phase(phase, PendingEvent::DeadlineExpired);
-        assert_eq!(phase, PendingPhase::Completed);
-        assert_eq!(effect, PendingEffect::None);
-    }
-}

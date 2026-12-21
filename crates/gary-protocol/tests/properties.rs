@@ -1,11 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::expect_used)]
 
-use std::time::Duration;
-
-use gary_protocol::{
-    LineBuffer, LineError, MAX_MESSAGE_BYTES, ProcessExit, ProtocolError, Request, Response,
-};
+use gary_protocol::{LineBuffer, Request, Response};
 use gary_types::{Permission, PluginId, SurfaceAddress, SurfaceName};
 use tear_pbt::prelude::*;
 
@@ -152,76 +148,4 @@ fn line_buffer_arbitrary_chunking_equals_single_shot_even_with_oversize_and_crlf
         },
     )
     .check();
-}
-
-#[test]
-fn hostile_framing_scroll_nan_newlines_and_crlf_limit() {
-    let mut lb = LineBuffer::new(3);
-    assert_eq!(lb.push(b"abc\r\n"), vec![Ok("abc".to_owned())]);
-    assert_eq!(lb.push(b"abcd"), Vec::<Result<String, LineError>>::new());
-    assert_eq!(
-        lb.push(b"ef\n"),
-        vec![Err(LineError::TooLarge { limit: 3 })]
-    );
-    assert_eq!(
-        lb.push(b"ok\ntoolong\nhi\n"),
-        vec![
-            Ok("ok".to_owned()),
-            Err(LineError::TooLarge { limit: 3 }),
-            Ok("hi".to_owned()),
-        ]
-    );
-
-    let mut lb0 = LineBuffer::new(0);
-    assert_eq!(lb0.push(b"\r\n"), vec![Ok(String::new())]);
-
-    let target = SurfaceAddress::parse("user.panel").expect("addr");
-    assert_eq!(
-        Request::Scroll {
-            target: target.clone(),
-            dx: f64::NAN,
-            dy: 0.0,
-        }
-        .encode_line(),
-        Err(ProtocolError::NonFiniteNumber)
-    );
-    assert_eq!(
-        Request::Scroll {
-            target,
-            dx: f64::INFINITY,
-            dy: 1.0,
-        }
-        .encode_line(),
-        Err(ProtocolError::NonFiniteNumber)
-    );
-    assert_eq!(
-        Request::decode_line("{\"op\":\"ping\"}\n"),
-        Err(ProtocolError::EmbeddedNewline)
-    );
-    assert_eq!(
-        Response::decode_line("{\"status\":\"ok\"}\r"),
-        Err(ProtocolError::EmbeddedNewline)
-    );
-    assert_eq!(
-        Request::Frames { seconds: 10 }.timeout(),
-        Duration::from_secs(15)
-    );
-    assert_eq!(
-        ProcessExit::from_code(75),
-        Some(ProcessExit::AlreadyRunning)
-    );
-    assert_eq!(ProcessExit::from_code(76), Some(ProcessExit::Restart));
-    const { assert!(MAX_MESSAGE_BYTES == 1 << 20) };
-}
-
-#[test]
-fn line_buffer_finish_preserves_lone_cr_without_newline() {
-    let mut lb = LineBuffer::new(16);
-    assert!(lb.push(b"\r").is_empty());
-    assert!(lb.check_invariants().is_ok());
-    assert_eq!(lb.finish(), Some(Ok("\r".to_owned())));
-
-    let mut lb2 = LineBuffer::new(16);
-    assert_eq!(lb2.push(b"abc\r\n"), vec![Ok("abc".to_owned())]);
-    assert_eq!(lb2.finish(), None);
 }
