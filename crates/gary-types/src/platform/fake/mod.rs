@@ -16,7 +16,7 @@ use crate::invariant::InvariantViolation;
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
     AirPlayTarget, AudioDeviceSummary, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
-    BluetoothSnapshot, DiagnosticsSnapshot, DockEdge, FocusSnapshot, MediaCommand,
+    BluetoothSnapshot, DiagnosticsSnapshot, DockEdge, FocusSnapshot, InstalledApp, MediaCommand,
     NowPlayingSnapshot, Platform, PowerAction, RasterImage, WifiNetwork, WifiSnapshot,
 };
 
@@ -34,6 +34,7 @@ struct Inner {
     permissions: PermissionsState,
     awake_mode: AwakeMode,
     now_playing: NowPlayingSnapshot,
+    installed_apps: Vec<InstalledApp>,
     mutations: Vec<FakeMutation>,
 }
 
@@ -47,6 +48,7 @@ impl Default for Inner {
             permissions: PermissionsState::default(),
             awake_mode: AwakeMode::Off,
             now_playing: NowPlayingSnapshot::default(),
+            installed_apps: Vec::new(),
             mutations: Vec::new(),
         }
     }
@@ -113,6 +115,11 @@ impl FakePlatform {
     /// Replaces the snapshot reported by [`Platform::now_playing_snapshot`].
     pub fn set_now_playing(&self, snapshot: NowPlayingSnapshot) {
         self.mutate(|g| g.now_playing = snapshot);
+    }
+
+    /// Replaces the installed application list reported by [`Platform::installed_apps`].
+    pub fn set_installed_apps(&self, apps: Vec<InstalledApp>) {
+        self.mutate(|g| g.installed_apps = apps);
     }
 
     /// Replaces the audio endpoint list and active output/input device ids.
@@ -224,6 +231,17 @@ impl Platform for FakePlatform {
     }
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         desktop::fake_raster(!name.is_empty(), point_size, scale, 128, 255)
+    }
+    fn installed_apps(&self) -> Vec<InstalledApp> {
+        self.with_state(|g| g.installed_apps.clone())
+            .unwrap_or_default()
+    }
+    fn reveal_in_finder(&self, path: &str) -> Result<(), String> {
+        self.record(FakeMutation::RevealInFinder(path.to_owned()));
+        Ok(())
+    }
+    fn write_clipboard_text(&self, text: &str) -> bool {
+        self.mutate_record(|_| FakeMutation::WriteClipboard(text.to_owned()))
     }
     fn diagnostics(&self) -> DiagnosticsSnapshot {
         system::diagnostics(self.with_state(|g| g.desktop.displays.len()).unwrap_or(0))
@@ -456,6 +474,8 @@ mod tests {
         SetDockAutoHide(bool),
         SetDockReserve(Option<f64>),
         SetBluetoothPower(bool),
+        RevealInFinder,
+        WriteClipboard,
     }
 
     fn op_gen() -> Gen<Op> {
@@ -481,6 +501,8 @@ mod tests {
             gens::bool().map(Op::SetDockAutoHide),
             dock_res.map(Op::SetDockReserve),
             gens::bool().map(Op::SetBluetoothPower),
+            gens::constant(Op::RevealInFinder),
+            gens::constant(Op::WriteClipboard),
         ])
     }
     #[tear_pbt::test]
@@ -748,6 +770,12 @@ mod tests {
                     }
                     Op::SetBluetoothPower(on) => {
                         let _ = fake.set_bluetooth_power(on);
+                    }
+                    Op::RevealInFinder => {
+                        prop_assert!(fake.reveal_in_finder("/Applications/Safari.app").is_ok());
+                    }
+                    Op::WriteClipboard => {
+                        prop_assert!(fake.write_clipboard_text("gary"));
                     }
                 }
                 prop_assert!(fake.check_invariants().is_ok());

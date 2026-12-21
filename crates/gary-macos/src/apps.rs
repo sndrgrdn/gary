@@ -2,6 +2,7 @@
 
 //! Running/installed macOS application activation and focus restoration (`NSWorkspace`).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -9,14 +10,15 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use block2::RcBlock;
-use gary_types::Pid;
+use gary_types::{InstalledApp, Pid};
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::{
-    NSApplicationActivationOptions, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration,
+    NSApplicationActivationOptions, NSPasteboard, NSPasteboardTypeString, NSRunningApplication,
+    NSWorkspace, NSWorkspaceOpenConfiguration,
 };
 use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
 use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption, kCGNullWindowID};
-use objc2_foundation::{NSError, NSString, NSURL};
+use objc2_foundation::{NSBundle, NSError, NSString, NSURL};
 
 const LAUNCH_SERVICES_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -242,4 +244,231 @@ pub fn restore_app_focus(pid: Pid) -> bool {
         #[allow(deprecated)]
         app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps)
     })
+}
+
+fn read_bundle_id(app_path: &Path) -> Option<String> {
+    if !app_path.join("Contents/Info.plist").exists() {
+        return None;
+    }
+    autoreleasepool(|_| {
+        let ns_path = NSString::from_str(&app_path.to_string_lossy());
+        let url = NSURL::fileURLWithPath(&ns_path);
+        let bundle = NSBundle::bundleWithURL(&url)?;
+        bundle.bundleIdentifier().map(|id| id.to_string())
+    })
+}
+
+fn scan_apps_dir(dir: &Path, remaining_depth: u8, by_name: &mut BTreeMap<String, InstalledApp>) {
+    let Ok(read_dir) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries = Vec::new();
+    for entry in read_dir.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        entries.push((name, entry.path(), file_type));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut subdirs = Vec::new();
+    for (name, path, file_type) in entries {
+        if name.starts_with('.') {
+            continue;
+        }
+        if let Some(display_name) = name.strip_suffix(".app") {
+            if display_name.is_empty() {
+                continue;
+            }
+            let is_bundle_dir = file_type.is_dir() || (file_type.is_symlink() && path.is_dir());
+            if !is_bundle_dir {
+                continue;
+            }
+            let key = display_name.to_lowercase();
+            by_name.entry(key).or_insert_with(|| InstalledApp {
+                name: display_name.to_owned(),
+                bundle_id: read_bundle_id(&path),
+                path: path.to_string_lossy().into_owned(),
+            });
+        } else if remaining_depth > 0 && file_type.is_dir() {
+            subdirs.push(path);
+        }
+    }
+    for subdir in subdirs {
+        scan_apps_dir(&subdir, remaining_depth - 1, by_name);
+    }
+}
+
+/// Scans `roots` up to depth 2 for `.app` bundles, deduplicating by lowercase app name
+/// (preserving the first seen root) and returning entries sorted alphabetically.
+#[must_use]
+pub fn scan_installed_apps_in(roots: &[PathBuf]) -> Vec<InstalledApp> {
+    let mut by_name: BTreeMap<String, InstalledApp> = BTreeMap::new();
+    for root in roots {
+        scan_apps_dir(root, 1, &mut by_name);
+    }
+    by_name.into_values().collect()
+}
+
+/// Scans standard macOS application directories (`/Applications`, `/System/Applications`,
+/// `/System/Applications/Utilities`, and `~/Applications`) up to depth 2.
+#[must_use]
+pub fn scan_installed_apps() -> Vec<InstalledApp> {
+    let mut roots = vec![
+        PathBuf::from("/Applications"),
+        PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Applications/Utilities"),
+    ];
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "macOS installed app discovery resolves HOME at the OS adapter layer"
+    )]
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join("Applications"));
+    }
+    scan_installed_apps_in(&roots)
+}
+
+/// Reveals an existing file or application bundle in Finder via `/usr/bin/open -R`.
+pub fn reveal_in_finder(path: &str) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("reveal_in_finder requires a non-empty path".to_owned());
+    }
+    let expanded = expand_tilde(path);
+    if !expanded.exists() {
+        return Err(format!("path does not exist: {}", expanded.display()));
+    }
+    let status = Command::new("/usr/bin/open")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .arg("-R")
+        .arg(&expanded)
+        .status()
+        .map_err(|e| format!("failed to reveal {}: {e}", expanded.display()))?;
+    if !status.success() {
+        return Err(format!(
+            "open -R {} exited with {status}",
+            expanded.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Writes UTF-8 text to the macOS general pasteboard.
+#[must_use]
+pub fn write_clipboard_text(text: &str) -> bool {
+    autoreleasepool(|_| {
+        let pasteboard = NSPasteboard::generalPasteboard();
+        let _ = pasteboard.clearContents();
+        let ns_text = NSString::from_str(text);
+        // SAFETY: `NSPasteboardTypeString` is an immutable AppKit string constant symbol.
+        let data_type = unsafe { NSPasteboardTypeString };
+        pasteboard.setString_forType(&ns_text, data_type)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use tear_pbt::prelude::*;
+
+    use super::scan_installed_apps_in;
+
+    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+    fn fresh_temp_dir(label: &str) -> PathBuf {
+        let id = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "gary-apps-scan-{label}-{}-{id}",
+            std::process::id()
+        ));
+        drop(fs::remove_dir_all(&dir));
+        fs::create_dir_all(&dir).expect("create temp root");
+        dir
+    }
+
+    #[tear_pbt::test]
+    fn scan_respects_depth_two_dedup_and_order() {
+        let app_names = gens::constant_from([
+            "Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel",
+        ]);
+        property(
+            gens::tuple((
+                gens::vec(app_names.clone(), 0..=4),
+                gens::vec(app_names.clone(), 0..=4),
+                gens::vec(app_names.clone(), 0..=4),
+                gens::vec(app_names, 0..=3),
+            )),
+            |_cx, (root1_top, root1_sub, root2_top, deep_names)| {
+                let base = fresh_temp_dir("pbt");
+                let r1 = base.join("root1");
+                let r2 = base.join("root2");
+                let sub = r1.join("Chrome Apps.localized");
+                let deep = sub.join("Nested");
+                fs::create_dir_all(&deep).expect("create deep dir");
+                fs::create_dir_all(&r2).expect("create root2");
+
+                for name in &root1_top {
+                    fs::create_dir_all(r1.join(format!("{name}.app"))).expect("r1 app");
+                }
+                for name in &root1_sub {
+                    fs::create_dir_all(sub.join(format!("{name}.app"))).expect("sub app");
+                }
+                for name in &root2_top {
+                    fs::create_dir_all(r2.join(format!("{name}.app"))).expect("r2 app");
+                }
+                for name in &deep_names {
+                    fs::create_dir_all(deep.join(format!("{name}.app"))).expect("deep app");
+                }
+
+                let found = scan_installed_apps_in(&[r1.clone(), r2.clone()]);
+                let found_again = scan_installed_apps_in(&[r1.clone(), r2.clone()]);
+                prop_assert_eq!(&found, &found_again);
+
+                let keys: Vec<String> = found.iter().map(|a| a.name.to_lowercase()).collect();
+                let mut sorted_keys = keys.clone();
+                sorted_keys.sort();
+                sorted_keys.dedup();
+                prop_assert_eq!(keys, sorted_keys);
+
+                for app in &found {
+                    prop_assert!(!app.path.contains("/Nested/"));
+                }
+
+                for name in &root1_top {
+                    let hit = found
+                        .iter()
+                        .find(|a| a.name.eq_ignore_ascii_case(name))
+                        .expect("top-level root1 app present");
+                    let expected = r1.join(format!("{name}.app"));
+                    prop_assert_eq!(hit.path.as_str(), expected.to_string_lossy().as_ref());
+                }
+
+                for name in &root1_sub {
+                    prop_assert!(found.iter().any(|a| a.name.eq_ignore_ascii_case(name)));
+                }
+                for name in &root2_top {
+                    prop_assert!(found.iter().any(|a| a.name.eq_ignore_ascii_case(name)));
+                }
+                for name in &deep_names {
+                    let in_shallow = root1_top.contains(name)
+                        || root1_sub.contains(name)
+                        || root2_top.contains(name);
+                    if !in_shallow {
+                        prop_assert!(!found.iter().any(|a| a.name.eq_ignore_ascii_case(name)));
+                    }
+                }
+
+                drop(fs::remove_dir_all(&base));
+            },
+        )
+        .check();
+    }
 }

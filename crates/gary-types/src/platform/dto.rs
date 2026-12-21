@@ -40,6 +40,14 @@ impl fmt::Display for DockEdge {
     }
 }
 
+/// Installed macOS application bundle discovered by [`Platform::installed_apps`](super::Platform::installed_apps).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledApp {
+    pub name: String,
+    pub path: String,
+    pub bundle_id: Option<String>,
+}
+
 /// Premultiplied RGBA8 bitmap returned by symbol/icon rasterization.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RasterImage {

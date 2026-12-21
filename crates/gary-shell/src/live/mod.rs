@@ -14,15 +14,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
+use gary_config::GaryPaths;
 use gary_core::Event;
 use gary_protocol::ProcessExit;
 use gary_socket::SocketError;
 use gary_types::{
-    DisplayId, Instant, MediaKey, Permission, PermissionState, PluginId, Rect, SurfaceName,
+    AwakeMode, CapabilityName, DisplayId, Instant, MediaKey, Permission, PermissionState, Platform,
+    PluginId, Rect, SurfaceName, Topic, TopicCapability, TopicPayload,
 };
 use rune::{App, AppHandle, AppSpec, Cx, DisplayTarget, El, NativeDisplayId, OverlayHandle, Tx};
 
-use crate::daemon_bridge::DaemonBridge;
+use crate::daemon_bridge::{DaemonBridge, DaemonBridgeEvent};
 use crate::driver::{
     IpcInbox, OverlaySurfaceMetrics, ShellDriver, ShellDriverConfig, ShellDriverError, SyncState,
     start_ipc_server_with_wake,
@@ -115,6 +117,9 @@ pub(super) enum BackgroundSignal {
         theme: gary_config::Theme,
         preview: bool,
     },
+    DaemonAction(String),
+    PowerChanged(AwakeMode),
+    Quit,
     PointerNearTop {
         display_id: DisplayId,
         near_top: bool,
@@ -129,6 +134,103 @@ pub(super) enum BackgroundSignal {
         key: String,
     },
     MediaKey(gary_types::MediaKeyEvent),
+}
+
+type ActionCallback = Rc<dyn Fn(&str)>;
+type ThemeCallback = Rc<dyn Fn(&gary_config::Theme)>;
+
+#[derive(Clone, Default)]
+struct BridgeCallbacks {
+    action: Rc<RefCell<Option<ActionCallback>>>,
+    theme: Rc<RefCell<Option<ThemeCallback>>>,
+}
+
+/// UI-thread handle allowing attached overlays (such as the launcher) to subscribe to live
+/// daemon actions and theme changes, read shell context, and control Stay Awake/reload/quit.
+#[derive(Clone)]
+pub struct LiveShellBridge {
+    driver: Rc<RefCell<ShellDriver>>,
+    platform: Arc<dyn Platform>,
+    paths: GaryPaths,
+    bg_tx: mpsc::Sender<BackgroundSignal>,
+    app_handle: Arc<OnceLock<AppHandle<LiveAppState>>>,
+    displays_for_ptr: Arc<[(DisplayId, Rect)]>,
+    last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
+    callbacks: BridgeCallbacks,
+}
+
+impl LiveShellBridge {
+    /// Registers a UI-thread callback invoked for every `BusMessage::Action` delivered by `garyd`.
+    pub fn on_action(&self, cb: impl Fn(&str) + 'static) {
+        *self.callbacks.action.borrow_mut() = Some(Rc::new(cb));
+    }
+
+    /// Registers a UI-thread callback invoked after the live shell applies a theme change.
+    pub fn on_theme(&self, cb: impl Fn(&gary_config::Theme) + 'static) {
+        *self.callbacks.theme.borrow_mut() = Some(Rc::new(cb));
+    }
+
+    /// Returns the currently active shell [`gary_config::Theme`].
+    #[must_use]
+    pub fn theme(&self) -> gary_config::Theme {
+        self.driver.borrow().shell().theme().clone()
+    }
+
+    /// Returns the shared [`Platform`] handle backing the live shell.
+    #[must_use]
+    pub fn platform(&self) -> Arc<dyn Platform> {
+        Arc::clone(&self.platform)
+    }
+
+    /// Returns the resolved [`GaryPaths`] for the live shell.
+    #[must_use]
+    pub fn paths(&self) -> GaryPaths {
+        self.paths.clone()
+    }
+
+    /// Updates the OS Stay Awake assertion and publishes `TopicPayload::Power` through
+    /// `ShellDriver` so subscribers such as `gary.indicators` refresh immediately.
+    pub fn set_stay_awake(&self, mode: AwakeMode) {
+        if let Err(err) = self.platform.set_stay_awake(mode) {
+            eprintln!("gary: stay awake: {err}");
+        }
+        let actual = self.platform.stay_awake_mode();
+        drop(self.bg_tx.send(BackgroundSignal::PowerChanged(actual)));
+        self.wake();
+    }
+
+    /// Enqueues a disk config/theme reload on the live shell loop.
+    pub fn reload_config(&self) {
+        drop(self.bg_tx.send(BackgroundSignal::ConfigChanged));
+        self.wake();
+    }
+
+    /// Enqueues a clean shell exit on the live shell loop.
+    pub fn quit(&self) {
+        drop(self.bg_tx.send(BackgroundSignal::Quit));
+        self.wake();
+    }
+
+    /// Returns the frame of the display containing the most recently observed pointer position,
+    /// falling back to the primary display frame.
+    #[must_use]
+    pub fn display_frame_for_pointer(&self) -> Option<Rect> {
+        let ptr = self.last_pointer.lock().ok().and_then(|g| *g);
+        if let Some((px, py)) = ptr
+            && let Some((_, rect)) = self.displays_for_ptr.iter().find(|(_, rect)| {
+                px >= rect.min_x() && px <= rect.max_x() && py >= rect.min_y() && py <= rect.max_y()
+            })
+        {
+            return Some(*rect);
+        }
+        self.displays_for_ptr.first().map(|(_, rect)| *rect)
+    }
+
+    fn wake(&self) {
+        if let Some(h) = self.app_handle.get() {
+            h.wake();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -160,6 +262,8 @@ pub struct LiveAppState {
     media_keys: SyncState<BTreeSet<MediaKey>>,
     exit_slot: Arc<Mutex<Option<ProcessExit>>>,
     displays_for_ptr: Arc<[(DisplayId, Rect)]>,
+    last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
+    bridge_callbacks: BridgeCallbacks,
     any_surface_mounted: Arc<AtomicBool>,
     pointer_monitor: PointerMonitor,
     metric_handles: Rc<RefCell<OverlayMetricHandles>>,
@@ -286,10 +390,14 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
     let bg_tx_ptr = state.bg_tx.clone();
     let wake_ptr = handle.clone();
     let displays_for_ptr = Arc::clone(&state.displays_for_ptr);
+    let last_pointer = Arc::clone(&state.last_pointer);
     let any_mounted = Arc::clone(&state.any_surface_mounted);
     let last_near_display: Arc<Mutex<Option<DisplayId>>> = Arc::new(Mutex::new(None));
     match handle.observe_desktop_pointer(move |ev| {
         let (px, py) = (f64::from(ev.position().0), f64::from(ev.position().1));
+        if let Ok(mut pos) = last_pointer.lock() {
+            *pos = Some((px, py));
+        }
         if matches!(ev.kind, rune::DesktopPointerKind::Down(_))
             && any_mounted.load(Ordering::Relaxed)
         {
@@ -343,6 +451,96 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
     }
 }
 
+fn handle_driver_signal(
+    drv: &mut ShellDriver,
+    sig: BackgroundSignal,
+    now: Instant,
+    wall: gary_types::WallTime,
+) -> bool {
+    match sig {
+        BackgroundSignal::PowerChanged(mode) => {
+            let Some(tc) = TopicCapability::try_new(CapabilityName::Power) else {
+                return false;
+            };
+            drv.dispatch(
+                now,
+                wall,
+                Event::TopicPublished {
+                    topic: Topic::Capability(tc),
+                    value: TopicPayload::Power(mode),
+                },
+            );
+            true
+        }
+        BackgroundSignal::Quit => {
+            drv.dispatch(
+                now,
+                wall,
+                Event::ShutdownRequested {
+                    exit: ProcessExit::Ok,
+                },
+            );
+            true
+        }
+        BackgroundSignal::PointerNearTop {
+            display_id,
+            near_top,
+        } => {
+            let ev = if near_top {
+                Event::TopEdgeEntered {
+                    display: display_id,
+                    native_menu_bar_shown: true,
+                }
+            } else {
+                Event::MenuBarRevealSampled {
+                    display: display_id,
+                    pointer_in_band: false,
+                    native_menu_bar_revealed: false,
+                }
+            };
+            drv.dispatch(now, wall, ev);
+            true
+        }
+        BackgroundSignal::OutsidePress => {
+            drv.dismiss_open_surfaces(now, wall);
+            true
+        }
+        BackgroundSignal::DesktopClick { x, y } => drv.handle_desktop_click(now, wall, x, y),
+        BackgroundSignal::SurfaceKey { plugin, key } => {
+            if key == "escape" {
+                drv.dismiss_open_surfaces(now, wall);
+            }
+            drv.flush_plugin_events(now, wall);
+            drv.mark_plugin_dirty(&plugin);
+            true
+        }
+        BackgroundSignal::MediaKey(ev) => {
+            if drv
+                .shell()
+                .input_gates()
+                .media_key_targets(ev.key)
+                .is_empty()
+            {
+                return false;
+            }
+            drv.dispatch(
+                now,
+                wall,
+                Event::MediaKeyPressed {
+                    key: ev.key,
+                    down: ev.down,
+                    repeat: ev.is_repeat,
+                    modifiers: ev.modifiers,
+                },
+            );
+            true
+        }
+        BackgroundSignal::ConfigChanged
+        | BackgroundSignal::DaemonTheme { .. }
+        | BackgroundSignal::DaemonAction(_) => false,
+    }
+}
+
 fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
     install_pointer_monitor(state);
 
@@ -351,71 +549,40 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
     let mut dirty = false;
 
     while let Ok(sig) = state.bg_rx.try_recv() {
-        let mut drv = state.driver.borrow_mut();
         match sig {
             BackgroundSignal::ConfigChanged => {
-                drop(drv.reload_from_disk(now, wall));
+                let (prev, next) = {
+                    let mut drv = state.driver.borrow_mut();
+                    let prev = drv.shell().theme().clone();
+                    drop(drv.reload_from_disk(now, wall));
+                    (prev, drv.shell().theme().clone())
+                };
                 dirty = true;
+                if prev != next
+                    && let Some(cb) = state.bridge_callbacks.theme.borrow().clone()
+                {
+                    cb(&next);
+                }
             }
             BackgroundSignal::DaemonTheme { theme, preview } => {
-                drv.apply_live_theme_with_preview(theme, preview, now, wall);
-                dirty = true;
-            }
-            BackgroundSignal::PointerNearTop {
-                display_id,
-                near_top,
-            } => {
-                let ev = if near_top {
-                    Event::TopEdgeEntered {
-                        display: display_id,
-                        native_menu_bar_shown: true,
-                    }
-                } else {
-                    Event::MenuBarRevealSampled {
-                        display: display_id,
-                        pointer_in_band: false,
-                        native_menu_bar_revealed: false,
-                    }
+                let applied = {
+                    let mut drv = state.driver.borrow_mut();
+                    drv.apply_live_theme_with_preview(theme, preview, now, wall);
+                    drv.shell().theme().clone()
                 };
-                drv.dispatch(now, wall, ev);
                 dirty = true;
-            }
-            BackgroundSignal::OutsidePress => {
-                drv.dismiss_open_surfaces(now, wall);
-                dirty = true;
-            }
-            BackgroundSignal::DesktopClick { x, y } => {
-                if drv.handle_desktop_click(now, wall, x, y) {
-                    dirty = true;
+                if let Some(cb) = state.bridge_callbacks.theme.borrow().clone() {
+                    cb(&applied);
                 }
             }
-            BackgroundSignal::SurfaceKey { plugin, key } => {
-                if key == "escape" {
-                    drv.dismiss_open_surfaces(now, wall);
+            BackgroundSignal::DaemonAction(action) => {
+                if let Some(cb) = state.bridge_callbacks.action.borrow().clone() {
+                    cb(&action);
                 }
-                drv.flush_plugin_events(now, wall);
-                drv.mark_plugin_dirty(&plugin);
-                dirty = true;
             }
-            BackgroundSignal::MediaKey(ev) => {
-                if !drv
-                    .shell()
-                    .input_gates()
-                    .media_key_targets(ev.key)
-                    .is_empty()
-                {
-                    drv.dispatch(
-                        now,
-                        wall,
-                        Event::MediaKeyPressed {
-                            key: ev.key,
-                            down: ev.down,
-                            repeat: ev.is_repeat,
-                            modifiers: ev.modifiers,
-                        },
-                    );
-                    dirty = true;
-                }
+            other => {
+                let mut drv = state.driver.borrow_mut();
+                dirty |= handle_driver_signal(&mut drv, other, now, wall);
             }
         }
     }
@@ -533,7 +700,25 @@ pub fn run_live_shell_with_overlays<F>(
 where
     F: FnOnce(&mut App<LiveAppState>) -> Vec<Box<dyn Any>>,
 {
+    run_live_shell_with_bridge(cfg, daemon_socket, |app, _bridge| attach_overlays(app))
+}
+
+/// Runs Gary's live native macOS Rune shell with additional overlays attached to the shared
+/// `rune::App<LiveAppState>` and a [`LiveShellBridge`] for subscribing to daemon actions/themes
+/// and controlling Stay Awake, config reload, and exit.
+///
+/// Acquires the exclusive `gary-socket` BEFORE booting `ShellDriver` so duplicate instances return
+/// [`ShellDriverError::AlreadyRunning`] without mutating desktop claims.
+pub fn run_live_shell_with_bridge<F>(
+    cfg: ShellDriverConfig,
+    daemon_socket: Option<PathBuf>,
+    attach_overlays: F,
+) -> Result<ProcessExit, ShellDriverError>
+where
+    F: FnOnce(&mut App<LiveAppState>, LiveShellBridge) -> Vec<Box<dyn Any>>,
+{
     let platform_for_cleanup = Arc::clone(&cfg.platform);
+    let paths_for_bridge = cfg.paths.clone();
     let socket_path = cfg.paths.socket_path.clone();
     let config_dir: PathBuf = cfg.paths.config_dir.clone();
     let insets_path = cfg.paths.insets_file();
@@ -583,6 +768,19 @@ where
 
     let (bg_tx, bg_rx) = mpsc::channel::<BackgroundSignal>();
     let any_surface_mounted = Arc::new(AtomicBool::new(false));
+    let last_pointer = Arc::new(Mutex::new(None));
+    let bridge_callbacks = BridgeCallbacks::default();
+
+    let bridge = LiveShellBridge {
+        driver: Rc::clone(&driver),
+        platform: Arc::clone(&platform_for_cleanup),
+        paths: paths_for_bridge,
+        bg_tx: bg_tx.clone(),
+        app_handle: Arc::clone(&app_handle_once),
+        displays_for_ptr: Arc::clone(&display_rects),
+        last_pointer: Arc::clone(&last_pointer),
+        callbacks: bridge_callbacks.clone(),
+    };
 
     let mut spec = AppSpec::without_init("Gary", (1.0, 1.0), live_root_view);
     spec.poll = Some(live_poll);
@@ -593,14 +791,21 @@ where
     let handle_for_init = Arc::clone(&app_handle_once);
     let bg_tx_for_init = bg_tx.clone();
     let displays_for_ptr = Arc::clone(&display_rects);
+    let last_pointer_for_init = Arc::clone(&last_pointer);
     let any_mounted_for_init = Arc::clone(&any_surface_mounted);
     let metric_handles_for_init = Rc::clone(&metric_handles);
     let daemon_bridge = match daemon_socket {
         Some(sock) => {
             let bg_tx_daemon = bg_tx.clone();
             let wake_daemon = Arc::clone(&app_handle_once);
-            DaemonBridge::connect_or_standalone(&sock, move |theme, preview| {
-                drop(bg_tx_daemon.send(BackgroundSignal::DaemonTheme { theme, preview }));
+            DaemonBridge::connect_or_standalone(&sock, move |event| {
+                let signal = match event {
+                    DaemonBridgeEvent::Theme { theme, preview } => {
+                        BackgroundSignal::DaemonTheme { theme, preview }
+                    }
+                    DaemonBridgeEvent::Action(action) => BackgroundSignal::DaemonAction(action),
+                };
+                drop(bg_tx_daemon.send(signal));
                 if let Some(h) = wake_daemon.get() {
                     h.wake();
                 }
@@ -629,6 +834,8 @@ where
             },
             exit_slot: exit_for_init,
             displays_for_ptr,
+            last_pointer: last_pointer_for_init,
+            bridge_callbacks,
             any_surface_mounted: any_mounted_for_init,
             pointer_monitor: PointerMonitor::Pending,
             metric_handles: metric_handles_for_init,
@@ -639,7 +846,7 @@ where
     .windowless()
     .keep_running();
 
-    let overlay_guards = attach_overlays(&mut app);
+    let overlay_guards = attach_overlays(&mut app, bridge);
     let handle = app.handle();
     drop(app_handle_once.set(handle.clone()));
 

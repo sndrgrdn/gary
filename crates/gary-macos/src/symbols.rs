@@ -6,7 +6,7 @@ use gary_types::RasterImage;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{
     NSCompositingOperation, NSFontWeightRegular, NSGraphicsContext, NSImage,
-    NSImageSymbolConfiguration,
+    NSImageSymbolConfiguration, NSWorkspace,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -141,6 +141,29 @@ fn compute_symbol_layout(width_pt: f64, height_pt: f64, scale: usize) -> Option<
     })
 }
 
+fn rasterize_ns_image(img: &NSImage, layout: SymbolLayout) -> Option<RasterImage> {
+    let bitmap = RgbaBitmapContext::new(layout.width_px, layout.height_px)?;
+    let cg = bitmap.cg_context();
+    CGContext::set_allows_antialiasing(Some(cg), true);
+    CGContext::set_should_antialias(Some(cg), true);
+    CGContext::set_interpolation_quality(Some(cg), CGInterpolationQuality::High);
+    CGContext::scale_ctm(Some(cg), layout.draw_scale, layout.draw_scale);
+
+    let ns_ctx = NSGraphicsContext::graphicsContextWithCGContext_flipped(cg, false);
+    {
+        let _guard = CurrentGraphicsContextGuard::push(&ns_ctx);
+        img.drawInRect_fromRect_operation_fraction(
+            layout.dst_rect,
+            CGRect::ZERO,
+            NSCompositingOperation::SourceOver,
+            1.0,
+        );
+        ns_ctx.flushGraphics();
+    }
+    drop(ns_ctx);
+    Some(bitmap.into_raster_image())
+}
+
 /// Rasterizes a macOS SF Symbol at `point_size` and display `scale` into premultiplied RGBA8.
 #[must_use]
 pub fn rasterize_sf_symbol(name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
@@ -157,26 +180,22 @@ pub fn rasterize_sf_symbol(name: &str, point_size: f64, scale: usize) -> Option<
         let img = base.imageWithSymbolConfiguration(&cfg).unwrap_or(base);
         let size = img.size();
         let layout = compute_symbol_layout(size.width, size.height, scale)?;
+        rasterize_ns_image(&img, layout)
+    })
+}
 
-        let bitmap = RgbaBitmapContext::new(layout.width_px, layout.height_px)?;
-        let cg = bitmap.cg_context();
-        CGContext::set_allows_antialiasing(Some(cg), true);
-        CGContext::set_should_antialias(Some(cg), true);
-        CGContext::set_interpolation_quality(Some(cg), CGInterpolationQuality::High);
-        CGContext::scale_ctm(Some(cg), layout.draw_scale, layout.draw_scale);
-
-        let ns_ctx = NSGraphicsContext::graphicsContextWithCGContext_flipped(cg, false);
-        {
-            let _guard = CurrentGraphicsContextGuard::push(&ns_ctx);
-            img.drawInRect_fromRect_operation_fraction(
-                layout.dst_rect,
-                CGRect::ZERO,
-                NSCompositingOperation::SourceOver,
-                1.0,
-            );
-            ns_ctx.flushGraphics();
-        }
-        drop(ns_ctx);
-        Some(bitmap.into_raster_image())
+/// Rasterizes the macOS icon for `app_path` at `point_size` and display `scale` into
+/// premultiplied RGBA8.
+#[must_use]
+pub fn rasterize_app_icon(app_path: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
+    if app_path.is_empty() || !point_size.is_finite() || point_size <= 0.0 || scale == 0 {
+        return None;
+    }
+    let clamped_pt = point_size.min(MAX_POINT_SIZE);
+    autoreleasepool(|_| {
+        let ns_path = NSString::from_str(app_path);
+        let img = NSWorkspace::sharedWorkspace().iconForFile(&ns_path);
+        let layout = compute_symbol_layout(clamped_pt, clamped_pt, scale)?;
+        rasterize_ns_image(&img, layout)
     })
 }

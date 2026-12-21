@@ -18,6 +18,8 @@ pub enum FakeMutation {
     OpenSettings(Option<Permission>),
     ActivateApp(String),
     RestoreAppFocus(Pid),
+    RevealInFinder(String),
+    WriteClipboard(String),
     SetAudioVolume(AudioScope, f32),
     SetAudioMuted(AudioScope, bool),
     SetDefaultAudioDevice(AudioScope, String),

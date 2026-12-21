@@ -35,8 +35,8 @@ pub use platform::{
     AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
     AwakeMode, BatterySnapshot, BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot,
     BrightnessDisplay, BrightnessSnapshot, CapabilityProbe, DiagnosticsSnapshot, DockEdge,
-    FocusSnapshot, MediaCommand, NowPlayingSnapshot, Platform, PowerAction, RasterImage,
-    RestoreState, WeatherHour, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
+    FocusSnapshot, InstalledApp, MediaCommand, NowPlayingSnapshot, Platform, PowerAction,
+    RasterImage, RestoreState, WeatherHour, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
     WorkspaceInfo,
 };
 pub use time::{Instant, WallTime, nanos};

@@ -12,8 +12,9 @@ pub use dto::{
     AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
     AwakeMode, BatterySnapshot, BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot,
     BrightnessDisplay, BrightnessSnapshot, CapabilityProbe, DiagnosticsSnapshot, DockEdge,
-    FocusSnapshot, MediaCommand, NowPlayingSnapshot, PowerAction, RasterImage, RestoreState,
-    WeatherHour, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot, WorkspaceInfo,
+    FocusSnapshot, InstalledApp, MediaCommand, NowPlayingSnapshot, PowerAction, RasterImage,
+    RestoreState, WeatherHour, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
+    WorkspaceInfo,
 };
 
 use crate::color::Rgba;
@@ -73,6 +74,31 @@ pub trait Platform: Send + Sync + 'static {
 
     /// Rasterizes a named vector symbol (SF Symbol on macOS) into premultiplied RGBA8 pixels.
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage>;
+
+    /// Enumerates installed application bundles visible to the launcher.
+    fn installed_apps(&self) -> Vec<InstalledApp> {
+        Vec::new()
+    }
+
+    /// Rasterizes the icon of an application bundle at `app_path` into premultiplied RGBA8 pixels.
+    fn rasterize_app_icon(
+        &self,
+        _app_path: &str,
+        _point_size: f64,
+        _scale: usize,
+    ) -> Option<RasterImage> {
+        None
+    }
+
+    /// Reveals a file or application bundle in the host file manager.
+    fn reveal_in_finder(&self, _path: &str) -> Result<(), String> {
+        Err("reveal_in_finder unavailable on this platform".to_owned())
+    }
+
+    /// Writes plain UTF-8 text to the host clipboard.
+    fn write_clipboard_text(&self, _text: &str) -> bool {
+        false
+    }
 
     /// Local timezone offset from UTC in seconds (0 in pure deterministic tests).
     fn local_utc_offset_secs(&self) -> i32 {

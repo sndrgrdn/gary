@@ -3,8 +3,8 @@
 use gary_types::{
     AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessDisplay,
     BrightnessSnapshot, DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, FocusSnapshot,
-    MediaCommand, MediaKey, NowPlayingSnapshot, PermissionsPort, Pid, Platform, PowerAction,
-    RasterImage, Rgba, SurfaceLayer, WifiSnapshot,
+    InstalledApp, MediaCommand, MediaKey, NowPlayingSnapshot, PermissionsPort, Pid, Platform,
+    PowerAction, RasterImage, Rgba, SurfaceLayer, WifiSnapshot,
 };
 
 use crate::permissions::MacosPermissions;
@@ -112,6 +112,27 @@ impl Platform for MacosPlatform {
 
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         symbols::rasterize_sf_symbol(name, point_size, scale)
+    }
+
+    fn installed_apps(&self) -> Vec<InstalledApp> {
+        apps::scan_installed_apps()
+    }
+
+    fn rasterize_app_icon(
+        &self,
+        app_path: &str,
+        point_size: f64,
+        scale: usize,
+    ) -> Option<RasterImage> {
+        symbols::rasterize_app_icon(app_path, point_size, scale)
+    }
+
+    fn reveal_in_finder(&self, path: &str) -> Result<(), String> {
+        apps::reveal_in_finder(path)
+    }
+
+    fn write_clipboard_text(&self, text: &str) -> bool {
+        apps::write_clipboard_text(text)
     }
 
     fn local_utc_offset_secs(&self) -> i32 {

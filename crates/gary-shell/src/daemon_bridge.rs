@@ -1,8 +1,9 @@
 //! Non-blocking bridge between `gary-bar` (`gary-shell`) and `garyd.sock`.
 //!
-//! Uses [`ClientSupervisor`] to maintain a persistent subscription to [`BusTopic::Theme`] with
-//! exponential reconnect backoff, and publishes per-display [`DisplayInsets`] asynchronously via
-//! a dedicated writer thread that caches and re-sends the latest insets on every (re)connect.
+//! Uses [`ClientSupervisor`] to maintain a persistent subscription to [`BusTopic::Theme`] and
+//! [`BusTopic::Actions`] with exponential reconnect backoff, and publishes per-display
+//! [`DisplayInsets`] asynchronously via a dedicated writer thread that caches and re-sends the
+//! latest insets on every (re)connect.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,6 +30,13 @@ pub enum DaemonBridgeMode {
     Standalone,
     /// Bridge has been closed or dropped.
     Closed,
+}
+
+/// Event forwarded from `garyd` by [`DaemonBridge`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum DaemonBridgeEvent {
+    Theme { theme: Theme, preview: bool },
+    Action(String),
 }
 
 enum WriterCommand {
@@ -64,25 +72,27 @@ impl DaemonBridge {
     /// Connects to `garyd` at `socket_path` with background supervision and automatic reconnect.
     ///
     /// If `garyd` is already reachable, the bridge returns in [`DaemonBridgeMode::Connected`].
-    /// Otherwise it reconnects in the background. `on_theme` is invoked on the supervisor thread
-    /// for every [`BusMessage::Theme`] pushed by `garyd` (initial active theme, live previews,
-    /// commits, and reverts).
+    /// Otherwise it reconnects in the background. `on_event` is invoked on the supervisor thread
+    /// for every [`BusMessage::Theme`] and [`BusMessage::Action`] pushed by `garyd`.
     #[must_use]
-    pub fn connect_or_standalone<F>(socket_path: &Path, on_theme: F) -> Self
+    pub fn connect_or_standalone<F>(socket_path: &Path, on_event: F) -> Self
     where
-        F: Fn(Theme, bool) + Send + Sync + 'static,
+        F: Fn(DaemonBridgeEvent) + Send + Sync + 'static,
     {
         let (writer_tx, writer_rx) = mpsc::channel::<WriterCommand>();
 
         let config = SupervisorConfig::new(socket_path.to_path_buf(), "gary-bar")
-            .with_subscriptions(vec![BusTopic::Theme]);
+            .with_subscriptions(vec![BusTopic::Theme, BusTopic::Actions]);
         let tx_for_events = writer_tx.clone();
         let supervisor = ClientSupervisor::connect_or_start(config, move |event| match event {
             SupervisorEvent::Connected { .. } => {
                 drop(tx_for_events.send(WriterCommand::Connected));
             }
             SupervisorEvent::Message(BusMessage::Theme { theme, preview }) => {
-                on_theme(theme, preview);
+                on_event(DaemonBridgeEvent::Theme { theme, preview });
+            }
+            SupervisorEvent::Message(BusMessage::Action { action }) => {
+                on_event(DaemonBridgeEvent::Action(action));
             }
             SupervisorEvent::Message(_) | SupervisorEvent::Disconnected => {}
         });
