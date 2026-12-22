@@ -1,6 +1,6 @@
 # Gary documentation
 
-Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on Rune. It combines a background Daemon (`garyd`), a Menu Bar with 12 compiled-in Plugins, and two Gary Apps (**Launcher** and **Theme Picker**).
+Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on Rune. It combines a background Daemon (`garyd`), a Menu Bar with compiled-in Plugins, and Gary Apps (**Launcher** and **Theme Picker**).
 
 This index groups documentation by purpose. Each page serves one role and links to related pages.
 
@@ -19,15 +19,15 @@ Follow these guides to complete specific tasks:
 
 ## Reference
 
-Look up exact flags, schemas, crates, events, state machines, and trait contracts:
+Look up flags, schemas, crates, events, state machines, and trait contracts:
 
-- [CLI and configuration reference](reference/cli-and-config.md): global flags, subcommands, file paths, schemas, compiled-in Plugins, Gary Apps, and Daemon details.
-- [Modules and crate architecture](architecture/modules.md): all 17 workspace crates, layer order, dependency boundaries, and Tear model count.
-- [Events and effects](architecture/events.md): all 15 `Event` variants and all 16 `Effect` variants of `gary-core::Shell::step`.
-- [Simulated host](architecture/sim.md): `SimHost` fields and virtual-time methods in `gary_core::sim`.
+- [CLI and configuration reference](reference/cli-and-config.md): global flags, command groups, file paths, schemas, compiled-in Plugins, Gary Apps, and Daemon details.
+- [Modules and crate architecture](architecture/modules.md): workspace crates, layer order, and dependency boundaries.
+- [Events and effects](architecture/events.md): determinism contract and categories for `gary-core::Shell::step`.
+- [Simulated host](architecture/sim.md): `SimHost` contract and virtual-time execution in `gary_core::sim`.
 - [State machines](architecture/state-machines.md): explicit state machines across `gary-core` and runtime crates.
-- [Ports and Permissions](architecture/ports.md): exact `Platform` and `PermissionsPort` methods.
-- [Host wiring](architecture/wiring.md): process startup, IPC, `TopicFeedScheduler`, and overlay attachment in `gary` and `gary-shell`.
+- [Ports and Permissions](architecture/ports.md): `Platform` and `PermissionsPort` boundary contracts.
+- [Host wiring](architecture/wiring.md): process startup, IPC, `TopicFeedScheduler`, and Surface attachment in `gary` and `gary-shell`.
 - [RFC index](rfcs/INDEX.md): generated index of enforced domain rules and decisions.
 - [Glossary](../GLOSSARY.md): canonical project vocabulary and avoided terms.
 
@@ -35,6 +35,6 @@ Look up exact flags, schemas, crates, events, state machines, and trait contract
 
 Read these pages to understand the design reasoning behind Gary:
 
-- [Architecture overview](architecture/overview.md): why Gary splits into two processes, compiles Plugins in Rust, isolates macOS APIs, uses native Rune materials, and verifies with Tear.
+- [Architecture overview](architecture/overview.md): why Gary splits into a Daemon and a Shell, compiles Plugins in Rust, isolates macOS APIs, uses native Rune materials, and verifies with Tear.
 - [Project overview](../README.md): screenshots, requirements, and installation summary.
 - [Contributor guide](../AGENTS.md): repository rules, Rust conventions, and testing policy.

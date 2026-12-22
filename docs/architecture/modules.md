@@ -1,12 +1,12 @@
 # Modules and crate architecture
 
-This reference lists all 17 crates in `Cargo.toml`, their dependency layer, and their platform boundary.
+This reference lists the workspace crates in `Cargo.toml`, their dependency layer, and their platform boundary.
 
 Gary targets macOS 27.3 and later on Apple Silicon (`aarch64-apple-darwin`). Dependencies point strictly downward. Every crate except `gary-macos` declares `#![forbid(unsafe_code)]`. Only `gary` and `garyd` depend on `gary-macos`, and `gary` injects `Arc<dyn Platform>` downward.
 
 ## Workspace crates
 
-The table below matches the 17 workspace members in `Cargo.toml`:
+Read `Cargo.toml` for the authoritative workspace member list:
 
 | Layer | Crate | Role | Platform |
 | --- | --- | --- | --- |
@@ -18,24 +18,18 @@ The table below matches the 17 workspace members in `Cargo.toml`:
 | 6 | `garyd-core` | Pure deterministic Daemon state machine, `keys.toml` parser, and `garyd` NDJSON wire protocol. | Pure Rust |
 | 7 | `gary-client` | Persistent NDJSON Unix domain socket client for `garyd` with reconnect backoff. | Unix |
 | 8 | `gary-plugin-sdk` | Pure-Rust SDK for compiled-in Plugins: `GaryPlugin`, typed `Surface` and `Timer` keys, `RequestId`, recursive `UiTree`, `DynPluginSlot`, `PluginPresence`, and crate-local `clippy.toml`. | Pure Rust |
-| 9 | `gary-plugins` | Registry of all 12 compiled-in Plugins registered through `BuiltinPlugin::of::<P>()`, enforced by crate-local `clippy.toml`. | Pure Rust |
+| 9 | `gary-plugins` | Registry of compiled-in Plugins registered through `BuiltinPlugin::of::<P>()`, enforced by crate-local `clippy.toml`. | Pure Rust |
 | 10 | `gary-ui` | Shared Tinted Glass Rune UI kit used by `gary-shell`, `gary-launcher`, and `gary-theme`. | Pure Rust |
-| 11 | `gary-shell` | Rune host driver: five-section Menu Bar, compiled-in Plugin hosting, `run_live_shell_with_bridge`, `LiveShellBridge`, `ui_lower`, symbol cache, `TopicFeedScheduler`, IPC bridge, and `headless` CPU layout and PNG rendering. | Pure Rust |
+| 11 | `gary-shell` | Rune host driver: Menu Bar, compiled-in Plugin hosting, `run_live_shell_with_bridge`, `LiveShellBridge`, `ui_lower`, symbol cache, `TopicFeedScheduler`, IPC bridge, and `headless` CPU layout and PNG rendering. | Pure Rust |
 | 12 | `gary-launcher` | **Launcher** Gary App: fuzzy search, math evaluator, conversions, ECB FX cache, frecency store, `LauncherMachine`, and Rune attachment via `LiveShellBridge`. | Pure Rust |
 | 12 | `gary-theme` | **Theme Picker** Gary App: deterministic catalog, cover-flow layout, `ThemePickerState`, Rune deck and caption pill, target sync worker, and Rune attachment via `LiveShellBridge`. | Pure Rust |
 | 13 | `gary-macos` | Sole macOS 27.3 Apple Silicon implementation of `Platform` and `PermissionsPort`. | macOS 27.3 arm64 |
 | 14 | `garyd` | Headless Daemon for the Hyper Key, global Hotkeys, Reserved Menu Bar Space, and live Theme bus. | macOS 27.3 arm64 |
 | 15 | `gary` | Composition root instantiating `MacosPlatform`, parsing CLI flags, supervising `garyd` and `gary app`, and attaching `gary-launcher` and `gary-theme` via `run_live_shell_with_bridge`. | macOS 27.3 arm64 |
-| test | `gary-tear` | Test binary serving all 20 `tear-host` models for `just tear` and `just tear-model <id>`. | Pure Rust (test) |
+| test | `gary-tear` | Test binary serving `tear-host` models for `just tear` and `just tear-model <id>`. | Pure Rust (test) |
 
 ## Shared rendering and testing crates
 
 - `gary-shell::headless` runs Rune layout, text shaping, and `CpuPainter` rasterization in process without a GPU, WindowServer, or Screen Recording Permission. `gary tree`, `gary capture`, and layout checks share it.
 - `gary-ui` is shared by `gary-shell`, `gary-launcher`, and `gary-theme` (plus `gary-tear` in tests).
-- `gary-tear` serves 20 Tear models from one binary. Verify the live count with:
-
-	```sh
-	rg -c "Box::new" crates/gary-tear/src/main.rs
-	```
-
-	Tear property tests (`tear-pbt`) stay in `[dev-dependencies]` of each crate. `tear-host` appears only in `gary-tear`.
+- `gary-tear` serves all Tear models from `crates/gary-tear/src/main.rs`. Tear property tests (`tear-pbt`) stay in `[dev-dependencies]` of each crate, and `tear-host` appears only in `gary-tear`.

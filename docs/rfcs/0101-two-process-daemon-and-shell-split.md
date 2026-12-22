@@ -15,7 +15,7 @@ status: enforced
 
 ## Rationale
 
-Each separate Rune and Metal UI process allocates its own GPU device, shader pipelines, font atlas, and AppKit stack (roughly 15 to 25 MB baseline each). Keeping all UI inside one Shell shares that cost while `garyd` keeps the Hyper Key, Hotkeys, and Theme alive across Shell restarts. Calling hardware APIs directly from the Shell prevents `garyd` from becoming a serialized IPC bottleneck.
+Each separate Rune and Metal UI process allocates its own GPU device, shader pipelines, font atlas, and AppKit stack. Keeping all UI inside one Shell shares that cost while `garyd` keeps the Hyper Key, Hotkeys, and Theme alive across Shell restarts. Calling hardware APIs directly from the Shell prevents `garyd` from becoming a serialized IPC bottleneck.
 
 ## Considered options
 

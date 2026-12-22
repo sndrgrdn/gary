@@ -6,7 +6,7 @@ For every flag and key name, see [CLI and configuration reference](../reference/
 
 ## Arrange Menu Bar sections
 
-Gary reads Menu Bar layout from `~/.config/gary/shell.json`. The five sections are `left`, `centerBegin`, `center`, `centerEnd`, and `right`. The notch sits between `centerBegin` and `center`.
+Gary reads Menu Bar layout from `~/.config/gary/shell.json`. The sections are `left`, `centerBegin`, `center`, `centerEnd`, and `right`. The notch sits between `centerBegin` and `center`.
 
 1. Open `~/.config/gary/shell.json` in your editor.
 2. Place each compiled-in Plugin ID in at most one section:
@@ -143,7 +143,7 @@ Gary reads color tokens from `~/.config/gary/palette.toml` and layout styling fr
 	}
 	```
 
-	Valid values for `bar.background` are `"solid"`, `"glassy"`, and `"none"`. The parser clamps `bar.glassyAlpha` to `0.35`.
+	Valid values for `bar.background` are `"solid"`, `"glassy"`, and `"none"`.
 
 3. Reload the running Shell:
 

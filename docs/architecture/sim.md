@@ -1,35 +1,19 @@
 # Simulated host (`gary_core::sim`)
 
-This reference documents `SimHost` from `crates/gary-core/src/sim.rs`.
+This reference describes `SimHost`, Gary's deterministic virtual-time host for `gary-core`. For exact public fields, default values, and helper methods, read `crates/gary-core/src/sim.rs`.
 
-Behind the `sim` feature, `SimHost` executes `Effect` values emitted by `Shell::step` in deterministic virtual time with no OS calls.
+Behind the `sim` Cargo feature, `SimHost` executes `Effect` values emitted by `Shell::step` in memory with no OS calls.
 
-## Fields
+## Contract
 
-`SimHost` exposes these public fields:
+`SimHost` maintains virtual monotonic and wall clocks alongside in-memory mirrors for armed timers, mounted and parked Surfaces, active Topics, delivered payloads, Menu Bar reveal and contrast state, IPC replies, and process exit status.
 
-| Field | Type | Role |
-| --- | --- | --- |
-| `now` | `Instant` | Current virtual monotonic time (starts at `1_000 ms`). |
-| `wall` | `WallTime` | Current virtual wall time (starts at `1_700_000_000_000_000 us`). |
-| `armed_timers` | `BTreeMap<TimerId, Instant>` | Active timers mapped to their virtual deadline. |
-| `mounted_surfaces` | `BTreeMap<(PluginId, SurfaceName, DisplayId), (SurfaceLayer, bool, Rect)>` | Currently mounted Surfaces with layer, focusable flag, and rectangle. |
-| `parked_surfaces` | `BTreeSet<(PluginId, SurfaceName, DisplayId)>` | Currently parked Surfaces awaiting expiration or remount. |
-| `running_feeds` | `BTreeSet<Topic>` | Topics currently started by `StartTopicFeed`. |
-| `delivered_topics` | `Vec<(PluginId, Topic, TopicPayload)>` | Ordered log of every `DeliverTopic` effect applied. |
-| `bar_aside` | `BTreeMap<DisplayId, bool>` | Latest `SetBarOverlayReveal` state per Display. |
-| `bar_contrast` | `BTreeMap<DisplayId, Option<Rgba>>` | Latest `SetBarContrastForeground` color per Display. |
-| `ipc_replies` | `BTreeMap<RequestId, Response>` | Replies recorded from `IpcReply`. |
-| `exited` | `Option<ProcessExit>` | Exit code recorded from `Exit`. |
+It exposes these methods:
 
-## Methods
+- `SimHost::new`: constructs a simulator with deterministic initial clocks and empty state (`Default` delegates to `new`).
+- `SimHost::drive`: stamps the current virtual clocks, runs `Shell::step`, applies every emitted `Effect`, and returns the emitted list.
+- `SimHost::advance`: runs `advance_bounded` with the default firing cap.
+- `SimHost::advance_bounded`: fires due timers in `(deadline, TimerId)` order, advances both virtual clocks to each deadline, then advances to the target time, stopping at `max_fires`.
+- `SimHost::apply_effects`: applies emitted effects to the in-memory mirrors.
 
-`SimHost` provides these public methods:
-
-- `SimHost::new() -> Self`: creates a fresh simulator with initial virtual clocks and empty maps. `Default` delegates to `new`.
-- `SimHost::drive(&mut self, shell: &mut Shell, event: Event) -> Vec<Effect>`: stamps `self.now` and `self.wall`, calls `shell.step`, applies all emitted effects, and returns them.
-- `SimHost::advance(&mut self, shell: &mut Shell, delta: Duration) -> Vec<Effect>`: calls `advance_bounded(shell, delta, 4_096)`.
-- `SimHost::advance_bounded(&mut self, shell: &mut Shell, delta: Duration, max_fires: usize) -> Vec<Effect>`: fires armed timers due within `delta` in `(deadline, TimerId)` order, advances both `now` and `wall` to each deadline, then advances to the target time. Stops after `max_fires` timer firings and returns all emitted effects.
-- `SimHost::apply_effects(&mut self, effects: &[Effect])`: updates `SimHost` mirrors for timer, Surface, Topic, Menu Bar, IPC, and exit effects. `RestoreAppFocus`, `SyncBuiltinBar`, `SampleWallpaperBand`, `SyncMediaKeys`, and `DispatchMediaKey` are no-ops in `SimHost`.
-
-Two runs with the same initial state and event script produce identical `Shell` state and effect histories.
+Two runs with the same initial state and event script produce bit-for-bit identical `Shell` state and effect histories.

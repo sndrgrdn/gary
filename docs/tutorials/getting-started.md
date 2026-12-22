@@ -33,7 +33,7 @@ If you prefer Homebrew, run `brew install --cask sndrgrdn/tap/gary`, then run `g
 
 ## Grant Permissions and start Gary
 
-1. Grant all four macOS Permissions before you rely on Hotkeys or network details:
+1. Grant macOS Permissions before you rely on Hotkeys or network details:
 
 	```sh
 	gary permissions grant all

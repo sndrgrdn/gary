@@ -20,7 +20,7 @@ Gary (`Gary.app`, `com.sndrgrdn.gary`) is a macOS 27.3+ Apple Silicon desktop sh
 - Iterate on one crate with `just check -p <crate>`.
 - Iterate on one Tear model with `just tear-model <id>`.
 - Before committing, run `just fmt` and `just check`. `scripts/check` checks formatting, `bin/rfcs`, file-size caps, `git diff --check`, no `#[test]`, Clippy `--all-targets --all-features -D warnings`, shipped Clippy `--lib --bins -D warnings`, and Tear property tests through nextest.
-- Run `just tear` for nightly Tear property tests and the full 500-run `crates/gary-tear` model suite.
+- Run `just tear` for nightly Tear property tests and the full `crates/gary-tear` model suite.
 - After editing an RFC, run `bin/rfcs --write` to regenerate [`docs/rfcs/INDEX.md`](docs/rfcs/INDEX.md).
 
 ## Enforce rules at the highest layer

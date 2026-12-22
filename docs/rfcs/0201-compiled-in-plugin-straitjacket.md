@@ -16,11 +16,11 @@ status: enforced
 
 ## Rationale
 
-Gary's Plugins are first-party desktop components written under tight compile-time constraints and verified directly by running Gary. Hosting them directly in Rust deletes about 39k net lines of TypeScript, Wasm, package-store, and legacy app code. It also removes the `allow-unsigned-executable-memory` entitlement, preserves strict isolation through Rust types and crate-local Clippy lints, and keeps a clean boundary if external Plugins are ever needed later.
+Gary's Plugins are first-party desktop components written under tight compile-time constraints and verified directly by running Gary. Hosting them directly in Rust deletes the TypeScript, Wasm, package-store, and legacy app host code. It also removes the `allow-unsigned-executable-memory` entitlement, preserves strict isolation through Rust types and crate-local Clippy lints, and keeps a clean boundary if external Plugins are ever needed later.
 
 ## Considered options
 
-- **Wasmtime and WIT Component Model** (rejected). Imposed about 18.8k lines of duplication and `allow-unsigned-executable-memory` only to host first-party system components. It remains a reversible option behind `GaryPlugin` if external Plugins are ever needed.
+- **Wasmtime and WIT Component Model** (rejected). Added heavy duplication and `allow-unsigned-executable-memory` only to host first-party system components. It remains a reversible option behind `GaryPlugin` if external Plugins are ever needed.
 - **TypeScript, PsychoScript, or Luau** (rejected). Weaker typing, hidden mutable state, and poorer exhaustiveness guarantees than compiled Rust.
 - **Custom proc-macro DSL, codegen, and verification dossiers** (rejected). Unnecessary complexity. Humans verify by running Gary and inspecting the finished UI.
 

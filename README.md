@@ -4,7 +4,7 @@
 
 > meow.
 
-Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on [Rune](https://github.com/anomalyco/rune). It ships 12 compiled-in Plugins, a **Launcher** Gary App, a cover-flow **Theme Picker** Gary App, and the `garyd` Daemon.
+Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on [Rune](https://github.com/anomalyco/rune). It combines compiled-in Plugins, the **Launcher** and **Theme Picker** Gary Apps, and the `garyd` Daemon.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/sndrgrdn/gary/main/scripts/install.sh | sh
@@ -16,22 +16,9 @@ curl -fsSL https://raw.githubusercontent.com/sndrgrdn/gary/main/scripts/install.
 
 ## What is included
 
-Gary compiles 12 Plugins directly into the Shell:
+Gary ships compiled-in Menu Bar Items and OSDs in the Shell. Run `gary plugin list` or read [CLI and configuration reference](docs/reference/cli-and-config.md) for the current list.
 
-- `gary.menu`: application and Shell Menu Bar Item with a reload and power Panel.
-- `gary.wm`: workspace switcher Menu Bar Item backed by `gary-wm.sock`.
-- `gary.now-playing`: active media track indicator and playback control Panel.
-- `gary.indicators`: transient Menu Bar Items for Focus, microphone use, and Stay Awake.
-- `gary.clock`: date and time Menu Bar Item with a monthly calendar Panel.
-- `gary.weather`: temperature indicator and three-hour forecast Panel.
-- `gary.audio`: volume Menu Bar Item and audio routing Panel.
-- `gary.bluetooth`: Bluetooth status icon and device control Panel.
-- `gary.network`: Wi-Fi status Menu Bar Item and network management Panel.
-- `gary.monitor`: Display brightness Menu Bar Item and per-Display Panel.
-- `gary.power`: battery status indicator and power or Stay Awake Panel.
-- `gary.osd`: volume and brightness OSD driven by hardware Media Keys.
-
-Gary also attaches two Gary Apps and runs one background Daemon:
+Gary also attaches Gary Apps and runs a background Daemon:
 
 - **Launcher** (`gary-launcher`): application search, math evaluation, conversions, frecency ranking, and system commands.
 - **Theme Picker** (`gary-theme`): cover-flow Theme switcher with cached thumbnails, live preview, and wallpaper cycling.

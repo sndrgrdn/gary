@@ -38,7 +38,7 @@ Run these commands from the repository root:
 	just check -p gary-shell
 	```
 
-3. Run one Tear model with 200 runs while you iterate:
+3. Run one Tear model while you iterate:
 
 	```sh
 	just tear-model gary-launcher
@@ -52,7 +52,7 @@ Run these commands from the repository root:
 
 	`scripts/check` verifies formatting, RFC validation via `bin/rfcs`, file-size limits, `git diff --check`, the absence of plain `#[test]` attributes, Clippy warnings, and Tear property tests through `cargo nextest`.
 
-5. Run nightly Tear property tests and the 500-run Tear model suite:
+5. Run nightly Tear property tests and the full Tear model suite:
 
 	```sh
 	just tear
