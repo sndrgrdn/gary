@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.13.0
+
 ### Upgrading
 
 - Add `"gary.agents"` to `enabled` and `bar.right` in `~/.config/gary/shell.json` (or run `gary plugin enable gary.agents`) to track AI agent quotas in the Menu Bar.
