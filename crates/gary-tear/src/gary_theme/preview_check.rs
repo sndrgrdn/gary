@@ -1,8 +1,10 @@
-//! Retina `2880x1800` PNG decode regression check and display-name suffix check for `gary-theme`.
+//! Retina `2880x1800` PNG decode regression check, pre-warm plan, and display-name suffix check.
+
+use std::collections::BTreeSet;
 
 use gary_theme::{
-    BACKDROP_MAX_SIDE, PREVIEW_MAX_SIDE, display_name_from_stem, theme_backdrop_limits,
-    theme_preview_limits,
+    BACKDROP_MAX_SIDE, NamedPalette, PREVIEW_MAX_SIDE, display_name_from_stem, prewarm_plan,
+    theme_backdrop_limits, theme_preview_limits, visible_slots,
 };
 use tear_host::Failure;
 
@@ -73,6 +75,50 @@ fn encode_solid_rgb_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
     push_png_chunk(&mut png, b"IDAT", &zlib);
     push_png_chunk(&mut png, b"IEND", &[]);
     png
+}
+
+pub(super) fn check_prewarm_plan(catalog: &[NamedPalette]) -> Result<(), Failure> {
+    let radius = 5;
+    for active_idx in [0usize, 4.min(catalog.len().saturating_sub(1))] {
+        let active_id = &catalog[active_idx].id;
+        let (previews, backdrops) = prewarm_plan(catalog, active_id, radius);
+        let expected_slots = visible_slots(catalog.len(), active_idx, radius);
+        let expected_ids: BTreeSet<&str> = expected_slots
+            .iter()
+            .filter_map(|s| catalog.get(s.match_index).map(|p| p.id.as_str()))
+            .collect();
+        let got_previews: BTreeSet<&str> = previews.iter().map(String::as_str).collect();
+        if previews.first().map(String::as_str) != Some(active_id.as_str()) {
+            return Err(Failure::assert(
+                "prewarm-active-not-first",
+                format!("expected active {active_id} first in previews, got {previews:?}"),
+            ));
+        }
+        if got_previews.len() != previews.len() || got_previews != expected_ids {
+            return Err(Failure::assert(
+                "prewarm-preview-window-mismatch",
+                format!("expected unique visible window {expected_ids:?}, got {previews:?}"),
+            ));
+        }
+        let len = catalog.len();
+        let mut expected_bd = BTreeSet::new();
+        expected_bd.insert(catalog[active_idx].id.as_str());
+        if len > 1 {
+            expected_bd.insert(catalog[(active_idx + 1) % len].id.as_str());
+            expected_bd.insert(catalog[(active_idx + len - 1) % len].id.as_str());
+        }
+        let got_bd: BTreeSet<&str> = backdrops.iter().map(String::as_str).collect();
+        if backdrops.first().map(String::as_str) != Some(active_id.as_str())
+            || got_bd.len() != backdrops.len()
+            || got_bd != expected_bd
+        {
+            return Err(Failure::assert(
+                "prewarm-backdrop-window-mismatch",
+                format!("expected unique backdrops {expected_bd:?}, got {backdrops:?}"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn check_retina_preview_decode() -> Result<(), Failure> {

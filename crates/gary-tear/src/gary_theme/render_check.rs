@@ -1,11 +1,11 @@
-//! CPU layout, draw-order, caption-pill, and mid-spring animation checks for `gary-theme`.
+//! CPU layout, draw-order, caption-pill, pre-warm zero-stripe, Closing, and spring checks.
 
 use std::collections::BTreeMap;
 
 use gary_theme::{
     CAPTION_DOT_KEYS, CAPTION_HEIGHT, CAPTION_PILL_KEY, EXPANDED_HEIGHT, EXPANSION_WIDTH,
-    NamedPalette, SLICE_WIDTH, ThemePickerEvent, ThemePickerState, card_key, compute_layout,
-    render_theme_picker,
+    NamedPalette, SLICE_WIDTH, ThemePickerEffect, ThemePickerEvent, ThemePickerState, card_key,
+    compute_layout, prewarm_plan, render_theme_picker,
 };
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::attach_text;
@@ -21,20 +21,24 @@ struct ViewState {
     picker: ThemePickerState,
     catalog: Vec<NamedPalette>,
     tokens: ThemeTokens,
+    previews: BTreeMap<String, Pixels>,
     backdrop: Option<(String, Pixels)>,
 }
 
 fn view(s: &ViewState, _cx: &mut rune::Cx<ViewState>) -> El {
     let layout = compute_layout(VIEWPORT.0, VIEWPORT.1);
     let bd = s.backdrop.as_ref().map(|(id, px)| (id.as_str(), px));
-    render_theme_picker(
-        &s.picker,
-        &s.catalog,
-        &s.tokens,
-        &layout,
-        &BTreeMap::new(),
-        bd,
-    )
+    render_theme_picker(&s.picker, &s.catalog, &s.tokens, &layout, &s.previews, bd)
+}
+
+fn build_warm_previews(catalog: &[NamedPalette], active_id: &str) -> BTreeMap<String, Pixels> {
+    let layout = compute_layout(VIEWPORT.0, VIEWPORT.1);
+    let (preview_ids, _) = prewarm_plan(catalog, active_id, layout.radius);
+    let mut map = BTreeMap::new();
+    for id in preview_ids {
+        map.insert(id, solid_pixels(16, 16, [48, 130, 185]));
+    }
+    map
 }
 
 fn check_theme_layout(
@@ -42,14 +46,14 @@ fn check_theme_layout(
     tokens: ThemeTokens,
     catalog: &[NamedPalette],
 ) -> Result<(), Failure> {
-    let mut picker = ThemePickerState::new(catalog[0].id.clone());
-    (picker, _) = picker.step(ThemePickerEvent::Open, catalog);
     let selected_id = catalog[0].id.clone();
+    let previews = build_warm_previews(catalog, &selected_id);
     let mut rt = Runtime::new(
         ViewState {
-            picker,
+            picker: ThemePickerState::new(selected_id.clone()),
             catalog: catalog.to_vec(),
             tokens,
+            previews,
             backdrop: Some((selected_id.clone(), solid_pixels(32, 32, [28, 72, 180]))),
         },
         view,
@@ -58,6 +62,49 @@ fn check_theme_layout(
     );
     rt.transparent = true;
     attach_text(&mut rt.text.atlas);
+
+    // Hidden state keeps theme.root mounted for spring interpolation 0.0 -> 1.0.
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+    let hidden_els = rt.elements();
+    let root = find_key(&hidden_els, "theme.root").ok_or_else(|| {
+        Failure::assert(
+            "theme-hidden-root-missing",
+            format!("{name}: theme.root must stay mounted while Hidden"),
+        )
+    })?;
+    if (root.rect[2] - VIEWPORT.0).abs() > SIZE_EPS || (root.rect[3] - VIEWPORT.1).abs() > SIZE_EPS
+    {
+        return Err(Failure::assert(
+            "theme-hidden-root-size",
+            format!("{name}: expected {VIEWPORT:?}, got {:?}", root.rect),
+        ));
+    }
+
+    // Frame 0 of Open with pre-warmed previews must emit ZERO fallback stripe containers.
+    let prev = std::mem::replace(&mut rt.state.picker, ThemePickerState::new(String::new()));
+    (rt.state.picker, _) = prev.step(ThemePickerEvent::Open, catalog);
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let frame0_els = rt.elements();
+    let fallback_count = frame0_els
+        .iter()
+        .filter(|e| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("theme.card.fallback."))
+        })
+        .count();
+    if fallback_count != 0 {
+        return Err(Failure::assert(
+            "theme-frame0-fallback-flash",
+            format!(
+                "{name}: expected 0 fallback stripe containers on Frame 0, got {fallback_count}"
+            ),
+        ));
+    }
+
     rt.settle_all();
     let _ = rt.frame(0.0);
     let els = rt.elements();
@@ -219,6 +266,38 @@ fn check_theme_layout(
         ));
     }
 
+    // 5. Closing keeps backdrop, cards, and caption pill rendered while fading out.
+    let prev = std::mem::replace(&mut rt.state.picker, ThemePickerState::new(String::new()));
+    (rt.state.picker, _) = prev.step(ThemePickerEvent::SetQuery(String::new()), catalog);
+    let prev = std::mem::replace(&mut rt.state.picker, ThemePickerState::new(String::new()));
+    let (closing, close_fx) = prev.step(ThemePickerEvent::Dismiss, catalog);
+    rt.state.picker = closing;
+    if !matches!(rt.state.picker, ThemePickerState::Closing { .. })
+        || close_fx.contains(&ThemePickerEffect::Hide)
+    {
+        return Err(Failure::assert(
+            "theme-dismiss-did-not-close",
+            format!("{name}: Dismiss must enter Closing without Hide, got {close_fx:?}"),
+        ));
+    }
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let closing_els = rt.elements();
+    for required in [
+        "theme.backdrop.base",
+        backdrop_key.as_str(),
+        "theme.backdrop.scrim",
+        center_key.as_str(),
+        CAPTION_PILL_KEY,
+    ] {
+        if find_key(&closing_els, required).is_none() {
+            return Err(Failure::assert(
+                "theme-closing-missing-element",
+                format!("{name}: Closing dropped {required} during fade-out"),
+            ));
+        }
+    }
+
     Ok(())
 }
 
@@ -231,6 +310,7 @@ fn check_mid_spring_progression(catalog: &[NamedPalette]) -> Result<(), Failure>
             picker,
             catalog: catalog.to_vec(),
             tokens: dark_tokens(),
+            previews: BTreeMap::new(),
             backdrop: None,
         },
         view,
@@ -242,7 +322,6 @@ fn check_mid_spring_progression(catalog: &[NamedPalette]) -> Result<(), Failure>
     rt.settle_all();
     let _ = rt.frame(0.0);
 
-    // Move selection right by 1 to trigger Spring::smooth(0.35, 0.0) between slice and expanded.
     let prev = std::mem::replace(&mut rt.state.picker, ThemePickerState::new(String::new()));
     (rt.state.picker, _) = prev.step(ThemePickerEvent::Move(1), catalog);
     rt.invalidate();

@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use gary_ui::ThemeTokens;
 use rune::{
-    Color, Curve, Easing, El, Pixels, Shadow, Spring, SurfaceFit, TextStyle, TxHandler, col, el,
-    row, text,
+    Color, Curve, Easing, El, Pixels, Shadow, Spring, SurfaceFit, TextStyle, Transition, TxHandler,
+    col, el, row, text,
 };
 
 use crate::catalog::NamedPalette;
@@ -75,6 +75,7 @@ fn card_artwork(palette: &NamedPalette, preview: Option<&Pixels>, layout: &Carou
     } else {
         let stripe_w = layout.expanded_width / (FALLBACK_STRIPE_KEYS.len() as f32);
         let mut r = row()
+            .key(format!("theme.card.fallback.{}", palette.id))
             .size(layout.expanded_width, layout.expanded_height)
             .shrink_by(0.0)
             .gap(0.0);
@@ -171,6 +172,7 @@ fn build_card(props: CardProps<'_>) -> El {
         .layer_opacity(opacity)
         .scale(scale)
         .scale_motion(press_curve)
+        .transition(Transition::none())
         .motion(Spring::smooth(0.35, 0.0))
         .child(inner);
     if selected {
@@ -259,6 +261,7 @@ fn build_caption_pill(selected: Option<&NamedPalette>, query: &str, tokens: &The
     el().key(CAPTION_PILL_KEY)
         .h(CAPTION_HEIGHT)
         .radius(CAPTION_HEIGHT * 0.5)
+        .transition(Transition::none())
         .shadow_outside()
         .box_shadow(Shadow {
             x: 0.0,
@@ -311,25 +314,54 @@ pub fn render_theme_picker_interactive(
     on_hover: Option<&CardHoverFn>,
     on_dismiss: Option<&DismissFn>,
 ) -> El {
-    let ThemePickerState::Open {
-        active_id,
-        query,
-        selected,
-        hovered_id,
-        pressed_id,
-        ..
-    } = state
-    else {
-        return el().size(0.0, 0.0);
+    let (active_id, query, selected, hovered_id, pressed_id, root_opacity, deck_scale) = match state
+    {
+        ThemePickerState::Hidden { .. } => {
+            return el()
+                .key("theme.root")
+                .size(layout.display_width, layout.display_height)
+                .opacity(0.0)
+                .opacity_motion(Spring::smooth(0.22, 0.0));
+        }
+        ThemePickerState::Open {
+            active_id,
+            query,
+            selected,
+            hovered_id,
+            pressed_id,
+            ..
+        } => (
+            active_id.as_str(),
+            query.as_str(),
+            *selected,
+            hovered_id.as_deref(),
+            pressed_id.as_deref(),
+            1.0_f32,
+            1.0_f32,
+        ),
+        ThemePickerState::Closing {
+            active_id,
+            query,
+            selected,
+            ..
+        } => (
+            active_id.as_str(),
+            query.as_str(),
+            *selected,
+            None,
+            None,
+            0.0_f32,
+            0.96_f32,
+        ),
     };
 
     let current_bg = catalog
         .iter()
-        .find(|p| p.id == *active_id)
+        .find(|p| p.id == active_id)
         .map_or(tokens.bg, |p| palette_color(p, "background", tokens.bg));
     let filtered = filter_catalog(catalog, query);
-    let slots = visible_slots(filtered.len(), *selected, layout.radius);
-    let selected_palette = filtered.get(*selected).map(|(_, p)| *p);
+    let slots = visible_slots(filtered.len(), selected, layout.radius);
+    let selected_palette = filtered.get(selected).map(|(_, p)| *p);
     let selected_bg =
         selected_palette.map_or(tokens.bg, |p| palette_color(p, "background", tokens.bg));
     let scrim_color = if tokens.is_dark {
@@ -340,12 +372,13 @@ pub fn render_theme_picker_interactive(
 
     let mut deck = el()
         .key("theme.deck")
-        .size(layout.container_width, layout.expanded_height);
+        .size(layout.container_width, layout.expanded_height)
+        .transition(Transition::none());
     for slot in slots {
         if let Some((_, palette)) = filtered.get(slot.match_index) {
             let preview = previews.get(&palette.id);
-            let hovered = hovered_id.as_deref() == Some(palette.id.as_str());
-            let pressed = pressed_id.as_deref() == Some(palette.id.as_str());
+            let hovered = hovered_id == Some(palette.id.as_str());
+            let pressed = pressed_id == Some(palette.id.as_str());
             deck = deck.child(build_card(CardProps {
                 palette,
                 relative: slot.relative,
@@ -365,7 +398,8 @@ pub fn render_theme_picker_interactive(
         .key("theme.backdrop.scrim")
         .absolute(0.0, 0.0)
         .size(layout.display_width, layout.display_height)
-        .fill(scrim_color);
+        .fill(scrim_color)
+        .transition(Transition::none());
     if let Some(cb) = on_dismiss {
         let cb = Arc::clone(cb);
         scrim = scrim.on_press(TxHandler::any(move |_| cb()));
@@ -374,11 +408,14 @@ pub fn render_theme_picker_interactive(
     let mut root = el()
         .key("theme.root")
         .size(layout.display_width, layout.display_height)
+        .opacity(root_opacity)
+        .opacity_motion(Spring::smooth(0.22, 0.0))
         .child(
             el().key("theme.backdrop.base")
                 .absolute(0.0, 0.0)
                 .size(layout.display_width, layout.display_height)
-                .fill(selected_bg),
+                .fill(selected_bg)
+                .transition(Transition::none()),
         );
     if let Some((bd_id, bd_px)) = backdrop {
         root = root.child(
@@ -387,15 +424,21 @@ pub fn render_theme_picker_interactive(
                 .size(layout.display_width, layout.display_height)
                 .role("image")
                 .pixels_fit(bd_px, SurfaceFit::Fill)
+                .transition(Transition::none())
                 .motion(Spring::smooth(0.35, 0.0)),
         );
     }
     root.child(scrim).child(
         col()
+            .key("theme.deck.wrap")
             .absolute(layout.origin_x, layout.origin_y)
             .w(layout.container_width)
             .items_center()
             .gap(CAPTION_GAP)
+            .scale(deck_scale)
+            .scale_motion(Spring::smooth(0.22, 0.0))
+            .transition(Transition::none())
+            .mount_whole()
             .child(deck)
             .child(caption),
     )

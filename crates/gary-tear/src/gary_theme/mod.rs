@@ -354,6 +354,8 @@ pub enum ThemeAction {
     Backspace,
     Escape,
     Commit,
+    FinishClose,
+    StaleClose,
     Hover { id: Option<String> },
     ClickCard { id: String },
     ClickOutside,
@@ -366,6 +368,7 @@ pub struct ThemeApp {
     catalog: Vec<NamedPalette>,
     state: ThemePickerState,
     last_wallpaper_idx: usize,
+    last_close_token: u64,
 }
 
 impl Drop for ThemeApp {
@@ -449,6 +452,7 @@ impl ThemeApp {
 
         if !VISUAL_CHECKED.load(Ordering::Relaxed) {
             preview_check::check_display_names()?;
+            preview_check::check_prewarm_plan(&catalog)?;
             preview_check::check_retina_preview_decode()?;
             preview_check::check_backdrop_decode()?;
             check_preview_never_mutates_wallpaper(&catalog)?;
@@ -467,6 +471,7 @@ impl ThemeApp {
             catalog,
             state: ThemePickerState::new(initial_id),
             last_wallpaper_idx: 0,
+            last_close_token: 0,
         })
     }
 
@@ -474,7 +479,9 @@ impl ThemeApp {
         let was_open = self.state.is_open();
         let prev = std::mem::replace(&mut self.state, ThemePickerState::new(String::new()));
         let prev_query = match &prev {
-            ThemePickerState::Open { query, .. } => query.clone(),
+            ThemePickerState::Open { query, .. } | ThemePickerState::Closing { query, .. } => {
+                query.clone()
+            }
             ThemePickerState::Hidden { .. } => String::new(),
         };
         let ev = match action.clone() {
@@ -486,17 +493,23 @@ impl ThemeApp {
             ThemeAction::Backspace => ThemePickerEvent::Backspace,
             ThemeAction::Escape => ThemePickerEvent::Escape,
             ThemeAction::Commit => ThemePickerEvent::Commit,
+            ThemeAction::FinishClose => ThemePickerEvent::CloseFinished {
+                token: self.last_close_token,
+            },
+            ThemeAction::StaleClose => ThemePickerEvent::CloseFinished {
+                token: self.last_close_token.saturating_sub(1),
+            },
             ThemeAction::Hover { id } => ThemePickerEvent::Hover(id),
             ThemeAction::ClickCard { id } => {
                 let target_idx = match &prev {
                     ThemePickerState::Open { query, .. } => filter_catalog(&self.catalog, query)
                         .iter()
                         .position(|(_, p)| p.id == id),
-                    ThemePickerState::Hidden { .. } => None,
+                    ThemePickerState::Hidden { .. } | ThemePickerState::Closing { .. } => None,
                 };
                 let prev_selected = match &prev {
                     ThemePickerState::Open { selected, .. } => Some(*selected),
-                    ThemePickerState::Hidden { .. } => None,
+                    ThemePickerState::Hidden { .. } | ThemePickerState::Closing { .. } => None,
                 };
                 let prev_active = prev.active_id().to_owned();
                 let (s1, _) = prev.step(ThemePickerEvent::Press(Some(id.clone())), &self.catalog);
@@ -509,16 +522,20 @@ impl ThemeApp {
                 self.state = s2;
                 let cur_sel = match &self.state {
                     ThemePickerState::Open { selected, .. } => Some(*selected),
-                    ThemePickerState::Hidden { .. } => None,
+                    ThemePickerState::Hidden { .. } | ThemePickerState::Closing { .. } => None,
                 };
                 match (was_open, target_idx, prev_selected) {
                     (true, Some(idx), Some(sel)) if idx == sel => {
-                        if self.state.is_open() || self.state.active_id() != id {
+                        if self.state.is_open()
+                            || !self.state.is_visible()
+                            || self.state.active_id() != id
+                        {
                             return Err(Failure::assert(
                                 "click-selected-card-did-not-commit",
                                 format!(
-                                    "ClickCard({id}) on selected card: open={}, active={:?}",
+                                    "ClickCard({id}) on selected card: open={}, visible={}, active={:?}",
                                     self.state.is_open(),
+                                    self.state.is_visible(),
                                     self.state.active_id()
                                 ),
                             ));
@@ -578,18 +595,29 @@ impl ThemeApp {
         prev_query: &str,
         effects: &[ThemePickerEffect],
     ) -> Result<Value, Failure> {
-        // Commit MUST emit Hide BEFORE CommitTheme and SyncTargets.
+        // Commit MUST emit ReleaseInput + BeginFadeOut BEFORE CommitTheme (and never Hide).
         if let Some(commit_pos) = effects
             .iter()
             .position(|fx| matches!(fx, ThemePickerEffect::CommitTheme(_)))
         {
-            let hide_pos = effects
+            let release_pos = effects
                 .iter()
-                .position(|fx| matches!(fx, ThemePickerEffect::Hide));
-            if hide_pos.is_none_or(|hp| hp >= commit_pos) {
+                .position(|fx| matches!(fx, ThemePickerEffect::ReleaseInput));
+            let fade_pos = effects
+                .iter()
+                .position(|fx| matches!(fx, ThemePickerEffect::BeginFadeOut { .. }));
+            let has_hide = effects
+                .iter()
+                .any(|fx| matches!(fx, ThemePickerEffect::Hide));
+            if has_hide
+                || release_pos.is_none_or(|rp| rp >= commit_pos)
+                || fade_pos.is_none_or(|fp| fp >= commit_pos)
+            {
                 return Err(Failure::assert(
-                    "theme-commit-hide-first",
-                    format!("Commit must emit Hide before CommitTheme, got {effects:?}"),
+                    "theme-commit-fade-out-first",
+                    format!(
+                        "Commit must emit ReleaseInput + BeginFadeOut (no Hide) before CommitTheme, got {effects:?}"
+                    ),
                 ));
             }
         }
@@ -606,6 +634,9 @@ impl ThemeApp {
         }
         for fx in effects {
             match fx {
+                ThemePickerEffect::BeginFadeOut { token } => {
+                    self.last_close_token = *token;
+                }
                 ThemePickerEffect::SyncTargets(palette) => {
                     let mut st = load_theme_state(&self.state_path);
                     st.theme = Some(palette.id.clone());
@@ -638,7 +669,9 @@ impl ThemeApp {
         }
         let filtered_count = match &self.state {
             ThemePickerState::Hidden { .. } => self.catalog.len(),
-            ThemePickerState::Open { query, .. } => filter_catalog(&self.catalog, query).len(),
+            ThemePickerState::Open { query, .. } | ThemePickerState::Closing { query, .. } => {
+                filter_catalog(&self.catalog, query).len()
+            }
         };
         Ok(json!({
             "open": self.state.is_open(),
@@ -728,6 +761,8 @@ impl Test for GaryThemeTest {
             Choice::exact(ThemeAction::Backspace),
             Choice::exact(ThemeAction::Escape).weight(2),
             Choice::exact(ThemeAction::Commit).weight(2),
+            Choice::exact(ThemeAction::FinishClose).weight(2),
+            Choice::exact(ThemeAction::StaleClose),
             Choice::exact(ThemeAction::Hover {
                 id: Some("nord".to_owned()),
             }),

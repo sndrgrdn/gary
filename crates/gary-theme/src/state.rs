@@ -10,6 +10,7 @@ use crate::catalog::NamedPalette;
 pub enum ThemePickerState {
     Hidden {
         active_id: String,
+        next_close_token: u64,
     },
     Open {
         active_id: String,
@@ -18,6 +19,14 @@ pub enum ThemePickerState {
         hovered_id: Option<String>,
         pressed_id: Option<String>,
         preview_active: bool,
+        next_close_token: u64,
+    },
+    Closing {
+        active_id: String,
+        close_token: u64,
+        next_close_token: u64,
+        query: String,
+        selected: usize,
     },
 }
 
@@ -38,6 +47,7 @@ pub enum ThemePickerEvent {
     SetQuery(String),
     Escape,
     Commit,
+    CloseFinished { token: u64 },
     NextWallpaper,
     SetActiveId(String),
     Disconnect,
@@ -47,6 +57,8 @@ pub enum ThemePickerEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ThemePickerEffect {
     Show,
+    ReleaseInput,
+    BeginFadeOut { token: u64 },
     Hide,
     PreviewTheme(Theme),
     RevertPreview,
@@ -62,6 +74,7 @@ struct OpenCtx {
     hovered_id: Option<String>,
     pressed_id: Option<String>,
     preview_active: bool,
+    next_close_token: u64,
 }
 
 impl OpenCtx {
@@ -73,6 +86,7 @@ impl OpenCtx {
             hovered_id: self.hovered_id,
             pressed_id: self.pressed_id,
             preview_active: self.preview_active,
+            next_close_token: self.next_close_token,
         }
     }
 
@@ -123,15 +137,30 @@ impl OpenCtx {
         self.select_filtered(next_idx, &filtered)
     }
 
-    fn dismiss(self, revert: bool) -> (ThemePickerState, Vec<ThemePickerEffect>) {
-        let mut fx = Vec::new();
+    fn dismiss(self, revert: bool, immediate: bool) -> (ThemePickerState, Vec<ThemePickerEffect>) {
+        let mut fx = vec![ThemePickerEffect::ReleaseInput];
         if revert && self.preview_active {
             fx.push(ThemePickerEffect::RevertPreview);
         }
-        fx.push(ThemePickerEffect::Hide);
+        if immediate {
+            fx.push(ThemePickerEffect::Hide);
+            return (
+                ThemePickerState::Hidden {
+                    active_id: self.active_id,
+                    next_close_token: self.next_close_token,
+                },
+                fx,
+            );
+        }
+        let token = self.next_close_token;
+        fx.push(ThemePickerEffect::BeginFadeOut { token });
         (
-            ThemePickerState::Hidden {
+            ThemePickerState::Closing {
                 active_id: self.active_id,
+                close_token: token,
+                next_close_token: token.saturating_add(1),
+                query: self.query,
+                selected: self.selected,
             },
             fx,
         )
@@ -142,12 +171,18 @@ impl OpenCtx {
         let Some((_, chosen)) = filtered.get(self.selected) else {
             return (self.into_state(), Vec::new());
         };
+        let token = self.next_close_token;
         (
-            ThemePickerState::Hidden {
+            ThemePickerState::Closing {
                 active_id: chosen.id.clone(),
+                close_token: token,
+                next_close_token: token.saturating_add(1),
+                query: self.query,
+                selected: self.selected,
             },
             vec![
-                ThemePickerEffect::Hide,
+                ThemePickerEffect::ReleaseInput,
+                ThemePickerEffect::BeginFadeOut { token },
                 ThemePickerEffect::CommitTheme(chosen.to_theme()),
                 ThemePickerEffect::SyncTargets((*chosen).clone()),
             ],
@@ -190,34 +225,48 @@ impl ThemePickerState {
     /// Creates a hidden picker remembering `active_id`.
     #[must_use]
     pub const fn new(active_id: String) -> Self {
-        Self::Hidden { active_id }
+        Self::Hidden {
+            active_id,
+            next_close_token: 1,
+        }
     }
 
-    /// Returns `true` when the picker overlay is open.
+    /// Returns `true` when the picker overlay is interactively open.
     #[must_use]
     pub const fn is_open(&self) -> bool {
         matches!(self, Self::Open { .. })
+    }
+
+    /// Returns `true` while the picker is open or fading out.
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        matches!(self, Self::Open { .. } | Self::Closing { .. })
     }
 
     /// Returns the committed active theme identifier.
     #[must_use]
     pub fn active_id(&self) -> &str {
         match self {
-            Self::Hidden { active_id } | Self::Open { active_id, .. } => active_id.as_str(),
+            Self::Hidden { active_id, .. }
+            | Self::Open { active_id, .. }
+            | Self::Closing { active_id, .. } => active_id.as_str(),
         }
     }
 
-    /// Returns the currently selected palette while open, if the filtered catalog is non-empty.
+    /// Returns the currently selected palette while open or closing, if non-empty.
     #[must_use]
     pub fn selected_palette<'a>(&self, catalog: &'a [NamedPalette]) -> Option<&'a NamedPalette> {
-        let Self::Open {
-            query, selected, ..
-        } = self
-        else {
-            return None;
+        let (query, selected) = match self {
+            Self::Hidden { .. } => return None,
+            Self::Open {
+                query, selected, ..
+            }
+            | Self::Closing {
+                query, selected, ..
+            } => (query, *selected),
         };
         filter_catalog(catalog, query)
-            .get(*selected)
+            .get(selected)
             .map(|(_, p)| *p)
     }
 
@@ -240,13 +289,19 @@ impl ThemePickerState {
         }
         if let ThemePickerEvent::SetActiveId(next_id) = event {
             let next = match self {
-                Self::Hidden { .. } => Self::Hidden { active_id: next_id },
+                Self::Hidden {
+                    next_close_token, ..
+                } => Self::Hidden {
+                    active_id: next_id,
+                    next_close_token,
+                },
                 Self::Open {
                     query,
                     selected,
                     hovered_id,
                     pressed_id,
                     preview_active,
+                    next_close_token,
                     ..
                 } => Self::Open {
                     active_id: next_id,
@@ -255,13 +310,30 @@ impl ThemePickerState {
                     hovered_id,
                     pressed_id,
                     preview_active,
+                    next_close_token,
+                },
+                Self::Closing {
+                    close_token,
+                    next_close_token,
+                    query,
+                    selected,
+                    ..
+                } => Self::Closing {
+                    active_id: next_id,
+                    close_token,
+                    next_close_token,
+                    query,
+                    selected,
                 },
             };
             return (next, Vec::new());
         }
 
         let ctx = match self {
-            Self::Hidden { active_id } => {
+            Self::Hidden {
+                active_id,
+                next_close_token,
+            } => {
                 return match event {
                     ThemePickerEvent::Toggle | ThemePickerEvent::Open => {
                         let selected = catalog.iter().position(|p| p.id == active_id).unwrap_or(0);
@@ -273,6 +345,7 @@ impl ThemePickerState {
                                 hovered_id: None,
                                 pressed_id: None,
                                 preview_active: false,
+                                next_close_token,
                             },
                             vec![ThemePickerEffect::Show],
                         )
@@ -289,9 +362,79 @@ impl ThemePickerState {
                     | ThemePickerEvent::SetQuery(_)
                     | ThemePickerEvent::Escape
                     | ThemePickerEvent::Commit
+                    | ThemePickerEvent::CloseFinished { .. }
                     | ThemePickerEvent::NextWallpaper
                     | ThemePickerEvent::SetActiveId(_)
-                    | ThemePickerEvent::Disconnect => (Self::Hidden { active_id }, Vec::new()),
+                    | ThemePickerEvent::Disconnect => (
+                        Self::Hidden {
+                            active_id,
+                            next_close_token,
+                        },
+                        Vec::new(),
+                    ),
+                };
+            }
+            Self::Closing {
+                active_id,
+                close_token,
+                next_close_token,
+                query,
+                selected,
+            } => {
+                return match event {
+                    ThemePickerEvent::Toggle | ThemePickerEvent::Open => {
+                        let sel = catalog.iter().position(|p| p.id == active_id).unwrap_or(0);
+                        (
+                            Self::Open {
+                                active_id,
+                                query: String::new(),
+                                selected: sel,
+                                hovered_id: None,
+                                pressed_id: None,
+                                preview_active: false,
+                                next_close_token,
+                            },
+                            vec![ThemePickerEffect::Show],
+                        )
+                    }
+                    ThemePickerEvent::CloseFinished { token } if token == close_token => (
+                        Self::Hidden {
+                            active_id,
+                            next_close_token,
+                        },
+                        vec![ThemePickerEffect::Hide],
+                    ),
+                    ThemePickerEvent::Disconnect => (
+                        Self::Hidden {
+                            active_id,
+                            next_close_token,
+                        },
+                        vec![ThemePickerEffect::Hide],
+                    ),
+                    ThemePickerEvent::CloseFinished { .. }
+                    | ThemePickerEvent::Dismiss
+                    | ThemePickerEvent::Move(_)
+                    | ThemePickerEvent::SelectIndex(_)
+                    | ThemePickerEvent::SelectId(_)
+                    | ThemePickerEvent::Hover(_)
+                    | ThemePickerEvent::Press(_)
+                    | ThemePickerEvent::Release { .. }
+                    | ThemePickerEvent::InsertText(_)
+                    | ThemePickerEvent::Backspace
+                    | ThemePickerEvent::SetQuery(_)
+                    | ThemePickerEvent::Escape
+                    | ThemePickerEvent::Commit
+                    | ThemePickerEvent::NextWallpaper
+                    | ThemePickerEvent::SetActiveId(_) => (
+                        Self::Closing {
+                            active_id,
+                            close_token,
+                            next_close_token,
+                            query,
+                            selected,
+                        },
+                        Vec::new(),
+                    ),
                 };
             }
             Self::Open {
@@ -301,6 +444,7 @@ impl ThemePickerState {
                 hovered_id,
                 pressed_id,
                 preview_active,
+                next_close_token,
             } => OpenCtx {
                 active_id,
                 query,
@@ -308,15 +452,17 @@ impl ThemePickerState {
                 hovered_id,
                 pressed_id,
                 preview_active,
+                next_close_token,
             },
         };
 
         match event {
             ThemePickerEvent::Open
+            | ThemePickerEvent::CloseFinished { .. }
             | ThemePickerEvent::NextWallpaper
             | ThemePickerEvent::SetActiveId(_) => (ctx.into_state(), Vec::new()),
-            ThemePickerEvent::Toggle | ThemePickerEvent::Dismiss => ctx.dismiss(true),
-            ThemePickerEvent::Disconnect => ctx.dismiss(false),
+            ThemePickerEvent::Toggle | ThemePickerEvent::Dismiss => ctx.dismiss(true, false),
+            ThemePickerEvent::Disconnect => ctx.dismiss(false, true),
             ThemePickerEvent::Move(delta) => step_move(ctx, delta, catalog),
             ThemePickerEvent::SelectIndex(idx) => {
                 let filtered = filter_catalog(catalog, &ctx.query);
@@ -356,7 +502,7 @@ impl ThemePickerState {
             ThemePickerEvent::SetQuery(next_query) => ctx.apply_query(next_query, catalog),
             ThemePickerEvent::Escape => {
                 if ctx.query.is_empty() {
-                    ctx.dismiss(true)
+                    ctx.dismiss(true, false)
                 } else {
                     ctx.apply_query(String::new(), catalog)
                 }
@@ -367,38 +513,73 @@ impl ThemePickerState {
 
     /// Checks structural invariants against `catalog`.
     pub fn check_invariants(&self, catalog: &[NamedPalette]) -> Result<(), InvariantViolation> {
-        let Self::Open {
-            active_id,
-            query,
-            selected,
-            preview_active,
-            ..
-        } = self
-        else {
-            return Ok(());
-        };
-        let filtered = filter_catalog(catalog, query);
-        if filtered.is_empty() {
-            ensure(*selected == 0, "ThemePickerState", || {
-                format!("empty filter must have selected=0, got {selected}")
-            })?;
-            ensure(!*preview_active, "ThemePickerState", || {
-                "empty filter cannot have preview_active=true".to_owned()
-            })?;
-        } else {
-            ensure(*selected < filtered.len(), "ThemePickerState", || {
-                format!("selected {selected} >= filtered len {}", filtered.len())
-            })?;
-            if *preview_active {
-                let is_active = filtered
-                    .get(*selected)
-                    .is_some_and(|(_, p)| p.id == *active_id);
-                ensure(!is_active, "ThemePickerState", || {
-                    format!("preview_active cannot be true on active theme {active_id:?}")
+        match self {
+            Self::Hidden {
+                next_close_token, ..
+            } => ensure(*next_close_token >= 1, "ThemePickerState", || {
+                format!("next_close_token {next_close_token} must be >= 1")
+            }),
+            Self::Open {
+                active_id,
+                query,
+                selected,
+                preview_active,
+                next_close_token,
+                ..
+            } => {
+                ensure(*next_close_token >= 1, "ThemePickerState", || {
+                    format!("next_close_token {next_close_token} must be >= 1")
                 })?;
+                let filtered = filter_catalog(catalog, query);
+                if filtered.is_empty() {
+                    ensure(*selected == 0, "ThemePickerState", || {
+                        format!("empty filter must have selected=0, got {selected}")
+                    })?;
+                    ensure(!*preview_active, "ThemePickerState", || {
+                        "empty filter cannot have preview_active=true".to_owned()
+                    })?;
+                } else {
+                    ensure(*selected < filtered.len(), "ThemePickerState", || {
+                        format!("selected {selected} >= filtered len {}", filtered.len())
+                    })?;
+                    if *preview_active {
+                        let is_active = filtered
+                            .get(*selected)
+                            .is_some_and(|(_, p)| p.id == *active_id);
+                        ensure(!is_active, "ThemePickerState", || {
+                            format!("preview_active cannot be true on active theme {active_id:?}")
+                        })?;
+                    }
+                }
+                Ok(())
+            }
+            Self::Closing {
+                close_token,
+                next_close_token,
+                query,
+                selected,
+                ..
+            } => {
+                ensure(
+                    *close_token > 0 && *close_token < *next_close_token,
+                    "ThemePickerState",
+                    || format!("close_token {close_token} out of range 1..{next_close_token}"),
+                )?;
+                let filtered = filter_catalog(catalog, query);
+                if filtered.is_empty() {
+                    ensure(*selected == 0, "ThemePickerState", || {
+                        format!("closing empty filter must have selected=0, got {selected}")
+                    })
+                } else {
+                    ensure(*selected < filtered.len(), "ThemePickerState", || {
+                        format!(
+                            "closing selected {selected} >= filtered len {}",
+                            filtered.len()
+                        )
+                    })
+                }
             }
         }
-        Ok(())
     }
 }
 
@@ -422,7 +603,7 @@ fn step_release(
     catalog: &[NamedPalette],
 ) -> (ThemePickerState, Vec<ThemePickerEffect>) {
     let Some(clicked_id) = id else {
-        return ctx.dismiss(true);
+        return ctx.dismiss(true, false);
     };
     let matches_pressed = ctx.pressed_id.as_deref() == Some(clicked_id.as_str());
     ctx.pressed_id = None;
