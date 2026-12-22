@@ -4,6 +4,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use gary_types::Platform;
 use rune::{ImageLimits, OverlayHandle};
 
 use crate::catalog::NamedPalette;
@@ -38,6 +39,8 @@ pub const BACKDROP_CACHE_CAP: usize = 2;
 
 /// Duration of the fade-out spring before hiding the overlay window.
 pub const FADE_OUT_MS: u64 = 220;
+/// Delay before running `Platform::trim_memory` after hiding or draining prewarm uploads.
+pub const TRIM_DELAY_MS: u64 = 600;
 
 /// Decode limits for cover-flow theme previews (mip-free, GPU-only, `<= 1024px`).
 #[must_use]
@@ -118,7 +121,13 @@ pub fn prewarm_plan(
 
 struct CloseTimerState {
     pending: Option<(u64, Instant)>,
+    trim_due: Option<Instant>,
     shutdown: bool,
+}
+
+enum TimerEvent {
+    Close(u64),
+    Trim,
 }
 
 pub(crate) struct CloseTimer {
@@ -129,10 +138,12 @@ pub(crate) struct CloseTimer {
 impl CloseTimer {
     pub(crate) fn spawn(
         handle_slot: Arc<OnceLock<OverlayHandle<ThemeOverlayState>>>,
+        platform: Arc<dyn Platform>,
     ) -> Option<Self> {
         let shared = Arc::new((
             Mutex::new(CloseTimerState {
                 pending: None,
+                trim_due: None,
                 shutdown: false,
             }),
             Condvar::new(),
@@ -152,7 +163,11 @@ impl CloseTimer {
                             if st.shutdown {
                                 return;
                             }
-                            let Some((token, due)) = st.pending else {
+                            let next_due = match (st.pending.map(|(_, d)| d), st.trim_due) {
+                                (Some(a), Some(b)) => Some(a.min(b)),
+                                (a, b) => a.or(b),
+                            };
+                            let Some(due) = next_due else {
                                 st = match cv.wait(st) {
                                     Ok(s) => s,
                                     Err(_) => return,
@@ -161,24 +176,39 @@ impl CloseTimer {
                             };
                             #[expect(
                                 clippy::disallowed_methods,
-                                reason = "live OS timer waiting for 220ms fade-out completion"
+                                reason = "live OS timer waiting for fade-out or deferred trim"
                             )]
                             let now = Instant::now();
-                            if now >= due {
+                            if let Some((token, close_due)) = st.pending
+                                && now >= close_due
+                            {
                                 st.pending = None;
-                                break token;
+                                break TimerEvent::Close(token);
                             }
-                            st = match cv.wait_timeout(st, due - now) {
+                            if let Some(trim_due) = st.trim_due
+                                && now >= trim_due
+                            {
+                                st.trim_due = None;
+                                break TimerEvent::Trim;
+                            }
+                            st = match cv.wait_timeout(st, due.saturating_duration_since(now)) {
                                 Ok((s, _)) => s,
                                 Err(_) => return,
                             };
                         }
                     };
-                    if let Some(h) = handle_slot.get() {
-                        h.update(move |state, tx| {
-                            state.dispatch(ThemePickerEvent::CloseFinished { token: fired }, tx);
-                            tx.instant();
-                        });
+                    match fired {
+                        TimerEvent::Close(token) => {
+                            if let Some(h) = handle_slot.get() {
+                                h.update(move |state, tx| {
+                                    state.dispatch(ThemePickerEvent::CloseFinished { token }, tx);
+                                    tx.instant();
+                                });
+                            }
+                        }
+                        TimerEvent::Trim => {
+                            platform.trim_memory();
+                        }
                     }
                 }
             })
@@ -202,11 +232,25 @@ impl CloseTimer {
         }
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "live OS timer scheduling coalesced deferred malloc pressure relief"
+    )]
+    pub(crate) fn schedule_trim(&self) {
+        let (lock, cv) = &*self.shared;
+        let guard = lock.lock();
+        if let Ok(mut st) = guard {
+            st.trim_due = Some(Instant::now() + Duration::from_millis(TRIM_DELAY_MS));
+            cv.notify_one();
+        }
+    }
+
     pub(crate) fn cancel(&self) {
         let (lock, cv) = &*self.shared;
         let guard = lock.lock();
         if let Ok(mut st) = guard {
             st.pending = None;
+            st.trim_due = None;
             cv.notify_one();
         }
     }
@@ -219,6 +263,7 @@ impl Drop for CloseTimer {
         if let Ok(mut st) = guard {
             st.shutdown = true;
             st.pending = None;
+            st.trim_due = None;
             cv.notify_one();
         }
         if let Some(thread) = self.thread.take() {

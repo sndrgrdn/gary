@@ -18,7 +18,7 @@ use crate::overlay::ThemeOverlayState;
 
 /// JPEG compression quality used for opaque cached virtual wallpaper backdrops.
 pub(crate) const BACKDROP_JPEG_QUALITY: f32 = 0.90;
-const STARTUP_STAGGER: Duration = Duration::from_millis(250);
+const STARTUP_STAGGER: Duration = Duration::from_millis(2000);
 
 /// `(source_path, max_side_px, is_jpeg)` key identifying a cached thumbnail request.
 pub(crate) type ThumbKey = (PathBuf, u32, bool);

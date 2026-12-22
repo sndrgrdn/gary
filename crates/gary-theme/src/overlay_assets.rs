@@ -177,7 +177,7 @@ impl ThemeOverlayState {
         let (dw, dh) = self.current_display_size();
         let layout = self.layout(dw, dh);
         let mut queued = 0usize;
-        while queued < 2 {
+        while queued < 1 {
             let Some(id) = self.prewarm_queue.borrow_mut().pop() else {
                 break;
             };
@@ -194,8 +194,9 @@ impl ThemeOverlayState {
         if queued > 0
             && self.prewarm_queue.borrow().is_empty()
             && !self.thumb_worker.borrow().has_pending()
+            && let Some(timer) = &self.close_timer
         {
-            self.platform.trim_memory();
+            timer.schedule_trim();
         }
     }
 

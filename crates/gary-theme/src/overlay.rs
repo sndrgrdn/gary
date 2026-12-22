@@ -42,7 +42,7 @@ pub struct ThemeOverlayState {
     bridge: LiveShellBridge,
     pub(super) platform: Arc<dyn Platform>,
     worker: Option<TargetSyncWorker>,
-    close_timer: Option<CloseTimer>,
+    pub(super) close_timer: Option<CloseTimer>,
     pub(super) thumb_worker: RefCell<ThumbWorker>,
     pub(super) image_cache: RefCell<ImageCache>,
     pub(super) images: RefCell<BTreeMap<String, (u32, Image)>>,
@@ -232,7 +232,9 @@ impl ThemeOverlayState {
                         handle.release_keys();
                         handle.hide();
                     }
-                    self.platform.trim_memory();
+                    if let Some(timer) = &self.close_timer {
+                        timer.schedule_trim();
+                    }
                 }
                 ThemePickerEffect::PreviewTheme(theme) => {
                     self.bridge.apply_theme(theme, true);
@@ -322,7 +324,7 @@ pub fn attach_theme_overlay(
     let target_paths =
         ExternalTargetPaths::discover_defaults(&home, &support_dir).with_system_targets();
     let worker = TargetSyncWorker::spawn(target_paths, true, Some(wallpaper_hook)).ok();
-    let close_timer = CloseTimer::spawn(Arc::clone(&handle_slot));
+    let close_timer = CloseTimer::spawn(Arc::clone(&handle_slot), Arc::clone(&platform));
 
     let committed_theme = bridge.theme();
     let tokens = ThemeTokens::from_theme(&committed_theme);
