@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.12.0
+
 ### Upgrading
 
 - Grant the new **Calendars** (`calendars`) and **Camera** (`camera`) Permissions if you want meeting integration in **Launcher** or the **Camera** Gary App. Run `gary permissions grant calendars` and `gary permissions grant camera`, or click the inline grant prompt inside **My Schedule** or **Camera**.
