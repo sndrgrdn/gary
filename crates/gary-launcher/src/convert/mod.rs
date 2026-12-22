@@ -1,9 +1,13 @@
 //! Pure-Rust smart conversions for units, bases, colors, timestamps, timezones, and currency.
 
+mod compound;
+mod dates;
 mod units;
 
 use crate::fx::{FxRates, normalize_code_bytes};
 use crate::math::{MathResult, eval_math_value, format_math_value};
+use compound::{try_compound_unit_expr, try_mixed_unit_conversion};
+use dates::try_natural_date;
 use units::try_unit_conversion;
 
 const MAX_QUERY_LEN: usize = 256;
@@ -25,23 +29,33 @@ pub fn eval_conversion(raw: &str, ctx: &ConvertContext<'_>) -> Option<MathResult
     if trimmed.is_empty() || trimmed.len() > MAX_QUERY_LEN {
         return None;
     }
-    let (lhs, rhs) = split_to_in(trimmed)?;
-    if let Some(res) = try_color_conversion(lhs, rhs) {
+    if let Some(res) = try_natural_date(trimmed, ctx) {
         return Some(res);
     }
-    if let Some(res) = try_timestamp_conversion(lhs, rhs, ctx) {
-        return Some(res);
+    if let Some((lhs, rhs)) = split_to_in(trimmed) {
+        if let Some(res) = try_color_conversion(lhs, rhs) {
+            return Some(res);
+        }
+        if let Some(res) = try_timestamp_conversion(lhs, rhs, ctx) {
+            return Some(res);
+        }
+        if let Some(res) = try_timezone_conversion(lhs, rhs, ctx) {
+            return Some(res);
+        }
+        if let Some(res) = try_base_conversion(lhs, rhs) {
+            return Some(res);
+        }
+        if let Some(res) = try_currency_conversion(lhs, rhs, ctx.fx) {
+            return Some(res);
+        }
+        if let Some(res) = try_mixed_unit_conversion(lhs, rhs) {
+            return Some(res);
+        }
+        if let Some(res) = try_unit_conversion(lhs, rhs) {
+            return Some(res);
+        }
     }
-    if let Some(res) = try_timezone_conversion(lhs, rhs, ctx) {
-        return Some(res);
-    }
-    if let Some(res) = try_base_conversion(lhs, rhs) {
-        return Some(res);
-    }
-    if let Some(res) = try_currency_conversion(lhs, rhs, ctx.fx) {
-        return Some(res);
-    }
-    try_unit_conversion(lhs, rhs)
+    try_compound_unit_expr(trimmed)
 }
 
 fn split_to_in(input: &str) -> Option<(&str, &str)> {
@@ -345,7 +359,8 @@ fn try_timestamp_conversion(lhs: &str, rhs: &str, ctx: &ConvertContext<'_>) -> O
         let local_secs = unix_secs.checked_add(i64::from(ctx.utc_offset_secs))?;
         let days = local_secs.div_euclid(86_400);
         let sod = local_secs.rem_euclid(86_400);
-        let (year, month, day) = civil_from_days(days);
+        let date = dates::civil_from_days(days);
+        let (year, month, day) = (date.year, date.month, date.day);
         let hour = sod / 3_600;
         let min = (sod % 3_600) / 60;
         let sec = sod % 60;
@@ -364,21 +379,6 @@ fn parse_signed_decimal_int(s: &str) -> Option<i64> {
         return None;
     }
     t.parse::<i64>().ok()
-}
-
-// Howard Hinnant's civil-from-days algorithm (proleptic Gregorian calendar).
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
 }
 
 fn format_utc_offset(offset_secs: i32) -> String {

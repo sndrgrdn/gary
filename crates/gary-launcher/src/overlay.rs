@@ -8,7 +8,8 @@ use std::sync::{Arc, OnceLock, mpsc};
 use gary_shell::live::{LiveAppState, LiveShellBridge};
 use gary_shell::now_wall;
 use gary_types::{
-    AwakeMode, InstalledApp, InvariantViolation, Platform, PowerAction, Rect, SurfaceLayer, ensure,
+    AwakeMode, InstalledApp, InvariantViolation, Permission, Platform, PowerAction, Rect,
+    SurfaceLayer, ensure,
 };
 use gary_ui::ThemeTokens;
 use rune::{
@@ -16,14 +17,18 @@ use rune::{
     OverlayLevel, OverlayOptions, OverlaySpec, Pixels, ScreenEdge, Tx, WindowBackdrop,
 };
 
+use crate::calc_history::CalcHistoryStore;
+use crate::emoji::EmojiPrefsStore;
 use crate::frecency::FrecencyStore;
 use crate::fx::{FX_STALE_SECS, FxBridge, FxRates};
+use crate::prefs::LauncherPrefsStore;
 use crate::search::{AppEntry, BuiltInCommand, LauncherRow};
 use crate::state::{
     LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, MAX_QUERY_CHARS,
 };
 use crate::view::{
-    ActivateRowFn, LAUNCHER_SHADOW_PAD, LAUNCHER_WIDTH, SEARCH_BAR_HEIGHT, render_launcher_padded,
+    ActivateRowFn, LAUNCHER_SHADOW_PAD, LAUNCHER_WIDTH, SEARCH_BAR_HEIGHT,
+    render_launcher_full_padded,
 };
 
 const LAUNCHER_MAX_HEIGHT: f32 = 520.0;
@@ -53,7 +58,11 @@ pub struct LauncherOverlayState {
     bridge: LiveShellBridge,
     platform: Arc<dyn Platform>,
     frecency_path: PathBuf,
+    prefs_path: PathBuf,
+    emoji_prefs_path: PathBuf,
+    calc_history_path: PathBuf,
     fx_path: PathBuf,
+    calendar_updated_unix: u64,
     fx_bridge: FxBridge,
     fx_has_rates: bool,
     fx_updated_unix: u64,
@@ -86,7 +95,7 @@ impl LauncherOverlayState {
         };
         let paths = results.iter().filter_map(|row| match row {
             LauncherRow::App(app) => Some(app.path.clone()),
-            LauncherRow::Math(_) | LauncherRow::Command(_) => None,
+            LauncherRow::Math(_) | LauncherRow::Meeting(_) | LauncherRow::Command(_) => None,
         });
         self.queue_icon_paths(paths);
     }
@@ -115,6 +124,27 @@ impl LauncherOverlayState {
             self.machine
                 .step(LauncherEvent::SetUtcOffset(offset), now_unix),
         );
+        if now_unix.saturating_sub(self.calendar_updated_unix) > 60 {
+            self.start_calendar_refresh(now_unix);
+        }
+    }
+
+    fn start_calendar_refresh(&mut self, now_unix: u64) {
+        self.calendar_updated_unix = now_unix;
+        let Some(handle) = self.handle.get().cloned() else {
+            return;
+        };
+        let platform = Arc::clone(&self.platform);
+        spawn_background("gary-launcher-cal", move || {
+            let snap = platform.calendar_snapshot();
+            handle.update(move |state, tx| {
+                let now = now_unix_secs();
+                drop(state.machine.step(LauncherEvent::SetCalendar(snap), now));
+                if state.machine.is_open() {
+                    tx.instant();
+                }
+            });
+        });
     }
 
     fn start_fx_refresh(&mut self, now_unix: u64, handle: &OverlayHandle<Self>) {
@@ -178,6 +208,7 @@ impl LauncherOverlayState {
             }
         }
         self.apply_effects(effects, tx);
+        tx.instant();
     }
 
     /// Updates the Tinted Glass palette tokens derived from a live theme change.
@@ -204,6 +235,7 @@ impl LauncherOverlayState {
         if let Some(key) = scroll_key {
             tx.scroll_into_view(key);
         }
+        tx.instant();
     }
 
     fn paste_from_clipboard(&mut self, tx: &mut Tx) {
@@ -244,6 +276,37 @@ impl LauncherOverlayState {
                 LauncherEffect::CopyClipboard(text) => {
                     let _ok = self.platform.write_clipboard_text(&text);
                 }
+                LauncherEffect::PasteText(text) => {
+                    let platform = Arc::clone(&self.platform);
+                    spawn_background("gary-launcher-paste", move || {
+                        let _ok = platform.paste_text(&text);
+                    });
+                }
+                LauncherEffect::OpenUrl(url) => {
+                    let platform = Arc::clone(&self.platform);
+                    spawn_background("gary-launcher-url", move || {
+                        if let Err(err) = platform.open_url(&url) {
+                            eprintln!("gary-launcher: open_url {url}: {err}");
+                        }
+                    });
+                }
+                LauncherEffect::RequestCalendarAccess => {
+                    let platform = Arc::clone(&self.platform);
+                    let handle = self.handle.get().cloned();
+                    spawn_background("gary-launcher-cal-auth", move || {
+                        let _state = platform.permissions().request(Permission::Calendars);
+                        let snap = platform.calendar_snapshot();
+                        if let Some(handle) = handle {
+                            handle.update(move |state, tx| {
+                                let now = now_unix_secs();
+                                drop(state.machine.step(LauncherEvent::SetCalendar(snap), now));
+                                if state.machine.is_open() {
+                                    tx.instant();
+                                }
+                            });
+                        }
+                    });
+                }
                 LauncherEffect::LaunchApp { path, .. } => {
                     let platform = Arc::clone(&self.platform);
                     spawn_background("gary-launcher-exec", move || {
@@ -265,12 +328,39 @@ impl LauncherOverlayState {
                 }
                 LauncherEffect::SaveFrecency => {
                     let store = self.machine.frecency().clone();
-                    let path = self.frecency_path.clone();
-                    spawn_background("gary-launcher-save", move || {
-                        if let Err(err) = store.save(&path) {
-                            eprintln!("gary-launcher: save frecency: {err}");
-                        }
-                    });
+                    spawn_save_bg(
+                        "gary-launcher-save",
+                        "frecency",
+                        &self.frecency_path,
+                        move |p| store.save(p),
+                    );
+                }
+                LauncherEffect::SavePrefs => {
+                    let store = self.machine.prefs().clone();
+                    spawn_save_bg(
+                        "gary-launcher-save-prefs",
+                        "prefs",
+                        &self.prefs_path,
+                        move |p| store.save(p),
+                    );
+                }
+                LauncherEffect::SaveEmojiPrefs => {
+                    let store = self.machine.emoji_prefs().clone();
+                    spawn_save_bg(
+                        "gary-launcher-save-emoji",
+                        "emoji prefs",
+                        &self.emoji_prefs_path,
+                        move |p| store.save(p),
+                    );
+                }
+                LauncherEffect::SaveCalcHistory => {
+                    let store = self.machine.calc_history().clone();
+                    spawn_save_bg(
+                        "gary-launcher-save-hist",
+                        "calc history",
+                        &self.calc_history_path,
+                        move |p| store.save(p),
+                    );
                 }
             }
         }
@@ -286,6 +376,9 @@ pub fn attach_launcher_overlay(
 ) -> OverlayHandle<LauncherOverlayState> {
     let paths = bridge.paths();
     let frecency_path = paths.support_dir.join("launcher-frecency.json");
+    let prefs_path = paths.config_dir.join("launcher.json");
+    let emoji_prefs_path = paths.config_dir.join("emoji.json");
+    let calc_history_path = paths.config_dir.join("calc-history.json");
     let fx_path = paths.support_dir.join("launcher-fx.json");
     let platform = bridge.platform();
     let tokens = ThemeTokens::from_theme(&bridge.theme());
@@ -300,6 +393,18 @@ pub fn attach_launcher_overlay(
         .filter(|p| p.ends_with(".app"))
         .collect();
     let mut machine = LauncherMachine::new(Vec::new(), frecency);
+    drop(machine.step(
+        LauncherEvent::SetPrefs(LauncherPrefsStore::load(&prefs_path)),
+        now_unix,
+    ));
+    drop(machine.step(
+        LauncherEvent::SetEmojiPrefs(EmojiPrefsStore::load(&emoji_prefs_path)),
+        now_unix,
+    ));
+    drop(machine.step(
+        LauncherEvent::SetCalcHistory(CalcHistoryStore::load(&calc_history_path, now_unix)),
+        now_unix,
+    ));
     let cached_fx = FxRates::load(&fx_path);
     let fx_has_rates = !cached_fx.rates.is_empty();
     let fx_updated_unix = cached_fx.updated_unix;
@@ -333,7 +438,6 @@ pub fn attach_launcher_overlay(
         if let Some(handle) = activate_slot.get() {
             handle.update(move |state, tx| {
                 state.dispatch(LauncherEvent::SelectIndex(idx), tx);
-                tx.instant();
             });
         }
     });
@@ -374,7 +478,11 @@ pub fn attach_launcher_overlay(
         bridge: bridge.clone(),
         platform,
         frecency_path,
+        prefs_path,
+        emoji_prefs_path,
+        calc_history_path,
         fx_path,
+        calendar_updated_unix: 0,
         fx_bridge: FxBridge::default(),
         fx_has_rates,
         fx_updated_unix,
@@ -394,13 +502,25 @@ pub fn attach_launcher_overlay(
     }
 
     let action_handle = handle.clone();
-    bridge.on_action(move |action| {
-        if action == "gary-launcher:toggle" {
+    bridge.on_action(move |action| match action {
+        "gary-launcher:toggle" => {
             action_handle.update(|state, tx| {
                 state.toggle(tx);
-                tx.instant();
             });
         }
+        "gary-launcher:emoji" => {
+            action_handle.update(|state, tx| {
+                state.dispatch(LauncherEvent::OpenEmojiDirect, tx);
+            });
+        }
+        "gary-launcher:schedule" => {
+            action_handle.update(|state, tx| {
+                let now = now_unix_secs();
+                state.start_calendar_refresh(now);
+                state.dispatch(LauncherEvent::OpenScheduleDirect, tx);
+            });
+        }
+        _ => {}
     });
 
     let theme_handle = handle.clone();
@@ -430,7 +550,6 @@ pub fn attach_launcher_overlay(
                 )
             {
                 state.dispatch(LauncherEvent::Dismiss, tx);
-                tx.instant();
             }
         });
     });
@@ -444,8 +563,15 @@ fn launcher_view(state: &LauncherOverlayState, cx: &mut rune::Cx<LauncherOverlay
         .set((cx.window_size().1 - LAUNCHER_SHADOW_PAD * 2.0).max(SEARCH_BAR_HEIGHT));
     state.queue_missing_icons();
     let icons = state.icon_cache.borrow();
-    render_launcher_padded(
+    render_launcher_full_padded(
         state.machine.phase(),
+        state.machine.sub_view(),
+        state.machine.prefs(),
+        state.machine.emoji_prefs(),
+        state.machine.calc_history(),
+        state.machine.calendar(),
+        now_unix_secs(),
+        state.machine.utc_offset_secs(),
         &state.tokens,
         &icons,
         Some(&state.on_activate),
@@ -458,11 +584,16 @@ enum KeyAction {
     Paste,
 }
 
-fn map_command_char(ch: char) -> Option<KeyAction> {
-    match ch.to_ascii_lowercase() {
-        'a' => Some(KeyAction::Dispatch(LauncherEvent::SelectAll)),
-        'c' => Some(KeyAction::Dispatch(LauncherEvent::CopySelected)),
-        'v' => Some(KeyAction::Paste),
+fn map_command_char(ch: char, shift: bool) -> Option<KeyAction> {
+    match (ch.to_ascii_lowercase(), shift) {
+        ('a', false) => Some(KeyAction::Dispatch(LauncherEvent::SelectAll)),
+        ('c', false) => Some(KeyAction::Dispatch(LauncherEvent::CopySelected)),
+        ('c', true) => Some(KeyAction::Dispatch(LauncherEvent::CopyFullMath)),
+        ('v', false) => Some(KeyAction::Paste),
+        ('f', true) => Some(KeyAction::Dispatch(LauncherEvent::ToggleFavorite)),
+        ('p', true) => Some(KeyAction::Dispatch(LauncherEvent::TogglePinEmoji)),
+        ('t', false) => Some(KeyAction::Dispatch(LauncherEvent::CycleSkinTone)),
+        ('d', false) => Some(KeyAction::Dispatch(LauncherEvent::DeleteHistoryEntry)),
         _ => None,
     }
 }
@@ -492,13 +623,14 @@ fn map_key_action(ev: &KeyEvent) -> Option<KeyAction> {
         Key::Right => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretRight)),
         Key::Home => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretHome)),
         Key::End => Some(KeyAction::Dispatch(LauncherEvent::MoveCaretEnd)),
-        Key::Command(ch) if !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl => {
-            map_command_char(*ch)
-        }
-        Key::Text(s) if ev.mods.cmd && !ev.mods.shift && !ev.mods.alt && !ev.mods.ctrl => {
+        Key::Command(ch) if !ev.mods.alt && !ev.mods.ctrl => map_command_char(*ch, ev.mods.shift),
+        Key::Text(s) if ev.mods.cmd && !ev.mods.alt && !ev.mods.ctrl => {
             let mut chars = s.chars();
             let ch = chars.next()?;
-            chars.next().is_none().then(|| map_command_char(ch))?
+            chars
+                .next()
+                .is_none()
+                .then(|| map_command_char(ch, ev.mods.shift))?
         }
         Key::Text(s) if !ev.mods.cmd && !ev.mods.ctrl => {
             let cleaned: String = s.chars().filter(|ch| !ch.is_control()).collect();
@@ -561,8 +693,30 @@ fn spawn_background(name: &str, job: impl FnOnce() + Send + 'static) {
     }
 }
 
+fn spawn_save_bg(
+    thread_name: &'static str,
+    label: &'static str,
+    path: &std::path::Path,
+    save: impl FnOnce(&std::path::Path) -> Result<(), String> + Send + 'static,
+) {
+    let path = path.to_path_buf();
+    spawn_background(thread_name, move || {
+        if let Err(err) = save(&path) {
+            eprintln!("gary-launcher: save {label}: {err}");
+        }
+    });
+}
+
 fn run_command(cmd: BuiltInCommand, platform: &Arc<dyn Platform>, bridge: &LiveShellBridge) {
     let power = match cmd {
+        BuiltInCommand::EmojiPicker
+        | BuiltInCommand::MySchedule
+        | BuiltInCommand::JoinNextMeeting
+        | BuiltInCommand::CalculatorHistory => None,
+        BuiltInCommand::Camera => {
+            bridge.emit_action("gary-camera:toggle");
+            None
+        }
         BuiltInCommand::LockScreen => Some(PowerAction::Lock),
         BuiltInCommand::Sleep => Some(PowerAction::Sleep),
         BuiltInCommand::Restart => Some(PowerAction::Restart),

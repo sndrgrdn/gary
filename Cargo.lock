@@ -89,6 +89,7 @@ dependencies = [
 name = "gary"
 version = "0.11.0"
 dependencies = [
+ "gary-camera",
  "gary-client",
  "gary-config",
  "gary-core",
@@ -102,6 +103,20 @@ dependencies = [
  "gary-types",
  "garyd-core",
  "serde_json",
+]
+
+[[package]]
+name = "gary-camera"
+version = "0.11.0"
+dependencies = [
+ "gary-config",
+ "gary-shell",
+ "gary-types",
+ "gary-ui",
+ "rune",
+ "serde",
+ "serde_json",
+ "tear-pbt",
 ]
 
 [[package]]
@@ -155,6 +170,7 @@ dependencies = [
 name = "gary-launcher"
 version = "0.11.0"
 dependencies = [
+ "gary-config",
  "gary-shell",
  "gary-types",
  "gary-ui",
@@ -243,6 +259,7 @@ dependencies = [
 name = "gary-tear"
 version = "0.11.0"
 dependencies = [
+ "gary-camera",
  "gary-config",
  "gary-core",
  "gary-equalizer",

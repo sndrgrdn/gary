@@ -2,21 +2,31 @@
 
 use std::cmp::Reverse;
 
+use gary_types::{CalendarEvent, CalendarSnapshot};
 use serde::{Deserialize, Serialize};
 
 use crate::convert::{ConvertContext, eval_conversion};
 use crate::frecency::FrecencyStore;
 use crate::fx::FxRates;
 use crate::math::{MathResult, eval_math};
+use crate::prefs::LauncherPrefsStore;
+use crate::ranker::{fold_text, score_candidate};
 
 /// Maximum number of rows displayed by the launcher for any query.
 pub const MAX_VISIBLE_ROWS: usize = 8;
 
 const MAX_FRECENCY_BOOST: u32 = 5_000;
+const FAVORITE_EMPTY_BOOST: u32 = 10_000;
+const MEETING_LOOKAHEAD_SECS: i64 = 86_400;
 
 /// Built-in system and Gary commands exposed in launcher search.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum BuiltInCommand {
+    EmojiPicker,
+    MySchedule,
+    JoinNextMeeting,
+    CalculatorHistory,
+    Camera,
     LockScreen,
     Sleep,
     Restart,
@@ -33,7 +43,12 @@ pub enum BuiltInCommand {
 
 impl BuiltInCommand {
     /// All built-in commands in canonical order.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 17] = [
+        Self::EmojiPicker,
+        Self::MySchedule,
+        Self::JoinNextMeeting,
+        Self::CalculatorHistory,
+        Self::Camera,
         Self::LockScreen,
         Self::Sleep,
         Self::Restart,
@@ -48,10 +63,24 @@ impl BuiltInCommand {
         Self::QuitGary,
     ];
 
+    /// Commands shown by default on an empty launcher when no favorites or recents exist.
+    pub const FEATURED: [Self; 5] = [
+        Self::EmojiPicker,
+        Self::MySchedule,
+        Self::Camera,
+        Self::SwitchTheme,
+        Self::Equalizer,
+    ];
+
     /// Display title matched by search.
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
+            Self::EmojiPicker => "Emoji & Symbols",
+            Self::MySchedule => "My Schedule",
+            Self::JoinNextMeeting => "Join Next Meeting",
+            Self::CalculatorHistory => "Calculator History",
+            Self::Camera => "Camera",
             Self::LockScreen => "Lock Screen",
             Self::Sleep => "Sleep",
             Self::Restart => "Restart",
@@ -71,6 +100,11 @@ impl BuiltInCommand {
     #[must_use]
     pub const fn subtitle(self) -> &'static str {
         match self {
+            Self::EmojiPicker => "Insert emoji",
+            Self::MySchedule => "Upcoming meetings",
+            Self::JoinNextMeeting => "Open next call link",
+            Self::CalculatorHistory => "Past calculations",
+            Self::Camera => "Webcam preview",
             Self::LockScreen => "Lock macOS session",
             Self::Sleep => "Put Mac to sleep",
             Self::Restart => "Restart this Mac",
@@ -96,6 +130,11 @@ impl BuiltInCommand {
     #[must_use]
     pub const fn confirm_prompt(self) -> &'static str {
         match self {
+            Self::EmojiPicker => "Press Enter to browse emoji",
+            Self::MySchedule => "Press Enter to view schedule",
+            Self::JoinNextMeeting => "Press Enter to join meeting",
+            Self::CalculatorHistory => "Press Enter for history",
+            Self::Camera => "Press Enter to open Camera",
             Self::LockScreen => "Press Enter to lock screen",
             Self::Sleep => "Press Enter to sleep",
             Self::Restart => "Press Enter again to restart",
@@ -111,10 +150,15 @@ impl BuiltInCommand {
         }
     }
 
-    /// Stable key used to record command usage in [`FrecencyStore`].
+    /// Stable key used to record command usage in [`FrecencyStore`] and [`LauncherPrefsStore`].
     #[must_use]
     pub const fn frecency_key(self) -> &'static str {
         match self {
+            Self::EmojiPicker => "cmd:emoji-picker",
+            Self::MySchedule => "cmd:my-schedule",
+            Self::JoinNextMeeting => "cmd:join-next-meeting",
+            Self::CalculatorHistory => "cmd:calculator-history",
+            Self::Camera => "cmd:camera",
             Self::LockScreen => "cmd:lock-screen",
             Self::Sleep => "cmd:sleep",
             Self::Restart => "cmd:restart",
@@ -128,6 +172,12 @@ impl BuiltInCommand {
             Self::ReloadGary => "cmd:reload-gary",
             Self::QuitGary => "cmd:quit-gary",
         }
+    }
+
+    /// Resolves a stored `cmd:*` key back into its [`BuiltInCommand`].
+    #[must_use]
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.frecency_key() == key)
     }
 }
 
@@ -143,8 +193,21 @@ pub struct AppEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LauncherRow {
     Math(MathResult),
+    Meeting(CalendarEvent),
     App(AppEntry),
     Command(BuiltInCommand),
+}
+
+impl LauncherRow {
+    /// Returns the persistent customization key for this row, when pinnable/learnable.
+    #[must_use]
+    pub fn item_key(&self) -> Option<&str> {
+        match self {
+            Self::App(app) => Some(app.path.as_str()),
+            Self::Command(cmd) => Some(cmd.frecency_key()),
+            Self::Math(_) | Self::Meeting(_) => None,
+        }
+    }
 }
 
 struct RankedRow<'a> {
@@ -152,6 +215,18 @@ struct RankedRow<'a> {
     lower_name: String,
     tie_key: &'a str,
     row: LauncherRow,
+}
+
+/// Returns the active or next non-all-day meeting within 24 hours of `now_secs`.
+#[must_use]
+pub fn next_meeting(calendar: &CalendarSnapshot, now_secs: u64) -> Option<&CalendarEvent> {
+    let now = now_secs as i64;
+    let horizon = now.saturating_add(MEETING_LOOKAHEAD_SECS);
+    calendar
+        .events
+        .iter()
+        .filter(|ev| !ev.all_day && ev.end_unix > now && ev.start_unix <= horizon)
+        .min_by_key(|ev| (ev.start_unix, ev.end_unix))
 }
 
 /// Ranks matching apps and built-in commands for `query`, pinning conversions or math at index 0.
@@ -180,41 +255,67 @@ pub fn search_rows_with_context(
     now_secs: u64,
     ctx: &ConvertContext<'_>,
 ) -> Vec<LauncherRow> {
+    let empty_prefs = LauncherPrefsStore::new();
+    let empty_cal = CalendarSnapshot::default();
+    search_rows_with_prefs(
+        query,
+        apps,
+        frecency,
+        &empty_prefs,
+        &empty_cal,
+        now_secs,
+        ctx,
+    )
+}
+
+/// Full launcher search combining ranker, learned terms, aliases, favorites, hidden items, and
+/// empty-state Next Meeting + Favorites + Suggestions.
+#[must_use]
+pub fn search_rows_with_prefs(
+    query: &str,
+    apps: &[AppEntry],
+    frecency: &FrecencyStore,
+    prefs: &LauncherPrefsStore,
+    calendar: &CalendarSnapshot,
+    now_secs: u64,
+    ctx: &ConvertContext<'_>,
+) -> Vec<LauncherRow> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
-        return Vec::new();
+        return empty_state_rows(apps, frecency, prefs, calendar, now_secs);
     }
 
-    let query_lower = trimmed.to_lowercase();
-    let query_chars: Vec<char> = query_lower.chars().collect();
+    let query_folded = fold_text(trimmed);
     let mut ranked = Vec::new();
 
     for app in apps {
-        let name_lower = app.name.to_lowercase();
-        if let Some(base) = fuzzy_score(&query_lower, &query_chars, &name_lower, &app.name) {
-            let boost = frecency.score(&app.path, now_secs).min(MAX_FRECENCY_BOOST);
-            ranked.push(RankedRow {
-                score: base.saturating_add(boost),
-                lower_name: name_lower,
-                tie_key: app.path.as_str(),
-                row: LauncherRow::App(app.clone()),
-            });
+        if let Some(entry) = rank_candidate(
+            &query_folded,
+            &app.name,
+            app.path.as_str(),
+            None,
+            frecency,
+            prefs,
+            now_secs,
+            || LauncherRow::App(app.clone()),
+        ) {
+            ranked.push(entry);
         }
     }
 
     for cmd in BuiltInCommand::ALL {
-        let title = cmd.title();
-        let title_lower = title.to_lowercase();
-        if let Some(base) = fuzzy_score(&query_lower, &query_chars, &title_lower, title) {
-            let boost = frecency
-                .score(cmd.frecency_key(), now_secs)
-                .min(MAX_FRECENCY_BOOST);
-            ranked.push(RankedRow {
-                score: base.saturating_add(boost),
-                lower_name: title_lower,
-                tie_key: cmd.frecency_key(),
-                row: LauncherRow::Command(cmd),
-            });
+        let key = cmd.frecency_key();
+        if let Some(entry) = rank_candidate(
+            &query_folded,
+            cmd.title(),
+            key,
+            Some(cmd.subtitle()),
+            frecency,
+            prefs,
+            now_secs,
+            || LauncherRow::Command(cmd),
+        ) {
+            ranked.push(entry);
         }
     }
 
@@ -236,101 +337,102 @@ pub fn search_rows_with_context(
     out
 }
 
-fn fuzzy_score(
-    query_lower: &str,
-    query_chars: &[char],
-    candidate_lower: &str,
-    candidate_orig: &str,
-) -> Option<u32> {
-    if candidate_lower == query_lower {
-        return Some(100_000);
+#[allow(clippy::too_many_arguments)]
+fn rank_candidate<'a>(
+    query_folded: &str,
+    title: &str,
+    key: &'a str,
+    keywords: Option<&str>,
+    frecency: &FrecencyStore,
+    prefs: &LauncherPrefsStore,
+    now_secs: u64,
+    build: impl FnOnce() -> LauncherRow,
+) -> Option<RankedRow<'a>> {
+    if prefs.is_hidden(key) {
+        return None;
     }
-
-    let cand_len = u32::try_from(candidate_lower.chars().count()).unwrap_or(u32::MAX);
-    let len_penalty = cand_len.min(500);
-
-    if candidate_lower.starts_with(query_lower) {
-        return Some(70_000_u32.saturating_sub(len_penalty));
-    }
-
-    let orig_chars: Vec<char> = candidate_orig.chars().collect();
-    let lower_chars: Vec<char> = candidate_lower.chars().collect();
-    let q_len = query_chars.len();
-
-    if q_len <= lower_chars.len() {
-        for start in 0..=(lower_chars.len() - q_len) {
-            if is_word_boundary(&orig_chars, start)
-                && lower_chars.get(start..start + q_len) == Some(query_chars)
-            {
-                let pos_penalty = u32::try_from(start).unwrap_or(500).min(500);
-                return Some(
-                    40_000_u32
-                        .saturating_sub(pos_penalty)
-                        .saturating_sub(len_penalty),
-                );
-            }
-        }
-    }
-
-    if let Some(byte_idx) = candidate_lower.find(query_lower) {
-        let pos_penalty = u32::try_from(byte_idx).unwrap_or(500).min(500);
-        return Some(
-            20_000_u32
-                .saturating_sub(pos_penalty)
-                .saturating_sub(len_penalty),
-        );
-    }
-
-    let mut q_idx = 0usize;
-    let mut prev_match: Option<usize> = None;
-    let mut bonus = 0_u32;
-    let mut gap_penalty = 0_u32;
-    for (c_idx, &ch) in lower_chars.iter().enumerate() {
-        let Some(&want) = query_chars.get(q_idx) else {
-            break;
-        };
-        if ch == want {
-            if is_word_boundary(&orig_chars, c_idx) {
-                bonus = bonus.saturating_add(40);
-            }
-            if let Some(prev) = prev_match {
-                let gap = c_idx.saturating_sub(prev + 1);
-                if gap == 0 {
-                    bonus = bonus.saturating_add(30);
-                } else {
-                    gap_penalty =
-                        gap_penalty.saturating_add(u32::try_from(gap).unwrap_or(50).min(50));
-                }
-            }
-            prev_match = Some(c_idx);
-            q_idx += 1;
-        }
-    }
-
-    if q_idx == q_len {
-        let score = 5_000_u32
-            .saturating_add(bonus)
-            .saturating_sub(gap_penalty)
-            .saturating_sub(len_penalty)
-            .max(100);
-        Some(score)
+    let base = score_candidate(query_folded, title, prefs.aliases_for(key), keywords);
+    let learned = prefs.learned_boost(query_folded, key, now_secs);
+    let score = base
+        .map(|b| b.saturating_add(learned))
+        .or_else(|| (learned > 0).then_some(learned))?;
+    let boost = frecency.score(key, now_secs).min(MAX_FRECENCY_BOOST);
+    let fav_boost = if prefs.is_favorite(key) {
+        FAVORITE_EMPTY_BOOST
     } else {
-        None
-    }
+        0
+    };
+    Some(RankedRow {
+        score: score.saturating_add(boost).saturating_add(fav_boost),
+        lower_name: fold_text(title),
+        tie_key: key,
+        row: build(),
+    })
 }
 
-fn is_word_boundary(chars: &[char], idx: usize) -> bool {
-    if idx == 0 {
-        return true;
+fn empty_state_rows(
+    apps: &[AppEntry],
+    frecency: &FrecencyStore,
+    prefs: &LauncherPrefsStore,
+    calendar: &CalendarSnapshot,
+    now_secs: u64,
+) -> Vec<LauncherRow> {
+    let mut out = Vec::with_capacity(MAX_VISIBLE_ROWS);
+    let mut used_keys: Vec<String> = Vec::new();
+
+    if let Some(meeting) = next_meeting(calendar, now_secs) {
+        out.push(LauncherRow::Meeting(meeting.clone()));
     }
-    let Some(&prev) = chars.get(idx - 1) else {
-        return false;
-    };
-    let Some(&curr) = chars.get(idx) else {
-        return false;
-    };
-    matches!(prev, ' ' | '-' | '_' | '.' | '/' | ':')
-        || (prev.is_ascii_lowercase() && curr.is_ascii_uppercase())
+
+    for fav_key in &prefs.favorites {
+        if out.len() >= MAX_VISIBLE_ROWS {
+            break;
+        }
+        if prefs.is_hidden(fav_key) {
+            continue;
+        }
+        if let Some(row) = resolve_item_key(fav_key, apps) {
+            used_keys.push(fav_key.clone());
+            out.push(row);
+        }
+    }
+
+    for key in frecency.top_keys(now_secs, MAX_VISIBLE_ROWS * 2) {
+        if out.len() >= MAX_VISIBLE_ROWS {
+            break;
+        }
+        if prefs.is_hidden(&key) || used_keys.iter().any(|u| u == &key) {
+            continue;
+        }
+        if let Some(row) = resolve_item_key(&key, apps) {
+            used_keys.push(key);
+            out.push(row);
+        }
+    }
+
+    if out.iter().all(|r| matches!(r, LauncherRow::Meeting(_))) {
+        for cmd in BuiltInCommand::FEATURED {
+            if out.len() >= MAX_VISIBLE_ROWS {
+                break;
+            }
+            let key = cmd.frecency_key();
+            if !prefs.is_hidden(key) {
+                out.push(LauncherRow::Command(cmd));
+            }
+        }
+    }
+
+    out
+}
+
+fn resolve_item_key(key: &str, apps: &[AppEntry]) -> Option<LauncherRow> {
+    if let Some(cmd) = BuiltInCommand::from_key(key) {
+        return Some(LauncherRow::Command(cmd));
+    }
+    apps.iter()
+        .find(|a| a.path == key)
+        .cloned()
+        .map(LauncherRow::App)
 }
 
 #[cfg(test)]
@@ -394,9 +496,6 @@ mod tests {
 
             prop_assert_eq!(&first, &second);
             prop_assert!(first.len() <= MAX_VISIBLE_ROWS);
-            if query.trim().is_empty() {
-                prop_assert!(first.is_empty());
-            }
         })
         .check();
     }

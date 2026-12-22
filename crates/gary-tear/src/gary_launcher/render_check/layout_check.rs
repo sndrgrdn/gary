@@ -20,7 +20,9 @@ use super::{
     icons_for_results, is_descendant_of, subtree_indices,
 };
 
-const FOOTER_CANDIDATES: [&str; 6] = ["Navigate", "Open", "Confirm", "Reveal", "Copy", "Close"];
+const FOOTER_CANDIDATES: [&str; 9] = [
+    "Navigate", "Open", "Confirm", "Reveal", "Paste", "Pin", "Full", "Copy", "Close",
+];
 
 struct RenderState {
     phase: LauncherPhase,
@@ -162,6 +164,16 @@ fn check_search_bar_geometry(
     assert_near("render-search-w", w, LAUNCHER_WIDTH, SIZE_EPS)?;
     assert_near("render-search-h", h, SEARCH_BAR_HEIGHT, SIZE_EPS)?;
     check_direct_siblings_non_overlap(elements, search_idx, "render-search-sibling-overlap")?;
+    let icon = find_by_key(elements, "launcher.search.icon")
+        .ok_or_else(|| Failure::assert("render-search-icon-missing", query))?;
+    assert_true(
+        icon.rect[2] >= 19.0 && icon.rect[3] >= 19.0,
+        "render-search-icon-size",
+        format!(
+            "search icon {}x{} is smaller than 19pt",
+            icon.rect[2], icon.rect[3]
+        ),
+    )?;
 
     if query.is_empty() {
         let placeholder = find_by_key(elements, "launcher.query.placeholder")
@@ -413,12 +425,19 @@ fn check_open_semantics(
         format!("unexpected launcher.empty for {query:?}"),
     )?;
 
+    let has_meeting = results.iter().any(|r| matches!(r, LauncherRow::Meeting(_)));
     let has_calc = results.iter().any(|r| matches!(r, LauncherRow::Math(_)));
     let has_apps = results.iter().any(|r| matches!(r, LauncherRow::App(_)));
     let has_cmds = results.iter().any(|r| matches!(r, LauncherRow::Command(_)));
+    let app_header = if query.trim().is_empty() {
+        "Favorites & Recent"
+    } else {
+        "Applications"
+    };
     for (present, header) in [
+        (has_meeting, "Next Meeting"),
         (has_calc, "Calculator"),
-        (has_apps, "Applications"),
+        (has_apps, app_header),
         (has_cmds, "Commands"),
     ] {
         if present {
@@ -489,7 +508,9 @@ fn check_open_semantics(
     for (idx, row) in results.iter().enumerate() {
         let row_key = match row {
             LauncherRow::Math(_) => CALC_ROW_KEY.to_owned(),
-            LauncherRow::App(_) | LauncherRow::Command(_) => result_row_key(idx),
+            LauncherRow::Meeting(_) | LauncherRow::App(_) | LauncherRow::Command(_) => {
+                result_row_key(idx)
+            }
         };
         check_row_geometry(elements, &row_key, idx, selected)?;
         match row {
@@ -499,6 +520,14 @@ fn check_open_semantics(
                     &row_key,
                     &math_res.display,
                     "render-math-display-not-cut",
+                )?;
+            }
+            LauncherRow::Meeting(ev) => {
+                assert_subtree_text_not_cut(
+                    elements,
+                    &row_key,
+                    &ev.title,
+                    "render-meeting-title-not-cut",
                 )?;
             }
             LauncherRow::App(app) => {
@@ -620,7 +649,7 @@ pub(super) fn check_rendered_frame_with(
                     elements, surface, query, *selection,
                 ));
 
-                if query.trim().is_empty() {
+                if query.trim().is_empty() && results.is_empty() {
                     rec(assert_near(
                         "render-blank-surface-h",
                         sh,
@@ -653,11 +682,13 @@ pub(super) fn check_rendered_frame_with(
                         ));
                     }
                 } else {
-                    rec(assert_true(
-                        count_by_key(elements, "launcher.query.placeholder") == 0,
-                        "render-nonempty-no-placeholder",
-                        "non-empty query rendered placeholder",
-                    ));
+                    if !query.is_empty() {
+                        rec(assert_true(
+                            count_by_key(elements, "launcher.query.placeholder") == 0,
+                            "render-nonempty-no-placeholder",
+                            "non-empty query rendered placeholder",
+                        ));
+                    }
                     rec(assert_true(
                         count_by_key(elements, "launcher.search.hairline") == 1,
                         "render-nonempty-hairline",

@@ -5,6 +5,7 @@
 mod daemon_core;
 mod gary_audio;
 mod gary_bluetooth;
+mod gary_camera;
 mod gary_clock;
 mod gary_equalizer;
 mod gary_indicators;
@@ -38,6 +39,7 @@ fn main() {
         Box::new(shell_driver::ShellDriverTest),
         Box::new(gary_audio::GaryAudioTest),
         Box::new(gary_bluetooth::GaryBluetoothTest),
+        Box::new(gary_camera::GaryCameraTest),
         Box::new(gary_clock::GaryClockTest),
         Box::new(gary_equalizer::GaryEqualizerTest),
         Box::new(gary_indicators::GaryIndicatorsTest),

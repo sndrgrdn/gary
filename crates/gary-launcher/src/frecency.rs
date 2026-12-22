@@ -2,18 +2,14 @@
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_types::{InvariantViolation, ensure};
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of entries retained in [`FrecencyStore`].
 pub const MAX_FRECENCY_ENTRIES: usize = 512;
-
-static NEXT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Usage count and last-used timestamp for one launcher item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,7 +121,7 @@ impl FrecencyStore {
 
     /// Atomically persists the store as JSON to `path`, creating parent directories as needed.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        write_json_atomic(path, self, "frecency.json")
+        gary_config::atomic::write_json_atomic(path, self).map_err(|e| e.to_string())
     }
 
     /// Verifies cap, non-empty key, and non-zero count invariants.
@@ -171,53 +167,6 @@ impl FrecencyStore {
             self.entries.remove(&victim);
         }
     }
-}
-
-pub(crate) fn write_json_atomic<T: Serialize + ?Sized>(
-    path: &Path,
-    value: &T,
-    default_name: &str,
-) -> Result<(), String> {
-    write_tmp_atomic(path, default_name, &mut |file| {
-        serde_json::to_writer(file, value).map_err(|e| e.to_string())
-    })
-}
-
-fn write_tmp_atomic(
-    path: &Path,
-    default_name: &str,
-    write: &mut dyn FnMut(&mut fs::File) -> Result<(), String>,
-) -> Result<(), String> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or(default_name);
-    let seq = NEXT_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
-
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&tmp_path)
-        .map_err(|e| e.to_string())?;
-    let write_result = write(&mut file)
-        .and_then(|()| file.flush().map_err(|e| e.to_string()))
-        .and_then(|()| file.sync_all().map_err(|e| e.to_string()));
-    if let Err(err) = write_result {
-        drop(file);
-        drop(fs::remove_file(&tmp_path));
-        return Err(err);
-    }
-    drop(file);
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        drop(fs::remove_file(&tmp_path));
-        return Err(err.to_string());
-    }
-    Ok(())
 }
 
 fn entry_score(entry: &FrecencyEntry, now_secs: u64) -> u32 {

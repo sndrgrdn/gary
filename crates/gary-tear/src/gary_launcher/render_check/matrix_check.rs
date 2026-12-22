@@ -129,6 +129,234 @@ fn render_click_view(state: &ClickState, _cx: &mut rune::Cx<ClickState>) -> El {
         )))
 }
 
+fn check_subviews_layout(tokens: &ThemeTokens) -> Result<(), Failure> {
+    use gary_launcher::{
+        CalcHistoryStore, EmojiPrefsStore, LAUNCHER_SHADOW_PAD, LAUNCHER_WIDTH, QuerySelection,
+        render_calc_history_view, render_emoji_view, render_schedule_view,
+    };
+    use gary_types::{CalendarEvent, CalendarSnapshot, PermissionState};
+    use rune::render::cpu_boot::attach_text;
+    use rune::{El, Env, Runtime};
+
+    use crate::ui_check::SCALE;
+
+    let w = LAUNCHER_WIDTH + LAUNCHER_SHADOW_PAD * 2.0;
+    let h = 520.0;
+
+    struct EmojiSt {
+        prefs: EmojiPrefsStore,
+        tokens: ThemeTokens,
+    }
+    fn emoji_v(st: &EmojiSt, _cx: &mut rune::Cx<EmojiSt>) -> El {
+        col()
+            .w_full()
+            .h_full()
+            .items_start()
+            .child(render_emoji_view(
+                "",
+                QuerySelection::Caret(0),
+                0,
+                &st.prefs,
+                &st.tokens,
+                None,
+            ))
+    }
+
+    let mut emoji_prefs = EmojiPrefsStore::new();
+    let _ = emoji_prefs.toggle_pin("🚀");
+    emoji_prefs.record_recent("🔥");
+    let mut rt_emoji = Runtime::new(
+        EmojiSt {
+            prefs: emoji_prefs,
+            tokens: *tokens,
+        },
+        emoji_v,
+        (w, h),
+        Env::new(true, SCALE),
+    );
+    attach_text(&mut rt_emoji.text.atlas);
+    rt_emoji.settle_all();
+    let _ = rt_emoji.frame(0.0);
+    let emoji_els = rt_emoji.elements();
+    let surface = emoji_els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("launcher.surface"))
+        .ok_or_else(|| Failure::assert("emoji-surface-missing", "no surface"))?;
+    assert_true(
+        (surface.rect[2] - LAUNCHER_WIDTH).abs() <= 1.0,
+        "emoji-surface-width",
+        format!("w={}", surface.rect[2]),
+    )?;
+    for el in &emoji_els {
+        if el.text_cut {
+            return Err(Failure::assert(
+                "emoji-text-cut",
+                format!("key={:?}", el.key),
+            ));
+        }
+    }
+
+    struct SchedSt {
+        cal: CalendarSnapshot,
+        tokens: ThemeTokens,
+    }
+    fn sched_v(st: &SchedSt, _cx: &mut rune::Cx<SchedSt>) -> El {
+        col()
+            .w_full()
+            .h_full()
+            .items_start()
+            .child(render_schedule_view(
+                "",
+                QuerySelection::Caret(0),
+                0,
+                &st.cal,
+                BASE_NOW_UNIX,
+                0,
+                &st.tokens,
+                None,
+            ))
+    }
+
+    let cal = CalendarSnapshot {
+        permission: PermissionState::Granted,
+        events: vec![CalendarEvent {
+            id: "ev-1".to_owned(),
+            title: "Design Sync".to_owned(),
+            calendar_name: "Work".to_owned(),
+            calendar_color: Some([90, 150, 255]),
+            start_unix: (BASE_NOW_UNIX as i64) + 1_200,
+            end_unix: (BASE_NOW_UNIX as i64) + 3_000,
+            all_day: false,
+            location: None,
+            meeting_url: Some("https://meet.google.com/abc-defg-hij".to_owned()),
+        }],
+    };
+    let mut rt_sched = Runtime::new(
+        SchedSt {
+            cal,
+            tokens: *tokens,
+        },
+        sched_v,
+        (w, h),
+        Env::new(true, SCALE),
+    );
+    attach_text(&mut rt_sched.text.atlas);
+    rt_sched.settle_all();
+    let _ = rt_sched.frame(0.0);
+    let sched_els = rt_sched.elements();
+    let sched_surface = sched_els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("launcher.surface"))
+        .ok_or_else(|| Failure::assert("schedule-surface-missing", "no surface"))?;
+    assert_true(
+        (sched_surface.rect[2] - LAUNCHER_WIDTH).abs() <= 1.0,
+        "schedule-surface-width",
+        format!("w={}", sched_surface.rect[2]),
+    )?;
+    for el in &sched_els {
+        if el.text_cut {
+            return Err(Failure::assert(
+                "schedule-text-cut",
+                format!("key={:?}", el.key),
+            ));
+        }
+    }
+
+    let mut rt_sched_denied = Runtime::new(
+        SchedSt {
+            cal: CalendarSnapshot {
+                permission: PermissionState::NotDetermined,
+                events: Vec::new(),
+            },
+            tokens: *tokens,
+        },
+        sched_v,
+        (w, h),
+        Env::new(true, SCALE),
+    );
+    attach_text(&mut rt_sched_denied.text.atlas);
+    rt_sched_denied.settle_all();
+    let _ = rt_sched_denied.frame(0.0);
+    let denied_els = rt_sched_denied.elements();
+    let denied_surface = denied_els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("launcher.surface"))
+        .ok_or_else(|| Failure::assert("schedule-denied-surface-missing", "no surface"))?;
+    assert_true(
+        (denied_surface.rect[2] - LAUNCHER_WIDTH).abs() <= 1.0,
+        "schedule-denied-surface-width",
+        format!("w={}", denied_surface.rect[2]),
+    )?;
+    assert_true(
+        denied_els
+            .iter()
+            .any(|e| e.key.as_deref() == Some("launcher.schedule.grant")),
+        "schedule-denied-grant-missing",
+        "expected grant button",
+    )?;
+    for el in &denied_els {
+        if el.text_cut {
+            return Err(Failure::assert(
+                "schedule-denied-text-cut",
+                format!("key={:?}", el.key),
+            ));
+        }
+    }
+
+    struct HistSt {
+        hist: CalcHistoryStore,
+        tokens: ThemeTokens,
+    }
+    fn hist_v(st: &HistSt, _cx: &mut rune::Cx<HistSt>) -> El {
+        col()
+            .w_full()
+            .h_full()
+            .items_start()
+            .child(render_calc_history_view(
+                "",
+                QuerySelection::Caret(0),
+                0,
+                &st.hist,
+                &st.tokens,
+                None,
+            ))
+    }
+
+    let mut hist = CalcHistoryStore::new();
+    hist.record("sin(30°)", "0.5", "0.5", BASE_NOW_UNIX);
+    let mut rt_hist = Runtime::new(
+        HistSt {
+            hist,
+            tokens: *tokens,
+        },
+        hist_v,
+        (w, h),
+        Env::new(true, SCALE),
+    );
+    attach_text(&mut rt_hist.text.atlas);
+    rt_hist.settle_all();
+    let _ = rt_hist.frame(0.0);
+    let hist_els = rt_hist.elements();
+    let hist_surface = hist_els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("launcher.surface"))
+        .ok_or_else(|| Failure::assert("calc-history-surface-missing", "no surface"))?;
+    assert_true(
+        (hist_surface.rect[2] - LAUNCHER_WIDTH).abs() <= 1.0,
+        "calc-history-surface-width",
+        format!("w={}", hist_surface.rect[2]),
+    )?;
+    for el in &hist_els {
+        if el.text_cut {
+            return Err(Failure::assert(
+                "calc-history-text-cut",
+                format!("key={:?}", el.key),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn check_interactive_callback(tokens: &ThemeTokens) -> Result<(), Failure> {
     let clicked = Arc::new(AtomicUsize::new(usize::MAX));
     let clicked_cb = Arc::clone(&clicked);
@@ -208,7 +436,10 @@ pub(super) fn check_layout_matrix(theme_name: &str, tokens: &ThemeTokens) -> Res
     let calc_h = surface_height(machine.phase(), tokens, &icons)?;
     drop(machine.step(LauncherEvent::SetQuery("safari".to_owned()), BASE_NOW_UNIX));
     let app_h = surface_height(machine.phase(), tokens, &icons)?;
-    drop(machine.step(LauncherEvent::SetQuery("sleep".to_owned()), BASE_NOW_UNIX));
+    drop(machine.step(
+        LauncherEvent::SetQuery("lock screen".to_owned()),
+        BASE_NOW_UNIX,
+    ));
     let cmd_h = surface_height(machine.phase(), tokens, &icons)?;
     record(
         "height_calc_eq_app",
@@ -356,6 +587,7 @@ pub(super) fn check_layout_matrix(theme_name: &str, tokens: &ThemeTokens) -> Res
         }
     }
 
+    record("subviews_layout", check_subviews_layout(tokens));
     record("interactive_callback", check_interactive_callback(tokens));
     if !errors.is_empty() {
         return Err(Failure::assert("layout-matrix", errors.join("\n")));

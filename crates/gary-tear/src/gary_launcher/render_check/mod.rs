@@ -182,15 +182,24 @@ pub(super) fn expected_footer_hints(
         return vec![("Esc", "Close")];
     }
     let mut hints = vec![("↑↓", "Navigate")];
-    let primary = match results.get(selected) {
+    let sel = results.get(selected);
+    let primary = match sel {
         Some(LauncherRow::Command(cmd)) if confirming == Some(*cmd) => ("↩", "Confirm"),
+        Some(LauncherRow::Meeting(_)) => ("↩", "Join"),
+        Some(LauncherRow::Math(_)) => ("↩", "Copy"),
         _ => ("↩", "Open"),
     };
     hints.push(primary);
-    if matches!(results.get(selected), Some(LauncherRow::App(_))) {
-        hints.push(("⌘↩", "Reveal"));
+    match sel {
+        Some(LauncherRow::App(_)) => hints.push(("⌘↩", "Reveal")),
+        Some(LauncherRow::Math(_)) => hints.push(("⌘↩", "Paste")),
+        _ => hints.push(("⌘⇧F", "Pin")),
     }
-    hints.push(("⌘C", "Copy"));
+    if matches!(sel, Some(LauncherRow::Math(_))) {
+        hints.push(("⌘⇧C", "Full"));
+    } else {
+        hints.push(("⌘C", "Copy"));
+    }
     hints.push(("Esc", "Close"));
     hints
 }

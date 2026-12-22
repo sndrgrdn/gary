@@ -10,8 +10,6 @@ use std::thread::{self, JoinHandle};
 
 use serde::{Deserialize, Serialize};
 
-use crate::frecency::write_json_atomic;
-
 /// Duration in seconds after which cached exchange rates are considered stale (12 hours).
 pub const FX_STALE_SECS: u64 = 43_200;
 
@@ -95,7 +93,7 @@ impl FxRates {
 
     /// Atomically persists the cached rates to `path`, creating parent directories as needed.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        write_json_atomic(path, self, "fx-rates.json")
+        gary_config::atomic::write_json_atomic(path, self).map_err(|e| e.to_string())
     }
 
     /// Returns `true` when rates are empty or older than 12 hours (`43_200` seconds).

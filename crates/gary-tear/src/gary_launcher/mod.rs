@@ -2,158 +2,33 @@
 
 mod actions;
 mod edit_ref;
+mod helpers;
 mod render_check;
 
 use std::collections::BTreeMap;
-use std::fmt::Debug;
-use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use gary_launcher::{
     BuiltInCommand, FrecencyStore, FxRates, LauncherEffect, LauncherEvent, LauncherMachine,
-    LauncherPhase, LauncherRow, MAX_QUERY_CHARS, MAX_VISIBLE_ROWS, MathResult, QuerySelection,
+    LauncherPhase, LauncherRow, LauncherSubView, MAX_QUERY_CHARS, MAX_VISIBLE_ROWS, QuerySelection,
 };
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
-use gary_types::{AwakeMode, Platform, PowerAction};
+use gary_types::{AwakeMode, Permission, Platform, PowerAction};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
+use crate::ui_check::assert_true;
 use actions::{AppsPreset, LauncherAction, apps_for_preset, launcher_choices};
 use edit_ref::{apply_ref_edit, check_selection_invariant, expected_copy_value, truncate_chars};
+use helpers::{
+    RefPhase, StepSnapshot, TempDir, assert_math, confirm_on_submit, expect_eq, utc_label,
+    wrap_index,
+};
 use render_check::{RenderCtx, check_render_matrix_once, check_rendered_frame};
 
 const BASE_NOW_UNIX: u64 = 1_700_000_000;
 const STEP_SECS: u64 = 10;
 const SAMPLE_FX_JSON: &str = r#"{"base":"EUR","rates":{"USD":1.10,"GBP":0.85,"JPY":165.0}}"#;
-
-static NEXT_TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new() -> Result<Self, Failure> {
-        let seq = NEXT_TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("gary-tear-launcher-{}-{seq}", std::process::id()));
-        drop(fs::remove_dir_all(&dir));
-        fs::create_dir_all(&dir).map_err(|e| Failure::assert("tempdir-create", e.to_string()))?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        drop(fs::remove_dir_all(&self.0));
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum RefPhase {
-    Hidden,
-    Open {
-        query: String,
-        selection: QuerySelection,
-        selected: usize,
-        confirming: Option<BuiltInCommand>,
-    },
-}
-
-struct StepSnapshot {
-    open: bool,
-    selected: usize,
-    confirming: Option<BuiltInCommand>,
-    results: Vec<LauncherRow>,
-}
-
-impl StepSnapshot {
-    fn from_phase(phase: &LauncherPhase) -> Self {
-        match phase {
-            LauncherPhase::Hidden => Self {
-                open: false,
-                selected: 0,
-                confirming: None,
-                results: Vec::new(),
-            },
-            LauncherPhase::Open {
-                selected,
-                confirming,
-                results,
-                ..
-            } => Self {
-                open: true,
-                selected: *selected,
-                confirming: *confirming,
-                results: results.clone(),
-            },
-        }
-    }
-}
-
-fn wrap_index(selected: usize, delta: i32, len: usize) -> usize {
-    if len == 0 {
-        return 0;
-    }
-    let len_i64 = i64::try_from(len).unwrap_or(1);
-    let sel_i64 = i64::try_from(selected).unwrap_or(0);
-    usize::try_from((sel_i64 + i64::from(delta)).rem_euclid(len_i64)).unwrap_or(0)
-}
-
-fn utc_label(offset_secs: i32) -> String {
-    if offset_secs == 0 {
-        return "UTC".to_owned();
-    }
-    let sign = if offset_secs >= 0 { '+' } else { '-' };
-    let mins = offset_secs.unsigned_abs() / 60;
-    format!("UTC{sign}{:02}:{:02}", mins / 60, mins % 60)
-}
-
-fn expect_eq<T: PartialEq + Debug>(check: &str, want: &T, got: &T) -> Result<(), Failure> {
-    if want == got {
-        Ok(())
-    } else {
-        Err(Failure::mismatch(
-            check,
-            format!("{want:?}"),
-            format!("{got:?}"),
-        ))
-    }
-}
-
-use crate::ui_check::assert_true;
-
-fn assert_math(
-    check: &str,
-    actual: Option<&MathResult>,
-    want: &str,
-    suffix: bool,
-) -> Result<(), Failure> {
-    let ok = actual.is_some_and(|r| {
-        if suffix {
-            r.display.ends_with(want)
-        } else {
-            r.display == want
-        }
-    });
-    if ok {
-        Ok(())
-    } else {
-        Err(Failure::mismatch(check, want, format!("{actual:?}")))
-    }
-}
-
-fn confirm_on_submit(
-    selected: usize,
-    confirming: &mut Option<BuiltInCommand>,
-    results: &[LauncherRow],
-) {
-    if let Some(LauncherRow::Command(cmd)) = results.get(selected)
-        && cmd.needs_confirm()
-        && *confirming != Some(*cmd)
-    {
-        *confirming = Some(*cmd);
-    }
-}
 
 pub struct LauncherApp {
     tempdir: TempDir,
@@ -167,6 +42,7 @@ pub struct LauncherApp {
     fx_loaded: bool,
     utc_offset: i32,
     phase: RefPhase,
+    sub_view: LauncherSubView,
     awake: AwakeMode,
     frecency_counts: BTreeMap<String, u32>,
     last_clipboard: Option<String>,
@@ -199,6 +75,7 @@ impl LauncherApp {
             fx_loaded: false,
             utc_offset: 0,
             phase: RefPhase::Hidden,
+            sub_view: LauncherSubView::Root,
             awake: AwakeMode::Off,
             frecency_counts: BTreeMap::new(),
             last_clipboard: None,
@@ -250,7 +127,12 @@ impl LauncherApp {
                 muts.push(FakeMutation::StayAwake(mode));
             }
             BuiltInCommand::ReloadGary => self.reloads += 1,
-            BuiltInCommand::SwitchTheme
+            BuiltInCommand::EmojiPicker
+            | BuiltInCommand::MySchedule
+            | BuiltInCommand::JoinNextMeeting
+            | BuiltInCommand::CalculatorHistory
+            | BuiltInCommand::Camera
+            | BuiltInCommand::SwitchTheme
             | BuiltInCommand::NextWallpaper
             | BuiltInCommand::Equalizer => {}
             BuiltInCommand::QuitGary => self.quits += 1,
@@ -263,6 +145,7 @@ impl LauncherApp {
         for effect in effects {
             match effect {
                 LauncherEffect::Show => {
+                    self.sub_view = LauncherSubView::Root;
                     self.phase = RefPhase::Open {
                         query: String::new(),
                         selection: QuerySelection::Caret(0),
@@ -270,7 +153,10 @@ impl LauncherApp {
                         confirming: None,
                     };
                 }
-                LauncherEffect::Hide => self.phase = RefPhase::Hidden,
+                LauncherEffect::Hide => {
+                    self.sub_view = LauncherSubView::Root;
+                    self.phase = RefPhase::Hidden;
+                }
                 LauncherEffect::CopyClipboard(text) => {
                     assert_true(
                         self.fake.write_clipboard_text(text),
@@ -299,12 +185,42 @@ impl LauncherApp {
                     .frecency()
                     .save(&self.frecency_path)
                     .map_err(|e| Failure::assert("save-frecency", e))?,
+                LauncherEffect::SavePrefs
+                | LauncherEffect::SaveEmojiPrefs
+                | LauncherEffect::SaveCalcHistory => {}
+                LauncherEffect::PasteText(text) => {
+                    let _ = self.fake.paste_text(text);
+                    muts.push(FakeMutation::PasteText(text.clone()));
+                }
+                LauncherEffect::OpenUrl(url) => {
+                    self.fake
+                        .open_url(url)
+                        .map_err(|e| Failure::assert("open-url", e))?;
+                    muts.push(FakeMutation::OpenUrl(url.clone()));
+                }
+                LauncherEffect::RequestCalendarAccess => {
+                    let _ = self.fake.permissions().request(Permission::Calendars);
+                    muts.push(FakeMutation::RequestPermission(Permission::Calendars));
+                }
             }
         }
         Ok(muts)
     }
 
     fn advance_ref_phase(&mut self, event: &LauncherEvent, prev: &StepSnapshot) {
+        if matches!(event, LauncherEvent::Dismiss)
+            && prev.open
+            && prev.sub_view != LauncherSubView::Root
+        {
+            self.sub_view = LauncherSubView::Root;
+            self.phase = RefPhase::Open {
+                query: String::new(),
+                selection: QuerySelection::Caret(0),
+                selected: 0,
+                confirming: None,
+            };
+            return;
+        }
         let RefPhase::Open {
             query,
             selection,
@@ -314,6 +230,15 @@ impl LauncherApp {
         else {
             return;
         };
+        if prev.sub_view != LauncherSubView::Root {
+            if let Some(changed) = apply_ref_edit(event, query, selection)
+                && changed
+            {
+                *selected = 0;
+                *confirming = None;
+            }
+            return;
+        }
         if let Some(changed) = apply_ref_edit(event, query, selection) {
             if changed {
                 *selected = 0;
@@ -321,6 +246,14 @@ impl LauncherApp {
             }
             return;
         }
+        let subview_for_cmd = |cmd: BuiltInCommand| match cmd {
+            BuiltInCommand::EmojiPicker => Some(LauncherSubView::Emoji),
+            BuiltInCommand::MySchedule | BuiltInCommand::JoinNextMeeting => {
+                Some(LauncherSubView::Schedule)
+            }
+            BuiltInCommand::CalculatorHistory => Some(LauncherSubView::CalcHistory),
+            _ => None,
+        };
         match event {
             LauncherEvent::SetQuery(q) => {
                 let bounded = truncate_chars(q, MAX_QUERY_CHARS);
@@ -335,10 +268,32 @@ impl LauncherApp {
                 *confirming = None;
             }
             LauncherEvent::SelectIndex(idx) if *idx < prev.results.len() => {
-                *selected = *idx;
-                confirm_on_submit(*selected, confirming, &prev.results);
+                if let Some(LauncherRow::Command(cmd)) = prev.results.get(*idx)
+                    && let Some(sv) = subview_for_cmd(*cmd)
+                {
+                    self.sub_view = sv;
+                    query.clear();
+                    *selection = QuerySelection::Caret(0);
+                    *selected = 0;
+                    *confirming = None;
+                } else {
+                    *selected = *idx;
+                    confirm_on_submit(*selected, confirming, &prev.results);
+                }
             }
-            LauncherEvent::Submit => confirm_on_submit(*selected, confirming, &prev.results),
+            LauncherEvent::Submit => {
+                if let Some(LauncherRow::Command(cmd)) = prev.results.get(*selected)
+                    && let Some(sv) = subview_for_cmd(*cmd)
+                {
+                    self.sub_view = sv;
+                    query.clear();
+                    *selection = QuerySelection::Caret(0);
+                    *selected = 0;
+                    *confirming = None;
+                } else {
+                    confirm_on_submit(*selected, confirming, &prev.results);
+                }
+            }
             LauncherEvent::SetApps(_)
             | LauncherEvent::SetFxRates(_)
             | LauncherEvent::SetUtcOffset(_) => {
@@ -364,10 +319,10 @@ impl LauncherApp {
         };
         let math = results.first().and_then(|row| match row {
             LauncherRow::Math(m) => Some(m),
-            LauncherRow::App(_) | LauncherRow::Command(_) => None,
+            LauncherRow::Meeting(_) | LauncherRow::App(_) | LauncherRow::Command(_) => None,
         });
         match query.as_str() {
-            "" | "   \t " => assert_true(results.is_empty(), "blank-query-results", "non-empty")?,
+            "" | "   \t " => {}
             "1" => assert_true(
                 math.is_none(),
                 "plain-digit-not-math",
@@ -376,6 +331,12 @@ impl LauncherApp {
             "0.1 + 0.2" => assert_math("math-add", math, "0.3", false)?,
             "15% of 240" => assert_math("math-percent", math, "36", false)?,
             "2^10" => assert_math("math-pow", math, "1024", false)?,
+            "sin(30°)" => assert_math("math-sin-deg", math, "0.5", false)?,
+            "20% off 50" => assert_math("math-pct-off", math, "40", false)?,
+            "$30 + 20%" => assert_math("math-currency-pct", math, "$36", false)?,
+            "5 ft 3 in to cm" => assert_math("unit-mixed", math, "160.02 cm", false)?,
+            "60 mph * 2 h" => assert_math("unit-mul", math, "120 mi", false)?,
+            "40 hours in work days" => assert_math("unit-work-days", math, "5 work days", false)?,
             "100 km to mi" => assert_math("unit-km-mi", math, "62.1371 mi", false)?,
             "0 c to f" => assert_math("unit-c-f", math, "32 °F", false)?,
             "255 to hex" => assert_math("base-hex", math, "0xFF", false)?,
@@ -440,7 +401,11 @@ impl LauncherApp {
         }
         if let LauncherEvent::Submit = event
             && prev.open
+            && prev.sub_view == LauncherSubView::Root
             && let Some(LauncherRow::Command(cmd)) = prev.results.get(prev.selected)
+            && *cmd != BuiltInCommand::EmojiPicker
+            && *cmd != BuiltInCommand::MySchedule
+            && *cmd != BuiltInCommand::CalculatorHistory
             && cmd.needs_confirm()
             && prev.confirming != Some(*cmd)
         {
@@ -451,6 +416,7 @@ impl LauncherApp {
         }
         if let LauncherEvent::RevealSelected = event
             && prev.open
+            && prev.sub_view == LauncherSubView::Root
         {
             let want = matches!(prev.results.get(prev.selected), Some(LauncherRow::App(_)));
             let got = effects
@@ -460,6 +426,7 @@ impl LauncherApp {
         }
         if let LauncherEvent::CopySelected = event
             && prev.open
+            && prev.sub_view == LauncherSubView::Root
         {
             let want = prev.results.get(prev.selected).map(expected_copy_value);
             let got = effects.iter().find_map(|e| match e {
@@ -475,16 +442,18 @@ impl LauncherApp {
                 )?;
             }
         }
-        self.check_query_expectations()?;
-        check_rendered_frame(
-            self.machine.phase(),
-            RenderCtx {
-                now_unix: self.last_eval_unix,
-                utc_offset_secs: self.utc_offset,
-                fx_loaded: self.fx_loaded,
-                apps_preset: self.apps_preset,
-            },
-        )?;
+        if self.machine.sub_view() == LauncherSubView::Root {
+            self.check_query_expectations()?;
+            check_rendered_frame(
+                self.machine.phase(),
+                RenderCtx {
+                    now_unix: self.last_eval_unix,
+                    utc_offset_secs: self.utc_offset,
+                    fx_loaded: self.fx_loaded,
+                    apps_preset: self.apps_preset,
+                },
+            )?;
+        }
         self.check_state()
     }
 
@@ -505,6 +474,7 @@ impl LauncherApp {
             &self.utc_offset,
             &self.machine.utc_offset_secs(),
         )?;
+        expect_eq("sub-view", &self.sub_view, &self.machine.sub_view())?;
         match (&self.phase, self.machine.phase()) {
             (RefPhase::Hidden, LauncherPhase::Hidden) => {}
             (
@@ -524,15 +494,19 @@ impl LauncherApp {
             ) => {
                 check_selection_invariant(query, *selection)?;
                 assert_true(results.len() <= MAX_VISIBLE_ROWS, "results-cap", "over cap")?;
-                assert_true(
-                    !query.trim().is_empty() || results.is_empty(),
-                    "blank-query",
-                    "non-empty",
-                )?;
-                expect_eq("query", wq, query)?;
-                expect_eq("selection", wsel, selection)?;
-                expect_eq("selected", ws, selected)?;
-                expect_eq("confirming", wc, confirming)?;
+                if self.sub_view == LauncherSubView::Root {
+                    if query.trim().is_empty() {
+                        assert_true(
+                            !results.iter().any(|r| matches!(r, LauncherRow::Math(_))),
+                            "blank-query-no-math",
+                            "blank query must not return math",
+                        )?;
+                    }
+                    expect_eq("query", wq, query)?;
+                    expect_eq("selection", wsel, selection)?;
+                    expect_eq("selected", ws, selected)?;
+                    expect_eq("confirming", wc, confirming)?;
+                }
             }
             (want, got) => {
                 return Err(Failure::mismatch(
@@ -551,7 +525,7 @@ impl LauncherApp {
             LauncherPhase::Open { query, .. } => Some(query.clone()),
             LauncherPhase::Hidden => None,
         };
-        let prev = StepSnapshot::from_phase(self.machine.phase());
+        let prev = StepSnapshot::from_phase(self.machine.phase(), self.machine.sub_view());
         let effects = self.machine.step(event.clone(), self.now_unix);
         let reevaluated = matches!(
             event,

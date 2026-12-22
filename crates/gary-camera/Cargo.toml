@@ -1,0 +1,23 @@
+[package]
+name = "gary-camera"
+description = "Webcam previewer Gary App (live AVFoundation preview, mirroring, camera switching, copy/save photo)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-config = { workspace = true }
+gary-shell = { workspace = true }
+gary-types = { workspace = true }
+gary-ui = { workspace = true }
+rune = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tear-pbt = { workspace = true }
+
+[lints]
+workspace = true

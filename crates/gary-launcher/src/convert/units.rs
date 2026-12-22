@@ -6,7 +6,7 @@ use super::{eval_amount_expr, split_last_token};
 use crate::math::{MathResult, format_math_value};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Family {
+pub(super) enum Family {
     Length,
     Mass,
     Temp,
@@ -15,16 +15,20 @@ enum Family {
     Speed,
     Time,
     Data,
+    Energy,
+    Power,
+    Pressure,
+    Frequency,
     Css,
     Angle,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct UnitDef {
-    alias: &'static str,
-    family: Family,
-    label: &'static str,
-    factor: f64,
+pub(super) struct UnitDef {
+    pub(super) alias: &'static str,
+    pub(super) family: Family,
+    pub(super) label: &'static str,
+    pub(super) factor: f64,
 }
 
 const fn unit(alias: &'static str, family: Family, label: &'static str, factor: f64) -> UnitDef {
@@ -118,12 +122,77 @@ const UNITS: &[UnitDef] = &[
     unit("h", Family::Time, "h", 3_600.0),
     unit("hr", Family::Time, "h", 3_600.0),
     unit("hour", Family::Time, "h", 3_600.0),
+    unit("hours", Family::Time, "h", 3_600.0),
+    unit("mins", Family::Time, "min", 60.0),
+    unit("minute", Family::Time, "min", 60.0),
+    unit("minutes", Family::Time, "min", 60.0),
+    unit("secs", Family::Time, "s", 1.0),
+    unit("second", Family::Time, "s", 1.0),
+    unit("seconds", Family::Time, "s", 1.0),
     unit("d", Family::Time, "d", 86_400.0),
     unit("day", Family::Time, "d", 86_400.0),
+    unit("days", Family::Time, "d", 86_400.0),
+    unit("workday", Family::Time, "work days", 28_800.0),
+    unit("workdays", Family::Time, "work days", 28_800.0),
+    unit("work day", Family::Time, "work days", 28_800.0),
+    unit("work days", Family::Time, "work days", 28_800.0),
+    unit("workweek", Family::Time, "work weeks", 144_000.0),
+    unit("workweeks", Family::Time, "work weeks", 144_000.0),
+    unit("work week", Family::Time, "work weeks", 144_000.0),
+    unit("work weeks", Family::Time, "work weeks", 144_000.0),
     unit("wk", Family::Time, "wk", 604_800.0),
     unit("week", Family::Time, "wk", 604_800.0),
+    unit("weeks", Family::Time, "wk", 604_800.0),
     unit("yr", Family::Time, "yr", 31_557_600.0),
     unit("year", Family::Time, "yr", 31_557_600.0),
+    unit("years", Family::Time, "yr", 31_557_600.0),
+    // Extra length/mass aliases
+    unit("meter", Family::Length, "m", 1.0),
+    unit("meters", Family::Length, "m", 1.0),
+    unit("kilometer", Family::Length, "km", 1_000.0),
+    unit("kilometers", Family::Length, "km", 1_000.0),
+    unit("mile", Family::Length, "mi", 1_609.344),
+    unit("miles", Family::Length, "mi", 1_609.344),
+    unit("foot", Family::Length, "ft", 0.3048),
+    unit("feet", Family::Length, "ft", 0.3048),
+    unit("inch", Family::Length, "in", 0.0254),
+    unit("inches", Family::Length, "in", 0.0254),
+    unit("yard", Family::Length, "yd", 0.9144),
+    unit("yards", Family::Length, "yd", 0.9144),
+    unit("gram", Family::Mass, "g", 0.001),
+    unit("grams", Family::Mass, "g", 0.001),
+    unit("kilogram", Family::Mass, "kg", 1.0),
+    unit("kilograms", Family::Mass, "kg", 1.0),
+    unit("pound", Family::Mass, "lb", 0.453_592_37),
+    unit("pounds", Family::Mass, "lb", 0.453_592_37),
+    unit("ounce", Family::Mass, "oz", 0.028_349_523_125),
+    unit("ounces", Family::Mass, "oz", 0.028_349_523_125),
+    // Energy (base: J)
+    unit("j", Family::Energy, "J", 1.0),
+    unit("kj", Family::Energy, "kJ", 1_000.0),
+    unit("mj", Family::Energy, "MJ", 1_000_000.0),
+    unit("cal", Family::Energy, "cal", 4.184),
+    unit("kcal", Family::Energy, "kcal", 4_184.0),
+    unit("wh", Family::Energy, "Wh", 3_600.0),
+    unit("kwh", Family::Energy, "kWh", 3_600_000.0),
+    unit("btu", Family::Energy, "BTU", 1_055.055_85),
+    // Power (base: W)
+    unit("w", Family::Power, "W", 1.0),
+    unit("kw", Family::Power, "kW", 1_000.0),
+    unit("mw", Family::Power, "MW", 1_000_000.0),
+    unit("hp", Family::Power, "hp", 745.699_872),
+    // Pressure (base: Pa)
+    unit("pa", Family::Pressure, "Pa", 1.0),
+    unit("hpa", Family::Pressure, "hPa", 100.0),
+    unit("kpa", Family::Pressure, "kPa", 1_000.0),
+    unit("bar", Family::Pressure, "bar", 100_000.0),
+    unit("psi", Family::Pressure, "psi", 6_894.757_29),
+    unit("atm", Family::Pressure, "atm", 101_325.0),
+    // Frequency (base: Hz)
+    unit("hz", Family::Frequency, "Hz", 1.0),
+    unit("khz", Family::Frequency, "kHz", 1_000.0),
+    unit("mhz", Family::Frequency, "MHz", 1_000_000.0),
+    unit("ghz", Family::Frequency, "GHz", 1_000_000_000.0),
     // Data (base: bit)
     unit("b", Family::Data, "bit", 1.0),
     unit("bit", Family::Data, "bit", 1.0),
@@ -150,6 +219,22 @@ const UNITS: &[UnitDef] = &[
     unit("grad", Family::Angle, "grad", PI / 200.0),
     unit("turn", Family::Angle, "turn", TAU),
 ];
+
+pub(super) fn find_unit(name: &str) -> Option<UnitDef> {
+    let key = name.trim();
+    UNITS
+        .iter()
+        .find(|u| u.alias.eq_ignore_ascii_case(key))
+        .copied()
+}
+
+pub(super) fn convert_family(value: f64, src: UnitDef, dst: UnitDef) -> f64 {
+    if src.family == Family::Temp {
+        convert_temp(value, src.label, dst.label)
+    } else {
+        (value * src.factor) / dst.factor
+    }
+}
 
 pub(super) fn try_unit_conversion(lhs: &str, rhs: &str) -> Option<MathResult> {
     let dst_key = rhs.trim();

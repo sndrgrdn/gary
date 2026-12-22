@@ -8,6 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+gary-config = { workspace = true }
 gary-shell = { workspace = true }
 gary-types = { workspace = true }
 gary-ui = { workspace = true }

@@ -16,6 +16,7 @@ members = [
   "crates/gary-launcher",
   "crates/gary-theme",
   "crates/gary-equalizer",
+  "crates/gary-camera",
   "crates/gary-shell",
   "crates/gary",
   "crates/gary-tear",
@@ -43,6 +44,7 @@ gary-macos = { path = "crates/gary-macos" }
 gary-launcher = { path = "crates/gary-launcher" }
 gary-theme = { path = "crates/gary-theme" }
 gary-equalizer = { path = "crates/gary-equalizer" }
+gary-camera = { path = "crates/gary-camera" }
 gary-shell = { path = "crates/gary-shell" }
 
 rune = { git = "https://github.com/anomalyco/rune.git", rev = "a3ee6e60f9da099e7ece4c3818b48068deb6b7d6", default-features = false, features = [

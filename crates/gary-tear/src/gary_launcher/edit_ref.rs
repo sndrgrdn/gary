@@ -176,6 +176,7 @@ pub(super) fn check_selection_invariant(
 pub(super) fn expected_copy_value(row: &LauncherRow) -> String {
     match row {
         LauncherRow::Math(m) => m.copy_value.clone(),
+        LauncherRow::Meeting(ev) => ev.meeting_url.clone().unwrap_or_else(|| ev.title.clone()),
         LauncherRow::App(app) => app.path.clone(),
         LauncherRow::Command(cmd) => cmd.title().to_owned(),
     }

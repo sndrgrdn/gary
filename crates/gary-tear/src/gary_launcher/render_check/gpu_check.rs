@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use gary_launcher::{
     FrecencyStore, FxRates, LAUNCHER_SHADOW_PAD, LAUNCHER_WIDTH, LauncherEvent, LauncherMachine,
-    LauncherPhase, LauncherRow, render_launcher_padded,
+    LauncherPhase, LauncherRow, QuerySelection, render_launcher_padded,
 };
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::attach_text;
@@ -542,17 +542,47 @@ pub(super) fn check_gpu_matrix(theme_name: &str, tokens: &ThemeTokens) -> Result
     drop(machine.step(LauncherEvent::Open, BASE_NOW_UNIX));
     run_step("reopened", machine.phase());
 
+    let blank_phase = LauncherPhase::Open {
+        query: String::new(),
+        selection: QuerySelection::Caret(0),
+        results: Vec::new(),
+        selected: 0,
+        confirming: None,
+    };
     if let Err(err) = gpu_shadow::check_tight_canvas_edges(
         tokens,
-        machine.phase(),
+        &blank_phase,
         gary_launcher::SEARCH_BAR_HEIGHT,
         &format!("{theme_name}/tight_empty"),
     ) {
         errors.push(err.to_string());
     }
+    let open_h = super::layout_check::with_rendered_elements(
+        machine.phase(),
+        tokens,
+        &BTreeMap::new(),
+        |elements| {
+            find_by_key(elements, "launcher.surface")
+                .map(|e| e.rect[3])
+                .ok_or_else(|| Failure::assert("gpu-open-surface-missing", theme_name))
+        },
+    );
+    match open_h {
+        Ok(card_h) => {
+            if let Err(err) = gpu_shadow::check_tight_canvas_edges(
+                tokens,
+                machine.phase(),
+                card_h,
+                &format!("{theme_name}/tight_populated"),
+            ) {
+                errors.push(err.to_string());
+            }
+        }
+        Err(err) => errors.push(err.to_string()),
+    }
     if let Err(err) = gpu_shadow::check_glass_interior_shadow_neutral(
         tokens,
-        machine.phase(),
+        &blank_phase,
         &format!("{theme_name}/interior_shadow_neutral"),
     ) {
         errors.push(err.to_string());
