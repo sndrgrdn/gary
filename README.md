@@ -10,7 +10,7 @@ Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on [Rune
 curl -fsSL https://raw.githubusercontent.com/sndrgrdn/gary/main/scripts/install.sh | sh
 ```
 
-![A Gary Menu Bar with workspaces on the left, the playing track, date, time, and weather in the middle, and Bluetooth, Wi-Fi, audio, display, and battery icons on the right](docs/images/bar.png)
+![A Gary Menu Bar with workspaces on the left, the playing track, date, time, and weather in the middle, and audio, Bluetooth, Wi-Fi, Display, and battery icons on the right](docs/images/bar.png)
 
 ![A cover-flow Theme Picker over a wallpaper, with the selected Theme preview in the center, neighboring Themes on each side, and its name below](docs/images/theme-picker.jpg)
 
@@ -32,12 +32,12 @@ Gary also attaches Gary Apps and runs a background Daemon:
 
 <p>
 	<img alt="Audio Panel with output and input volume sliders and devices" src="docs/images/audio.png" height="260">
-	<img alt="Power Panel with battery level, health, and system metrics" src="docs/images/power.png" height="260">
+	<img alt="Power Panel with charge status, Stay Awake selector, and power actions" src="docs/images/power.png" height="260">
 	<img alt="Clock Panel showing a month calendar" src="docs/images/clock.png" height="260">
 </p>
 
 <p>
-	<img alt="Capture and action Menu Bar Panel" src="docs/images/menu.png" height="150">
+	<img alt="Gary Menu Panel with Theme, wallpaper, reload, lock, and sleep actions" src="docs/images/menu.png" height="150">
 	<img alt="Now Playing Panel with album artwork and playback controls" src="docs/images/now-playing.png" height="150">
 	<img alt="Weather Panel with temperature and forecast" src="docs/images/weather.png" height="150">
 </p>

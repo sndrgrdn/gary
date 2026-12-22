@@ -11,9 +11,18 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - uses: jdx/mise-action@v5
+      - uses: actions/cache@v6
         with:
-          version: 2026.11.8
-          install_args: --locked
-      - uses: Swatinem/rust-cache@v2
-      - run: scripts/check
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+      - run: |
+          command -v rg >/dev/null 2>&1 || brew install ripgrep
+          rustc --version
+          cargo --version
+          scripts/check
