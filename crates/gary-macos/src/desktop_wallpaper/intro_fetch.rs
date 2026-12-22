@@ -174,11 +174,11 @@ fn check_intro_in_git_head(theme_dir: &Path, rel_path: &str) -> LsTreeOutcome {
     let read_res = rx.recv_timeout(LS_TREE_TIMEOUT);
     let Ok(Ok(buf)) = read_res else {
         kill_and_reap(&mut child);
-        drop(reader);
+        drop(reader.join());
         return LsTreeOutcome::TransientError;
     };
     let Ok(status) = child.wait() else {
-        drop(reader);
+        drop(reader.join());
         return LsTreeOutcome::TransientError;
     };
     drop(reader.join());
@@ -231,7 +231,7 @@ fn stream_git_show_to_cache(theme_dir: &Path, rel_path: &str, dest: &Path) -> bo
     let streamed = rx.recv_timeout(GIT_SHOW_TIMEOUT);
     let Ok(Ok(bytes_written)) = streamed else {
         kill_and_reap(&mut child);
-        drop(reader);
+        drop(reader.join());
         drop(fs::remove_file(&tmp));
         return false;
     };

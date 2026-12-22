@@ -55,6 +55,31 @@ pub struct ThemeOverlayState {
     on_dismiss: DismissFn,
 }
 
+/// Updates overlay `tokens` for a transition effect without flipping tint during `Closing` fade-out.
+pub fn apply_token_effect(
+    tokens: &mut ThemeTokens,
+    committed_theme: &gary_config::Theme,
+    picker: &ThemePickerState,
+    fx: &ThemePickerEffect,
+) {
+    match fx {
+        ThemePickerEffect::Show | ThemePickerEffect::Hide => {
+            *tokens = ThemeTokens::from_theme(committed_theme);
+        }
+        ThemePickerEffect::PreviewTheme(theme) | ThemePickerEffect::CommitTheme(theme) => {
+            *tokens = ThemeTokens::from_theme(theme);
+        }
+        ThemePickerEffect::RevertPreview if picker.is_open() => {
+            *tokens = ThemeTokens::from_theme(committed_theme);
+        }
+        ThemePickerEffect::RevertPreview
+        | ThemePickerEffect::ReleaseInput
+        | ThemePickerEffect::BeginFadeOut { .. }
+        | ThemePickerEffect::SyncTargets(_)
+        | ThemePickerEffect::NextWallpaper(_) => {}
+    }
+}
+
 impl ThemeOverlayState {
     fn layout(&self, display_w: f32, display_h: f32) -> CarouselLayout {
         compute_layout(display_w, display_h)
@@ -297,6 +322,7 @@ impl ThemeOverlayState {
         let (next, effects) = prev.step(event, &self.catalog);
         self.picker = next;
         for fx in effects {
+            apply_token_effect(&mut self.tokens, &self.committed_theme, &self.picker, &fx);
             match fx {
                 ThemePickerEffect::Show => {
                     tx.animated();
@@ -304,6 +330,7 @@ impl ThemeOverlayState {
                         timer.cancel();
                     }
                     self.committed_theme = self.bridge.theme();
+                    self.tokens = ThemeTokens::from_theme(&self.committed_theme);
                     self.saved_backgrounds = load_theme_state(&self.state_file).backgrounds;
                     self.prewarm_assets();
                     self.bridge.set_desktop_click_active(true);
@@ -327,6 +354,7 @@ impl ThemeOverlayState {
                     }
                 }
                 ThemePickerEffect::Hide => {
+                    self.tokens = ThemeTokens::from_theme(&self.committed_theme);
                     self.bridge.set_desktop_click_active(false);
                     if let Some(handle) = self.handle.get() {
                         handle.release_keys();
@@ -334,13 +362,10 @@ impl ThemeOverlayState {
                     }
                 }
                 ThemePickerEffect::PreviewTheme(theme) => {
-                    self.tokens = ThemeTokens::from_theme(&theme);
                     self.bridge.apply_theme(theme, true);
                 }
                 ThemePickerEffect::RevertPreview => {
-                    let restore = self.committed_theme.clone();
-                    self.tokens = ThemeTokens::from_theme(&restore);
-                    self.bridge.apply_theme(restore, false);
+                    self.bridge.apply_theme(self.committed_theme.clone(), false);
                 }
                 ThemePickerEffect::CommitTheme(theme) => {
                     self.committed_theme = theme.clone();

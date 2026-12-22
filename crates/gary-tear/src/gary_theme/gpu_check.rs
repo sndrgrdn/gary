@@ -9,8 +9,9 @@
 use std::collections::BTreeMap;
 
 use gary_theme::{
-    CAPTION_DOT_KEYS, CAPTION_PILL_KEY, NamedPalette, ThemePickerEffect, ThemePickerEvent,
-    ThemePickerState, card_key, compute_layout, parse_hex_rgb, prewarm_plan, render_theme_picker,
+    CAPTION_DOT_KEYS, CAPTION_PILL_KEY, NamedPalette, ThemeMode, ThemePickerEffect,
+    ThemePickerEvent, ThemePickerState, apply_token_effect, card_key, compute_layout,
+    parse_hex_rgb, prewarm_plan, render_theme_picker,
 };
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::attach_text;
@@ -244,6 +245,145 @@ fn extract_close_token(fx: &[ThemePickerEffect], phase: &str) -> Result<u64, Fai
                 format!("{phase}: expected BeginFadeOut, got {fx:?}"),
             )
         })
+}
+
+fn unpremul_rgb(px: [u8; 4]) -> [u8; 3] {
+    if px[3] == 0 {
+        return [0, 0, 0];
+    }
+    let a = f32::from(px[3]) / 255.0;
+    [
+        (f32::from(px[0]) / a).round().clamp(0.0, 255.0) as u8,
+        (f32::from(px[1]) / a).round().clamp(0.0, 255.0) as u8,
+        (f32::from(px[2]) / a).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+fn check_dismiss_freezes_tokens_during_fade(
+    catalog: &[NamedPalette],
+    pw: u32,
+    ph: u32,
+) -> Result<(), Failure> {
+    let dark_idx = catalog
+        .iter()
+        .position(|p| p.mode == ThemeMode::Dark)
+        .ok_or_else(|| Failure::assert("theme-gpu-no-dark", "catalog missing dark theme"))?;
+    let light_idx = catalog
+        .iter()
+        .position(|p| p.mode == ThemeMode::Light)
+        .ok_or_else(|| Failure::assert("theme-gpu-no-light", "catalog missing light theme"))?;
+    let committed_theme = catalog[dark_idx].to_theme();
+    let mut backdrops = BTreeMap::new();
+    backdrops.insert(
+        catalog[light_idx].id.clone(),
+        solid_pixels(64, 64, [200, 210, 230]),
+    );
+    let mut rt = Runtime::new(
+        GpuThemeState {
+            picker: ThemePickerState::new(catalog[dark_idx].id.clone()),
+            catalog: catalog.to_vec(),
+            tokens: ThemeTokens::from_theme(&committed_theme),
+            previews: BTreeMap::new(),
+            backdrops,
+        },
+        view,
+        (VW, VH),
+        Env::new(true, SCALE),
+    );
+    rt.transparent = true;
+    attach_text(&mut rt.text.atlas);
+
+    let open_fx = step_picker(&mut rt, ThemePickerEvent::Open, catalog);
+    for fx in &open_fx {
+        apply_token_effect(&mut rt.state.tokens, &committed_theme, &rt.state.picker, fx);
+    }
+    let preview_fx = step_picker(&mut rt, ThemePickerEvent::SelectIndex(light_idx), catalog);
+    for fx in &preview_fx {
+        apply_token_effect(&mut rt.state.tokens, &committed_theme, &rt.state.picker, fx);
+    }
+    if rt.state.tokens.is_dark {
+        return Err(Failure::assert(
+            "theme-gpu-preview-not-light",
+            "expected light tokens while previewing light theme",
+        ));
+    }
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+
+    // Dismiss emits RevertPreview + BeginFadeOut; tokens MUST stay light during Closing fade-out.
+    let dismiss_fx = step_picker(&mut rt, ThemePickerEvent::Dismiss, catalog);
+    let close_token = extract_close_token(&dismiss_fx, "light-preview-dismiss")?;
+    if !dismiss_fx.contains(&ThemePickerEffect::RevertPreview) {
+        return Err(Failure::assert(
+            "theme-gpu-dismiss-missing-revert",
+            format!("expected RevertPreview on Dismiss after preview, got {dismiss_fx:?}"),
+        ));
+    }
+    for fx in &dismiss_fx {
+        apply_token_effect(&mut rt.state.tokens, &committed_theme, &rt.state.picker, fx);
+    }
+    if rt.state.tokens.is_dark {
+        return Err(Failure::assert(
+            "theme-gpu-closing-flipped-tokens",
+            "overlay tokens flipped back to dark during Closing fade-out",
+        ));
+    }
+
+    advance_frames(&mut rt, 3);
+    let mid_buf = render_to_rgba(&mut rt, pw, ph)?;
+    let mid_els = rt.elements();
+    let corner_px = px_at(&mid_buf, pw as usize, 24, 24);
+    let corner_rgb = unpremul_rgb(corner_px);
+    let light_scrim = [176, 185, 202];
+    let dark_scrim = [156, 164, 179];
+    let err_light = dist(
+        [corner_rgb[0], corner_rgb[1], corner_rgb[2], 255],
+        light_scrim,
+    );
+    let err_dark = dist(
+        [corner_rgb[0], corner_rgb[1], corner_rgb[2], 255],
+        dark_scrim,
+    );
+    if err_light >= err_dark {
+        return Err(Failure::assert(
+            "theme-gpu-closing-scrim-flipped",
+            format!(
+                "mid-close scrim {corner_rgb:?} closer to dark {dark_scrim:?} than light {light_scrim:?}"
+            ),
+        ));
+    }
+    let pill = find_key(&mid_els, CAPTION_PILL_KEY)
+        .ok_or_else(|| Failure::assert("theme-gpu-closing-pill-missing", "missing caption pill"))?;
+    let pill_x = ((pill.rect[0] + 10.0) * SCALE) as usize;
+    let pill_y = ((pill.rect[1] + pill.rect[3] * 0.5) * SCALE) as usize;
+    let pill_rgb = unpremul_rgb(px_at(&mid_buf, pw as usize, pill_x, pill_y));
+    let pill_luma =
+        (f32::from(pill_rgb[0]) + f32::from(pill_rgb[1]) + f32::from(pill_rgb[2])) / 3.0;
+    if pill_luma < 180.0 {
+        return Err(Failure::assert(
+            "theme-gpu-closing-pill-flipped",
+            format!("mid-close caption pill {pill_rgb:?} (luma {pill_luma:.1}) flipped to dark"),
+        ));
+    }
+
+    // Matching CloseFinished emits Hide and restores committed dark tokens.
+    let fin_fx = step_picker(
+        &mut rt,
+        ThemePickerEvent::CloseFinished { token: close_token },
+        catalog,
+    );
+    for fx in &fin_fx {
+        apply_token_effect(&mut rt.state.tokens, &committed_theme, &rt.state.picker, fx);
+    }
+    if !rt.state.tokens.is_dark {
+        return Err(Failure::assert(
+            "theme-gpu-hide-did-not-restore-tokens",
+            "expected Hide to restore committed dark tokens",
+        ));
+    }
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+    assert_all_transparent(&render_to_rgba(&mut rt, pw, ph)?, "after-light-dismiss")
 }
 
 pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
@@ -529,5 +669,6 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     let _ = rt.frame(0.0);
     assert_all_transparent(&render_to_rgba(&mut rt, pw, ph)?, "after-commit")?;
 
+    check_dismiss_freezes_tokens_during_fade(catalog, pw, ph)?;
     Ok(())
 }

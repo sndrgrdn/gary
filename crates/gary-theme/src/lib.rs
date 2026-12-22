@@ -26,7 +26,7 @@ pub use layout::{
     CAPTION_HEIGHT, CarouselLayout, EXPANDED_HEIGHT, EXPANSION_WIDTH, SLICE_WIDTH, VisibleSlot,
     compute_layout, hit_test, slot_corner_radius, slot_frame, slot_opacity, visible_slots,
 };
-pub use overlay::{NEXT_WALLPAPER_ACTION, TOGGLE_ACTION, attach_theme_overlay};
+pub use overlay::{NEXT_WALLPAPER_ACTION, TOGGLE_ACTION, apply_token_effect, attach_theme_overlay};
 pub use state::{ThemePickerEffect, ThemePickerEvent, ThemePickerState, filter_catalog};
 pub use targets::{
     ExternalTargetPaths, TargetSyncWorker, TargetWrite, WallpaperHook, try_render_target_writes,
