@@ -100,7 +100,7 @@ pub(crate) fn default_surface_size(surface: &str, bar_height: f32) -> (f32, f32)
     if surface == "bar" {
         (320.0, bar_height.max(32.0))
     } else {
-        (640.0, 560.0)
+        (640.0, 640.0)
     }
 }
 
@@ -219,18 +219,29 @@ pub(crate) fn build_bar_el(
     }
     match theme.bar.background {
         BarBackground::Glassy => {
-            // NSGlassEffectView ignores `.fill()` on the same element, so apply the backing
-            // tint on an inner child layer; light themes need a higher alpha for legible dark text.
-            let tint_alpha = if bg_rgba.relative_luminance() >= 0.45 {
-                (theme.bar.glassy_alpha as f32).max(0.84)
+            // Apply the backing tint on an inner child layer over CABackdropLayer
+            // (falling back to NSVisualEffectView.underWindowBackground if unavailable).
+            let tint_alpha = (theme.bar.glassy_alpha as f32).clamp(0.0, 0.35);
+            let is_dark = bg_rgba.relative_luminance() < 0.45;
+            let backdrop_params = if is_dark {
+                rune::MaterialParams::new()
+                    .blur(gary_ui::BAR_GLASS_BLUR)
+                    .saturation(gary_ui::BAR_GLASS_SATURATION)
+                    .brightness(gary_ui::BAR_DARK_BRIGHTNESS)
+                    .macos_material(rune::MacVisualEffectMaterial::UnderWindowBackground)
             } else {
-                (theme.bar.glassy_alpha as f32).clamp(0.0, 0.35)
+                rune::MaterialParams::new()
+                    .blur(gary_ui::BAR_GLASS_BLUR)
+                    .saturation(gary_ui::BAR_GLASS_SATURATION)
+                    .brightness(gary_ui::BAR_LIGHT_BRIGHTNESS)
+                    .lift(gary_ui::BAR_LIGHT_LIFT)
+                    .macos_material(rune::MacVisualEffectMaterial::UnderWindowBackground)
             };
             rune::el()
                 .key("bar.root")
                 .w_full()
                 .h(height)
-                .system_material(rune::SystemMaterial::Glass)
+                .system_material_with(rune::SystemMaterial::Backdrop, backdrop_params)
                 .child(row_content.key("bar.tint").fill(bg_color.alpha(tint_alpha)))
         }
         BarBackground::Solid => row_content.key("bar.root").fill(bg_color),
@@ -278,7 +289,7 @@ mod tests {
     }
 
     #[tear_pbt::test]
-    fn glassy_light_bar_paints_bright_tint_in_inner_layer() {
+    fn glassy_bar_honors_translucent_tint_alpha_in_light_and_dark_themes() {
         let gpu = rune::render::Gpu::headless();
         let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
         let target = rune::render::Offscreen::new(&gpu.device, 400, 32);
@@ -293,14 +304,25 @@ mod tests {
             notch: None,
             refresh_rate: 60,
         };
-        property(gens::constant_from([0.0f64, 0.28, 0.35]), |_cx, alpha| {
+        let palettes = gens::constant_from([
+            (
+                Rgba::from_u8(238, 238, 238, 255),
+                Rgba::from_u8(68, 68, 68, 255),
+            ),
+            (
+                Rgba::from_u8(242, 236, 188, 255),
+                Rgba::from_u8(84, 84, 100, 255),
+            ),
+            (
+                Rgba::from_u8(22, 22, 30, 255),
+                Rgba::from_u8(229, 233, 240, 255),
+            ),
+        ]);
+        let alphas = gens::constant_from([0.0f64, 0.14, 0.28, 0.35, 0.90]);
+        property(gens::tuple((palettes, alphas)), |_cx, ((bg, fg), alpha)| {
             let mut theme = Theme::from_palette(&gary_config::Palette::default());
-            theme
-                .colors
-                .insert("background".to_owned(), Rgba::from_u8(242, 236, 188, 255));
-            theme
-                .colors
-                .insert("foreground".to_owned(), Rgba::from_u8(84, 84, 100, 255));
+            theme.colors.insert("background".to_owned(), bg);
+            theme.colors.insert("foreground".to_owned(), fg);
             theme.bar.background = BarBackground::Glassy;
             theme.bar.glassy_alpha = alpha;
 
@@ -315,11 +337,26 @@ mod tests {
             rt.transparent = true;
             rt.settle_all();
             let _ = rt.frame(0.0);
+
+            let els = rt.elements();
+            let root_idx = els
+                .iter()
+                .position(|e| e.key.as_deref() == Some("bar.root"));
+            let tint = els.iter().find(|e| e.key.as_deref() == Some("bar.tint"));
+            let (Some(root_idx), Some(tint)) = (root_idx, tint) else {
+                panic!("missing bar.root or bar.tint element");
+            };
+            prop_assert_eq!(tint.parent, Some(root_idx));
+
+            let expected = (alpha as f32).clamp(0.0, 0.35);
+            prop_assert!((tint.fill.a - expected).abs() <= 1.0 / 255.0 + 1e-4);
+            prop_assert!(tint.fill.a <= 0.35 + 1.0 / 255.0);
+
             renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
             let buf = target.read(&gpu.device);
             let off = (16 * 400 + 200) * 4;
             let px = [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
-            prop_assert!(px[0] >= 180 && px[1] >= 175 && px[2] >= 140 && px[3] >= 200);
+            prop_assert!(px[3] > 0);
         })
         .check();
     }

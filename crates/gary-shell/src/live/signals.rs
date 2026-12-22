@@ -14,6 +14,7 @@ pub(super) struct LiveTick {
     pub(super) cmds: Vec<OverlayCommand>,
     pub(super) flags: DirtyOverlays,
     pub(super) actions: Vec<String>,
+    pub(super) audio_outputs: Vec<Option<gary_types::AudioDeviceState>>,
     pub(super) exited: Option<ProcessExit>,
     pub(super) next_wake: Option<Instant>,
     pub(super) mounted: bool,
@@ -47,6 +48,7 @@ pub(super) fn drain_live_tick(state: &LiveAppState, now: Instant, wall: WallTime
         cmds: drv.drain_overlay_commands(),
         flags: drv.take_dirty_overlays(),
         actions: drv.drain_pending_actions(),
+        audio_outputs: drv.drain_pending_audio_outputs(),
         exited: drv.exited(),
         next_wake: drv.next_wake_deadline(),
         mounted: drv.has_any_surface_mounted(),
@@ -72,6 +74,10 @@ pub(super) fn handle_driver_signal(
                     value: TopicPayload::Power(mode),
                 },
             );
+            true
+        }
+        BackgroundSignal::EqSummaryChanged(summary) => {
+            drv.set_equalizer_summary(now, wall, Some(summary));
             true
         }
         BackgroundSignal::Quit => {

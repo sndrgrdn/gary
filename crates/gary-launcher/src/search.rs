@@ -26,13 +26,14 @@ pub enum BuiltInCommand {
     StayAwakeDisplay,
     SwitchTheme,
     NextWallpaper,
+    Equalizer,
     ReloadGary,
     QuitGary,
 }
 
 impl BuiltInCommand {
     /// All built-in commands in canonical order.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::LockScreen,
         Self::Sleep,
         Self::Restart,
@@ -42,6 +43,7 @@ impl BuiltInCommand {
         Self::StayAwakeDisplay,
         Self::SwitchTheme,
         Self::NextWallpaper,
+        Self::Equalizer,
         Self::ReloadGary,
         Self::QuitGary,
     ];
@@ -59,6 +61,7 @@ impl BuiltInCommand {
             Self::StayAwakeDisplay => "Stay Awake: Display",
             Self::SwitchTheme => "Switch Theme",
             Self::NextWallpaper => "Next Wallpaper",
+            Self::Equalizer => "Equalizer",
             Self::ReloadGary => "Reload Gary",
             Self::QuitGary => "Quit Gary",
         }
@@ -77,6 +80,7 @@ impl BuiltInCommand {
             Self::StayAwakeDisplay => "Keep display awake",
             Self::SwitchTheme => "Switch theme",
             Self::NextWallpaper => "Next wallpaper",
+            Self::Equalizer => "Sound presets and EQ",
             Self::ReloadGary => "Reload config",
             Self::QuitGary => "Quit Gary",
         }
@@ -101,6 +105,7 @@ impl BuiltInCommand {
             Self::StayAwakeDisplay => "Press Enter to keep display awake",
             Self::SwitchTheme => "Press Enter to switch theme",
             Self::NextWallpaper => "Press Enter to cycle wallpaper",
+            Self::Equalizer => "Press Enter to open Equalizer",
             Self::ReloadGary => "Press Enter to reload Gary",
             Self::QuitGary => "Press Enter again to quit Gary",
         }
@@ -119,6 +124,7 @@ impl BuiltInCommand {
             Self::StayAwakeDisplay => "cmd:stay-awake-display",
             Self::SwitchTheme => "cmd:switch-theme",
             Self::NextWallpaper => "cmd:next-wallpaper",
+            Self::Equalizer => "cmd:equalizer",
             Self::ReloadGary => "cmd:reload-gary",
             Self::QuitGary => "cmd:quit-gary",
         }

@@ -113,6 +113,7 @@ pub struct ShellDriver {
     pub(crate) theme_source: ThemeSource,
     pub(crate) disk_theme: gary_config::Theme,
     pub(crate) theme_tokens: gary_ui::ThemeTokens,
+    pub(crate) bar_tokens: gary_ui::ThemeTokens,
     pub(crate) dirty: DirtyOverlays,
     pub(crate) req_tokens: Tokens,
     pub(crate) last_ipc_reply: Option<Response>,
@@ -120,6 +121,10 @@ pub struct ShellDriver {
     pub(crate) last_broadcast_awake: gary_types::AwakeMode,
     pub(crate) last_wall: WallTime,
     pub(crate) last_clock: Option<gary_types::topic_payload::ClockSnapshot>,
+    pub(crate) last_eq_summary: Option<gary_types::EqualizerSummary>,
+    pub(crate) last_audio_snapshot: Option<Arc<gary_types::AudioSnapshot>>,
+    pub(crate) last_audio_output_id: Option<String>,
+    pub(crate) pending_audio_outputs: Vec<Option<gary_types::AudioDeviceState>>,
     pub(crate) overlay_metrics: Vec<OverlaySurfaceMetrics>,
     pub(crate) headless: crate::headless::HeadlessEngine,
     pub(crate) metrics_sampler: Option<Box<dyn Fn() -> Vec<OverlaySurfaceMetrics>>>,
@@ -146,6 +151,7 @@ impl ShellDriver {
         }))));
         let icon_cache = Rc::new(RefCell::new(IconCache::new()));
         let theme_tokens = gary_ui::ThemeTokens::from_theme(&disk.theme);
+        let bar_tokens = gary_ui::ThemeTokens::for_bar(&disk.theme);
         let headless = crate::headless::HeadlessEngine::with_assets(
             Some(symbol_resolver.clone()),
             Some(Rc::clone(&artwork_cache)),
@@ -194,6 +200,7 @@ impl ShellDriver {
             theme_source: ThemeSource::Disk,
             disk_theme: disk.theme.clone(),
             theme_tokens,
+            bar_tokens,
             dirty: DirtyOverlays {
                 bar_dirty: true,
                 dirty_surfaces: BTreeSet::new(),
@@ -204,6 +211,10 @@ impl ShellDriver {
             last_broadcast_awake: initial_awake,
             last_wall: WallTime::EPOCH,
             last_clock: None,
+            last_eq_summary: None,
+            last_audio_snapshot: None,
+            last_audio_output_id: None,
+            pending_audio_outputs: Vec::new(),
             overlay_metrics: Vec::new(),
             headless,
             metrics_sampler: None,
@@ -294,13 +305,29 @@ impl ShellDriver {
                 self.platform.local_utc_offset_secs(),
             ));
         }
-        while let Some(ev) = queue.pop_front() {
+        while let Some(mut ev) = queue.pop_front() {
             if let Event::TopicPublished {
                 value: TopicPayload::Clock(ref snap),
                 ..
             } = ev
             {
                 self.last_clock = Some(snap.clone());
+            } else if let Event::TopicPublished {
+                value: TopicPayload::Audio(ref mut snap),
+                ..
+            } = ev
+            {
+                if let Some(ref summary) = self.last_eq_summary
+                    && snap.eq_summary.as_ref() != Some(summary)
+                {
+                    Arc::make_mut(snap).eq_summary = Some(summary.clone());
+                }
+                self.last_audio_snapshot = Some(Arc::clone(snap));
+                let next_id = snap.output.as_ref().map(|o| o.id.as_str());
+                if next_id != self.last_audio_output_id.as_deref() {
+                    self.last_audio_output_id = next_id.map(ToOwned::to_owned);
+                    self.pending_audio_outputs.push(snap.output.clone());
+                }
             }
             let sync_plugins = matches!(
                 ev,
@@ -406,6 +433,39 @@ impl ShellDriver {
         std::mem::take(&mut self.pending_actions)
     }
 
+    /// Drains audio output device transitions observed on `TopicPayload::Audio`.
+    pub fn drain_pending_audio_outputs(&mut self) -> Vec<Option<gary_types::AudioDeviceState>> {
+        std::mem::take(&mut self.pending_audio_outputs)
+    }
+
+    /// Updates the cached equalizer summary and republishes `TopicPayload::Audio` without blocking
+    /// on CoreAudio IPC when a snapshot is already cached.
+    pub fn set_equalizer_summary(
+        &mut self,
+        now: Instant,
+        wall: WallTime,
+        summary: Option<gary_types::EqualizerSummary>,
+    ) {
+        self.last_eq_summary.clone_from(&summary);
+        let Some(tc) = gary_types::TopicCapability::try_new(gary_types::CapabilityName::Audio)
+        else {
+            return;
+        };
+        let mut snap = match self.last_audio_snapshot.clone() {
+            Some(cached) => cached,
+            None => Arc::new(self.platform.audio_snapshot()),
+        };
+        Arc::make_mut(&mut snap).eq_summary = summary;
+        self.dispatch(
+            now,
+            wall,
+            Event::TopicPublished {
+                topic: gary_types::Topic::Capability(tc),
+                value: TopicPayload::Audio(snap),
+            },
+        );
+    }
+
     /// Returns whether any display currently has a mounted surface.
     #[must_use]
     pub(crate) fn has_any_surface_mounted(&self) -> bool {
@@ -441,6 +501,7 @@ impl ShellDriver {
 
     pub(crate) fn sync_theme(&mut self, theme: &gary_config::Theme) {
         self.theme_tokens = gary_ui::ThemeTokens::from_theme(theme);
+        self.bar_tokens = gary_ui::ThemeTokens::for_bar(theme);
     }
 
     pub(crate) fn mark_bar_dirty(&mut self) {

@@ -3,10 +3,10 @@
 use gary_plugin_sdk::{
     AirPlayTarget, Align, AsyncResult, AudioScope, CapabilityName, DragPhase, Effect, GaryPlugin,
     Icon, IconButton, Input, InvariantViolation, Label, ListRow, MenuBarItem, Never, Percent,
-    PluginPresence, RequestId, Slider, Stack, Surface, SurfaceEvent, Symbol, Tone, TopicCapability,
-    Topics, Ui,
+    PluginPresence, RequestId, Segmented, Slider, Stack, Surface, SurfaceEvent, Symbol, Tone,
+    TopicCapability, Topics, Ui,
 };
-use gary_types::AudioDeviceState;
+use gary_types::{AudioDeviceState, AudioOutputKind, EqualizerSummary};
 
 use crate::request_seq::RequestSeq;
 
@@ -55,6 +55,8 @@ pub enum AudioEvent {
     SelectDevice(AudioScope, String),
     RefreshAirplay,
     SelectAirplay(String),
+    SelectQuickEq(u32),
+    OpenEqualizer,
 }
 
 /// Menu bar item and panel for system output/input volume, devices, and AirPlay routing.
@@ -156,6 +158,29 @@ impl GaryPlugin for AudioPlugin {
                     )
                 }
             },
+            Input::Action(AudioEvent::SelectQuickEq(idx)) => {
+                let kind = channel_state(topics, AudioScope::Output)
+                    .map_or(AudioOutputKind::ExternalOutput, |o| {
+                        AudioOutputKind::classify(&o.name, &o.transport)
+                    });
+                let preset_id = kind
+                    .quick_presets()
+                    .get(idx as usize)
+                    .map_or("off", |p| p.id);
+                (
+                    state,
+                    vec![Effect::EmitAction(format!(
+                        "gary-equalizer:preset:{preset_id}"
+                    ))],
+                )
+            }
+            Input::Action(AudioEvent::OpenEqualizer) => (
+                state,
+                vec![
+                    Effect::SurfaceHide(Surface::Panel),
+                    Effect::EmitAction("gary-equalizer:toggle".to_owned()),
+                ],
+            ),
             Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
                 state.scrub = ScrubPhase::Idle;
                 state.airplay = AirplayPhase::Idle;
@@ -251,6 +276,7 @@ impl GaryPlugin for AudioPlugin {
                         ui.empty_state(Icon::SpeakerSlash, "No output device");
                     }
 
+                    render_equalizer_section(ui, snap.output.as_ref(), snap.eq_summary.as_ref());
                     render_airplay_section(ui, &state.airplay);
 
                     if let Some(inp) = snap.input.as_ref() {
@@ -326,6 +352,64 @@ fn render_volume_section(ui: &mut Ui<AudioEvent>, scope: AudioScope, volume: Per
                     .align(Align::End),
             );
         });
+    });
+}
+
+fn render_equalizer_section(
+    ui: &mut Ui<AudioEvent>,
+    output: Option<&AudioDeviceState>,
+    summary: Option<&EqualizerSummary>,
+) {
+    ui.hairline();
+    let kind = output.map_or(AudioOutputKind::ExternalOutput, |o| {
+        AudioOutputKind::classify(&o.name, &o.transport)
+    });
+    let quick = kind.quick_presets();
+    let (status_label, status_tone, selected_idx, meta) = match summary {
+        Some(s) if s.bypassed => ("Bypassed", Tone::FgMuted, u32::MAX, "Bypassed"),
+        Some(s) if s.active => (
+            "Active",
+            Tone::Accent,
+            quick
+                .iter()
+                .position(|p| p.id == s.preset_id)
+                .map_or(u32::MAX, |i| i as u32),
+            s.preset_name.as_str(),
+        ),
+        Some(s) => (
+            "Off",
+            Tone::FgMuted,
+            quick
+                .iter()
+                .position(|p| p.id == s.preset_id)
+                .map_or(u32::MAX, |i| i as u32),
+            s.preset_name.as_str(),
+        ),
+        None => ("Off", Tone::FgMuted, 0, "Off"),
+    };
+    ui.col(Stack::gap(4.0), |ui| {
+        ui.row_between(|ui| {
+            ui.section_label("EQUALIZER");
+            ui.label(
+                Label::new(status_label)
+                    .size(11.0)
+                    .tone(status_tone)
+                    .align(Align::End),
+            );
+        });
+        ui.segmented(
+            Segmented::new(quick.map(|p| p.label), selected_idx)
+                .on_select(AudioEvent::SelectQuickEq),
+        );
+        ui.list_row(
+            ListRow::new("Equalizer…")
+                .icon(Icon::SpeakerWave2)
+                .meta(meta)
+                .on_press(AudioEvent::OpenEqualizer),
+        );
+        if let Some(prob) = summary.and_then(|s| s.problem.as_deref()) {
+            ui.text(prob, 11.0, Tone::Bad);
+        }
     });
 }
 
@@ -549,6 +633,8 @@ mod tests {
                 muted: Some(in_muted),
             }),
             microphone: Vec::new(),
+            equalizer: None,
+            eq_summary: None,
         }
     }
 
@@ -844,6 +930,74 @@ mod tests {
                 prop_assert!(h.check_invariants().is_ok());
             },
         )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn quick_eq_presets_follow_selected_output_source() {
+        property(gens::constant(()), |_cx, ()| {
+            let mut h = Harness::<AudioPlugin>::new();
+            let mut snap = sample_snapshot(0.5, false, false, false, 0.0, false);
+            snap.output = Some(AudioDeviceState {
+                id: "mbp".to_owned(),
+                name: "MacBook Pro Speakers".to_owned(),
+                transport: "builtin".to_owned(),
+                volume: Some(0.5),
+                muted: Some(false),
+            });
+            h.try_topic(TopicPayload::Audio(Arc::new(snap.clone())))
+                .expect("speakers topic");
+            h.try_send(Input::Action(AudioEvent::SelectQuickEq(1)))
+                .expect("eq 1");
+            h.observe(&[HostEffect::EmitAction(
+                "gary-equalizer:preset:macbook-balanced".to_owned(),
+            )]);
+            h.try_send(Input::Action(AudioEvent::SelectQuickEq(2)))
+                .expect("eq 2");
+            h.observe(&[HostEffect::EmitAction(
+                "gary-equalizer:preset:warm-full".to_owned(),
+            )]);
+
+            snap.output = Some(AudioDeviceState {
+                id: "airpods".to_owned(),
+                name: "AirPods Pro".to_owned(),
+                transport: "bluetooth".to_owned(),
+                volume: Some(0.5),
+                muted: Some(false),
+            });
+            h.try_topic(TopicPayload::Audio(Arc::new(snap.clone())))
+                .expect("airpods topic");
+            h.try_send(Input::Action(AudioEvent::SelectQuickEq(1)))
+                .expect("eq 1");
+            h.observe(&[HostEffect::EmitAction(
+                "gary-equalizer:preset:airpods-pro2-autoeq".to_owned(),
+            )]);
+            h.try_send(Input::Action(AudioEvent::SelectQuickEq(2)))
+                .expect("eq 2");
+            h.observe(&[HostEffect::EmitAction(
+                "gary-equalizer:preset:warm-full".to_owned(),
+            )]);
+
+            snap.output = Some(AudioDeviceState {
+                id: "studio-display".to_owned(),
+                name: "Studio Display XDR".to_owned(),
+                transport: "usb".to_owned(),
+                volume: Some(0.5),
+                muted: Some(false),
+            });
+            h.try_topic(TopicPayload::Audio(Arc::new(snap)))
+                .expect("studio display topic");
+            h.try_send(Input::Action(AudioEvent::SelectQuickEq(1)))
+                .expect("eq 1");
+            h.observe(&[HostEffect::EmitAction(
+                "gary-equalizer:preset:studio-display-flat".to_owned(),
+            )]);
+            h.try_send(Input::Action(AudioEvent::SelectQuickEq(2)))
+                .expect("eq 2");
+            h.observe(&[HostEffect::EmitAction(
+                "gary-equalizer:preset:warm-full".to_owned(),
+            )]);
+        })
         .check();
     }
 }

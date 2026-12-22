@@ -22,6 +22,7 @@ impl MacosPermissions {
     fn tcc_service(perm: Permission) -> &'static str {
         match perm {
             Permission::Accessibility => "kTCCServiceAccessibility",
+            Permission::AudioCapture => "kTCCServiceAudioCapture",
             Permission::Automation => "kTCCServiceAppleEvents",
             Permission::Bluetooth => "kTCCServiceBluetoothAlways",
             Permission::Location => "kTCCServiceLocation",
@@ -32,6 +33,9 @@ impl MacosPermissions {
         match perm {
             Some(Permission::Accessibility) => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+            }
+            Some(Permission::AudioCapture) => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
             }
             Some(Permission::Automation) => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"

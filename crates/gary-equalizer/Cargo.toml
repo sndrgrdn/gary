@@ -1,0 +1,22 @@
+[package]
+name = "gary-equalizer"
+description = "System-wide parametric and 10-band equalizer Gary App with curated presets and per-output profiles"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gary-shell = { workspace = true }
+gary-types = { workspace = true }
+gary-ui = { workspace = true }
+rune = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tear-pbt = { workspace = true }
+
+[lints]
+workspace = true

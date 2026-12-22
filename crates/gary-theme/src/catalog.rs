@@ -75,7 +75,7 @@ impl NamedPalette {
         if let Some(alpha) = self.bar_alpha
             && alpha.is_finite()
         {
-            theme.bar.glassy_alpha = alpha.clamp(0.0, 1.0);
+            theme.bar.glassy_alpha = alpha.clamp(0.0, 0.35);
         }
         theme
     }

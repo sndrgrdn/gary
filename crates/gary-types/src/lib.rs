@@ -6,6 +6,7 @@
 pub mod budget;
 pub mod capability;
 pub mod color;
+pub mod equalizer;
 pub mod geometry;
 pub mod id;
 pub mod input;
@@ -18,6 +19,10 @@ pub mod topic_payload;
 pub use budget::{RestartBudget, RestartOutcome};
 pub use capability::{CapabilityName, Topic, TopicCapability};
 pub use color::{ColorError, ColorExpr, Rgba, is_valid_color_token};
+pub use equalizer::{
+    AudioOutputKind, BiquadCoeffs, Equalizer, EqualizerBand, EqualizerBandType, EqualizerSummary,
+    QuickEqPreset,
+};
 pub use geometry::{
     BarBackground, BarSection, DisplayInfo, NotchRange, Point, Rect, ScreenSelector, Size,
     SurfaceLayer,

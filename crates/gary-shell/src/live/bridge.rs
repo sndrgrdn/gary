@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 
 use gary_config::{GaryPaths, Theme};
-use gary_types::{AwakeMode, DisplayId, Platform, PluginId, Rect};
+use gary_types::{
+    AudioDeviceState, AwakeMode, DisplayId, EqualizerSummary, Platform, PluginId, Rect,
+};
 use rune::AppHandle;
 
 use crate::driver::ShellDriver;
@@ -22,6 +24,7 @@ pub(super) enum BackgroundSignal {
     },
     DaemonAction(String),
     PowerChanged(AwakeMode),
+    EqSummaryChanged(EqualizerSummary),
     Quit,
     PointerNearTop {
         display_id: DisplayId,
@@ -42,12 +45,14 @@ pub(super) enum BackgroundSignal {
 type ActionCallback = Rc<dyn Fn(&str)>;
 type ThemeCallback = Rc<dyn Fn(&Theme)>;
 type DesktopClickCallback = Rc<dyn Fn(f64, f64)>;
+type AudioOutputCallback = Rc<dyn Fn(Option<AudioDeviceState>)>;
 
 #[derive(Clone, Default)]
 pub(super) struct BridgeCallbacks {
     actions: Rc<RefCell<Vec<ActionCallback>>>,
     themes: Rc<RefCell<Vec<ThemeCallback>>>,
     desktop_clicks: Rc<RefCell<Vec<DesktopClickCallback>>>,
+    audio_outputs: Rc<RefCell<Vec<AudioOutputCallback>>>,
 }
 
 impl BridgeCallbacks {
@@ -69,6 +74,13 @@ impl BridgeCallbacks {
         let listeners = self.desktop_clicks.borrow().clone();
         for cb in listeners {
             cb(x, y);
+        }
+    }
+
+    pub(super) fn emit_audio_output(&self, output: Option<AudioDeviceState>) {
+        let listeners = self.audio_outputs.borrow().clone();
+        for cb in listeners {
+            cb(output.clone());
         }
     }
 }
@@ -173,6 +185,17 @@ impl LiveShellBridge {
     /// [`Self::set_desktop_click_active`] or any shell surface is active.
     pub fn on_desktop_click(&self, cb: impl Fn(f64, f64) + 'static) {
         self.callbacks.desktop_clicks.borrow_mut().push(Rc::new(cb));
+    }
+
+    /// Registers a UI-thread callback invoked when the active audio output device changes.
+    pub fn on_audio_output(&self, cb: impl Fn(Option<AudioDeviceState>) + 'static) {
+        self.callbacks.audio_outputs.borrow_mut().push(Rc::new(cb));
+    }
+
+    /// Publishes the latest equalizer summary onto `AudioSnapshot.eq_summary` for Menu Bar Panels.
+    pub fn set_equalizer_summary(&self, summary: EqualizerSummary) {
+        drop(self.bg_tx.send(BackgroundSignal::EqSummaryChanged(summary)));
+        self.wake();
     }
 
     /// Broadcasts an internal shell action (such as `"gary-theme:toggle"`) to attached overlays.

@@ -8,6 +8,10 @@ pub mod dto;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 
+pub use crate::equalizer::{
+    AudioOutputKind, BiquadCoeffs, Equalizer, EqualizerBand, EqualizerBandType, EqualizerSummary,
+    QuickEqPreset,
+};
 pub use dto::{
     AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
     AwakeMode, BatterySnapshot, BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot,
@@ -146,6 +150,16 @@ pub trait Platform: Send + Sync + 'static {
     /// Sets the default output or input audio device by ID.
     fn set_default_audio_device(&self, _scope: AudioScope, _device_id: &str) -> bool {
         false
+    }
+
+    /// Installs or clears the system-wide parametric equalizer.
+    fn set_equalizer(&self, _eq: Option<Equalizer>) -> Result<(), String> {
+        Err("audio equalizer unavailable on this platform".to_owned())
+    }
+
+    /// Returns the currently active system-wide equalizer configuration, if any.
+    fn current_equalizer(&self) -> Option<Equalizer> {
+        None
     }
 
     /// Samples Bluetooth controller state (`bluetooth` topic).

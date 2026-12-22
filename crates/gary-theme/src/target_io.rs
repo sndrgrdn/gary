@@ -55,9 +55,10 @@ pub(crate) fn try_update_bar_alpha_json(path: &Path, alpha: f64) -> Result<Strin
         .entry("bar".to_owned())
         .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
     if let serde_json::Value::Object(bar_map) = bar {
+        bar_map.remove("background-alpha");
         bar_map.insert(
-            "background-alpha".to_owned(),
-            serde_json::Value::from(alpha.clamp(0.0, 1.0)),
+            "glassyAlpha".to_owned(),
+            serde_json::Value::from(alpha.clamp(0.0, 0.35)),
         );
     } else {
         return Err(format!(

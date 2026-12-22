@@ -36,8 +36,17 @@ impl ShellDriver {
         if theme.radius == default_theme.radius {
             theme.radius = baseline.radius;
         }
-        if theme.bar == default_theme.bar {
-            theme.bar = baseline.bar;
+        if theme.bar.height == default_theme.bar.height {
+            theme.bar.height = baseline.bar.height;
+        }
+        if theme.bar.padding_x == default_theme.bar.padding_x {
+            theme.bar.padding_x = baseline.bar.padding_x;
+        }
+        if theme.bar.background == default_theme.bar.background {
+            theme.bar.background = baseline.bar.background;
+        }
+        if theme.bar.glassy_alpha == default_theme.bar.glassy_alpha {
+            theme.bar.glassy_alpha = baseline.bar.glassy_alpha;
         }
 
         self.theme_source = if preview {
@@ -144,7 +153,7 @@ impl ShellDriver {
             display,
             height,
             theme,
-            tokens: self.theme_tokens,
+            tokens: self.bar_tokens,
             sections,
             open_panels,
             contrast_fg,
@@ -236,7 +245,7 @@ impl ShellDriver {
                     if let Some(rt) = self.plugins.get(id) {
                         group = group.child(rt.render_bar_el(
                             id,
-                            &self.theme_tokens,
+                            &self.bar_tokens,
                             self.live_render_ctx(id, false),
                         ));
                     }
@@ -290,6 +299,7 @@ impl ShellDriver {
     /// Replaces the active [`gary_ui::ThemeTokens`] used by render calls and returns the prior
     /// value so callers (such as Tear visual checks) can temporarily render another theme.
     pub fn swap_theme_tokens(&mut self, next: gary_ui::ThemeTokens) -> gary_ui::ThemeTokens {
+        self.bar_tokens = next;
         std::mem::replace(&mut self.theme_tokens, next)
     }
 

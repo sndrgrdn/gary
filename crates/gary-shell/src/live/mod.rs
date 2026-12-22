@@ -243,6 +243,19 @@ fn sample_surface_metrics<S: 'static>(handle: &OverlayHandle<S>) -> OverlaySurfa
     }
 }
 
+fn color_scheme_for_theme(theme: &gary_config::Theme) -> rune::ColorScheme {
+    let bg = theme
+        .colors
+        .get("background")
+        .copied()
+        .unwrap_or(gary_types::Rgba::from_u8(20, 20, 24, 255));
+    if bg.relative_luminance() < 0.45 {
+        rune::ColorScheme::Dark
+    } else {
+        rune::ColorScheme::Light
+    }
+}
+
 fn live_root_view(_state: &LiveAppState, _cx: &mut Cx<LiveAppState>) -> El {
     rune::el()
 }
@@ -342,6 +355,9 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
                 };
                 dirty = true;
                 if prev != next {
+                    if let Some(h) = state.app_handle.get() {
+                        h.set_color_scheme(color_scheme_for_theme(&next));
+                    }
                     state.bridge_callbacks.emit_theme(&next);
                 }
             }
@@ -352,6 +368,9 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
                     drv.shell().theme().clone()
                 };
                 dirty = true;
+                if let Some(h) = state.app_handle.get() {
+                    h.set_color_scheme(color_scheme_for_theme(&applied));
+                }
                 state.bridge_callbacks.emit_theme(&applied);
             }
             BackgroundSignal::DaemonAction(action) => {
@@ -381,6 +400,7 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
         cmds,
         flags,
         actions,
+        audio_outputs,
         exited,
         next_wake,
         mounted,
@@ -389,6 +409,9 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
     actions
         .iter()
         .for_each(|a| state.bridge_callbacks.emit_action(a));
+    for out in audio_outputs {
+        state.bridge_callbacks.emit_audio_output(out);
+    }
     state.any_surface_mounted.store(mounted, Ordering::Relaxed);
     state.scheduler.set_deadline(next_wake);
     let had_overlay_commands = !cmds.is_empty();
@@ -656,6 +679,7 @@ where
 
     let overlay_guards = attach_overlays(&mut app, bridge);
     let handle = app.handle();
+    handle.set_color_scheme(color_scheme_for_theme(driver.borrow().shell().theme()));
     drop(app_handle_once.set(handle.clone()));
 
     // Zero-idle-wake Condvar deadline scheduler: sleeps unbounded when no deadline is armed.

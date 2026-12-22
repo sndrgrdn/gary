@@ -1,5 +1,6 @@
 //! Deep-water Tear model (20th) for the cover-flow `gary-theme` switcher.
 
+mod bar_glass_check;
 mod gpu_check;
 mod preview_check;
 mod render_check;
@@ -459,6 +460,7 @@ impl ThemeApp {
             render_check::check_render_suite(&catalog)?;
             gpu_check::check_gpu_suite(&catalog)?;
             if let Some(tokyo) = catalog.iter().find(|p| p.id == "tokyo-night") {
+                bar_glass_check::verify_all_themes_glassy_bar(&root, tokyo)?;
                 check_targets_zero_forbidden_brand(&root, tokyo)?;
             }
             VISUAL_CHECKED.store(true, Ordering::Relaxed);

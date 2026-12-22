@@ -92,6 +92,7 @@ dependencies = [
  "gary-client",
  "gary-config",
  "gary-core",
+ "gary-equalizer",
  "gary-launcher",
  "gary-macos",
  "gary-protocol",
@@ -132,6 +133,19 @@ dependencies = [
  "gary-core",
  "gary-protocol",
  "gary-types",
+ "serde",
+ "serde_json",
+ "tear-pbt",
+]
+
+[[package]]
+name = "gary-equalizer"
+version = "0.10.0"
+dependencies = [
+ "gary-shell",
+ "gary-types",
+ "gary-ui",
+ "rune",
  "serde",
  "serde_json",
  "tear-pbt",
@@ -231,6 +245,7 @@ version = "0.10.0"
 dependencies = [
  "gary-config",
  "gary-core",
+ "gary-equalizer",
  "gary-launcher",
  "gary-plugin-sdk",
  "gary-protocol",

@@ -301,7 +301,8 @@ fn run_app(
             |app, bridge| {
                 vec![
                     Box::new(gary_launcher::attach_launcher_overlay(app, bridge.clone())),
-                    Box::new(gary_theme::attach_theme_overlay(app, bridge)),
+                    Box::new(gary_theme::attach_theme_overlay(app, bridge.clone())),
+                    Box::new(gary_equalizer::attach_equalizer_overlay(app, bridge)),
                 ]
             },
         ) {

@@ -15,14 +15,16 @@ use crate::id::IdError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Permission {
     Accessibility,
+    AudioCapture,
     Automation,
     Bluetooth,
     Location,
 }
 
 impl Permission {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Accessibility,
+        Self::AudioCapture,
         Self::Automation,
         Self::Bluetooth,
         Self::Location,
@@ -32,6 +34,7 @@ impl Permission {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Accessibility => "accessibility",
+            Self::AudioCapture => "audio-capture",
             Self::Automation => "automation",
             Self::Bluetooth => "bluetooth",
             Self::Location => "location",
@@ -41,6 +44,7 @@ impl Permission {
     pub fn parse(raw: &str) -> Result<Self, IdError> {
         match raw {
             "accessibility" => Ok(Self::Accessibility),
+            "audio-capture" => Ok(Self::AudioCapture),
             "automation" => Ok(Self::Automation),
             "bluetooth" => Ok(Self::Bluetooth),
             "location" => Ok(Self::Location),

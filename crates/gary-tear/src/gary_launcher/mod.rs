@@ -250,7 +250,9 @@ impl LauncherApp {
                 muts.push(FakeMutation::StayAwake(mode));
             }
             BuiltInCommand::ReloadGary => self.reloads += 1,
-            BuiltInCommand::SwitchTheme | BuiltInCommand::NextWallpaper => {}
+            BuiltInCommand::SwitchTheme
+            | BuiltInCommand::NextWallpaper
+            | BuiltInCommand::Equalizer => {}
             BuiltInCommand::QuitGary => self.quits += 1,
         }
         Ok(())

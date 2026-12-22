@@ -16,6 +16,8 @@ use crate::spi::{self, AudioObjectPropertyAddress};
 
 static AUDIO_CACHE: TtlCache<AudioSnapshot> = TtlCache::new(Duration::from_millis(500));
 
+pub(crate) const TAP_DEVICE_PREFIX: &str = "com.sndrgrdn.gary.tap.";
+
 const fn fourcc(bytes: &[u8; 4]) -> u32 {
     u32::from_be_bytes(*bytes)
 }
@@ -30,15 +32,18 @@ const SEL_DEVICES: u32 = fourcc(b"dev#");
 const SEL_DEFAULT_OUT: u32 = fourcc(b"dOut");
 const SEL_DEFAULT_IN: u32 = fourcc(b"dIn ");
 const SEL_PROCESS_OBJECTS: u32 = fourcc(b"prs#");
+const SEL_TRANSLATE_PID: u32 = fourcc(b"id2p");
 const SEL_DEVICE_UID: u32 = fourcc(b"uid ");
 const SEL_OBJECT_NAME: u32 = fourcc(b"lnam");
 const SEL_TRANSPORT_TYPE: u32 = fourcc(b"tran");
 const SEL_IS_HIDDEN: u32 = fourcc(b"hidn");
 const SEL_STREAMS: u32 = fourcc(b"stm#");
+const SEL_NOMINAL_SAMPLE_RATE: u32 = fourcc(b"nsrt");
 const SEL_MUTE: u32 = fourcc(b"mute");
 const SEL_VIRTUAL_MAIN_VOL: u32 = fourcc(b"vmvc");
 const SEL_PROCESS_PID: u32 = fourcc(b"ppid");
 const SEL_PROCESS_RUNNING_IN: u32 = fourcc(b"piri");
+const SEL_PROCESS_RUNNING_OUT: u32 = fourcc(b"piro");
 
 struct DeviceMeta {
     id: u32,
@@ -85,7 +90,7 @@ fn transport_label(code: u32) -> &'static str {
 }
 
 fn is_visible_device(uid: &str, is_hidden: bool) -> bool {
-    !uid.is_empty() && !is_hidden
+    !uid.is_empty() && !uid.starts_with(TAP_DEVICE_PREFIX) && !is_hidden
 }
 
 fn round_volume(volume: f32) -> f32 {
@@ -208,12 +213,44 @@ fn has_streams(id: u32, scope: u32) -> bool {
     unsafe { get_size(id, &raw const addr, 0, std::ptr::null(), &raw mut size) == 0 && size > 0 }
 }
 
-fn device_uid(id: u32) -> Option<String> {
+pub(crate) fn device_uid(id: u32) -> Option<String> {
     get_cfstring(id, SEL_DEVICE_UID, SCOPE_GLOBAL)
 }
 
-fn process_object_list() -> Vec<u32> {
+pub(crate) fn translate_pid_to_process_object(pid: i32) -> Option<u32> {
+    let get = spi::table().audio_get_data?;
+    let addr = prop_addr(SEL_TRANSLATE_PID, SCOPE_GLOBAL);
+    let mut obj = K_AUDIO_OBJECT_UNKNOWN;
+    let mut size = std::mem::size_of::<u32>() as u32;
+    // SAFETY: Passes valid `pid_t` qualifier and aligned `AudioObjectID` out-pointer.
+    let status = unsafe {
+        get(
+            K_AUDIO_OBJECT_SYSTEM,
+            &raw const addr,
+            std::mem::size_of::<i32>() as u32,
+            (&raw const pid).cast(),
+            &raw mut size,
+            (&raw mut obj).cast(),
+        )
+    };
+    (status == 0 && obj != K_AUDIO_OBJECT_UNKNOWN).then_some(obj)
+}
+
+pub(crate) fn process_object_list() -> Vec<u32> {
     get_u32_list(K_AUDIO_OBJECT_SYSTEM, SEL_PROCESS_OBJECTS, SCOPE_GLOBAL)
+}
+
+pub(crate) fn is_process_running_output(process_obj: u32) -> bool {
+    get_pod(process_obj, SEL_PROCESS_RUNNING_OUT, SCOPE_GLOBAL, 0u32) == Some(1)
+}
+
+pub(crate) fn default_output_device_info() -> Option<(u32, String, f64)> {
+    let id = default_device_id(AudioScope::Output)?;
+    let uid = device_uid(id)?;
+    let rate = get_pod(id, SEL_NOMINAL_SAMPLE_RATE, SCOPE_GLOBAL, 0.0f64)
+        .filter(|r| r.is_finite())
+        .unwrap_or(0.0);
+    Some((id, uid, rate))
 }
 
 fn read_device_meta(id: u32) -> Option<DeviceMeta> {
@@ -337,6 +374,8 @@ fn read_audio_native() -> AudioSnapshot {
         output,
         input,
         microphone: read_mic_users(),
+        equalizer: crate::equalizer::current_equalizer(),
+        eq_summary: None,
     }
 }
 
@@ -444,30 +483,32 @@ fn sync_process_listeners(fns: &AudioListenerFns) {
         };
         std::mem::replace(&mut *slot, next_procs.clone())
     };
-    let addr = prop_addr(SEL_PROCESS_RUNNING_IN, SCOPE_GLOBAL);
-    for &old in &prev_procs {
-        if next_procs.binary_search(&old).is_err() {
-            // SAFETY: Removes listener from previously registered process object.
-            unsafe {
-                let _ = (fns.remove)(
-                    old,
-                    &raw const addr,
-                    on_audio_property_change,
-                    std::ptr::null_mut(),
-                );
+    for sel in [SEL_PROCESS_RUNNING_IN, SEL_PROCESS_RUNNING_OUT] {
+        let addr = prop_addr(sel, SCOPE_GLOBAL);
+        for &old in &prev_procs {
+            if next_procs.binary_search(&old).is_err() {
+                // SAFETY: Removes listener from previously registered process object.
+                unsafe {
+                    let _ = (fns.remove)(
+                        old,
+                        &raw const addr,
+                        on_audio_property_change,
+                        std::ptr::null_mut(),
+                    );
+                }
             }
         }
-    }
-    for &pid_obj in &next_procs {
-        if prev_procs.binary_search(&pid_obj).is_err() {
-            // SAFETY: Registers listener for `kAudioProcessPropertyIsRunningInput`.
-            unsafe {
-                let _ = (fns.add)(
-                    pid_obj,
-                    &raw const addr,
-                    on_audio_property_change,
-                    std::ptr::null_mut(),
-                );
+        for &pid_obj in &next_procs {
+            if prev_procs.binary_search(&pid_obj).is_err() {
+                // SAFETY: Registers listener for process input/output running state.
+                unsafe {
+                    let _ = (fns.add)(
+                        pid_obj,
+                        &raw const addr,
+                        on_audio_property_change,
+                        std::ptr::null_mut(),
+                    );
+                }
             }
         }
     }
@@ -510,6 +551,7 @@ fn audio_watch_loop() {
             sync_default_device_listeners(fns);
             sync_process_listeners(fns);
         }
+        crate::equalizer::reconcile_on_audio_change();
         crate::feed_wake::notify(gary_types::CapabilityName::Audio);
     }
 }

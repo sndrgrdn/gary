@@ -13,6 +13,7 @@ gary-config = { workspace = true }
 gary-core = { workspace = true }
 gary-launcher = { workspace = true }
 gary-theme = { workspace = true }
+gary-equalizer = { workspace = true }
 gary-macos = { workspace = true }
 gary-protocol = { workspace = true }
 gary-shell = { workspace = true }

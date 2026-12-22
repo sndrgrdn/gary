@@ -179,6 +179,14 @@ impl Platform for MacosPlatform {
         audio::set_default_device(scope, device_id)
     }
 
+    fn set_equalizer(&self, eq: Option<gary_types::Equalizer>) -> Result<(), String> {
+        crate::equalizer::set_equalizer(eq)
+    }
+
+    fn current_equalizer(&self) -> Option<gary_types::Equalizer> {
+        crate::equalizer::current_equalizer()
+    }
+
     fn bluetooth_snapshot(&self) -> BluetoothSnapshot {
         bluetooth::bluetooth_snapshot()
     }

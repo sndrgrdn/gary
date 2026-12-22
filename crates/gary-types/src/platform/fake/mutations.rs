@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use crate::id::{DisplayId, Pid};
 use crate::input::{Hotkey, HyperKeySpec};
 use crate::permissions::Permission;
-use crate::platform::{AudioScope, AwakeMode, DockEdge, MediaCommand, PowerAction};
+use crate::platform::{AudioScope, AwakeMode, DockEdge, Equalizer, MediaCommand, PowerAction};
 
 /// Recorded host mutation observed on [`super::FakePlatform`].
 #[derive(Debug, Clone, PartialEq)]
@@ -23,6 +23,7 @@ pub enum FakeMutation {
     SetAudioVolume(AudioScope, f32),
     SetAudioMuted(AudioScope, bool),
     SetDefaultAudioDevice(AudioScope, String),
+    SetEqualizer(Option<Equalizer>),
     SetBluetoothPower(bool),
     MediaCommand(MediaCommand),
     PowerAction(PowerAction),

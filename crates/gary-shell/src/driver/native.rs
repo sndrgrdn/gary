@@ -34,13 +34,20 @@ fn sample_initial_topic(
     clock_seed: Option<&gary_types::topic_payload::ClockSnapshot>,
     last_wm: Option<&Arc<gary_types::WmSnapshot>>,
     last_weather: Option<&Arc<gary_types::WeatherSnapshot>>,
+    last_eq_summary: Option<&gary_types::EqualizerSummary>,
 ) -> Option<TopicPayload> {
     let Topic::Capability(tc) = topic else {
         return None;
     };
     match tc.get() {
         CapabilityName::Clock => clock_seed.cloned().map(TopicPayload::Clock),
-        CapabilityName::Audio => Some(TopicPayload::Audio(Arc::new(platform.audio_snapshot()))),
+        CapabilityName::Audio => {
+            let mut snap = platform.audio_snapshot();
+            if snap.eq_summary.is_none() {
+                snap.eq_summary = last_eq_summary.cloned();
+            }
+            Some(TopicPayload::Audio(Arc::new(snap)))
+        }
         CapabilityName::Battery => {
             Some(TopicPayload::Battery(Arc::new(platform.battery_snapshot())))
         }
@@ -164,6 +171,7 @@ impl ShellDriver {
                 clock_seed,
                 self.last_wm.as_ref(),
                 self.last_weather.as_ref(),
+                self.last_eq_summary.as_ref(),
             ) else {
                 continue;
             };

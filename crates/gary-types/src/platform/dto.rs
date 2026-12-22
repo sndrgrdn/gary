@@ -5,6 +5,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::equalizer::{Equalizer, EqualizerSummary};
+
 /// Validated screen edge for Dock space reservation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -156,6 +158,10 @@ pub struct AudioSnapshot {
     pub input: Option<AudioDeviceState>,
     #[serde(default)]
     pub microphone: Vec<AudioMicUser>,
+    #[serde(default)]
+    pub equalizer: Option<Equalizer>,
+    #[serde(default)]
+    pub eq_summary: Option<EqualizerSummary>,
 }
 
 /// Brightness reading for one display (`brightness` topic).

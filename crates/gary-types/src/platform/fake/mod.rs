@@ -16,8 +16,9 @@ use crate::invariant::InvariantViolation;
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
     AirPlayTarget, AudioDeviceSummary, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
-    BluetoothSnapshot, DiagnosticsSnapshot, DockEdge, FocusSnapshot, InstalledApp, MediaCommand,
-    NowPlayingSnapshot, Platform, PowerAction, RasterImage, WifiNetwork, WifiSnapshot,
+    BluetoothSnapshot, DiagnosticsSnapshot, DockEdge, Equalizer, FocusSnapshot, InstalledApp,
+    MediaCommand, NowPlayingSnapshot, Platform, PowerAction, RasterImage, WifiNetwork,
+    WifiSnapshot,
 };
 
 pub use mutations::FakeMutation;
@@ -137,6 +138,11 @@ impl FakePlatform {
     /// Replaces the result returned by [`Platform::airplay_targets`].
     pub fn set_airplay_targets(&self, targets: Result<Vec<AirPlayTarget>, String>) {
         self.mutate(|g| g.audio.set_airplay_targets(targets));
+    }
+
+    /// Forces [`Platform::set_equalizer`] to return an error (or clears the injected error).
+    pub fn set_equalizer_error(&self, err: Option<String>) {
+        self.mutate(|g| g.audio.set_equalizer_error(err));
     }
 
     /// Returns the currently registered global hotkey set.
@@ -277,6 +283,17 @@ impl Platform for FakePlatform {
     }
     fn set_default_audio_device(&self, scope: AudioScope, device_id: &str) -> bool {
         self.mutate_record(|g| g.audio.set_default_device(scope, device_id))
+    }
+    fn set_equalizer(&self, eq: Option<Equalizer>) -> Result<(), String> {
+        self.mutate(|g| {
+            let (res, mutation) = g.audio.set_equalizer(eq);
+            g.mutations.push(mutation);
+            res
+        })
+        .unwrap_or_else(|| Err("lock poisoned".to_owned()))
+    }
+    fn current_equalizer(&self) -> Option<Equalizer> {
+        self.with_state(|g| g.audio.current_equalizer()).flatten()
     }
     fn bluetooth_snapshot(&self) -> BluetoothSnapshot {
         self.with_state(|g| g.connectivity.bluetooth_snapshot())

@@ -51,6 +51,17 @@ pub struct ThemeTokens {
 /// strictly above WCAG 2.1 AA (`4.5:1`).
 const AA_CONTRAST_TARGET: f64 = 4.6;
 
+/// Gaussian blur radius in points for the glassy Menu Bar `CABackdropLayer`.
+pub const BAR_GLASS_BLUR: f32 = 18.0;
+/// Saturation boost multiplier for the glassy Menu Bar `CABackdropLayer`.
+pub const BAR_GLASS_SATURATION: f32 = 1.6;
+/// Brightness multiplier for dark-theme glassy Menu Bar `CABackdropLayer`.
+pub const BAR_DARK_BRIGHTNESS: f32 = 0.54;
+/// Brightness multiplier for light-theme glassy Menu Bar `CABackdropLayer` (`+ BAR_LIGHT_LIFT == 1.0`).
+pub const BAR_LIGHT_BRIGHTNESS: f32 = 0.54;
+/// Additive sRGB floor lift for light-theme glassy Menu Bar `CABackdropLayer`.
+pub const BAR_LIGHT_LIFT: f32 = 0.46;
+
 fn srgb_to_linear_channel(c: f64) -> f64 {
     let c = c.clamp(0.0, 1.0);
     if c <= 0.04045 {
@@ -282,6 +293,125 @@ impl ThemeTokens {
             self.surface_bottom.alpha(bottom_alpha),
         )
     }
+
+    /// Derives contrast-guaranteed tokens for the Menu Bar, tightening foreground and status
+    /// colors against the worst-case `CABackdropLayer` + `bar.tint` luminance bounds when
+    /// `BarBackground::Glassy` is active.
+    #[must_use]
+    pub fn for_bar(theme: &Theme) -> Self {
+        let mut tokens = Self::from_theme(theme);
+        if !matches!(theme.bar.background, gary_types::BarBackground::Glassy) {
+            return tokens;
+        }
+        let pick = |keys: &[&str], fallback: Rgba| -> Rgba {
+            for key in keys {
+                if let Some(color) = theme.colors.get(*key) {
+                    return *color;
+                }
+            }
+            fallback
+        };
+        let bg_rgba = pick(&["background"], Rgba::from_u8(24, 22, 22, 255));
+        let fg_rgba = pick(&["foreground"], Rgba::from_u8(218, 220, 224, 255));
+        let is_dark = bg_rgba.relative_luminance() < 0.45;
+        let tint_alpha = theme.bar.glassy_alpha.clamp(0.0, 0.35);
+
+        let (bar_worst, bar_best) = if is_dark {
+            let ceil = Rgba::new(0.28, 0.28, 0.28, 1.0);
+            (
+                linear_mix_rgba(ceil, bg_rgba, tint_alpha),
+                linear_mix_rgba(Rgba::BLACK, bg_rgba, tint_alpha),
+            )
+        } else {
+            let lift = f64::from(BAR_LIGHT_LIFT);
+            let floor = Rgba::new(lift, lift, lift, 1.0);
+            (
+                linear_mix_rgba(floor, bg_rgba, tint_alpha),
+                linear_mix_rgba(Rgba::WHITE, bg_rgba, tint_alpha),
+            )
+        };
+
+        let (fg_target, fg_alpha, sec_target, sec_alpha, mut_target, mut_alpha) = if is_dark {
+            (5.2, 0.98, 4.8, 0.86, AA_CONTRAST_TARGET, 0.76)
+        } else {
+            (5.6, 0.98, 5.0, 0.92, AA_CONTRAST_TARGET, 0.86)
+        };
+        let (fg_rgb, fg_a) =
+            ensure_alpha_contrast(fg_rgba, fg_alpha, bar_worst, bar_best, fg_target);
+        let (sec_rgb, sec_a) =
+            ensure_alpha_contrast(fg_rgba, sec_alpha, bar_worst, bar_best, sec_target);
+        let (mut_rgb, mut_a) =
+            ensure_alpha_contrast(fg_rgba, mut_alpha, bar_worst, bar_best, mut_target);
+
+        let (good_default, warn_default, bad_default) = if is_dark {
+            (
+                Rgba::from_u8(138, 154, 123, 255),
+                Rgba::from_u8(196, 178, 138, 255),
+                Rgba::from_u8(196, 116, 110, 255),
+            )
+        } else {
+            (
+                Rgba::from_u8(0x2e, 0x7d, 0x32, 255),
+                Rgba::from_u8(0x9a, 0x5b, 0x00, 255),
+                Rgba::from_u8(0xb7, 0x1c, 0x1c, 255),
+            )
+        };
+        let good_rgba = ensure_alpha_contrast(
+            pick(&["green", "good"], good_default),
+            1.0,
+            bar_worst,
+            bar_best,
+            AA_CONTRAST_TARGET,
+        )
+        .0;
+        let warn_rgba = ensure_alpha_contrast(
+            pick(&["yellow", "warn"], warn_default),
+            1.0,
+            bar_worst,
+            bar_best,
+            AA_CONTRAST_TARGET,
+        )
+        .0;
+        let bad_rgba = ensure_alpha_contrast(
+            pick(&["red", "bad"], bad_default),
+            1.0,
+            bar_worst,
+            bar_best,
+            AA_CONTRAST_TARGET,
+        )
+        .0;
+
+        tokens.fg = rgba_to_color(fg_rgb, fg_a);
+        tokens.fg_secondary = rgba_to_color(sec_rgb, sec_a);
+        tokens.fg_muted = rgba_to_color(mut_rgb, mut_a);
+        tokens.good = rgba_to_color(good_rgba, 1.0);
+        tokens.warn = rgba_to_color(warn_rgba, 1.0);
+        tokens.bad = rgba_to_color(bad_rgba, 1.0);
+        if !is_dark {
+            tokens.hover = rgba_to_color(fg_rgb, 0.085);
+            tokens.press = rgba_to_color(fg_rgb, 0.14);
+            tokens.selected = rgba_to_color(fg_rgb, 0.135);
+            tokens.selected_hover = rgba_to_color(fg_rgb, 0.18);
+        }
+        tokens
+    }
+}
+
+fn linear_mix_rgba(a: Rgba, b: Rgba, t: f64) -> Rgba {
+    let k = t.clamp(0.0, 1.0);
+    let inv = 1.0 - k;
+    Rgba::new(
+        linear_to_srgb_channel(
+            srgb_to_linear_channel(a.r()) * inv + srgb_to_linear_channel(b.r()) * k,
+        ),
+        linear_to_srgb_channel(
+            srgb_to_linear_channel(a.g()) * inv + srgb_to_linear_channel(b.g()) * k,
+        ),
+        linear_to_srgb_channel(
+            srgb_to_linear_channel(a.b()) * inv + srgb_to_linear_channel(b.b()) * k,
+        ),
+        1.0,
+    )
 }
 
 fn channel_u8(value: f64) -> u8 {

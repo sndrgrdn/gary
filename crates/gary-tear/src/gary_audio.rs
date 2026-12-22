@@ -205,7 +205,123 @@ impl AudioApp {
             Some("builtin-in".to_owned()),
         );
         self.tick();
+        self.check_real_device_quick_eq_round_trip()?;
+        self.fake.set_audio_devices(
+            build_devices(true, false),
+            Some("builtin-out".to_owned()),
+            Some("builtin-in".to_owned()),
+        );
+        self.tick();
         drop(self.fake.take_mutations());
+        Ok(())
+    }
+
+    fn check_real_device_quick_eq_round_trip(&mut self) -> Result<(), Failure> {
+        use gary_equalizer::{EqualizerEvent, EqualizerMachine, OutputState};
+        use gary_types::AudioOutputKind;
+
+        const REAL_DEVICES: [(&str, &str, &str, AudioOutputKind); 4] = [
+            (
+                "BuiltInSpeakerDevice",
+                "MacBook Pro Speakers",
+                "builtin",
+                AudioOutputKind::MacBookSpeakers,
+            ),
+            (
+                "BuiltInHeadphoneOutputDevice",
+                "External Headphones",
+                "builtin",
+                AudioOutputKind::WiredHeadphones,
+            ),
+            (
+                "90-9C-4A-D5-EC-BD:output",
+                "Sander’s AirPods Max",
+                "bluetooth",
+                AudioOutputKind::AirPodsMax,
+            ),
+            (
+                "AppleUSBAudioEngine:Apple Inc.:Studio Display XDR:00008150-001239363A88401C:10,11",
+                "Studio Display XDR",
+                "usb",
+                AudioOutputKind::StudioDisplay,
+            ),
+        ];
+
+        let _ = self.harness.click(BAR_TARGET, "Audio".to_owned())?;
+        self.tick();
+        let mut machine = EqualizerMachine::new(Default::default());
+        for (uid, name, transport, expected_kind) in REAL_DEVICES {
+            let actual_kind = AudioOutputKind::classify(name, transport);
+            if actual_kind != expected_kind {
+                return Err(Failure::mismatch(
+                    "real-uid-classify",
+                    format!("{expected_kind:?}"),
+                    format!("{actual_kind:?}"),
+                ));
+            }
+            let devs = vec![AudioDeviceSummary {
+                id: uid.to_owned(),
+                name: name.to_owned(),
+                transport: transport.to_owned(),
+                output: true,
+                input: false,
+            }];
+            self.fake
+                .set_audio_devices(devs, Some(uid.to_owned()), None);
+            let _ = machine.step(EqualizerEvent::SetOutput(OutputState::Connected {
+                id: uid.to_owned(),
+                name: name.to_owned(),
+                transport: transport.to_owned(),
+            }));
+            self.tick();
+            let _ = self.harness.driver_mut().drain_pending_actions();
+
+            let quick = actual_kind.quick_presets();
+            for &preset in quick.iter().cycle().skip(1).take(4) {
+                let _ = self.harness.click(PANEL_TARGET, preset.label.to_owned())?;
+                self.tick();
+                let actions = self.harness.driver_mut().drain_pending_actions();
+                let expected_action = format!("gary-equalizer:preset:{}", preset.id);
+                if !actions.contains(&expected_action) {
+                    return Err(Failure::assert(
+                        "real-uid-quick-action",
+                        format!("{name} {:?} -> {actions:?}", preset.label),
+                    ));
+                }
+                let _ = machine.step(EqualizerEvent::SelectPreset(preset.id.to_owned()));
+                let summary = machine.summary();
+                let expected_meta = summary.preset_name.clone();
+                let expected_status = if summary.active { "Active" } else { "Off" };
+                let now = self.harness.now();
+                self.harness.driver_mut().set_equalizer_summary(
+                    now,
+                    WallTime::EPOCH,
+                    Some(summary),
+                );
+                self.tick();
+                let elements = self.harness.surface_elements(PANEL_TARGET)?;
+                let has_text = |s: &str| {
+                    elements
+                        .iter()
+                        .any(|el| el.get("text").and_then(Value::as_str) == Some(s))
+                };
+                if !has_text(expected_status) || !has_text(&expected_meta) {
+                    return Err(Failure::assert(
+                        "real-uid-summary-stale",
+                        format!(
+                            "{name} preset {} missing {expected_status:?}/{expected_meta:?}",
+                            preset.id
+                        ),
+                    ));
+                }
+            }
+        }
+        let _ = self.harness.click(BAR_TARGET, "Audio".to_owned())?;
+        let now = self.harness.now();
+        self.harness
+            .driver_mut()
+            .set_equalizer_summary(now, WallTime::EPOCH, None);
+        self.tick();
         Ok(())
     }
 
@@ -272,6 +388,26 @@ impl AudioApp {
                 "missing-airplay-refresh",
                 "expected 'Refresh AirPlay' button in panel",
             ));
+        }
+        let snap = self.fake.audio_snapshot();
+        let expected_quick = snap
+            .output
+            .as_ref()
+            .map_or(gary_types::AudioOutputKind::ExternalOutput, |o| {
+                gary_types::AudioOutputKind::classify(&o.name, &o.transport)
+            })
+            .quick_presets();
+        for preset in expected_quick {
+            if !has_label(preset.label) {
+                return Err(Failure::assert(
+                    "missing-quick-eq-segment",
+                    format!(
+                        "expected quick EQ segment {:?} for output {:?}",
+                        preset.label,
+                        snap.output.as_ref().map(|o| o.name.as_str())
+                    ),
+                ));
+            }
         }
         match &self.airplay {
             AirplayModel::Idle => {

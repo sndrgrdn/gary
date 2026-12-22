@@ -15,6 +15,7 @@ pub mod bluetooth;
 mod cache;
 pub mod desktop_wallpaper;
 pub mod display;
+pub mod equalizer;
 mod event_tap;
 mod feed_wake;
 mod hid_remap;

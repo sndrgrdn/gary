@@ -354,7 +354,7 @@ pub(super) fn repaint_dirty_overlays(
                     overlay.handle().set_placement(Some(placement));
                     overlay.handle().resize((width, height));
                 }
-                overlay.handle().update(|_, tx| {
+                overlay.handle().update_urgent(|_, tx| {
                     tx.instant();
                 });
             }

@@ -587,6 +587,10 @@ fn run_command(cmd: BuiltInCommand, platform: &Arc<dyn Platform>, bridge: &LiveS
             bridge.emit_action("gary-theme:next-wallpaper");
             None
         }
+        BuiltInCommand::Equalizer => {
+            bridge.emit_action("gary-equalizer:toggle");
+            None
+        }
         BuiltInCommand::ReloadGary => {
             bridge.reload_config();
             None
