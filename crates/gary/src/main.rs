@@ -270,6 +270,7 @@ fn run_restore_after(paths: &GaryPaths, platform: &dyn Platform) -> ExitCode {
 }
 
 fn run_supervisor(paths: &GaryPaths, daemon_socket: &Path, platform: &dyn Platform) -> ExitCode {
+    let _ = gary_macos::spi::set_process_display_name("Gary Supervisor");
     exit_with(supervise::run_supervisor(paths, daemon_socket, || {
         let _restored = run_restore_after(paths, platform);
     }))

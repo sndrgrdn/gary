@@ -456,3 +456,166 @@ pub fn tcc_preflight(service_name: &str) -> Option<c_int> {
     // SAFETY: `CFString` is an opaque extern type whose reference address is the exact `CFStringRef`.
     Some(unsafe { func(raw_ptr.cast(), std::ptr::null()) })
 }
+
+type FnLsGetCurrentAsn = unsafe extern "C" fn() -> *const c_void;
+type FnLsAppCheckIn = unsafe extern "C" fn(c_int, *const c_void) -> *const c_void;
+type FnLsSetAppInfoItem = unsafe extern "C" fn(
+    c_int,
+    *const c_void,
+    *const c_void,
+    *const c_void,
+    *mut *const c_void,
+) -> i32;
+
+struct LsDisplayApi {
+    get_current_asn: FnLsGetCurrentAsn,
+    app_check_in: FnLsAppCheckIn,
+    set_app_info_item: FnLsSetAppInfoItem,
+    display_name_key: *const c_void,
+}
+
+// SAFETY: Every field is either an immutable system framework function pointer or an immortal
+// CoreFoundation key constant exported by ApplicationServices.
+unsafe impl Send for LsDisplayApi {}
+// SAFETY: Function pointers and immortal CFString key constants are safely shared across threads.
+unsafe impl Sync for LsDisplayApi {}
+
+fn ls_display_api() -> Option<&'static LsDisplayApi> {
+    static LS_DISPLAY: OnceLock<Option<LsDisplayApi>> = OnceLock::new();
+    LS_DISPLAY
+        .get_or_init(|| {
+            let handle = dlopen_framework(APP_SERVICES);
+            if handle.is_null() {
+                return None;
+            }
+            // SAFETY: Exact macOS 27.3 ApplicationServices LaunchServices SPI signatures.
+            unsafe {
+                let get_current_asn =
+                    dlsym_fn::<FnLsGetCurrentAsn>(handle, "_LSGetCurrentApplicationASN")?;
+                let app_check_in = dlsym_fn::<FnLsAppCheckIn>(handle, "_LSApplicationCheckIn")?;
+                let set_app_info_item =
+                    dlsym_fn::<FnLsSetAppInfoItem>(handle, "_LSSetApplicationInformationItem")?;
+                let key_sym = libc::dlsym(handle, c"_kLSDisplayNameKey".as_ptr());
+                if key_sym.is_null() {
+                    return None;
+                }
+                let display_name_key = key_sym.cast::<*const c_void>().read();
+                if display_name_key.is_null() {
+                    return None;
+                }
+                Some(LsDisplayApi {
+                    get_current_asn,
+                    app_check_in,
+                    set_app_info_item,
+                    display_name_key,
+                })
+            }
+        })
+        .as_ref()
+}
+
+fn build_ls_checkin_dict(name: &str) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_foundation::NSString;
+
+    let bundle_cls = AnyClass::get(c"NSBundle")?;
+    let mut_dict_cls = AnyClass::get(c"NSMutableDictionary")?;
+    // SAFETY: Standard Foundation lookups and dictionary mutations; returned objects are retained
+    // immediately into `Retained<AnyObject>`.
+    unsafe {
+        let dict: Retained<AnyObject> = {
+            let bundle: *const AnyObject = objc2::msg_send![bundle_cls, mainBundle];
+            let info: *const AnyObject = if bundle.is_null() {
+                std::ptr::null()
+            } else {
+                objc2::msg_send![bundle, infoDictionary]
+            };
+            if info.is_null() {
+                let empty: *mut AnyObject = objc2::msg_send![mut_dict_cls, dictionary];
+                Retained::retain(empty)?
+            } else {
+                let copy: *mut AnyObject = objc2::msg_send![info, mutableCopy];
+                Retained::from_raw(copy)?
+            }
+        };
+        let ui_key = NSString::from_str("LSUIElement");
+        let ui_val = CFBoolean::new(true);
+        let ui_val_obj: *const AnyObject = (&raw const *ui_val).cast();
+        let _: () = objc2::msg_send![&*dict, setObject: ui_val_obj, forKey: &*ui_key];
+
+        let cf_name = NSString::from_str(name);
+        let bundle_name_key = NSString::from_str("CFBundleName");
+        let display_name_key = NSString::from_str("CFBundleDisplayName");
+        let _: () = objc2::msg_send![&*dict, setObject: &*cf_name, forKey: &*bundle_name_key];
+        let _: () = objc2::msg_send![&*dict, setObject: &*cf_name, forKey: &*display_name_key];
+        Some(dict)
+    }
+}
+
+/// Sets this process's LaunchServices display name (used by Activity Monitor).
+///
+/// Checks the process in as a `UIElement` when it has not yet registered with LaunchServices,
+/// keeping the host bundle identifier and avoiding a Dock icon. Returns `false` if the name is
+/// empty/whitespace or if the SPI is unavailable.
+pub fn set_process_display_name(name: &str) -> bool {
+    const K_LS_DEFAULT_SESSION_ID: c_int = -2;
+
+    if name.trim().is_empty() {
+        return false;
+    }
+    let Some(api) = ls_display_api() else {
+        return false;
+    };
+    let cf_name = CFString::from_str(name);
+    let cf_name_ptr: *const c_void = (&raw const *cf_name).cast();
+
+    // SAFETY: `api` holds validated ApplicationServices SPI pointers and `cf_name` outlives both
+    // synchronous calls.
+    unsafe {
+        let asn = (api.get_current_asn)();
+        if !asn.is_null()
+            && (api.set_app_info_item)(
+                K_LS_DEFAULT_SESSION_ID,
+                asn,
+                api.display_name_key,
+                cf_name_ptr,
+                std::ptr::null_mut(),
+            ) == 0
+        {
+            return true;
+        }
+        let Some(info_dict) = build_ls_checkin_dict(name) else {
+            return false;
+        };
+        let _ = (api.app_check_in)(
+            K_LS_DEFAULT_SESSION_ID,
+            objc2::rc::Retained::as_ptr(&info_dict).cast(),
+        );
+        let asn = (api.get_current_asn)();
+        if asn.is_null() {
+            return false;
+        }
+        (api.set_app_info_item)(
+            K_LS_DEFAULT_SESSION_ID,
+            asn,
+            api.display_name_key,
+            cf_name_ptr,
+            std::ptr::null_mut(),
+        ) == 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::set_process_display_name;
+    use tear_pbt::{gens, prop_assert, property};
+
+    #[tear_pbt::test]
+    fn blank_process_display_names_are_rejected() {
+        property(gens::constant_from(["", " ", "   \t\n"]), |_cx, name| {
+            prop_assert!(!set_process_display_name(name));
+        })
+        .check();
+    }
+}

@@ -148,6 +148,7 @@ fn main() {
         }
     };
     drop(handle.update_displays(gary_macos::display::snapshot_displays()));
+    let _ = gary_macos::spi::set_process_display_name("Gary Daemon");
 
     let display_trigger = gary_macos::wake::MainLoopTrigger::new();
     let reconfig_trigger = display_trigger.clone();
