@@ -103,6 +103,7 @@ fn assert_zero_fallbacks(els: &[ElementInfo], phase: &str) -> Result<(), Failure
         .iter()
         .filter(|e| {
             !e.exiting
+                && e.layer_opacity > 0.0
                 && e.key
                     .as_deref()
                     .is_some_and(|k| k.starts_with("theme.card.fallback."))
@@ -427,7 +428,8 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     let hidden_buf = render_to_rgba(&mut rt, pw, ph)?;
     assert_all_transparent(&hidden_buf, "hidden-initial")?;
 
-    // 2. True Metal fade-in proof: Hidden -> Open via 1/60s frames + zero fallback flash.
+    // 2. Open Frame 1: hardware NSWindow.alphaValue handles fade, so theme.root stays opaque 1.0
+    // (zero 3456x2234 MTLStorageModePrivate offscreen target allocation) with zero fallback flash.
     let center_key = card_key(&catalog[0].id);
     let _ = step_picker(&mut rt, ThemePickerEvent::Open, catalog);
     let _ = rt.frame(1.0 / 60.0);
@@ -437,46 +439,26 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     assert_no_preview_bleed(&f1_buf, pw as usize, ph as usize, &f1_els, "open-mid")?;
     let f1_px = center_px_of(&f1_buf, pw as usize, &f1_els, &center_key)?;
     let f1_corner = px_at(&f1_buf, pw as usize, 24, 24);
-    let f1_ratio = f32::from(f1_px[3]) / 255.0;
-    if !(0.05 < f1_ratio && f1_ratio < 0.85) {
+    if f1_px[3] < 245 || f1_corner[3] < 245 {
         return Err(Failure::assert(
-            "theme-gpu-fade-in-f1",
-            format!("expected 0.05 < f1_ratio < 0.85, got {f1_ratio:.3} (px={f1_px:?})"),
-        ));
-    }
-    if (i32::from(f1_px[3]) - i32::from(f1_corner[3])).abs() > 2 {
-        return Err(Failure::assert(
-            "theme-gpu-non-isolated-fade",
+            "theme-gpu-root-not-opaque",
             format!(
-                "expected single isolated layer fade (center alpha {} ~= corner alpha {})",
-                f1_px[3], f1_corner[3]
+                "expected opaque theme.root (hardware window fade), got center={f1_px:?} corner={f1_corner:?}"
             ),
         ));
     }
     check_premul_rgb(f1_px, PREVIEW_RGB, "open-mid")?;
 
-    advance_frames(&mut rt, 5);
-    let f6_buf = render_to_rgba(&mut rt, pw, ph)?;
-    let f6_px = center_px_of(&f6_buf, pw as usize, &rt.elements(), &center_key)?;
-    let f6_ratio = f32::from(f6_px[3]) / 255.0;
-    if f6_px[3] <= f1_px[3] {
-        return Err(Failure::assert(
-            "theme-gpu-fade-in-non-monotonic",
-            format!("expected f6 ({f6_ratio:.3}) > f1 ({f1_ratio:.3})"),
-        ));
-    }
-
-    // 3. Settled Open on Theme 0: assert opacity ~1.0, backdrop corners, preview, neighbor, border, dots.
+    // 3. Settled Open on Theme 0: assert backdrop corners, preview, neighbor, border, dots.
     rt.settle_all();
     let _ = rt.frame(0.0);
     let buf = render_to_rgba(&mut rt, pw, ph)?;
     let els = rt.elements();
     let settled_px = center_px_of(&buf, pw as usize, &els, &center_key)?;
-    let settled_ratio = f32::from(settled_px[3]) / 255.0;
-    if settled_ratio < 0.95 {
+    if settled_px[3] < 245 {
         return Err(Failure::assert(
-            "theme-gpu-fade-in-settled",
-            format!("expected settled ratio >= 0.95, got {settled_ratio:.3}"),
+            "theme-gpu-open-settled-alpha",
+            format!("expected opaque settled card, got {settled_px:?}"),
         ));
     }
     assert_corners_match_backdrop(&buf, pw as usize, ph as usize, BACKDROP_0_RGB, "theme-0")?;
@@ -532,23 +514,30 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
         }
     }
 
-    // 4. True Metal fade-out proof on Dismiss: settled > mid_close > end_close, then CloseFinished -> alpha == 0.
+    // 4. Dismiss emits ReleaseInput + BeginFadeOut (NOT Hide), keeps opaque content at scale 1.0
+    // (zero affine Private render target) while hardware NSWindow.alphaValue fades, and hides only
+    // on matching CloseFinished.
     let dismiss_fx = step_picker(&mut rt, ThemePickerEvent::Dismiss, catalog);
     let dismiss_token = extract_close_token(&dismiss_fx, "dismiss")?;
     advance_frames(&mut rt, 3);
     let mid_close_buf = render_to_rgba(&mut rt, pw, ph)?;
-    let mid_close_px = center_px_of(&mid_close_buf, pw as usize, &rt.elements(), &center_key)?;
-    advance_frames(&mut rt, 15);
-    let end_close_buf = render_to_rgba(&mut rt, pw, ph)?;
-    let end_close_px = center_px_of(&end_close_buf, pw as usize, &rt.elements(), &center_key)?;
-    let mid_close_ratio = f32::from(mid_close_px[3]) / 255.0;
-    let end_close_ratio = f32::from(end_close_px[3]) / 255.0;
-    if !(settled_px[3] > mid_close_px[3] && mid_close_px[3] > end_close_px[3]) {
+    let mid_close_els = rt.elements();
+    let mid_deck = find_key(&mid_close_els, "theme.deck.wrap")
+        .ok_or_else(|| Failure::assert("theme-gpu-missing-deck-wrap", "missing theme.deck.wrap"))?;
+    if (mid_deck.scale - 1.0).abs() > 0.001 {
         return Err(Failure::assert(
-            "theme-gpu-fade-out-non-monotonic",
+            "theme-gpu-unexpected-deck-scale",
             format!(
-                "expected settled ({settled_ratio:.3}) > mid ({mid_close_ratio:.3}) > end ({end_close_ratio:.3})"
+                "expected unscaled deck during Closing (zero affine Private target), got {}",
+                mid_deck.scale
             ),
+        ));
+    }
+    let mid_close_px = center_px_of(&mid_close_buf, pw as usize, &mid_close_els, &center_key)?;
+    if mid_close_px[3] < 245 {
+        return Err(Failure::assert(
+            "theme-gpu-closing-unexpected-layer-fade",
+            format!("expected opaque backing content during hardware fade, got {mid_close_px:?}"),
         ));
     }
     let fin_fx = step_picker(
@@ -646,10 +635,13 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     let commit_mid_buf = render_to_rgba(&mut rt, pw, ph)?;
     let theme1_key = card_key(&catalog[1].id);
     let commit_mid_px = center_px_of(&commit_mid_buf, pw as usize, &rt.elements(), &theme1_key)?;
-    if commit_mid_px[3] >= 245 {
+    if commit_mid_px[3] < 245 || !rt.state.picker.is_visible() {
         return Err(Failure::assert(
-            "theme-gpu-commit-no-fade",
-            format!("expected Commit fade-out alpha < 245 after 3 frames, got {commit_mid_px:?}"),
+            "theme-gpu-commit-closing-missing",
+            format!(
+                "expected visible opaque content during Commit hardware fade, got px={commit_mid_px:?} visible={}",
+                rt.state.picker.is_visible()
+            ),
         ));
     }
     let commit_fin_fx = step_picker(

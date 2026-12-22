@@ -36,12 +36,13 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSNumber, NSString};
 
 use state::{
-    DesktopWallpaperMachine, MAX_BACKDROP_DECODE_SIDE_PX, ScreenFrame, WallpaperEffect,
-    WallpaperEvent,
+    DesktopWallpaperMachine, MAX_BACKDROP_DECODE_SIDE_PX, ScreenFrame, VIRTUAL_RELEASE_GRACE_MS,
+    WallpaperEffect, WallpaperEvent, WallpaperPhase,
 };
 
 const CROSSFADE_SECS: f64 = 0.35;
 const NATIVE_SYNC_DEBOUNCE: Duration = Duration::from_millis(400);
+const VIRTUAL_RELEASE_GRACE: Duration = Duration::from_millis(VIRTUAL_RELEASE_GRACE_MS);
 
 struct SendCgImage(CFRetained<CGImage>);
 
@@ -54,6 +55,7 @@ static MACHINE: Mutex<DesktopWallpaperMachine> = Mutex::new(DesktopWallpaperMach
 static ACTIVE_PATH: Mutex<Option<String>> = Mutex::new(None);
 static DECODE_QUEUE: OnceLock<DecodeQueue> = OnceLock::new();
 static NATIVE_SYNC_QUEUE: OnceLock<NativeSyncQueue> = OnceLock::new();
+static RELEASE_QUEUE: OnceLock<ReleaseQueue> = OnceLock::new();
 
 struct DecodeQueue {
     pending: Mutex<Option<(u64, String, u32)>>,
@@ -266,10 +268,103 @@ fn native_sync_worker_loop() {
             if let Err(err) = crate::wallpaper::set_wallpaper_native_on_main(&path) {
                 eprintln!("gary-macos: native Lock-Screen wallpaper sync failed: {err}");
             }
-            let guard = MACHINE.lock();
-            if let Ok(mut m) = guard {
-                let _ = m.step(WallpaperEvent::NativeSyncFinished { generation });
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let effects = {
+                let guard = MACHINE.lock();
+                guard
+                    .ok()
+                    .map(|mut m| m.step(WallpaperEvent::NativeSyncFinished { generation }))
+                    .unwrap_or_default()
+            };
+            apply_effects_on_main(mtm, effects, None);
+        });
+    }
+}
+
+struct ReleaseQueue {
+    pending: Mutex<Option<(u64, Instant)>>,
+    cv: Condvar,
+}
+
+impl ReleaseQueue {
+    fn global() -> &'static Self {
+        RELEASE_QUEUE.get_or_init(|| {
+            let q = Self {
+                pending: Mutex::new(None),
+                cv: Condvar::new(),
+            };
+            drop(
+                thread::Builder::new()
+                    .name("gary-wallpaper-release".to_owned())
+                    .spawn(release_worker_loop),
+            );
+            q
+        })
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "live OS timer delaying virtual wallpaper release for WallpaperAgent crossfade"
+    )]
+    fn schedule(&self, token: u64) {
+        let due = Instant::now() + VIRTUAL_RELEASE_GRACE;
+        let guard = self.pending.lock();
+        if let Ok(mut slot) = guard {
+            *slot = Some((token, due));
+            self.cv.notify_one();
+        }
+    }
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "live OS timer delaying virtual wallpaper release for WallpaperAgent crossfade"
+)]
+fn release_worker_loop() {
+    let q = ReleaseQueue::global();
+    loop {
+        let fired = {
+            let guard = q.pending.lock();
+            let Ok(mut slot) = guard else {
+                return;
+            };
+            loop {
+                let Some((_, due)) = slot.as_ref() else {
+                    slot = match q.cv.wait(slot) {
+                        Ok(s) => s,
+                        Err(_) => return,
+                    };
+                    continue;
+                };
+                let now = Instant::now();
+                if now >= *due {
+                    break slot.take().map(|(tok, _)| tok);
+                }
+                let wait_for = *due - now;
+                slot = match q.cv.wait_timeout(slot, wait_for) {
+                    Ok((s, _)) => s,
+                    Err(_) => return,
+                };
             }
+        };
+        let Some(token) = fired else {
+            continue;
+        };
+        dispatch_main(move || {
+            let Some(mtm) = MainThreadMarker::new() else {
+                return;
+            };
+            let intro_idle = intro_player::is_intro_idle();
+            let effects = {
+                let guard = MACHINE.lock();
+                guard
+                    .ok()
+                    .map(|mut m| m.step(WallpaperEvent::ReleaseTimerFired { token, intro_idle }))
+                    .unwrap_or_default()
+            };
+            apply_effects_on_main(mtm, effects, None);
         });
     }
 }
@@ -456,6 +551,37 @@ fn apply_effects_on_main(
             WallpaperEffect::ScheduleNativeSync { generation, path } => {
                 NativeSyncQueue::global().schedule(generation, path);
             }
+            WallpaperEffect::ScheduleRelease { token } => {
+                ReleaseQueue::global().schedule(token);
+            }
+            WallpaperEffect::EnsureVirtualLayer { path } => {
+                let (frames, by_id) = snapshot_screens(mtm);
+                CONTROLLER.with(|cell| {
+                    let mut opt = cell.borrow_mut();
+                    let ctrl = opt.get_or_insert_with(|| DesktopController {
+                        windows: BTreeMap::new(),
+                        last_image: None,
+                    });
+                    let _ = reconcile_controller_windows(mtm, ctrl, &frames, &by_id);
+                    for win in ctrl.windows.values() {
+                        win.orderFrontRegardless();
+                    }
+                });
+                DecodeQueue::global().enqueue(0, path, MAX_BACKDROP_DECODE_SIDE_PX);
+            }
+            WallpaperEffect::ReleaseVirtualLayer => {
+                CONTROLLER.with(|cell| {
+                    let mut opt = cell.borrow_mut();
+                    if let Some(mut ctrl) = opt.take() {
+                        for win in ctrl.windows.into_values() {
+                            win.orderOut(None);
+                            win.close();
+                        }
+                        ctrl.last_image = None;
+                    }
+                });
+                crate::trim_malloc_memory();
+            }
             WallpaperEffect::ReconcileWindows { screens } => {
                 let (_, by_id) = snapshot_screens(mtm);
                 CONTROLLER.with(|cell| {
@@ -516,10 +642,78 @@ fn reconcile_controller_windows(
     created
 }
 
+pub(crate) fn notify_intro_started(mtm: MainThreadMarker) {
+    let effects = {
+        let guard = MACHINE.lock();
+        guard
+            .ok()
+            .map(|mut m| m.step(WallpaperEvent::IntroStarted))
+            .unwrap_or_default()
+    };
+    apply_effects_on_main(mtm, effects, None);
+}
+
+pub(crate) fn notify_intro_ended() {
+    let effects = {
+        let guard = MACHINE.lock();
+        guard
+            .ok()
+            .map(|mut m| m.step(WallpaperEvent::IntroEnded))
+            .unwrap_or_default()
+    };
+    if let Some(mtm) = MainThreadMarker::new() {
+        apply_effects_on_main(mtm, effects, None);
+    } else {
+        dispatch_main(move || {
+            if let Some(mtm) = MainThreadMarker::new() {
+                apply_effects_on_main(mtm, effects, None);
+            }
+        });
+    }
+}
+
+pub(crate) fn sync_active_space_wallpaper() {
+    if let Some(path) = active_wallpaper_path()
+        && let Err(err) = crate::wallpaper::set_wallpaper_native_on_main(&path)
+    {
+        eprintln!("gary-macos: active-Space wallpaper sync failed: {err}");
+    }
+}
+
 fn on_decode_complete(generation: u64, path: String, decoded: Option<SendCgImage>) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
+    if generation == 0 {
+        let matches_active = {
+            let guard = MACHINE.lock();
+            guard.ok().is_some_and(|m| {
+                matches!(
+                    m.phase(),
+                    WallpaperPhase::Transitioning { path: cur, .. }
+                        | WallpaperPhase::Releasing { path: cur, .. }
+                        if cur == &path
+                )
+            })
+        };
+        if matches_active && let Some(SendCgImage(cg)) = decoded {
+            CONTROLLER.with(|cell| {
+                let mut opt = cell.borrow_mut();
+                let Some(ctrl) = opt.as_mut() else {
+                    return;
+                };
+                ctrl.last_image = Some(cg.clone());
+                for win in ctrl.windows.values() {
+                    if let Some(view) = win.contentView() {
+                        // SAFETY: `view` is a valid layer-backed `NSView`.
+                        let layer: *mut AnyObject = unsafe { msg_send![&*view, layer] };
+                        configure_layer_for_image(layer, &cg, false);
+                    }
+                }
+            });
+        }
+        return;
+    }
     let (effects, img) = match decoded {
         Some(SendCgImage(cg)) => {
             let effects = {

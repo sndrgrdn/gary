@@ -102,31 +102,45 @@ fn on_fetch_complete(generation: u64, resolved: Option<String>) {
     let Some(_mtm) = MainThreadMarker::new() else {
         return;
     };
-    let effects = {
+    let (effects, became_idle) = {
         let guard = INTRO_MACHINE.lock();
         let Ok(mut m) = guard else {
             return;
         };
-        match resolved {
+        let fx = match resolved {
             Some(intro_path) => m.step(IntroEvent::FetchReady {
                 generation,
                 intro_path,
             }),
             None => m.step(IntroEvent::FetchUnavailable { generation }),
-        }
+        };
+        (
+            fx,
+            matches!(m.phase(), super::intro_state::IntroPhase::Idle),
+        )
     };
     apply_intro_effects_on_main(effects);
+    if became_idle {
+        super::notify_intro_ended();
+    }
 }
 
 fn on_playback_ended(generation: u64) {
-    let effects = {
+    let (effects, became_idle) = {
         let guard = INTRO_MACHINE.lock();
-        guard
-            .ok()
-            .map(|mut m| m.step(IntroEvent::PlaybackEnded { generation }))
-            .unwrap_or_default()
+        let Ok(mut m) = guard else {
+            return;
+        };
+        let fx = m.step(IntroEvent::PlaybackEnded { generation });
+        (
+            fx,
+            matches!(m.phase(), super::intro_state::IntroPhase::Idle),
+        )
     };
     apply_intro_effects_on_main(effects);
+    if became_idle {
+        super::notify_intro_ended();
+    }
 }
 
 fn replay_active_intro() {
@@ -176,7 +190,15 @@ fn add_notification_observer(
     }
 }
 
-/// Registers unlock and display-wake observers once on the main thread.
+/// Returns `true` when no intro `.mp4` fetch or playback is active.
+pub(crate) fn is_intro_idle() -> bool {
+    let guard = INTRO_MACHINE.lock();
+    guard
+        .ok()
+        .is_none_or(|m| matches!(m.phase(), super::intro_state::IntroPhase::Idle))
+}
+
+/// Registers unlock, display-wake, and active-Space observers once on the main thread.
 pub(crate) fn ensure_system_observers(_mtm: MainThreadMarker) {
     INTRO_CTRL.with(|cell| {
         let mut opt = cell.borrow_mut();
@@ -208,6 +230,15 @@ pub(crate) fn ensure_system_observers(_mtm: MainThreadMarker) {
         let wake_name = NSString::from_str("NSWorkspaceScreensDidWakeNotification");
         if let Some(token) = add_notification_observer(ws_center, &wake_name, None, || {
             dispatch_main(replay_active_intro);
+        }) {
+            // SAFETY: `ws_center` is non-null and alive for the process lifetime.
+            if let Some(retained_center) = unsafe { Retained::retain(ws_center) } {
+                ctrl.system_observers.push((retained_center, token));
+            }
+        }
+        let space_name = NSString::from_str("NSWorkspaceActiveSpaceDidChangeNotification");
+        if let Some(token) = add_notification_observer(ws_center, &space_name, None, || {
+            dispatch_main(super::sync_active_space_wallpaper);
         }) {
             // SAFETY: `ws_center` is non-null and alive for the process lifetime.
             if let Some(retained_center) = unsafe { Retained::retain(ws_center) } {
@@ -256,6 +287,9 @@ fn stop_playback_on_main() {
 
 fn start_playback_on_main(generation: u64, intro_path: &str) {
     stop_playback_on_main();
+    if let Some(mtm) = MainThreadMarker::new() {
+        super::notify_intro_started(mtm);
+    }
     let (Some(item_cls), Some(player_cls), Some(layer_cls), Some(nc_cls)) = (
         AnyClass::get(c"AVPlayerItem"),
         AnyClass::get(c"AVPlayer"),
@@ -397,16 +431,27 @@ pub(crate) fn trigger_intro(wallpaper_path: &str) {
 
 /// Cancels any in-flight intro fetch or active `AVPlayerLayer` playback.
 pub(crate) fn cancel_intro() {
-    let effects = {
+    let (effects, was_active) = {
         let guard = INTRO_MACHINE.lock();
         guard
             .ok()
-            .map(|mut m| m.step(IntroEvent::Cancel))
+            .map(|mut m| {
+                let active = !matches!(m.phase(), super::intro_state::IntroPhase::Idle);
+                (m.step(IntroEvent::Cancel), active)
+            })
             .unwrap_or_default()
     };
     if MainThreadMarker::new().is_some() {
         apply_intro_effects_on_main(effects);
+        if was_active {
+            super::notify_intro_ended();
+        }
     } else {
-        dispatch_main(move || apply_intro_effects_on_main(effects));
+        dispatch_main(move || {
+            apply_intro_effects_on_main(effects);
+            if was_active {
+                super::notify_intro_ended();
+            }
+        });
     }
 }

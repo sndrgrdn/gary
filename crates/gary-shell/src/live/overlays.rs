@@ -108,6 +108,7 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                             .interactive(true)
                             .macos_level(notch_level)
                             .window_backdrop(backdrop)
+                            .frame_latency(1)
                             .options(OverlayOptions {
                                 display: target,
                                 input: OverlayInput::All,
@@ -204,6 +205,8 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                 let mut spec = OverlaySpec::new("gary-surface", (width, height), surface_view)
                     .interactive(focusable)
                     .macos_level(level)
+                    .release_gpu_when_hidden()
+                    .frame_latency(1)
                     .options(OverlayOptions {
                         display: target,
                         placement: Some(placement),

@@ -15,7 +15,8 @@ pub mod targets;
 pub mod view;
 
 pub use asset_loader::{
-    BACKDROP_MAX_SIDE, FADE_OUT_MS, PREVIEW_MAX_SIDE, prewarm_plan, theme_backdrop_limits,
+    BACKDROP_CACHE_CAP, BACKDROP_MAX_SIDE, FADE_OUT_MS, FLANKING_PREVIEW_MAX_SIDE,
+    PREVIEW_MAX_SIDE, prewarm_plan, theme_backdrop_limits, theme_flanking_preview_limits,
     theme_preview_limits,
 };
 pub use catalog::{

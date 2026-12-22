@@ -91,6 +91,7 @@ fn check_theme_layout(
         .iter()
         .filter(|e| {
             !e.exiting
+                && e.layer_opacity > 0.0
                 && e.key
                     .as_deref()
                     .is_some_and(|k| k.starts_with("theme.card.fallback."))

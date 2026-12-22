@@ -314,14 +314,33 @@ pub fn render_theme_picker_interactive(
     on_hover: Option<&CardHoverFn>,
     on_dismiss: Option<&DismissFn>,
 ) -> El {
-    let (active_id, query, selected, hovered_id, pressed_id, root_opacity, deck_scale) = match state
-    {
+    render_theme_picker_with_filtered(
+        state, catalog, None, tokens, layout, previews, backdrop, on_click, on_hover, on_dismiss,
+    )
+}
+
+/// Renders the cover-flow theme switcher reusing a precomputed `filter_catalog` slice when given.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit inputs for theme state, pre-filtered slice, assets, and callbacks"
+)]
+pub(crate) fn render_theme_picker_with_filtered<'a>(
+    state: &ThemePickerState,
+    catalog: &'a [NamedPalette],
+    prefiltered: Option<&[(usize, &'a NamedPalette)]>,
+    tokens: &ThemeTokens,
+    layout: &CarouselLayout,
+    previews: &BTreeMap<String, Pixels>,
+    backdrop: Option<(&str, &Pixels)>,
+    on_click: Option<&CardClickFn>,
+    on_hover: Option<&CardHoverFn>,
+    on_dismiss: Option<&DismissFn>,
+) -> El {
+    let (active_id, query, selected, hovered_id, pressed_id) = match state {
         ThemePickerState::Hidden { .. } => {
             return el()
                 .key("theme.root")
-                .size(layout.display_width, layout.display_height)
-                .opacity(0.0)
-                .opacity_motion(Spring::smooth(0.22, 0.0));
+                .size(layout.display_width, layout.display_height);
         }
         ThemePickerState::Open {
             active_id,
@@ -336,30 +355,27 @@ pub fn render_theme_picker_interactive(
             *selected,
             hovered_id.as_deref(),
             pressed_id.as_deref(),
-            1.0_f32,
-            1.0_f32,
         ),
         ThemePickerState::Closing {
             active_id,
             query,
             selected,
             ..
-        } => (
-            active_id.as_str(),
-            query.as_str(),
-            *selected,
-            None,
-            None,
-            0.0_f32,
-            0.96_f32,
-        ),
+        } => (active_id.as_str(), query.as_str(), *selected, None, None),
     };
 
     let current_bg = catalog
         .iter()
         .find(|p| p.id == active_id)
         .map_or(tokens.bg, |p| palette_color(p, "background", tokens.bg));
-    let filtered = filter_catalog(catalog, query);
+    let owned_filtered;
+    let filtered = match prefiltered {
+        Some(slice) => slice,
+        None => {
+            owned_filtered = filter_catalog(catalog, query);
+            owned_filtered.as_slice()
+        }
+    };
     let slots = visible_slots(filtered.len(), selected, layout.radius);
     let selected_palette = filtered.get(selected).map(|(_, p)| *p);
     let selected_bg =
@@ -408,8 +424,6 @@ pub fn render_theme_picker_interactive(
     let mut root = el()
         .key("theme.root")
         .size(layout.display_width, layout.display_height)
-        .opacity(root_opacity)
-        .opacity_motion(Spring::smooth(0.22, 0.0))
         .child(
             el().key("theme.backdrop.base")
                 .absolute(0.0, 0.0)
@@ -435,8 +449,6 @@ pub fn render_theme_picker_interactive(
             .w(layout.container_width)
             .items_center()
             .gap(CAPTION_GAP)
-            .scale(deck_scale)
-            .scale_motion(Spring::smooth(0.22, 0.0))
             .transition(Transition::none())
             .mount_whole()
             .child(deck)

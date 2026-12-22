@@ -250,6 +250,10 @@ impl HeadlessEngine {
         }
     }
 
+    pub(crate) fn clear_cached(&mut self) {
+        self.cached = None;
+    }
+
     pub(crate) fn clear_interactive(&mut self) {
         self.interactive.clear();
     }

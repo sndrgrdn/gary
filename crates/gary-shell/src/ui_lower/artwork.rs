@@ -6,13 +6,13 @@ use std::sync::Arc;
 use gary_types::{InvariantViolation, ensure};
 use rune::{Image, ImageCache, ImageLimits, Pixels};
 
-const ARTWORK_MEMO_LIMIT: usize = 16;
+const ARTWORK_MEMO_LIMIT: usize = 4;
 const MAX_DATA_URL_BYTES: usize = 4 * 1024 * 1024;
-const ARTWORK_TARGET_PT: f32 = 256.0;
+const ARTWORK_TARGET_PT: f32 = 64.0;
 const ARTWORK_TARGET_SCALE: f32 = 2.0;
-const ARTWORK_MAX_SIDE_PX: u32 = 512;
+const ARTWORK_MAX_SIDE_PX: u32 = 128;
 const ARTWORK_MAX_SOURCE_SIDE_PX: u32 = 4096;
-const ARTWORK_MAX_ALLOC_BYTES: u64 = 8 * 1024 * 1024;
+const ARTWORK_MAX_ALLOC_BYTES: u64 = 1024 * 1024;
 const ARTWORK_MAX_SOURCE_ALLOC_BYTES: u64 = 32 * 1024 * 1024;
 
 fn hash_bytes(bytes: &[u8]) -> u64 {
@@ -126,6 +126,7 @@ fn artwork_limits() -> ImageLimits {
         .with_max_source_alloc(ARTWORK_MAX_SOURCE_ALLOC_BYTES)
         .with_max_alloc(ARTWORK_MAX_ALLOC_BYTES)
         .with_first_frame_only(true)
+        .with_mips(false)
 }
 
 /// Decodes and caches `data:<mime>;base64,...` album artwork asynchronously through Rune.

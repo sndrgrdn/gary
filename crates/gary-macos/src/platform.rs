@@ -251,6 +251,10 @@ impl Platform for MacosPlatform {
         crate::desktop_wallpaper::sync_wallpaper_displays();
     }
 
+    fn trim_memory(&self) {
+        crate::trim_malloc_memory();
+    }
+
     fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {
         airplay::airplay_targets()
     }

@@ -21,7 +21,9 @@ use gary_socket::SocketError;
 use gary_types::{
     DisplayId, Instant, MediaKey, Permission, PermissionState, PluginId, Rect, SurfaceName,
 };
-use rune::{App, AppHandle, AppSpec, Cx, DisplayTarget, El, NativeDisplayId, OverlayHandle, Tx};
+use rune::{
+    App, AppHandle, AppSpec, Cx, DisplayTarget, El, GpuBudget, NativeDisplayId, OverlayHandle, Tx,
+};
 
 pub use bridge::LiveShellBridge;
 use bridge::{BackgroundSignal, BridgeCallbacks};
@@ -408,6 +410,7 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
     }
     if had_overlay_commands {
         state.refresh_metric_handles();
+        state.driver.borrow_mut().headless.clear_cached();
     }
     if had_overlay_commands || dirty {
         insets::sync_live_insets(state);
@@ -643,7 +646,11 @@ where
         }
     })
     .windowless()
-    .keep_running();
+    .keep_running()
+    .image_gpu_budget(Some(GpuBudget {
+        resident: 24 * 1024 * 1024,
+        volatile: 32 * 1024 * 1024,
+    }));
 
     let overlay_guards = attach_overlays(&mut app, bridge);
     let handle = app.handle();

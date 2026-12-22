@@ -3,8 +3,9 @@
 use std::collections::BTreeSet;
 
 use gary_theme::{
-    BACKDROP_MAX_SIDE, NamedPalette, PREVIEW_MAX_SIDE, display_name_from_stem, prewarm_plan,
-    theme_backdrop_limits, theme_preview_limits, visible_slots,
+    BACKDROP_CACHE_CAP, BACKDROP_MAX_SIDE, FLANKING_PREVIEW_MAX_SIDE, NamedPalette,
+    PREVIEW_MAX_SIDE, display_name_from_stem, prewarm_plan, theme_backdrop_limits,
+    theme_flanking_preview_limits, theme_preview_limits, visible_slots,
 };
 use tear_host::Failure;
 
@@ -85,6 +86,7 @@ pub(super) fn check_prewarm_plan(catalog: &[NamedPalette]) -> Result<(), Failure
         let expected_slots = visible_slots(catalog.len(), active_idx, radius);
         let expected_ids: BTreeSet<&str> = expected_slots
             .iter()
+            .filter(|s| s.relative.abs() < radius)
             .filter_map(|s| catalog.get(s.match_index).map(|p| p.id.as_str()))
             .collect();
         let got_previews: BTreeSet<&str> = previews.iter().map(String::as_str).collect();
@@ -97,37 +99,61 @@ pub(super) fn check_prewarm_plan(catalog: &[NamedPalette]) -> Result<(), Failure
         if got_previews.len() != previews.len() || got_previews != expected_ids {
             return Err(Failure::assert(
                 "prewarm-preview-window-mismatch",
-                format!("expected unique visible window {expected_ids:?}, got {previews:?}"),
+                format!(
+                    "expected unique visible window (|rel|<radius) {expected_ids:?}, got {previews:?}"
+                ),
             ));
         }
-        let len = catalog.len();
-        let mut expected_bd = BTreeSet::new();
-        expected_bd.insert(catalog[active_idx].id.as_str());
-        if len > 1 {
-            expected_bd.insert(catalog[(active_idx + 1) % len].id.as_str());
-            expected_bd.insert(catalog[(active_idx + len - 1) % len].id.as_str());
-        }
-        let got_bd: BTreeSet<&str> = backdrops.iter().map(String::as_str).collect();
-        if backdrops.first().map(String::as_str) != Some(active_id.as_str())
-            || got_bd.len() != backdrops.len()
-            || got_bd != expected_bd
+        if BACKDROP_CACHE_CAP != 2
+            || PREVIEW_MAX_SIDE != 1024
+            || FLANKING_PREVIEW_MAX_SIDE != 512
+            || BACKDROP_MAX_SIDE != 1536
         {
             return Err(Failure::assert(
-                "prewarm-backdrop-window-mismatch",
-                format!("expected unique backdrops {expected_bd:?}, got {backdrops:?}"),
+                "theme-cache-budgets-drift",
+                format!(
+                    "expected cap=2 preview=1024 flanking=512 backdrop=1536, got {BACKDROP_CACHE_CAP}/{PREVIEW_MAX_SIDE}/{FLANKING_PREVIEW_MAX_SIDE}/{BACKDROP_MAX_SIDE}"
+                ),
             ));
         }
+        let expected_bd: BTreeSet<&str> = [active_id.as_str()].into_iter().collect();
+        let got_bd: BTreeSet<&str> = backdrops.iter().map(String::as_str).collect();
+        if got_bd != expected_bd {
+            return Err(Failure::assert(
+                "prewarm-backdrop-window-mismatch",
+                format!("expected active backdrop only {expected_bd:?}, got {backdrops:?}"),
+            ));
+        }
+    }
+    let flanking = theme_flanking_preview_limits();
+    if flanking.max_side() != FLANKING_PREVIEW_MAX_SIDE || flanking.mips() || !flanking.gpu_only() {
+        return Err(Failure::assert(
+            "flanking-limits-flags",
+            format!("expected flanking max_side=512 mips=false gpu_only=true, got {flanking:?}"),
+        ));
     }
     Ok(())
 }
 
 pub(super) fn check_retina_preview_decode() -> Result<(), Failure> {
+    let limits = theme_preview_limits();
+    if limits.mips() || !limits.gpu_only() {
+        return Err(Failure::assert(
+            "preview-limits-flags",
+            format!("expected mips=false gpu_only=true, got {limits:?}"),
+        ));
+    }
     let png = encode_solid_rgb_png(2880, 1800, [48, 128, 196]);
+    let tmp =
+        std::env::temp_dir().join(format!("gary-tear-preview-file-{}.png", std::process::id()));
+    std::fs::write(&tmp, &png).map_err(|e| Failure::assert("preview-tmp-write", e.to_string()))?;
     let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
-    let img = cache.load_scaled_with_limits(png, 768.0, 2.0, theme_preview_limits());
-    let [w, h] = img
-        .wait()
-        .map_err(|e| Failure::assert("retina-preview-decode-failed", format!("{e:?}")))?;
+    let target_px = (768.0_f32 * 2.0).min(PREVIEW_MAX_SIDE as f32);
+    let img = cache.file_scaled_with_limits(&tmp, target_px, 1.0, limits);
+    let waited = img.wait();
+    drop(std::fs::remove_file(&tmp));
+    let [w, h] =
+        waited.map_err(|e| Failure::assert("retina-preview-decode-failed", format!("{e:?}")))?;
     if w == 0 || h == 0 || w > PREVIEW_MAX_SIDE || h > PREVIEW_MAX_SIDE {
         return Err(Failure::assert(
             "retina-preview-bad-dimensions",
@@ -139,6 +165,12 @@ pub(super) fn check_retina_preview_decode() -> Result<(), Failure> {
 
 pub(super) fn check_backdrop_decode() -> Result<(), Failure> {
     let limits = theme_backdrop_limits();
+    if limits.mips() || !limits.gpu_only() {
+        return Err(Failure::assert(
+            "backdrop-limits-flags",
+            format!("expected mips=false gpu_only=true, got {limits:?}"),
+        ));
+    }
     if limits.max_side() != BACKDROP_MAX_SIDE
         || limits.max_source_side() < 6144
         || limits.max_source_pixels() < 6144 * 3456

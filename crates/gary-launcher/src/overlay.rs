@@ -360,7 +360,9 @@ pub fn attach_launcher_overlay(
         let next_tokens = ThemeTokens::from_theme(theme);
         theme_handle.update(move |state, tx| {
             state.set_tokens(next_tokens);
-            tx.instant();
+            if state.machine.is_open() {
+                tx.instant();
+            }
         });
     });
 
