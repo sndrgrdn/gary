@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.10.0
+
 ### Upgrading
 
 - Gary now requires macOS 27.3 or later on Apple Silicon (`arm64`).
