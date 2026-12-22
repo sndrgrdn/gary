@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use gary_theme::{
-    ExternalTargetPaths, NamedPalette, SCROLL_STEP_THRESHOLD, TargetSyncWorker, ThemePickerEffect,
-    ThemePickerEvent, ThemePickerState, filter_catalog, load_catalog_from_dirs, load_theme_state,
-    parse_colors_toml, save_theme_state, try_render_target_writes,
+    ExternalTargetPaths, NamedPalette, TargetSyncWorker, ThemePickerEffect, ThemePickerEvent,
+    ThemePickerState, filter_catalog, load_catalog_from_dirs, load_theme_state, parse_colors_toml,
+    save_theme_state, try_render_target_writes,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -357,7 +357,6 @@ pub enum ThemeAction {
     Hover { id: Option<String> },
     ClickCard { id: String },
     ClickOutside,
-    Scroll { dx: f32, dy: f32, precise: bool },
     NextWallpaper,
 }
 
@@ -497,9 +496,6 @@ impl ThemeApp {
                 let (s2, fx) = s1.step(ThemePickerEvent::Release { id: None }, &self.catalog);
                 self.state = s2;
                 return self.verify_effects(&action, was_open, &prev_query, &fx);
-            }
-            ThemeAction::Scroll { dx, dy, precise } => {
-                ThemePickerEvent::ScrollDelta { dx, dy, precise }
             }
             ThemeAction::NextWallpaper => ThemePickerEvent::NextWallpaper,
         };
@@ -672,21 +668,6 @@ impl Test for GaryThemeTest {
                 id: "nord".to_owned(),
             }),
             Choice::exact(ThemeAction::ClickOutside),
-            Choice::exact(ThemeAction::Scroll {
-                dx: 0.0,
-                dy: -(SCROLL_STEP_THRESHOLD + 4.0),
-                precise: true,
-            }),
-            Choice::exact(ThemeAction::Scroll {
-                dx: 0.0,
-                dy: -20.0,
-                precise: true,
-            }),
-            Choice::exact(ThemeAction::Scroll {
-                dx: 1.0,
-                dy: 0.0,
-                precise: false,
-            }),
             Choice::exact(ThemeAction::NextWallpaper),
         ]
     }

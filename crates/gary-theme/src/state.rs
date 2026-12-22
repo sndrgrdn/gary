@@ -5,9 +5,6 @@ use gary_types::{InvariantViolation, ensure};
 
 use crate::catalog::NamedPalette;
 
-/// Precise trackpad scroll accumulator threshold in points per card step.
-pub const SCROLL_STEP_THRESHOLD: f32 = 40.0;
-
 /// Explicit state of the cover-flow theme switcher.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ThemePickerState {
@@ -20,7 +17,6 @@ pub enum ThemePickerState {
         selected: usize,
         hovered_id: Option<String>,
         pressed_id: Option<String>,
-        scroll_accum: f32,
         preview_active: bool,
     },
 }
@@ -42,7 +38,6 @@ pub enum ThemePickerEvent {
     SetQuery(String),
     Escape,
     Commit,
-    ScrollDelta { dx: f32, dy: f32, precise: bool },
     NextWallpaper,
     SetActiveId(String),
     Disconnect,
@@ -66,7 +61,6 @@ struct OpenCtx {
     selected: usize,
     hovered_id: Option<String>,
     pressed_id: Option<String>,
-    scroll_accum: f32,
     preview_active: bool,
 }
 
@@ -78,7 +72,6 @@ impl OpenCtx {
             selected: self.selected,
             hovered_id: self.hovered_id,
             pressed_id: self.pressed_id,
-            scroll_accum: self.scroll_accum,
             preview_active: self.preview_active,
         }
     }
@@ -257,7 +250,6 @@ impl ThemePickerState {
                     selected,
                     hovered_id,
                     pressed_id,
-                    scroll_accum,
                     preview_active,
                     ..
                 } => Self::Open {
@@ -266,7 +258,6 @@ impl ThemePickerState {
                     selected,
                     hovered_id,
                     pressed_id,
-                    scroll_accum,
                     preview_active,
                 },
             };
@@ -285,7 +276,6 @@ impl ThemePickerState {
                                 selected,
                                 hovered_id: None,
                                 pressed_id: None,
-                                scroll_accum: 0.0,
                                 preview_active: false,
                             },
                             vec![ThemePickerEffect::Show],
@@ -303,7 +293,6 @@ impl ThemePickerState {
                     | ThemePickerEvent::SetQuery(_)
                     | ThemePickerEvent::Escape
                     | ThemePickerEvent::Commit
-                    | ThemePickerEvent::ScrollDelta { .. }
                     | ThemePickerEvent::NextWallpaper
                     | ThemePickerEvent::SetActiveId(_)
                     | ThemePickerEvent::Disconnect => (Self::Hidden { active_id }, Vec::new()),
@@ -315,7 +304,6 @@ impl ThemePickerState {
                 selected,
                 hovered_id,
                 pressed_id,
-                scroll_accum,
                 preview_active,
             } => OpenCtx {
                 active_id,
@@ -323,7 +311,6 @@ impl ThemePickerState {
                 selected,
                 hovered_id,
                 pressed_id,
-                scroll_accum,
                 preview_active,
             },
         };
@@ -379,9 +366,6 @@ impl ThemePickerState {
                 }
             }
             ThemePickerEvent::Commit => ctx.commit(catalog),
-            ThemePickerEvent::ScrollDelta { dx, dy, precise } => {
-                step_scroll(ctx, dx, dy, precise, catalog)
-            }
         }
     }
 
@@ -391,21 +375,12 @@ impl ThemePickerState {
             active_id,
             query,
             selected,
-            scroll_accum,
             preview_active,
             ..
         } = self
         else {
             return Ok(());
         };
-        ensure(scroll_accum.is_finite(), "ThemePickerState", || {
-            format!("scroll_accum {scroll_accum} is non-finite")
-        })?;
-        ensure(
-            scroll_accum.abs() < SCROLL_STEP_THRESHOLD,
-            "ThemePickerState",
-            || format!("scroll_accum {scroll_accum} exceeded {SCROLL_STEP_THRESHOLD}"),
-        )?;
         let filtered = filter_catalog(catalog, query);
         if filtered.is_empty() {
             ensure(*selected == 0, "ThemePickerState", || {
@@ -467,39 +442,4 @@ fn step_release(
     } else {
         ctx.select_filtered(idx, &filtered)
     }
-}
-
-fn step_scroll(
-    mut ctx: OpenCtx,
-    dx: f32,
-    dy: f32,
-    precise: bool,
-    catalog: &[NamedPalette],
-) -> (ThemePickerState, Vec<ThemePickerEffect>) {
-    let raw = if dx.abs() > dy.abs() { -dx } else { -dy };
-    if !raw.is_finite() || raw == 0.0 {
-        return (ctx.into_state(), Vec::new());
-    }
-    let steps = if precise {
-        ctx.scroll_accum += raw;
-        let mut count = 0i32;
-        while ctx.scroll_accum.abs() >= SCROLL_STEP_THRESHOLD {
-            if ctx.scroll_accum > 0.0 {
-                count += 1;
-                ctx.scroll_accum -= SCROLL_STEP_THRESHOLD;
-            } else {
-                count -= 1;
-                ctx.scroll_accum += SCROLL_STEP_THRESHOLD;
-            }
-        }
-        count
-    } else if raw > 0.0 {
-        1
-    } else {
-        -1
-    };
-    if steps == 0 {
-        return (ctx.into_state(), Vec::new());
-    }
-    step_move(ctx, steps, catalog)
 }

@@ -25,9 +25,7 @@ pub use overlay::{
     NEXT_WALLPAPER_ACTION, PREVIEW_MAX_SIDE, TOGGLE_ACTION, attach_theme_overlay,
     theme_preview_limits,
 };
-pub use state::{
-    SCROLL_STEP_THRESHOLD, ThemePickerEffect, ThemePickerEvent, ThemePickerState, filter_catalog,
-};
+pub use state::{ThemePickerEffect, ThemePickerEvent, ThemePickerState, filter_catalog};
 pub use targets::{
     ExternalTargetPaths, TargetSyncWorker, TargetWrite, WallpaperHook, render_target_writes,
     try_render_target_writes, write_file_atomic,
