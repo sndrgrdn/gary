@@ -47,6 +47,9 @@ pub type CardClickFn = Arc<dyn Fn(String) + Send + Sync>;
 /// Callback fired when pointer hover enters or leaves a visible theme card.
 pub type CardHoverFn = Arc<dyn Fn(String, bool) + Send + Sync>;
 
+/// Callback fired when clicking the backdrop outside cards to dismiss and revert.
+pub type DismissFn = Arc<dyn Fn() + Send + Sync>;
+
 /// Returns the stable Rune key for a theme card (`"theme.card.<id>"`).
 #[must_use]
 pub fn card_key(id: &str) -> String {
@@ -284,20 +287,29 @@ pub fn render_theme_picker(
     tokens: &ThemeTokens,
     layout: &CarouselLayout,
     previews: &BTreeMap<String, Pixels>,
+    backdrop: Option<(&str, &Pixels)>,
 ) -> El {
-    render_theme_picker_interactive(state, catalog, tokens, layout, previews, None, None)
+    render_theme_picker_interactive(
+        state, catalog, tokens, layout, previews, backdrop, None, None, None,
+    )
 }
 
-/// Renders the cover-flow theme switcher with optional card-click and hover callbacks.
+/// Renders the cover-flow theme switcher with optional card-click, hover, and backdrop-dismiss callbacks.
 #[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "explicit inputs for theme state, assets, and optional overlay callbacks"
+)]
 pub fn render_theme_picker_interactive(
     state: &ThemePickerState,
     catalog: &[NamedPalette],
     tokens: &ThemeTokens,
     layout: &CarouselLayout,
     previews: &BTreeMap<String, Pixels>,
+    backdrop: Option<(&str, &Pixels)>,
     on_click: Option<&CardClickFn>,
     on_hover: Option<&CardHoverFn>,
+    on_dismiss: Option<&DismissFn>,
 ) -> El {
     let ThemePickerState::Open {
         active_id,
@@ -318,6 +330,13 @@ pub fn render_theme_picker_interactive(
     let filtered = filter_catalog(catalog, query);
     let slots = visible_slots(filtered.len(), *selected, layout.radius);
     let selected_palette = filtered.get(*selected).map(|(_, p)| *p);
+    let selected_bg =
+        selected_palette.map_or(tokens.bg, |p| palette_color(p, "background", tokens.bg));
+    let scrim_color = if tokens.is_dark {
+        Color::BLACK.alpha(0.22)
+    } else {
+        Color::BLACK.alpha(0.12)
+    };
 
     let mut deck = el()
         .key("theme.deck")
@@ -342,15 +361,42 @@ pub fn render_theme_picker_interactive(
     }
 
     let caption = build_caption_pill(selected_palette, query, tokens);
-    el().key("theme.root")
+    let mut scrim = el()
+        .key("theme.backdrop.scrim")
+        .absolute(0.0, 0.0)
+        .size(layout.display_width, layout.display_height)
+        .fill(scrim_color);
+    if let Some(cb) = on_dismiss {
+        let cb = Arc::clone(cb);
+        scrim = scrim.on_press(TxHandler::any(move |_| cb()));
+    }
+
+    let mut root = el()
+        .key("theme.root")
         .size(layout.display_width, layout.display_height)
         .child(
-            col()
-                .absolute(layout.origin_x, layout.origin_y)
-                .w(layout.container_width)
-                .items_center()
-                .gap(CAPTION_GAP)
-                .child(deck)
-                .child(caption),
-        )
+            el().key("theme.backdrop.base")
+                .absolute(0.0, 0.0)
+                .size(layout.display_width, layout.display_height)
+                .fill(selected_bg),
+        );
+    if let Some((bd_id, bd_px)) = backdrop {
+        root = root.child(
+            el().key(format!("theme.backdrop.{bd_id}"))
+                .absolute(0.0, 0.0)
+                .size(layout.display_width, layout.display_height)
+                .role("image")
+                .pixels_fit(bd_px, SurfaceFit::Fill)
+                .motion(Spring::smooth(0.35, 0.0)),
+        );
+    }
+    root.child(scrim).child(
+        col()
+            .absolute(layout.origin_x, layout.origin_y)
+            .w(layout.container_width)
+            .items_center()
+            .gap(CAPTION_GAP)
+            .child(deck)
+            .child(caption),
+    )
 }

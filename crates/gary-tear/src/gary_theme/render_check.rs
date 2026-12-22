@@ -9,10 +9,10 @@ use gary_theme::{
 };
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::attach_text;
-use rune::{El, Env, Runtime};
+use rune::{El, Env, Pixels, Runtime};
 use tear_host::Failure;
 
-use crate::ui_check::{dark_tokens, find_by_key as find_key, light_tokens};
+use crate::ui_check::{dark_tokens, find_by_key as find_key, light_tokens, solid_pixels};
 
 const VIEWPORT: (f32, f32) = (1512.0, 982.0);
 const SIZE_EPS: f32 = 1.0;
@@ -21,11 +21,20 @@ struct ViewState {
     picker: ThemePickerState,
     catalog: Vec<NamedPalette>,
     tokens: ThemeTokens,
+    backdrop: Option<(String, Pixels)>,
 }
 
 fn view(s: &ViewState, _cx: &mut rune::Cx<ViewState>) -> El {
     let layout = compute_layout(VIEWPORT.0, VIEWPORT.1);
-    render_theme_picker(&s.picker, &s.catalog, &s.tokens, &layout, &BTreeMap::new())
+    let bd = s.backdrop.as_ref().map(|(id, px)| (id.as_str(), px));
+    render_theme_picker(
+        &s.picker,
+        &s.catalog,
+        &s.tokens,
+        &layout,
+        &BTreeMap::new(),
+        bd,
+    )
 }
 
 fn check_theme_layout(
@@ -41,6 +50,7 @@ fn check_theme_layout(
             picker,
             catalog: catalog.to_vec(),
             tokens,
+            backdrop: Some((selected_id.clone(), solid_pixels(32, 32, [28, 72, 180]))),
         },
         view,
         VIEWPORT,
@@ -51,6 +61,57 @@ fn check_theme_layout(
     rt.settle_all();
     let _ = rt.frame(0.0);
     let els = rt.elements();
+
+    // 0. Virtual backdrop layers cover the full display and precede all cards & caption pill.
+    let backdrop_key = format!("theme.backdrop.{selected_id}");
+    let mut max_bg_idx = 0usize;
+    for bg_key in [
+        "theme.backdrop.base",
+        backdrop_key.as_str(),
+        "theme.backdrop.scrim",
+    ] {
+        let Some(pos) = els
+            .iter()
+            .position(|e| !e.exiting && e.key.as_deref() == Some(bg_key))
+        else {
+            return Err(Failure::assert(
+                "theme-backdrop-missing",
+                format!("{name}: missing {bg_key}"),
+            ));
+        };
+        let r = els[pos].rect;
+        if r[0].abs() > SIZE_EPS
+            || r[1].abs() > SIZE_EPS
+            || (r[2] - VIEWPORT.0).abs() > SIZE_EPS
+            || (r[3] - VIEWPORT.1).abs() > SIZE_EPS
+        {
+            return Err(Failure::assert(
+                "theme-backdrop-bounds",
+                format!("{name}: {bg_key} expected full viewport {VIEWPORT:?}, got {r:?}"),
+            ));
+        }
+        max_bg_idx = max_bg_idx.max(pos);
+    }
+    let min_fg_idx = els
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            !e.exiting
+                && e.key
+                    .as_deref()
+                    .is_some_and(|k| k.starts_with("theme.card.") || k == CAPTION_PILL_KEY)
+        })
+        .map(|(i, _)| i)
+        .min()
+        .ok_or_else(|| Failure::assert("theme-fg-missing", format!("{name}: missing deck/pill")))?;
+    if max_bg_idx >= min_fg_idx {
+        return Err(Failure::assert(
+            "theme-backdrop-order",
+            format!(
+                "{name}: backdrop index {max_bg_idx} must precede deck/pill index {min_fg_idx}"
+            ),
+        ));
+    }
 
     // 1. Center card settled at exact 768x475.
     let center_key = card_key(&selected_id);
@@ -170,6 +231,7 @@ fn check_mid_spring_progression(catalog: &[NamedPalette]) -> Result<(), Failure>
             picker,
             catalog: catalog.to_vec(),
             tokens: dark_tokens(),
+            backdrop: None,
         },
         view,
         VIEWPORT,

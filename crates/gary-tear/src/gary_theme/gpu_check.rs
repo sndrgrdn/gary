@@ -1,5 +1,5 @@
-//! Offscreen Metal GPU pixel checks for `gary-theme` (artwork, fallback stripes, border, dots,
-//! open & move mid-spring checks, full stride-1 tight-pad bleed scan, hidden alpha == 0).
+//! Offscreen Metal GPU pixel checks for `gary-theme` (virtual wallpaper backdrop, cross-theme
+//! switch, card artwork, fallback stripes, border, dots, zero card-preview bleed, hidden alpha == 0).
 
 use std::collections::BTreeMap;
 
@@ -13,7 +13,7 @@ use rune::{El, ElementInfo, Env, Pixels, Runtime};
 use tear_host::Failure;
 
 use crate::ui_check::{
-    chroma, color_dist as dist, dark_tokens, find_by_key as find_key, pixel_at, render_to_rgba,
+    color_dist as dist, dark_tokens, find_by_key as find_key, pixel_at, render_to_rgba,
     solid_pixels,
 };
 
@@ -21,24 +21,39 @@ const VW: f32 = 1512.0;
 const VH: f32 = 982.0;
 const SCALE: f32 = 2.0;
 const BLEED_PAD_PT: f32 = 2.0;
+const PREVIEW_RGB: [u8; 3] = [40, 190, 175];
+const BACKDROP_0_RGB: [u8; 3] = [25, 70, 210];
+const BACKDROP_1_RGB: [u8; 3] = [30, 175, 95];
 
 struct GpuThemeState {
     picker: ThemePickerState,
     catalog: Vec<NamedPalette>,
     tokens: ThemeTokens,
     previews: BTreeMap<String, Pixels>,
+    backdrops: BTreeMap<String, Pixels>,
 }
 
 fn view(s: &GpuThemeState, _cx: &mut rune::Cx<GpuThemeState>) -> El {
     let layout = compute_layout(VW, VH);
-    render_theme_picker(&s.picker, &s.catalog, &s.tokens, &layout, &s.previews)
+    let backdrop = s
+        .picker
+        .selected_palette(&s.catalog)
+        .and_then(|p| s.backdrops.get(&p.id).map(|px| (p.id.as_str(), px)));
+    render_theme_picker(
+        &s.picker,
+        &s.catalog,
+        &s.tokens,
+        &layout,
+        &s.previews,
+        backdrop,
+    )
 }
 
 fn px_at(buf: &[u8], w: usize, x: usize, y: usize) -> [u8; 4] {
     pixel_at(buf, w, x as i32, y as i32).unwrap_or([0, 0, 0, 0])
 }
 
-fn allowed_surface_rects(els: &[ElementInfo]) -> Vec<[f32; 4]> {
+fn allowed_card_rects(els: &[ElementInfo]) -> Vec<[f32; 4]> {
     els.iter()
         .filter(|e| {
             !e.exiting
@@ -50,17 +65,51 @@ fn allowed_surface_rects(els: &[ElementInfo]) -> Vec<[f32; 4]> {
         .collect()
 }
 
-/// Scans every rendered pixel at stride 1 with a tight `BLEED_PAD_PT` margin.
-/// Outside cards and the caption pill, only transparent background and grayscale drop shadows
-/// are permitted — catching rogue bleed from both preview `Pixels` and 8-stripe fallback cards.
-fn assert_no_rogue_bleed(
+fn expected_scrimmed_dark(rgb: [u8; 3]) -> [u8; 3] {
+    [
+        (f32::from(rgb[0]) * 0.78).round() as u8,
+        (f32::from(rgb[1]) * 0.78).round() as u8,
+        (f32::from(rgb[2]) * 0.78).round() as u8,
+    ]
+}
+
+fn assert_corners_match_backdrop(
+    buf: &[u8],
+    pw: usize,
+    ph: usize,
+    rgb: [u8; 3],
+    phase: &str,
+) -> Result<(), Failure> {
+    let want = expected_scrimmed_dark(rgb);
+    for (label, x, y) in [
+        ("top-left", 24, 24),
+        ("top-right", pw - 24, 24),
+        ("bottom-left", 24, ph - 24),
+        ("bottom-right", pw - 24, ph - 24),
+    ] {
+        let got = px_at(buf, pw, x, y);
+        if got[3] < 245 || dist(got, want) > 36 {
+            return Err(Failure::assert(
+                "theme-gpu-backdrop-corner",
+                format!(
+                    "{phase} {label} ({x},{y}): expected scrimmed {want:?} opaque, got {got:?}"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Scans every pixel outside cards and the caption pill at stride 1 to ensure the bright teal
+/// card preview texture never bleeds onto the surrounding virtual backdrop.
+fn assert_no_preview_bleed(
     buf: &[u8],
     pw: usize,
     ph: usize,
     els: &[ElementInfo],
     phase: &str,
 ) -> Result<(), Failure> {
-    let rects = allowed_surface_rects(els);
+    let rects = allowed_card_rects(els);
     let pad = BLEED_PAD_PT * SCALE;
     let mut rogue = 0usize;
     let mut first_rogue: Option<(usize, usize, [u8; 4])> = None;
@@ -68,8 +117,7 @@ fn assert_no_rogue_bleed(
         let fy = y as f32;
         for x in 0..pw {
             let px = px_at(buf, pw, x, y);
-            let is_rogue_pixel = px[3] >= 200 || (chroma(px) >= 18 && px[3] >= 12);
-            if !is_rogue_pixel {
+            if px[3] < 16 || dist(px, PREVIEW_RGB) > 30 {
                 continue;
             }
             let fx = x as f32;
@@ -91,7 +139,7 @@ fn assert_no_rogue_bleed(
         return Err(Failure::assert(
             "theme-gpu-bleed",
             format!(
-                "{phase}: found {rogue} rogue pixels outside card/pill rects (first={first_rogue:?})"
+                "{phase}: found {rogue} rogue preview pixels on backdrop (first={first_rogue:?})"
             ),
         ));
     }
@@ -103,9 +151,10 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     let ph = (VH * SCALE) as u32;
 
     let mut previews = BTreeMap::new();
-    // Give the selected theme a bright teal preview; leave others on 8-stripe fallback.
-    let preview_rgb = [40, 190, 175];
-    previews.insert(catalog[0].id.clone(), solid_pixels(64, 64, preview_rgb));
+    previews.insert(catalog[0].id.clone(), solid_pixels(64, 64, PREVIEW_RGB));
+    let mut backdrops = BTreeMap::new();
+    backdrops.insert(catalog[0].id.clone(), solid_pixels(64, 64, BACKDROP_0_RGB));
+    backdrops.insert(catalog[1].id.clone(), solid_pixels(64, 64, BACKDROP_1_RGB));
 
     let mut rt = Runtime::new(
         GpuThemeState {
@@ -113,6 +162,7 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
             catalog: catalog.to_vec(),
             tokens: dark_tokens(),
             previews,
+            backdrops,
         },
         view,
         (VW, VH),
@@ -121,7 +171,7 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     rt.transparent = true;
     attach_text(&mut rt.text.atlas);
 
-    // 1. Hidden canvas must be completely transparent (alpha == 0).
+    // 1. Hidden canvas must remain completely transparent (alpha == 0).
     rt.settle_all();
     let _ = rt.frame(0.0);
     let hidden_buf = render_to_rgba(&mut rt, pw, ph)?;
@@ -132,45 +182,22 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
         ));
     }
 
-    // 2. Open mid-spring frame: assert rendered deck pixels exist and zero rogue bleed.
+    // 2. Open mid-spring frame: card preview animates and zero preview bleed onto backdrop.
     let prev = std::mem::replace(&mut rt.state.picker, ThemePickerState::new(String::new()));
     (rt.state.picker, _) = prev.step(ThemePickerEvent::Open, catalog);
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
     let mid_buf = render_to_rgba(&mut rt, pw, ph)?;
     let mid_els = rt.elements();
-    let mid_center_key = card_key(&catalog[0].id);
-    let mid_center = find_key(&mid_els, &mid_center_key).ok_or_else(|| {
-        Failure::assert("theme-gpu-open-mid-missing-center", "missing center card")
-    })?;
-    let mcx = ((mid_center.rect[0] + mid_center.rect[2] * 0.5) * SCALE) as usize;
-    let mcy = ((mid_center.rect[1] + mid_center.rect[3] * 0.5) * SCALE) as usize;
-    let mid_px = px_at(&mid_buf, pw as usize, mcx, mcy);
-    let alpha = i32::from(mid_px[3]);
-    let expected_premul = [
-        f32::from(preview_rgb[0]) * (f32::from(mid_px[3]) / 255.0),
-        f32::from(preview_rgb[1]) * (f32::from(mid_px[3]) / 255.0),
-        f32::from(preview_rgb[2]) * (f32::from(mid_px[3]) / 255.0),
-    ];
-    let premul_err = (f32::from(mid_px[0]) - expected_premul[0]).abs()
-        + (f32::from(mid_px[1]) - expected_premul[1]).abs()
-        + (f32::from(mid_px[2]) - expected_premul[2]).abs();
-    if alpha <= 0 || alpha >= 255 || premul_err > 12.0 {
-        return Err(Failure::assert(
-            "theme-gpu-open-mid-preview-pixels",
-            format!(
-                "open mid-spring expected animating premul preview {preview_rgb:?} at ({mcx},{mcy}), got {mid_px:?} (premul_err={premul_err:.1})"
-            ),
-        ));
-    }
-    assert_no_rogue_bleed(&mid_buf, pw as usize, ph as usize, &mid_els, "open-mid")?;
+    assert_no_preview_bleed(&mid_buf, pw as usize, ph as usize, &mid_els, "open-mid")?;
 
-    // 3. Open & settle: verify preview pixels, 8-stripe fallback card, 2.5pt border, and all 6 dots.
+    // 3. Open & settle on Theme 0: assert backdrop corners, card preview, fallback neighbor, border, dots.
     rt.settle_all();
     let _ = rt.frame(0.0);
     let buf = render_to_rgba(&mut rt, pw, ph)?;
     let els = rt.elements();
-    assert_no_rogue_bleed(&buf, pw as usize, ph as usize, &els, "open-settled")?;
+    assert_corners_match_backdrop(&buf, pw as usize, ph as usize, BACKDROP_0_RGB, "theme-0")?;
+    assert_no_preview_bleed(&buf, pw as usize, ph as usize, &els, "open-settled")?;
 
     let center_key = card_key(&catalog[0].id);
     let center = find_key(&els, &center_key)
@@ -178,14 +205,13 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     let cx = ((center.rect[0] + center.rect[2] * 0.5) * SCALE) as usize;
     let cy = ((center.rect[1] + center.rect[3] * 0.5) * SCALE) as usize;
     let center_px = px_at(&buf, pw as usize, cx, cy);
-    if dist(center_px, preview_rgb) > 40 {
+    if dist(center_px, PREVIEW_RGB) > 40 {
         return Err(Failure::assert(
             "theme-gpu-preview-pixels",
-            format!("expected preview {preview_rgb:?} at ({cx},{cy}), got {center_px:?}"),
+            format!("expected preview {PREVIEW_RGB:?} at ({cx},{cy}), got {center_px:?}"),
         ));
     }
 
-    // Verify flanking fallback card (catalog[1]) renders non-empty opaque stripe pixels.
     let neighbor_key = card_key(&catalog[1].id);
     let neighbor = find_key(&els, &neighbor_key).ok_or_else(|| {
         Failure::assert(
@@ -195,15 +221,13 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     })?;
     let nx = ((neighbor.rect[0] + neighbor.rect[2] * 0.5) * SCALE) as usize;
     let ny = ((neighbor.rect[1] + neighbor.rect[3] * 0.5) * SCALE) as usize;
-    let neighbor_px = px_at(&buf, pw as usize, nx, ny);
-    if neighbor_px[3] < 200 {
+    if px_at(&buf, pw as usize, nx, ny)[3] < 200 {
         return Err(Failure::assert(
             "theme-gpu-fallback-empty",
-            format!("expected opaque fallback stripe at ({nx},{ny}), got {neighbor_px:?}"),
+            format!("expected opaque fallback stripe at ({nx},{ny})"),
         ));
     }
 
-    // Check accent border along top center edge of the selected card.
     if let Some(accent_rgb) = catalog[0].hex("accent").and_then(parse_hex_rgb) {
         let bx = ((center.rect[0] + center.rect[2] * 0.5) * SCALE) as usize;
         let by0 = ((center.rect[1].max(0.0) * SCALE) as usize).min(ph as usize - 1);
@@ -217,7 +241,6 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
         }
     }
 
-    // Check all 6 caption swatch dot colors.
     let dot_keys = ["red", "yellow", "green", "cyan", "blue", "magenta"];
     for (idx, pkey) in dot_keys.iter().enumerate() {
         let dot = find_key(&els, CAPTION_DOT_KEYS[idx]).ok_or_else(|| {
@@ -238,13 +261,24 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
         }
     }
 
-    // 4. Move mid-spring frame: full stride-1 tight-pad bleed scan across preview + 8-stripe cards.
+    // 4. Move to Theme 1: zero preview bleed mid-spring, corners switch to Theme 1 backdrop on settle.
     let prev = std::mem::replace(&mut rt.state.picker, ThemePickerState::new(String::new()));
     (rt.state.picker, _) = prev.step(ThemePickerEvent::Move(1), catalog);
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
     let move_buf = render_to_rgba(&mut rt, pw, ph)?;
     let move_els = rt.elements();
-    assert_no_rogue_bleed(&move_buf, pw as usize, ph as usize, &move_els, "move-mid")?;
+    assert_no_preview_bleed(&move_buf, pw as usize, ph as usize, &move_els, "move-mid")?;
+
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+    let theme1_buf = render_to_rgba(&mut rt, pw, ph)?;
+    assert_corners_match_backdrop(
+        &theme1_buf,
+        pw as usize,
+        ph as usize,
+        BACKDROP_1_RGB,
+        "theme-1",
+    )?;
     Ok(())
 }

@@ -22,8 +22,8 @@ pub use layout::{
     compute_layout, hit_test, slot_corner_radius, slot_frame, slot_opacity, visible_slots,
 };
 pub use overlay::{
-    NEXT_WALLPAPER_ACTION, PREVIEW_MAX_SIDE, TOGGLE_ACTION, attach_theme_overlay,
-    theme_preview_limits,
+    BACKDROP_MAX_SIDE, NEXT_WALLPAPER_ACTION, PREVIEW_MAX_SIDE, TOGGLE_ACTION,
+    attach_theme_overlay, theme_backdrop_limits, theme_preview_limits,
 };
 pub use state::{ThemePickerEffect, ThemePickerEvent, ThemePickerState, filter_catalog};
 pub use targets::{
@@ -31,6 +31,6 @@ pub use targets::{
     write_file_atomic,
 };
 pub use view::{
-    CAPTION_DOT_KEYS, CAPTION_PILL_KEY, CardClickFn, CardHoverFn, card_key, render_theme_picker,
-    render_theme_picker_interactive,
+    CAPTION_DOT_KEYS, CAPTION_PILL_KEY, CardClickFn, CardHoverFn, DismissFn, card_key,
+    render_theme_picker, render_theme_picker_interactive,
 };

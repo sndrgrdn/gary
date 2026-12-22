@@ -374,6 +374,71 @@ impl Drop for ThemeApp {
     }
 }
 
+fn check_preview_never_mutates_wallpaper(catalog: &[NamedPalette]) -> Result<(), Failure> {
+    use gary_types::Platform;
+    use gary_types::platform::fake::{FakeMutation, FakePlatform};
+
+    let platform = FakePlatform::new();
+    let mut state = ThemePickerState::new(catalog[0].id.clone());
+    let mut all_fx = Vec::new();
+    for ev in [
+        ThemePickerEvent::Open,
+        ThemePickerEvent::Move(1),
+        ThemePickerEvent::Move(1),
+        ThemePickerEvent::Escape,
+    ] {
+        let (next, fx) = state.step(ev, catalog);
+        state = next;
+        all_fx.extend(fx);
+    }
+    if all_fx
+        .iter()
+        .any(|fx| matches!(fx, ThemePickerEffect::SyncTargets(_)))
+    {
+        return Err(Failure::assert(
+            "preview-emitted-sync-targets",
+            format!("Open -> Move -> Escape must not sync targets/wallpaper, got {all_fx:?}"),
+        ));
+    }
+    let has_wp_preview = platform
+        .take_mutations()
+        .iter()
+        .any(|m| matches!(m, FakeMutation::SetWallpaper(_)));
+    if has_wp_preview {
+        return Err(Failure::assert(
+            "preview-mutated-wallpaper",
+            "Open -> Move -> Escape unexpectedly invoked SetWallpaper",
+        ));
+    }
+
+    let (next, _) = state.step(ThemePickerEvent::Open, catalog);
+    let (next, _) = next.step(ThemePickerEvent::Move(1), catalog);
+    let (_closed, commit_fx) = next.step(ThemePickerEvent::Commit, catalog);
+    let mut synced_wp = false;
+    for fx in commit_fx {
+        if let ThemePickerEffect::SyncTargets(palette) = fx
+            && let Some(bg) = palette.background_at(0)
+        {
+            platform
+                .set_wallpaper(&bg.to_string_lossy())
+                .map_err(|e| Failure::assert("commit-set-wallpaper-err", e.to_string()))?;
+            synced_wp = true;
+        }
+    }
+    let wp_count = platform
+        .take_mutations()
+        .iter()
+        .filter(|m| matches!(m, FakeMutation::SetWallpaper(_)))
+        .count();
+    if !synced_wp || wp_count != 1 {
+        return Err(Failure::assert(
+            "commit-missing-set-wallpaper",
+            format!("expected Commit to trigger exactly 1 SetWallpaper, got {wp_count}"),
+        ));
+    }
+    Ok(())
+}
+
 impl ThemeApp {
     fn open() -> Result<Self, Failure> {
         let id = NEXT_THEME_DIR.fetch_add(1, Ordering::Relaxed);
@@ -385,6 +450,8 @@ impl ThemeApp {
         if !VISUAL_CHECKED.load(Ordering::Relaxed) {
             preview_check::check_display_names()?;
             preview_check::check_retina_preview_decode()?;
+            preview_check::check_backdrop_decode()?;
+            check_preview_never_mutates_wallpaper(&catalog)?;
             render_check::check_render_suite(&catalog)?;
             gpu_check::check_gpu_suite(&catalog)?;
             if let Some(tokyo) = catalog.iter().find(|p| p.id == "tokyo-night") {

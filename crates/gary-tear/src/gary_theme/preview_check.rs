@@ -1,6 +1,9 @@
 //! Retina `2880x1800` PNG decode regression check and display-name suffix check for `gary-theme`.
 
-use gary_theme::{PREVIEW_MAX_SIDE, display_name_from_stem, theme_preview_limits};
+use gary_theme::{
+    BACKDROP_MAX_SIDE, PREVIEW_MAX_SIDE, display_name_from_stem, theme_backdrop_limits,
+    theme_preview_limits,
+};
 use tear_host::Failure;
 
 fn crc32(data: &[u8]) -> u32 {
@@ -83,6 +86,34 @@ pub(super) fn check_retina_preview_decode() -> Result<(), Failure> {
         return Err(Failure::assert(
             "retina-preview-bad-dimensions",
             format!("expected scaled 2880x1800 preview in 1..={PREVIEW_MAX_SIDE}, got {w}x{h}"),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_backdrop_decode() -> Result<(), Failure> {
+    let limits = theme_backdrop_limits();
+    if limits.max_side() != BACKDROP_MAX_SIDE
+        || limits.max_source_side() < 6144
+        || limits.max_source_pixels() < 6144 * 3456
+        || limits.max_source_alloc() < 6144 * 3456 * 4
+    {
+        return Err(Failure::assert(
+            "backdrop-limits-too-small",
+            format!("theme_backdrop_limits() must accept 6144x3456 sources: {limits:?}"),
+        ));
+    }
+    let png = encode_solid_rgb_png(3072, 1728, [30, 90, 170]);
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let target_px = (1728.0_f32 * 2.0).min(BACKDROP_MAX_SIDE as f32);
+    let img = cache.load_scaled_with_limits(png, target_px, 1.0, limits);
+    let [w, h] = img
+        .wait()
+        .map_err(|e| Failure::assert("backdrop-decode-failed", format!("{e:?}")))?;
+    if w == 0 || h == 0 || w > BACKDROP_MAX_SIDE || h > BACKDROP_MAX_SIDE {
+        return Err(Failure::assert(
+            "backdrop-bad-dimensions",
+            format!("expected scaled 3072x1728 backdrop in 1..={BACKDROP_MAX_SIDE}, got {w}x{h}"),
         ));
     }
     Ok(())
