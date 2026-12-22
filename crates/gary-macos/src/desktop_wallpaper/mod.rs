@@ -6,6 +6,9 @@
 //! native Liquid Glass refraction preserved) and coalesces Lock-Screen `NSWorkspace` updates
 //! onto a `400ms`-debounced background scheduler.
 
+mod intro_fetch;
+mod intro_player;
+pub mod intro_state;
 pub mod state;
 
 use std::cell::RefCell;
@@ -376,6 +379,27 @@ fn create_desktop_window(mtm: MainThreadMarker, screen: &NSScreen) -> Retained<N
     window
 }
 
+pub(crate) fn with_desktop_host_layers(f: impl FnOnce(&[*mut AnyObject])) {
+    CONTROLLER.with(|cell| {
+        let opt = cell.borrow();
+        let Some(ctrl) = opt.as_ref() else {
+            f(&[]);
+            return;
+        };
+        let layers: Vec<*mut AnyObject> = ctrl
+            .windows
+            .values()
+            .filter_map(|win| {
+                let view = win.contentView()?;
+                // SAFETY: `view` is a valid layer-backed `NSView` owned by our `NSWindow`.
+                let layer: *mut AnyObject = unsafe { msg_send![&*view, layer] };
+                (!layer.is_null()).then_some(layer)
+            })
+            .collect();
+        f(&layers);
+    });
+}
+
 fn apply_effects_on_main(
     mtm: MainThreadMarker,
     effects: Vec<WallpaperEffect>,
@@ -391,7 +415,7 @@ fn apply_effects_on_main(
             WallpaperEffect::ApplyLayerAllScreens { path } => {
                 let guard = ACTIVE_PATH.lock();
                 if let Ok(mut slot) = guard {
-                    *slot = Some(path);
+                    *slot = Some(path.clone());
                 }
                 let (frames, by_id) = snapshot_screens(mtm);
                 let _ = {
@@ -426,6 +450,8 @@ fn apply_effects_on_main(
                         }
                     }
                 });
+                intro_player::ensure_system_observers(mtm);
+                intro_player::trigger_intro(&path);
             }
             WallpaperEffect::ScheduleNativeSync { generation, path } => {
                 NativeSyncQueue::global().schedule(generation, path);
@@ -457,6 +483,9 @@ fn reconcile_controller_windows(
         .filter(|id| !active_ids.contains(id))
         .copied()
         .collect();
+    if !stale.is_empty() {
+        intro_player::cancel_intro();
+    }
     for id in stale {
         if let Some(win) = ctrl.windows.remove(&id) {
             win.orderOut(None);
