@@ -69,9 +69,7 @@ impl GaryPlugin for MenuPlugin {
         match surface {
             Surface::MenuBarItem => {
                 ui.menu_bar_item(
-                    MenuBarItem::new("Gary Menu")
-                        .px(7.0)
-                        .on_press(MenuEvent::TogglePanel),
+                    MenuBarItem::new("Gary Menu").on_press(MenuEvent::TogglePanel),
                     |ui| {
                         ui.symbol(Symbol::new(Icon::Cat).size(13.5));
                     },

@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod daemon_core;
+mod gary_agents;
 mod gary_audio;
 mod gary_bluetooth;
 mod gary_camera;
@@ -37,6 +38,7 @@ fn main() {
         Box::new(socket_race::SocketRaceTest),
         Box::new(daemon_core::DaemonCoreTest),
         Box::new(shell_driver::ShellDriverTest),
+        Box::new(gary_agents::GaryAgentsTest),
         Box::new(gary_audio::GaryAudioTest),
         Box::new(gary_bluetooth::GaryBluetoothTest),
         Box::new(gary_camera::GaryCameraTest),

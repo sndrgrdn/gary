@@ -66,7 +66,7 @@ pub struct SpacingTheme {
 impl Default for SpacingTheme {
     fn default() -> Self {
         Self {
-            item: 6.0,
+            item: 2.0,
             section: 12.0,
             panel: 12.0,
         }

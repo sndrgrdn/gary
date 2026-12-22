@@ -197,11 +197,13 @@ impl TopicFeedScheduler {
         match topic {
             Topic::Plugin(_) => Some(Duration::from_secs(2)),
             Topic::Capability(tc) => match tc.get() {
-                CapabilityName::Power
+                CapabilityName::Agents
+                | CapabilityName::Power
                 | CapabilityName::Weather
                 | CapabilityName::Wm
                 | CapabilityName::MediaKeys => None,
                 CapabilityName::Clock => Some(Duration::from_secs(60)),
+                CapabilityName::Calendar => Some(Duration::from_secs(300)),
                 CapabilityName::Audio | CapabilityName::Brightness => Some(Duration::from_secs(1)),
                 CapabilityName::NowPlaying => Some(Duration::from_millis(100)),
                 CapabilityName::Focus => Some(Duration::from_millis(500)),
@@ -275,6 +277,15 @@ fn sample_topic_if_changed(
             },
             TopicPayload::Brightness,
         ),
+        CapabilityName::Calendar => update_arc_variant(
+            slot,
+            platform.calendar_snapshot(),
+            |p| match p {
+                TopicPayload::Calendar(v) => Some(v.as_ref()),
+                _ => None,
+            },
+            TopicPayload::Calendar,
+        ),
         CapabilityName::Clock => {
             let payload = clock_snapshot_from_wall(wall, platform.local_utc_offset_secs(), slot)?;
             *slot = Some(payload.clone());
@@ -307,7 +318,8 @@ fn sample_topic_if_changed(
             },
             TopicPayload::Wifi,
         ),
-        CapabilityName::MediaKeys
+        CapabilityName::Agents
+        | CapabilityName::MediaKeys
         | CapabilityName::Power
         | CapabilityName::Weather
         | CapabilityName::Wm => None,

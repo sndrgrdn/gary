@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gary_core::Event;
 use gary_protocol::Request;
-use gary_types::platform::fake::FakePlatform;
+use gary_types::platform::fake::{FakeMutation, FakePlatform};
 use gary_types::{
-    CapabilityName, ClockSnapshot, Platform, SurfaceAddress, Topic, TopicCapability, TopicPayload,
-    WallTime,
+    CalendarEvent, CalendarSnapshot, CapabilityName, ClockSnapshot, PermissionState, Platform,
+    SurfaceAddress, Topic, TopicCapability, TopicPayload, WallTime,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -34,14 +34,81 @@ pub enum ClockAction {
         minute: i64,
         utc_offset_secs: i32,
     },
+    PublishCalendar {
+        mode: CalendarMode,
+    },
     ClickBar,
     ClickPrevMonth,
     ClickNextMonth,
     ClickToday,
+    ClickGrantCalendar,
+    ClickTodayEvent,
     EscapePanel,
     SetEnabled {
         enabled: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarMode {
+    Ungranted,
+    Empty,
+    Populated,
+}
+
+fn sample_calendar(mode: CalendarMode, now_unix: i64) -> CalendarSnapshot {
+    match mode {
+        CalendarMode::Ungranted => CalendarSnapshot {
+            permission: PermissionState::NotDetermined,
+            events: Vec::new(),
+        },
+        CalendarMode::Empty => CalendarSnapshot {
+            permission: PermissionState::Granted,
+            events: Vec::new(),
+        },
+        CalendarMode::Populated => {
+            let day_start = now_unix.div_euclid(86_400) * 86_400;
+            CalendarSnapshot {
+                permission: PermissionState::Granted,
+                events: vec![
+                    CalendarEvent {
+                        id: "allday".to_owned(),
+                        title: "Sprint Planning".to_owned(),
+                        calendar_name: "Work".to_owned(),
+                        calendar_color: None,
+                        start_unix: day_start,
+                        end_unix: day_start + 86_400,
+                        all_day: true,
+                        location: None,
+                        meeting_url: None,
+                    },
+                    CalendarEvent {
+                        id: "now".to_owned(),
+                        title: "Design Review".to_owned(),
+                        calendar_name: "Work".to_owned(),
+                        calendar_color: None,
+                        start_unix: now_unix - 600,
+                        end_unix: now_unix + 1_200,
+                        all_day: false,
+                        location: None,
+                        meeting_url: Some("https://meet.google.com/abc-defg-hij".to_owned()),
+                    },
+                    CalendarEvent {
+                        id: "tomorrow".to_owned(),
+                        title: "Tomorrow Sync".to_owned(),
+                        calendar_name: "Work".to_owned(),
+                        calendar_color: None,
+                        start_unix: day_start + 86_400 + 3_600,
+                        end_unix: day_start + 86_400 + 7_200,
+                        all_day: false,
+                        location: None,
+                        meeting_url: None,
+                    },
+                ],
+            }
+        }
+    }
 }
 
 fn shell_config_json(enabled: bool) -> String {
@@ -129,16 +196,19 @@ fn expected_month_title(snap: &ClockSnapshot, offset: i32) -> String {
 
 pub struct ClockApp {
     harness: PluginHarness,
+    fake: Arc<FakePlatform>,
     enabled: bool,
     panel_open: bool,
     offset_months: i32,
     clock: Option<ClockSnapshot>,
+    calendar_mode: Option<CalendarMode>,
+    calendar_ref_unix: Option<i64>,
 }
 
 impl ClockApp {
     fn open() -> Result<Self, Failure> {
         let fake = Arc::new(FakePlatform::new());
-        let platform: Arc<dyn Platform> = fake;
+        let platform: Arc<dyn Platform> = Arc::clone(&fake) as Arc<dyn Platform>;
         let harness = PluginHarness::boot(
             "clock",
             &shell_config_json(true),
@@ -148,10 +218,13 @@ impl ClockApp {
         )?;
         let mut app = Self {
             harness,
+            fake,
             enabled: true,
             panel_open: false,
             offset_months: 0,
             clock: None,
+            calendar_mode: None,
+            calendar_ref_unix: None,
         };
         if !MATRIX_CHECKED.load(Ordering::Relaxed) {
             app.check_visual_matrix()?;
@@ -215,6 +288,50 @@ impl ClockApp {
                 ));
             }
         }
+        // Check headless Rune rendering across all 3 Calendar states.
+        let now_unix = 1_795_445_340i64;
+        let formatted: Arc<str> = Arc::from("14:49");
+        self.publish_clock(ClockSnapshot {
+            unix: now_unix,
+            hour: 14,
+            minute: 49,
+            second: 0,
+            utc_offset_secs: 0,
+            text: Arc::clone(&formatted),
+            formatted,
+        })?;
+        for mode in [
+            CalendarMode::Ungranted,
+            CalendarMode::Empty,
+            CalendarMode::Populated,
+        ] {
+            self.publish_calendar(sample_calendar(mode, now_unix))?;
+            let _ = self
+                .harness
+                .check_bar_and_panel_visuals(CLOCK_ID, Some("main"), &opts)?;
+        }
+        self.fake.set_calendar_snapshot(CalendarSnapshot::default());
+        drop(self.fake.take_mutations());
+        Ok(())
+    }
+
+    fn publish_calendar(&mut self, snap: CalendarSnapshot) -> Result<(), Failure> {
+        let tc = TopicCapability::try_new(CapabilityName::Calendar)
+            .ok_or_else(|| Failure::assert("calendar-cap", "calendar capability has no topic"))?;
+        self.fake.set_calendar_snapshot(snap.clone());
+        self.harness.now_ms += 10;
+        let now = self.harness.now();
+        self.harness.driver_mut().dispatch(
+            now,
+            WallTime::EPOCH,
+            Event::TopicPublished {
+                topic: Topic::Capability(tc),
+                value: TopicPayload::Calendar(Arc::new(snap)),
+            },
+        );
+        self.harness
+            .driver_mut()
+            .flush_plugin_events(now, WallTime::EPOCH);
         Ok(())
     }
 
@@ -339,6 +456,55 @@ impl ClockApp {
                 self.assert_bar_matches()?;
                 self.assert_panel_matches()?;
                 Ok(json!({ "published": true }))
+            }
+            ClockAction::PublishCalendar { mode } => {
+                let ref_unix = self.clock.as_ref().map_or(1_795_445_340, |c| c.unix);
+                let snap = sample_calendar(mode, ref_unix);
+                self.calendar_mode = Some(mode);
+                self.calendar_ref_unix = Some(ref_unix);
+                self.publish_calendar(snap)?;
+                Ok(json!({ "calendar": true }))
+            }
+            ClockAction::ClickGrantCalendar => {
+                drop(self.fake.take_mutations());
+                let res = self
+                    .harness
+                    .click(PANEL_TARGET, "Calendar access".to_owned())?;
+                Ok(res)
+            }
+            ClockAction::ClickTodayEvent => {
+                drop(self.fake.take_mutations());
+                let res = self
+                    .harness
+                    .click(PANEL_TARGET, "Design Review".to_owned())?;
+                let event_on_today = self.calendar_ref_unix.zip(self.clock.as_ref()).is_some_and(
+                    |(ref_unix, clock)| {
+                        let (cy, cm, cd, _) = expected_date(clock.unix, clock.utc_offset_secs);
+                        let (ey, em, ed, _) = expected_date(ref_unix, clock.utc_offset_secs);
+                        (cy, cm, cd) == (ey, em, ed)
+                    },
+                );
+                if self.enabled
+                    && self.panel_open
+                    && self.calendar_mode == Some(CalendarMode::Populated)
+                    && event_on_today
+                {
+                    let muts = self.fake.take_mutations();
+                    if !muts.iter().any(|m| {
+                        matches!(
+                            m,
+                            FakeMutation::OpenUrl(u) if u == "https://meet.google.com/abc-defg-hij"
+                        )
+                    }) {
+                        return Err(Failure::assert(
+                            "clock-event-open-url",
+                            format!("expected OpenUrl mutation, got {muts:?}"),
+                        ));
+                    }
+                    self.panel_open = false;
+                    self.offset_months = 0;
+                }
+                Ok(res)
             }
             ClockAction::ClickBar => {
                 let res = self.harness.click(BAR_TARGET, "Clock".to_owned())?;
@@ -516,6 +682,18 @@ impl Test for GaryClockTest {
                 minute: 5,
                 utc_offset_secs: 0,
             }),
+            Choice::exact(ClockAction::PublishCalendar {
+                mode: CalendarMode::Ungranted,
+            }),
+            Choice::exact(ClockAction::PublishCalendar {
+                mode: CalendarMode::Empty,
+            }),
+            Choice::exact(ClockAction::PublishCalendar {
+                mode: CalendarMode::Populated,
+            })
+            .weight(2),
+            Choice::exact(ClockAction::ClickGrantCalendar),
+            Choice::exact(ClockAction::ClickTodayEvent),
             Choice::exact(ClockAction::ClickBar).weight(3),
             Choice::exact(ClockAction::ClickPrevMonth).weight(2),
             Choice::exact(ClockAction::ClickNextMonth).weight(2),

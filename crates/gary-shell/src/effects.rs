@@ -11,6 +11,8 @@ use crate::ipc::OverlayCommand;
 
 fn panel_capability(plugin: &gary_types::PluginId) -> Option<CapabilityName> {
     match plugin.as_str() {
+        "gary.agents" => Some(CapabilityName::Agents),
+        "gary.clock" => Some(CapabilityName::Calendar),
         "gary.monitor" => Some(CapabilityName::Brightness),
         "gary.network" => Some(CapabilityName::WiFi),
         "gary.bluetooth" => Some(CapabilityName::Bluetooth),
@@ -59,6 +61,7 @@ impl ShellDriver {
                 self.process_phase = ProcessPhase::Exiting(code);
                 self.wm_bridge = None;
                 self.weather_bridge = None;
+                self.agents_bridge = None;
                 self.sync_active_plugins(now, next);
                 self.drain_plugin_logs();
             }
@@ -67,6 +70,8 @@ impl ShellDriver {
                     matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Wm);
                 let is_weather =
                     matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Weather);
+                let is_agents =
+                    matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Agents);
                 self.feeds.start(topic, now);
                 if is_wm && self.drives_system && self.wm_bridge.is_none() {
                     self.wm_bridge = Some(crate::wm_bridge::WmBridge::start(
@@ -77,12 +82,20 @@ impl ShellDriver {
                 if is_weather {
                     self.sync_weather_bridge();
                 }
+                if is_agents && self.drives_system && self.agents_bridge.is_none() {
+                    self.agents_bridge = Some(crate::agents_bridge::AgentsBridge::start(
+                        self.paths.config_dir.join("agents.json"),
+                        std::sync::Arc::clone(&self.ui_wake),
+                    ));
+                }
             }
             Effect::StopTopicFeed(topic) => {
                 let is_wm =
                     matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Wm);
                 let is_weather =
                     matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Weather);
+                let is_agents =
+                    matches!(&topic, Topic::Capability(tc) if tc.get() == CapabilityName::Agents);
                 self.feeds.stop(&topic);
                 if is_wm {
                     self.wm_bridge = None;
@@ -91,6 +104,10 @@ impl ShellDriver {
                 if is_weather {
                     self.weather_bridge = None;
                     self.last_weather = None;
+                }
+                if is_agents {
+                    self.agents_bridge = None;
+                    self.last_agents = None;
                 }
             }
             Effect::SampleWallpaperBand { display } => {
@@ -140,6 +157,11 @@ impl ShellDriver {
                         self.platform.set_panel_open(cap, true);
                         if cap == CapabilityName::NowPlaying {
                             self.feeds.set_now_playing_panel_open(true, now);
+                        }
+                        if cap == CapabilityName::Agents
+                            && let Some(bridge) = self.agents_bridge.as_ref()
+                        {
+                            bridge.request_refresh(false);
                         }
                         if self.drives_system {
                             self.refresh_topic_now(now, cap, next);

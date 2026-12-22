@@ -5,6 +5,7 @@
 //! Register a new plugin by adding its module and pushing `register::<MyPlugin>()`
 //! in [`builtin_plugins`].
 
+pub mod agents;
 pub mod audio;
 pub mod bluetooth;
 pub mod clock;
@@ -50,6 +51,7 @@ fn register<P: GaryPlugin>() -> BuiltinPlugin {
 #[must_use]
 pub fn builtin_plugins() -> Vec<BuiltinPlugin> {
     vec![
+        register::<agents::AgentsPlugin>(),
         register::<audio::AudioPlugin>(),
         register::<bluetooth::BluetoothPlugin>(),
         register::<clock::ClockPlugin>(),

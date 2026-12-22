@@ -325,6 +325,21 @@ pub(super) fn render_progress_track(cx: &LowerCtx<'_>, p: &ProgressTrack, in_row
             .child(el().grow(val).h(4.0).radius(2.0).fill(fill_color))
             .child(el().grow(1.0 - val).h(4.0));
     }
+    if let (Some(marker), Some(w)) = (p.marker, p.width) {
+        let tick_w = 2.0;
+        let tick_h = 10.0;
+        let tick_x = (w * marker.value() - tick_w * 0.5).clamp(0.0, (w - tick_w).max(0.0));
+        return col()
+            .size(w, tick_h)
+            .shrink_by(0.0)
+            .child(track.absolute(0.0, (tick_h - 4.0) * 0.5))
+            .child(
+                el().absolute(tick_x, 0.0)
+                    .size(tick_w, tick_h)
+                    .radius(1.0)
+                    .fill(tokens.fg_muted),
+            );
+    }
     track
 }
 

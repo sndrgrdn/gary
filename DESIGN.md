@@ -144,7 +144,7 @@ Gary uses compact, fixed-width floating Surfaces anchored to Display edges or ce
 spacing:
   unit: 4px
   xs: 4px
-  item: 6px
+  item: 2px
   sm: 8px
   bar-padding-x: 10px
   md: 12px
@@ -156,8 +156,8 @@ spacing:
 
 Each Surface family defines its own fixed geometry:
 
-- **Menu Bar.** `32px` tall with `10px` horizontal edge padding, `6px` item gap, and `12px` section gap across five sections (`Left`, `CenterBegin`, `Center`, `CenterEnd`, and `Right`). On Displays with a hardware notch, `bar_layout.rs` splits the bar into `bar.left-wing`, `bar.notch-gap`, and `bar.right-wing` inside the Reserved Menu Bar Space published by `garyd`.
-- **Panels.** `14px` internal padding, `12px` vertical gap between sections, and `14px` transparent outer clearance for drop shadow bleed. Built-in Panel widths are `236px` (Menu), `256px` (Clock), `264px` (Power), and `296px` (Audio, Bluetooth, Network, Monitor, Now Playing, and Weather).
+- **Menu Bar.** `32px` tall with `10px` horizontal edge padding, `2px` item gap, and `12px` section gap across five sections (`Left`, `CenterBegin`, `Center`, `CenterEnd`, and `Right`). On Displays with a hardware notch, `bar_layout.rs` splits the bar into `bar.left-wing`, `bar.notch-gap`, and `bar.right-wing` inside the Reserved Menu Bar Space published by `garyd`.
+- **Panels.** `14px` internal padding, `12px` vertical gap between sections, and `14px` transparent outer clearance for drop shadow bleed. Built-in Panel widths are `236px` (Menu), `256px` (Clock), `264px` (Power), `296px` (Audio, Bluetooth, Network, Monitor, Now Playing, and Weather), and `332px` (Agents).
 - **OSDs.** `240px` wide with `16px` horizontal padding, `10px` vertical padding, `12px` gap between icon, track, and percentage readout, and `12px` outer shadow clearance.
 - **Launcher.** `560px` wide with a `52px` search bar, `16px` horizontal content padding, `360px` maximum scrollable results height, a `32px` keyboard hint footer, and `14px` outer shadow clearance.
 - **Equalizer.** `640px` wide with `24px` horizontal padding, `14px` vertical padding, `10px` vertical gap, and `16px` outer shadow clearance.
@@ -282,7 +282,7 @@ components:
     typography: "{typography.body-md}"
     rounded: "{rounded.sm}"
     height: 22px
-    padding: 7px
+    padding: 6px
   menu-bar-item-active:
     backgroundColor: "{colors.surface-container}"
     textColor: "{colors.on-surface}"

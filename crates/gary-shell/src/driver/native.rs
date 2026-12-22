@@ -34,12 +34,14 @@ fn sample_initial_topic(
     clock_seed: Option<&gary_types::topic_payload::ClockSnapshot>,
     last_wm: Option<&Arc<gary_types::WmSnapshot>>,
     last_weather: Option<&Arc<gary_types::WeatherSnapshot>>,
+    last_agents: Option<&Arc<gary_types::AgentsSnapshot>>,
     last_eq_summary: Option<&gary_types::EqualizerSummary>,
 ) -> Option<TopicPayload> {
     let Topic::Capability(tc) = topic else {
         return None;
     };
     match tc.get() {
+        CapabilityName::Agents => last_agents.cloned().map(TopicPayload::Agents),
         CapabilityName::Clock => clock_seed.cloned().map(TopicPayload::Clock),
         CapabilityName::Audio => {
             let mut snap = platform.audio_snapshot();
@@ -56,6 +58,9 @@ fn sample_initial_topic(
         ))),
         CapabilityName::Brightness => Some(TopicPayload::Brightness(Arc::new(
             platform.brightness_snapshot(),
+        ))),
+        CapabilityName::Calendar => Some(TopicPayload::Calendar(Arc::new(
+            platform.calendar_snapshot(),
         ))),
         CapabilityName::Focus => Some(TopicPayload::Focus(Arc::new(platform.focus_snapshot()))),
         CapabilityName::NowPlaying => Some(TopicPayload::NowPlaying(Arc::new(
@@ -171,6 +176,7 @@ impl ShellDriver {
                 clock_seed,
                 self.last_wm.as_ref(),
                 self.last_weather.as_ref(),
+                self.last_agents.as_ref(),
                 self.last_eq_summary.as_ref(),
             ) else {
                 continue;
@@ -384,6 +390,16 @@ impl ShellDriver {
                 HostEffect::TimerCancel(token) => {
                     self.plugin_timers.remove(&(plugin.clone(), token));
                 }
+                HostEffect::AgentsRefresh { force } => {
+                    if let Some(bridge) = self.agents_bridge.as_ref() {
+                        bridge.request_refresh(force);
+                    }
+                }
+                HostEffect::AgentsSetEnabled { provider, enabled } => {
+                    if let Some(bridge) = self.agents_bridge.as_ref() {
+                        bridge.set_enabled(provider, enabled);
+                    }
+                }
                 HostEffect::AudioSetVolume { volume, scope } => {
                     let _ok = self.platform.set_audio_volume(scope, volume.value());
                     self.refresh_topic_now(now, CapabilityName::Audio, next);
@@ -418,6 +434,28 @@ impl ShellDriver {
                         .platform
                         .set_brightness(disp_id.as_ref(), level.value());
                     self.refresh_topic_now(now, CapabilityName::Brightness, next);
+                }
+                HostEffect::CalendarRequestAccess => {
+                    self.spawn_native_action(
+                        plugin.clone(),
+                        RequestId(0),
+                        "calendar_access",
+                        Some(CapabilityName::Calendar),
+                        move |platform| {
+                            let _ = platform
+                                .permissions()
+                                .request(gary_types::Permission::Calendars);
+                            Ok(())
+                        },
+                    );
+                }
+                HostEffect::CalendarOpenUrl(url) => {
+                    let platform = Arc::clone(&self.platform);
+                    self.native_async.run_detached("calendar-open", move || {
+                        if let Err(err) = platform.open_url(&url) {
+                            eprintln!("gary: calendar open ({url}): {err}");
+                        }
+                    });
                 }
                 HostEffect::BluetoothSetPower(enabled) => {
                     let _ok = self.platform.set_bluetooth_power(enabled);
@@ -592,6 +630,26 @@ impl ShellDriver {
         queue.push_back(Event::TopicPublished {
             topic: Topic::Capability(tc),
             value: TopicPayload::Weather(arc),
+        });
+        true
+    }
+
+    pub(crate) fn drain_agents_updates(&mut self, queue: &mut VecDeque<Event>) -> bool {
+        let Some(snap) = self
+            .agents_bridge
+            .as_ref()
+            .and_then(crate::agents_bridge::AgentsBridge::drain)
+        else {
+            return false;
+        };
+        let Some(tc) = TopicCapability::try_new(CapabilityName::Agents) else {
+            return false;
+        };
+        let arc = Arc::new(snap);
+        self.last_agents = Some(Arc::clone(&arc));
+        queue.push_back(Event::TopicPublished {
+            topic: Topic::Capability(tc),
+            value: TopicPayload::Agents(arc),
         });
         true
     }

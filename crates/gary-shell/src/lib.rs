@@ -3,6 +3,7 @@
 //! Rune desktop shell host driver connecting `gary-core`, `gary-plugin-sdk`, `gary-plugins`,
 //! and `gary-socket` through `gary_types::Platform`.
 
+mod agents_bridge;
 mod bar_layout;
 pub mod daemon_bridge;
 mod disk;

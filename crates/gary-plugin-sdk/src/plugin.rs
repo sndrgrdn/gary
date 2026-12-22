@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use gary_config::{ManifestError, PluginManifest};
 use gary_types::{
-    AirPlayTarget, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot,
-    BrightnessSnapshot, CapabilityName, ClockSnapshot, FocusSnapshot, InvariantViolation, MediaKey,
-    MediaKeyEvent, NowPlayingSnapshot, PluginId, SurfaceName, Topic, TopicCapability, TopicPayload,
-    WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
+    AgentsSnapshot, AirPlayTarget, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot,
+    BrightnessSnapshot, CalendarSnapshot, CapabilityName, ClockSnapshot, FocusSnapshot,
+    InvariantViolation, MediaKey, MediaKeyEvent, NowPlayingSnapshot, PluginId, SurfaceName, Topic,
+    TopicCapability, TopicPayload, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
 };
 
 use crate::effects::{Effect, HostEffect, TimerOp};
@@ -46,11 +46,13 @@ pub enum Input<E, T = Never> {
 /// Cached topic snapshots subscribed to and observed by a plugin.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Topics {
+    pub agents: Option<Arc<AgentsSnapshot>>,
     pub clock: Option<ClockSnapshot>,
     pub audio: Option<Arc<AudioSnapshot>>,
     pub battery: Option<Arc<BatterySnapshot>>,
     pub bluetooth: Option<Arc<BluetoothSnapshot>>,
     pub brightness: Option<Arc<BrightnessSnapshot>>,
+    pub calendar: Option<Arc<CalendarSnapshot>>,
     pub focus: Option<Arc<FocusSnapshot>>,
     pub now_playing: Option<Arc<NowPlayingSnapshot>>,
     pub power: Option<AwakeMode>,
@@ -63,11 +65,13 @@ impl Topics {
     /// Updates the cached snapshot matching `payload`.
     pub fn apply(&mut self, payload: &TopicPayload) {
         match payload {
+            TopicPayload::Agents(snap) => self.agents = Some(Arc::clone(snap)),
             TopicPayload::Clock(snap) => self.clock = Some(snap.clone()),
             TopicPayload::Audio(snap) => self.audio = Some(Arc::clone(snap)),
             TopicPayload::Battery(snap) => self.battery = Some(Arc::clone(snap)),
             TopicPayload::Bluetooth(snap) => self.bluetooth = Some(Arc::clone(snap)),
             TopicPayload::Brightness(snap) => self.brightness = Some(Arc::clone(snap)),
+            TopicPayload::Calendar(snap) => self.calendar = Some(Arc::clone(snap)),
             TopicPayload::Focus(snap) => self.focus = Some(Arc::clone(snap)),
             TopicPayload::NowPlaying(snap) => self.now_playing = Some(Arc::clone(snap)),
             TopicPayload::Power(mode) => self.power = Some(*mode),

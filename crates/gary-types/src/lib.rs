@@ -3,6 +3,7 @@
 //! Domain vocabulary, flat permissions layer, and single `Platform` mapper boundary shared across
 //! every Gary crate.
 
+pub mod agents;
 pub mod budget;
 pub mod capability;
 pub mod color;
@@ -16,6 +17,10 @@ pub mod platform;
 pub mod time;
 pub mod topic_payload;
 
+pub use agents::{
+    AgentProblem, AgentProblemKind, AgentProviderId, AgentProviderSnapshot, AgentWindow,
+    AgentsSnapshot,
+};
 pub use budget::{RestartBudget, RestartOutcome};
 pub use capability::{CapabilityName, Topic, TopicCapability};
 pub use color::{ColorError, ColorExpr, Rgba, is_valid_color_token};

@@ -1,14 +1,20 @@
-//! Built-in `gary.clock` plugin: menu bar date/time display and monthly calendar panel.
+//! Built-in `gary.clock` plugin: menu bar date/time display and monthly calendar panel with today's events.
 
 use gary_plugin_sdk::{
-    Align, CapabilityName, ClockSnapshot, Effect, GaryPlugin, Icon, IconButton, Input,
-    InvariantViolation, Justify, Label, MenuBarItem, Never, PluginPresence, Stack, Surface,
-    SurfaceEvent, Tone, TopicCapability, Topics, Ui, Weight,
+    Align, CalendarEvent, CalendarSnapshot, CapabilityName, ClockSnapshot, Effect, GaryPlugin,
+    Icon, IconButton, Input, InvariantViolation, Justify, Label, ListRow, MenuBarItem, Never,
+    PermissionState, PluginPresence, Stack, Surface, SurfaceEvent, Tone, TopicCapability, Topics,
+    Ui, Weight,
 };
 
 const CLOCK_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Clock) {
     Some(cap) => cap,
     None => panic!("clock publishes a topic"),
+};
+
+const CALENDAR_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Calendar) {
+    Some(cap) => cap,
+    None => panic!("calendar publishes a topic"),
 };
 
 const MIN_OFFSET_MONTHS: i32 = -1200;
@@ -18,6 +24,7 @@ const DAYS_IN_ERA: i64 = 146_097;
 const EPOCH_SHIFT_DAYS: i64 = 719_468;
 const PANEL_WIDTH: f32 = 256.0;
 const CELL_WIDTH: f32 = 30.0;
+const EVENTS_MAX_HEIGHT: f32 = 156.0;
 const WEEKDAY_HEADERS: [&str; 7] = ["M", "T", "W", "T", "F", "S", "S"];
 
 /// Explicit month-navigation state for [`ClockPlugin`].
@@ -29,12 +36,14 @@ pub enum ClockState {
 }
 
 /// UI actions emitted by [`ClockPlugin`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClockEvent {
     TogglePanel,
     PrevMonth,
     NextMonth,
     JumpToday,
+    RequestCalendarAccess,
+    OpenEvent(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,7 +65,8 @@ impl GaryPlugin for ClockPlugin {
 
     const ID: &'static str = "gary.clock";
     const NAME: &'static str = "Clock";
-    const SUBSCRIBES: &'static [TopicCapability] = &[CLOCK_TOPIC];
+    const CAPABILITIES: &'static [CapabilityName] = &[CapabilityName::Calendar];
+    const SUBSCRIBES: &'static [TopicCapability] = &[CLOCK_TOPIC, CALENDAR_TOPIC];
     const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
@@ -98,6 +108,16 @@ impl GaryPlugin for ClockPlugin {
                 Vec::new(),
             ),
             Input::Action(ClockEvent::JumpToday) => (ClockState::CurrentMonth, Vec::new()),
+            Input::Action(ClockEvent::RequestCalendarAccess) => {
+                (state, vec![Effect::CalendarRequestAccess])
+            }
+            Input::Action(ClockEvent::OpenEvent(url)) => (
+                state,
+                vec![
+                    Effect::SurfaceHide(Surface::Panel),
+                    Effect::CalendarOpenUrl(url),
+                ],
+            ),
             Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
                 (ClockState::CurrentMonth, Vec::new())
             }
@@ -118,9 +138,7 @@ impl GaryPlugin for ClockPlugin {
                     return;
                 };
                 ui.menu_bar_item(
-                    MenuBarItem::new("Clock")
-                        .px(7.0)
-                        .on_press(ClockEvent::TogglePanel),
+                    MenuBarItem::new("Clock").on_press(ClockEvent::TogglePanel),
                     |ui| {
                         ui.label(
                             Label::new(format_bar_text(snap))
@@ -142,6 +160,9 @@ impl GaryPlugin for ClockPlugin {
                     let (year, month) = shift_year_month(today.year, today.month, offset);
                     render_header(ui, year, month, offset != 0);
                     render_calendar_grid(ui, year, month, today);
+                    if let Some(calendar) = topics.calendar.as_ref() {
+                        render_today_events(ui, calendar, snap, today);
+                    }
                 });
             }
             Surface::Osd => {}
@@ -237,6 +258,79 @@ fn render_calendar_grid(ui: &mut Ui<ClockEvent>, year: i64, month: u8, today: Ci
             );
         }
     });
+}
+
+fn render_today_events(
+    ui: &mut Ui<ClockEvent>,
+    calendar: &CalendarSnapshot,
+    snap: &ClockSnapshot,
+    today: CivilDate,
+) {
+    ui.hairline();
+    ui.section_label("Today");
+    if calendar.permission != PermissionState::Granted {
+        ui.list_row(
+            ListRow::new("Calendar access")
+                .icon(Icon::Clock)
+                .meta("Grant")
+                .on_press(ClockEvent::RequestCalendarAccess),
+        );
+        return;
+    }
+
+    let events = events_for_today(&calendar.events, today, snap.utc_offset_secs);
+    if events.is_empty() {
+        ui.text("No events today", 12.0, Tone::FgMuted);
+        return;
+    }
+
+    ui.col_scrollable(Stack::gap(2.0), EVENTS_MAX_HEIGHT, |ui| {
+        for ev in events {
+            let ongoing = !ev.all_day && ev.start_unix <= snap.unix && snap.unix < ev.end_unix;
+            let icon_tone = if ongoing {
+                Tone::Good
+            } else if ev.meeting_url.is_some() {
+                Tone::Accent
+            } else {
+                Tone::FgMuted
+            };
+            let meta = if ev.all_day {
+                "All day".to_owned()
+            } else if ongoing {
+                "Now".to_owned()
+            } else {
+                format_local_hhmm(ev.start_unix, snap.utc_offset_secs)
+            };
+            ui.list_row(
+                ListRow::new(&ev.title)
+                    .icon(Icon::Dot)
+                    .icon_tone(icon_tone)
+                    .meta(meta)
+                    .on_press(ClockEvent::OpenEvent(ev.open_url())),
+            );
+        }
+    });
+}
+
+fn events_for_today(
+    events: &[CalendarEvent],
+    today: CivilDate,
+    utc_offset_secs: i32,
+) -> Vec<&CalendarEvent> {
+    let today_start = days_from_civil(today.year, today.month, today.day)
+        .saturating_mul(SECS_PER_DAY)
+        .saturating_sub(i64::from(utc_offset_secs));
+    let tomorrow_start = today_start.saturating_add(SECS_PER_DAY);
+    events
+        .iter()
+        .filter(|ev| ev.end_unix > today_start && ev.start_unix < tomorrow_start)
+        .collect()
+}
+
+fn format_local_hhmm(unix: i64, utc_offset_secs: i32) -> String {
+    let local = unix.saturating_add(i64::from(utc_offset_secs));
+    let tod = local.rem_euclid(SECS_PER_DAY);
+    format!("{:02}:{:02}", tod / 3_600, (tod % 3_600) / 60)
 }
 
 const fn state_for_offset(offset: i32) -> ClockState {
@@ -652,6 +746,150 @@ mod tests {
                 }
             },
         )
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn today_events_handle_permission_filtering_and_open_url() {
+        property(gens::constant(()), |_cx, ()| {
+            let mut h = Harness::<ClockPlugin>::new();
+            // 2026-11-23 14:49 UTC (Monday)
+            let now_unix = 1_795_445_340i64;
+            h.try_topic(TopicPayload::Clock(make_snap(now_unix, 0, 14, 49)))
+                .expect("clock topic");
+
+            // Ungranted permission shows Calendar access prompt row.
+            h.try_topic(TopicPayload::Calendar(Arc::new(CalendarSnapshot {
+                permission: PermissionState::NotDetermined,
+                events: Vec::new(),
+            })))
+            .expect("calendar ungranted");
+            let panel = h.render(Surface::Panel).expect("panel");
+            let grant_action = panel
+                .find_map(&mut |n| {
+                    if let UiNode::ListRow(r) = n
+                        && r.label == "Calendar access"
+                    {
+                        r.on_press
+                    } else {
+                        None
+                    }
+                })
+                .expect("grant row");
+            h.dispatch_ui(UiEvent::Press(grant_action));
+            h.observe(&[HostEffect::CalendarRequestAccess]);
+
+            // Granted with no events renders empty state.
+            h.try_topic(TopicPayload::Calendar(Arc::new(CalendarSnapshot {
+                permission: PermissionState::Granted,
+                events: Vec::new(),
+            })))
+            .expect("calendar empty");
+            let empty_panel = h.render(Surface::Panel).expect("panel");
+            let has_empty = empty_panel
+                .find_map(&mut |n| {
+                    if let UiNode::Label(l) = n
+                        && l.text == "No events today"
+                    {
+                        Some(true)
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(false);
+            prop_assert!(has_empty);
+
+            // Granted with all-day, ongoing, upcoming, yesterday, and tomorrow events.
+            let day_start = days_from_civil(2026, 11, 23) * SECS_PER_DAY;
+            let events = vec![
+                CalendarEvent {
+                    id: "prev".to_owned(),
+                    title: "Yesterday".to_owned(),
+                    calendar_name: "Work".to_owned(),
+                    calendar_color: None,
+                    start_unix: day_start - 7_200,
+                    end_unix: day_start - 3_600,
+                    all_day: false,
+                    location: None,
+                    meeting_url: None,
+                },
+                CalendarEvent {
+                    id: "allday".to_owned(),
+                    title: "Sprint Planning".to_owned(),
+                    calendar_name: "Work".to_owned(),
+                    calendar_color: None,
+                    start_unix: day_start,
+                    end_unix: day_start + SECS_PER_DAY,
+                    all_day: true,
+                    location: None,
+                    meeting_url: None,
+                },
+                CalendarEvent {
+                    id: "now".to_owned(),
+                    title: "Design Review".to_owned(),
+                    calendar_name: "Work".to_owned(),
+                    calendar_color: None,
+                    start_unix: now_unix - 600,
+                    end_unix: now_unix + 1_200,
+                    all_day: false,
+                    location: None,
+                    meeting_url: Some("https://meet.google.com/abc-defg-hij".to_owned()),
+                },
+                CalendarEvent {
+                    id: "later".to_owned(),
+                    title: "1:1 Sync".to_owned(),
+                    calendar_name: "Work".to_owned(),
+                    calendar_color: None,
+                    start_unix: day_start + 17 * 3_600 + 30 * 60,
+                    end_unix: day_start + 18 * 3_600,
+                    all_day: false,
+                    location: None,
+                    meeting_url: None,
+                },
+                CalendarEvent {
+                    id: "next".to_owned(),
+                    title: "Tomorrow".to_owned(),
+                    calendar_name: "Work".to_owned(),
+                    calendar_color: None,
+                    start_unix: day_start + SECS_PER_DAY + 3_600,
+                    end_unix: day_start + SECS_PER_DAY + 7_200,
+                    all_day: false,
+                    location: None,
+                    meeting_url: None,
+                },
+            ];
+            h.try_topic(TopicPayload::Calendar(Arc::new(CalendarSnapshot {
+                permission: PermissionState::Granted,
+                events,
+            })))
+            .expect("calendar events");
+            let populated = h.render(Surface::Panel).expect("panel");
+            let mut rows = Vec::new();
+            populated.find_map(&mut |n| -> Option<()> {
+                if let UiNode::ListRow(r) = n {
+                    rows.push((r.label.clone(), r.meta.clone(), r.on_press));
+                }
+                None
+            });
+            let [r0, r1, r2] = rows.as_slice() else {
+                prop_assert!(false, "expected 3 today rows, got {}", rows.len());
+                return;
+            };
+            prop_assert_eq!(r0.0.as_str(), "Sprint Planning");
+            prop_assert_eq!(r0.1.as_deref(), Some("All day"));
+            prop_assert_eq!(r1.0.as_str(), "Design Review");
+            prop_assert_eq!(r1.1.as_deref(), Some("Now"));
+            prop_assert_eq!(r2.0.as_str(), "1:1 Sync");
+            prop_assert_eq!(r2.1.as_deref(), Some("17:30"));
+
+            let join_action = r1.2.expect("join action");
+            h.dispatch_ui(UiEvent::Press(join_action));
+            h.observe(&[
+                HostEffect::SurfaceHide(Surface::Panel),
+                HostEffect::CalendarOpenUrl("https://meet.google.com/abc-defg-hij".to_owned()),
+            ]);
+            prop_assert!(h.check_invariants().is_ok());
+        })
         .check();
     }
 }

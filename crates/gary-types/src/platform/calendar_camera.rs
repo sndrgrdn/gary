@@ -25,6 +25,19 @@ pub struct CalendarEvent {
     pub meeting_url: Option<String>,
 }
 
+impl CalendarEvent {
+    /// Returns the video-meeting URL if detected, otherwise a `calshow:` link to the event.
+    #[must_use]
+    pub fn open_url(&self) -> String {
+        if let Some(url) = &self.meeting_url {
+            return url.clone();
+        }
+        // Apple Cocoa epoch (2001-01-01) is 978_307_200 seconds after Unix epoch.
+        let apple_secs = self.start_unix.saturating_sub(978_307_200);
+        format!("calshow:{apple_secs}")
+    }
+}
+
 /// Snapshot of calendar access state and upcoming events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

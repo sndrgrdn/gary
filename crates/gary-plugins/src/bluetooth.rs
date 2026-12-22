@@ -234,7 +234,6 @@ impl GaryPlugin for BluetoothPlugin {
                 let tone = if powered { Tone::Fg } else { Tone::FgMuted };
                 ui.menu_bar_item(
                     MenuBarItem::new("Bluetooth")
-                        .px(7.0)
                         .on_press(BluetoothEvent::TogglePanel)
                         .on_middle_press(BluetoothEvent::TogglePower),
                     |ui| {

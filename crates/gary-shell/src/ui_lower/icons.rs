@@ -67,6 +67,12 @@ const fn sf_symbol(icon: Icon) -> Option<&'static str> {
         Icon::X => Some("xmark"),
         Icon::Palette => Some("paintpalette"),
         Icon::Photo => Some("photo"),
+        Icon::Gauge0 => Some("gauge.with.dots.needle.0percent"),
+        Icon::Gauge33 => Some("gauge.with.dots.needle.33percent"),
+        Icon::Gauge50 => Some("gauge.with.dots.needle.50percent"),
+        Icon::Gauge67 => Some("gauge.with.dots.needle.67percent"),
+        Icon::Gauge100 => Some("gauge.with.dots.needle.100percent"),
+        Icon::SlidersHorizontal => Some("slider.horizontal.3"),
     }
 }
 
@@ -232,7 +238,7 @@ mod tests {
 
     use super::*;
 
-    const ALL_ICONS: [Icon; 47] = [
+    const ALL_ICONS: [Icon; 53] = [
         Icon::SpeakerSlash,
         Icon::SpeakerWave1,
         Icon::SpeakerWave2,
@@ -280,6 +286,12 @@ mod tests {
         Icon::X,
         Icon::Palette,
         Icon::Photo,
+        Icon::Gauge0,
+        Icon::Gauge33,
+        Icon::Gauge50,
+        Icon::Gauge67,
+        Icon::Gauge100,
+        Icon::SlidersHorizontal,
     ];
 
     #[tear_pbt::test]

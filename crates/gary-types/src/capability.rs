@@ -16,7 +16,7 @@ macro_rules! capability_table {
 
         impl CapabilityName {
             /// Every built-in capability in declaration order.
-            pub const ALL: [Self; 12] = [$(Self::$variant,)*];
+            pub const ALL: [Self; 14] = [$(Self::$variant,)*];
 
             #[must_use]
             pub const fn as_str(self) -> &'static str {
@@ -41,7 +41,7 @@ macro_rules! capability_table {
                 }
             }
 
-            /// Returns the stable single-bit mask for this capability (`0..12`).
+            /// Returns the stable single-bit mask for this capability (`0..14`).
             #[must_use]
             pub const fn bit(self) -> u32 {
                 1u32 << (self as u32)
@@ -59,10 +59,12 @@ macro_rules! capability_table {
 }
 
 capability_table! {
+    Agents => "agents", true, true;
     Audio => "audio", true, true;
     Battery => "battery", false, true;
     Bluetooth => "bluetooth", true, true;
     Brightness => "brightness", true, true;
+    Calendar => "calendar", true, true;
     Clock => "clock", false, true;
     Focus => "focus", false, true;
     MediaKeys => "mediakeys", false, false;

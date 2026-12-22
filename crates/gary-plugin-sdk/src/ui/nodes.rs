@@ -244,6 +244,7 @@ pub struct ProgressTrack {
     pub width: Option<f32>,
     pub muted: bool,
     pub tone: Option<Tone>,
+    pub marker: Option<Percent>,
 }
 
 impl ProgressTrack {
@@ -255,6 +256,7 @@ impl ProgressTrack {
             width: None,
             muted: false,
             tone: None,
+            marker: None,
         }
     }
 
@@ -276,6 +278,13 @@ impl ProgressTrack {
     #[must_use]
     pub const fn tone(mut self, tone: Tone) -> Self {
         self.tone = Some(tone);
+        self
+    }
+
+    /// Draws an even-pace vertical tick mark at `marker` across the track.
+    #[must_use]
+    pub const fn marker(mut self, marker: Percent) -> Self {
+        self.marker = Some(marker);
         self
     }
 }

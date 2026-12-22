@@ -10,11 +10,13 @@ pub mod testing;
 pub mod ui;
 
 pub use gary_types::{
-    AirPlayTarget, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothDevice,
-    BluetoothNearbyDevice, BluetoothSnapshot, BrightnessSnapshot, CapabilityName, ClockSnapshot,
-    FocusSnapshot, InvariantViolation, MediaCommand, MediaKey, MediaKeyEvent, Modifiers,
-    NowPlayingSnapshot, PowerAction, TopicCapability, TopicPayload, WeatherHour, WeatherSnapshot,
-    WifiNetwork, WifiSnapshot, WmSnapshot, WorkspaceInfo,
+    AgentProblem, AgentProblemKind, AgentProviderId, AgentProviderSnapshot, AgentWindow,
+    AgentsSnapshot, AirPlayTarget, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
+    BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot, BrightnessSnapshot, CalendarEvent,
+    CalendarSnapshot, CapabilityName, ClockSnapshot, FocusSnapshot, InvariantViolation,
+    MediaCommand, MediaKey, MediaKeyEvent, Modifiers, NowPlayingSnapshot, PermissionState,
+    PowerAction, TopicCapability, TopicPayload, WeatherHour, WeatherSnapshot, WifiNetwork,
+    WifiSnapshot, WmSnapshot, WorkspaceInfo,
 };
 
 pub use effects::{Effect, HostEffect, RedactedString};

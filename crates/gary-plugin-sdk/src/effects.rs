@@ -2,7 +2,9 @@
 
 use std::fmt;
 
-use gary_types::{AudioScope, AwakeMode, CapabilityName, MediaCommand, PowerAction};
+use gary_types::{
+    AgentProviderId, AudioScope, AwakeMode, CapabilityName, MediaCommand, PowerAction,
+};
 
 use crate::plugin::Never;
 use crate::scalars::{Millis, NonNegF64, Percent, RequestId, Surface};
@@ -55,6 +57,13 @@ pub enum Effect<T = Never> {
         delay: Millis,
     },
     TimerCancel(T),
+    AgentsRefresh {
+        force: bool,
+    },
+    AgentsSetEnabled {
+        provider: AgentProviderId,
+        enabled: bool,
+    },
     AudioSetVolume {
         volume: Percent,
         scope: AudioScope,
@@ -76,6 +85,8 @@ pub enum Effect<T = Never> {
         level: Percent,
         display: Option<String>,
     },
+    CalendarRequestAccess,
+    CalendarOpenUrl(String),
     BluetoothSetPower(bool),
     BluetoothDiscover(bool),
     BluetoothConnect {
@@ -134,12 +145,18 @@ impl<T> Effect<T> {
             | Self::LogWarn(_)
             | Self::ReloadConfig
             | Self::EmitAction(_) => None,
+            Self::AgentsRefresh { .. } | Self::AgentsSetEnabled { .. } => {
+                Some(CapabilityName::Agents)
+            }
             Self::AudioSetVolume { .. }
             | Self::AudioSetMuted { .. }
             | Self::AudioSetDefaultDevice { .. }
             | Self::AudioLoadAirplay(_)
             | Self::AudioSelectAirplay { .. } => Some(CapabilityName::Audio),
             Self::BrightnessSet { .. } => Some(CapabilityName::Brightness),
+            Self::CalendarRequestAccess | Self::CalendarOpenUrl(_) => {
+                Some(CapabilityName::Calendar)
+            }
             Self::BluetoothSetPower(_)
             | Self::BluetoothDiscover(_)
             | Self::BluetoothConnect { .. }
@@ -166,12 +183,16 @@ impl<T> Effect<T> {
             Self::SurfaceSummon(s) | Self::SurfaceHide(s) | Self::SurfaceToggle(s) => Some(*s),
             Self::TimerSet { .. }
             | Self::TimerCancel(_)
+            | Self::AgentsRefresh { .. }
+            | Self::AgentsSetEnabled { .. }
             | Self::AudioSetVolume { .. }
             | Self::AudioSetMuted { .. }
             | Self::AudioSetDefaultDevice { .. }
             | Self::AudioLoadAirplay(_)
             | Self::AudioSelectAirplay { .. }
             | Self::BrightnessSet { .. }
+            | Self::CalendarRequestAccess
+            | Self::CalendarOpenUrl(_)
             | Self::BluetoothSetPower(_)
             | Self::BluetoothDiscover(_)
             | Self::BluetoothConnect { .. }
@@ -201,6 +222,10 @@ impl<T> Effect<T> {
             Self::SurfaceToggle(s) => Ok(Effect::SurfaceToggle(s)),
             Self::TimerSet { key, delay } => Err(TimerOp::Set { key, delay }),
             Self::TimerCancel(key) => Err(TimerOp::Cancel(key)),
+            Self::AgentsRefresh { force } => Ok(Effect::AgentsRefresh { force }),
+            Self::AgentsSetEnabled { provider, enabled } => {
+                Ok(Effect::AgentsSetEnabled { provider, enabled })
+            }
             Self::AudioSetVolume { volume, scope } => Ok(Effect::AudioSetVolume { volume, scope }),
             Self::AudioSetMuted { muted, scope } => Ok(Effect::AudioSetMuted { muted, scope }),
             Self::AudioSetDefaultDevice { id, scope } => {
@@ -209,6 +234,8 @@ impl<T> Effect<T> {
             Self::AudioLoadAirplay(id) => Ok(Effect::AudioLoadAirplay(id)),
             Self::AudioSelectAirplay { id, name } => Ok(Effect::AudioSelectAirplay { id, name }),
             Self::BrightnessSet { level, display } => Ok(Effect::BrightnessSet { level, display }),
+            Self::CalendarRequestAccess => Ok(Effect::CalendarRequestAccess),
+            Self::CalendarOpenUrl(url) => Ok(Effect::CalendarOpenUrl(url)),
             Self::BluetoothSetPower(b) => Ok(Effect::BluetoothSetPower(b)),
             Self::BluetoothDiscover(b) => Ok(Effect::BluetoothDiscover(b)),
             Self::BluetoothConnect { id, address } => Ok(Effect::BluetoothConnect { id, address }),

@@ -93,6 +93,8 @@ pub struct ShellDriver {
     pub(crate) last_wm: Option<Arc<gary_types::WmSnapshot>>,
     pub(crate) weather_bridge: Option<crate::weather_bridge::WeatherBridge>,
     pub(crate) last_weather: Option<Arc<gary_types::WeatherSnapshot>>,
+    pub(crate) agents_bridge: Option<crate::agents_bridge::AgentsBridge>,
+    pub(crate) last_agents: Option<Arc<gary_types::AgentsSnapshot>>,
     pub(crate) artwork_cache: Rc<RefCell<ArtworkCache>>,
     pub(crate) last_artwork_url: Option<Arc<str>>,
     pub(crate) artwork_ready: Arc<AtomicBool>,
@@ -180,6 +182,8 @@ impl ShellDriver {
             last_wm: None,
             weather_bridge: None,
             last_weather: None,
+            agents_bridge: None,
+            last_agents: None,
             artwork_cache,
             last_artwork_url: None,
             artwork_ready,
@@ -267,6 +271,9 @@ impl ShellDriver {
                 progressed = true;
             }
             if self.drain_weather_updates(queue) {
+                progressed = true;
+            }
+            if self.drain_agents_updates(queue) {
                 progressed = true;
             }
             if self.drain_ui_events(now, queue) {

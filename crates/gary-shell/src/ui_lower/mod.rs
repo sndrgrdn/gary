@@ -32,8 +32,8 @@ pub use sparkline::render_sparkline_with_cache;
 
 pub(crate) const DEFAULT_LABEL_SIZE: f32 = 12.5;
 pub(crate) const DEFAULT_ICON_SIZE: f32 = icons::DEFAULT_ICON_SIZE;
-pub(crate) const DEFAULT_BAR_PILL_GAP: f32 = 5.0;
-pub(crate) const DEFAULT_BAR_PILL_PX: f32 = 7.0;
+pub(crate) const DEFAULT_BAR_PILL_GAP: f32 = 4.0;
+pub(crate) const DEFAULT_BAR_PILL_PX: f32 = 6.0;
 pub(crate) const DEFAULT_ICON_BUTTON_SIZE: f32 = 28.0;
 pub(crate) const DEFAULT_ICON_BUTTON_ICON_SIZE: f32 = 13.5;
 pub const MARQUEE_CHAR_WIDTH_FACTOR: f32 = 0.54;

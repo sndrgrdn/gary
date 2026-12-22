@@ -175,7 +175,6 @@ impl GaryPlugin for NowPlayingPlugin {
                 };
                 ui.menu_bar_item(
                     MenuBarItem::new("Now Playing")
-                        .px(7.0)
                         .gap(6.0)
                         .on_press(NowPlayingEvent::TogglePanel)
                         .on_middle_press(NowPlayingEvent::Control(MediaCommand::Toggle)),

@@ -317,6 +317,12 @@ pub enum Icon {
     X,
     Palette,
     Photo,
+    Gauge0,
+    Gauge33,
+    Gauge50,
+    Gauge67,
+    Gauge100,
+    SlidersHorizontal,
 }
 
 /// Semantic color tone resolved against the active Gary theme.

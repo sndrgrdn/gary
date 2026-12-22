@@ -32,12 +32,7 @@ pub fn schedule_events<'a>(
 /// Formats a meeting link or fallback `calshow:` URL for opening in macOS.
 #[must_use]
 pub fn meeting_open_url(ev: &CalendarEvent) -> String {
-    if let Some(url) = &ev.meeting_url {
-        return url.clone();
-    }
-    // Apple Cocoa epoch (2001-01-01) is 978_307_200 seconds after Unix epoch.
-    let apple_secs = ev.start_unix.saturating_sub(978_307_200);
-    format!("calshow:{apple_secs}")
+    ev.open_url()
 }
 
 impl LauncherMachine {

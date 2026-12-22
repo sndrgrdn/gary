@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize, Serializer};
 
+use crate::agents::AgentsSnapshot;
 use crate::platform::{
     AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessSnapshot,
-    FocusSnapshot, NowPlayingSnapshot, WeatherSnapshot, WifiSnapshot, WmSnapshot,
+    CalendarSnapshot, FocusSnapshot, NowPlayingSnapshot, WeatherSnapshot, WifiSnapshot, WmSnapshot,
 };
 
 /// Wall-clock snapshot published on the `clock` topic.
@@ -25,10 +26,12 @@ pub struct ClockSnapshot {
 /// Typed payload for a built-in capability topic.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TopicPayload {
+    Agents(Arc<AgentsSnapshot>),
     Audio(Arc<AudioSnapshot>),
     Battery(Arc<BatterySnapshot>),
     Bluetooth(Arc<BluetoothSnapshot>),
     Brightness(Arc<BrightnessSnapshot>),
+    Calendar(Arc<CalendarSnapshot>),
     Clock(ClockSnapshot),
     Focus(Arc<FocusSnapshot>),
     NowPlaying(Arc<NowPlayingSnapshot>),
@@ -42,10 +45,12 @@ pub enum TopicPayload {
 impl Serialize for TopicPayload {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
+            Self::Agents(value) => value.as_ref().serialize(serializer),
             Self::Audio(value) => value.as_ref().serialize(serializer),
             Self::Battery(value) => value.as_ref().serialize(serializer),
             Self::Bluetooth(value) => value.as_ref().serialize(serializer),
             Self::Brightness(value) => value.as_ref().serialize(serializer),
+            Self::Calendar(value) => value.as_ref().serialize(serializer),
             Self::Clock(value) => value.serialize(serializer),
             Self::Focus(value) => value.as_ref().serialize(serializer),
             Self::NowPlaying(value) => value.as_ref().serialize(serializer),
