@@ -4,7 +4,7 @@ cask "gary" do
 
   url "https://github.com/sndrgrdn/gary/releases/download/v#{version}/Gary-#{version}.zip"
   name "Gary"
-  desc "Native macOS desktop shell in Rust on Rune"
+  desc "Desktop shell in Rust on Rune"
   homepage "https://github.com/sndrgrdn/gary"
 
   livecheck do
@@ -13,7 +13,7 @@ cask "gary" do
   end
 
   depends_on arch: :arm64
-  depends_on macos: :tahoe
+  depends_on macos: :golden_gate
 
   app "Gary.app"
   binary "#{appdir}/Gary.app/Contents/MacOS/gary"
