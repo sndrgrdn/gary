@@ -34,8 +34,8 @@ const BACKDROP_MAX_SOURCE_SIDE: u32 = 8192;
 const BACKDROP_MAX_SOURCE_PIXELS: u64 = 8192 * 8192;
 const BACKDROP_MAX_SOURCE_ALLOC_BYTES: u64 = 256 * 1024 * 1024;
 
-/// Maximum cached virtual wallpaper backdrops (active + 1 neighbor).
-pub const BACKDROP_CACHE_CAP: usize = 2;
+/// Maximum cached virtual wallpaper backdrops (active + neighbors).
+pub const BACKDROP_CACHE_CAP: usize = 6;
 
 /// Duration of the fade-out spring before hiding the overlay window.
 pub const FADE_OUT_MS: u64 = 220;

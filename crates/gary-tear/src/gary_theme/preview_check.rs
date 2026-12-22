@@ -104,7 +104,7 @@ pub(super) fn check_prewarm_plan(catalog: &[NamedPalette]) -> Result<(), Failure
                 ),
             ));
         }
-        if BACKDROP_CACHE_CAP != 2
+        if BACKDROP_CACHE_CAP != 6
             || PREVIEW_MAX_SIDE != 1024
             || FLANKING_PREVIEW_MAX_SIDE != 512
             || BACKDROP_MAX_SIDE != 1536
@@ -112,7 +112,7 @@ pub(super) fn check_prewarm_plan(catalog: &[NamedPalette]) -> Result<(), Failure
             return Err(Failure::assert(
                 "theme-cache-budgets-drift",
                 format!(
-                    "expected cap=2 preview=1024 flanking=512 backdrop=1536, got {BACKDROP_CACHE_CAP}/{PREVIEW_MAX_SIDE}/{FLANKING_PREVIEW_MAX_SIDE}/{BACKDROP_MAX_SIDE}"
+                    "expected cap=6 preview=1024 flanking=512 backdrop=1536, got {BACKDROP_CACHE_CAP}/{PREVIEW_MAX_SIDE}/{FLANKING_PREVIEW_MAX_SIDE}/{BACKDROP_MAX_SIDE}"
                 ),
             ));
         }

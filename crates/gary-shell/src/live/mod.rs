@@ -30,8 +30,8 @@ use bridge::{AtomicPointer, BackgroundSignal, BridgeCallbacks};
 
 use crate::daemon_bridge::{DaemonBridge, DaemonBridgeEvent};
 use crate::driver::{
-    IpcInbox, OverlaySurfaceMetrics, ShellDriver, ShellDriverConfig, ShellDriverError, SyncState,
-    start_ipc_server_with_wake,
+    IpcInbox, OverlayCommand, OverlaySurfaceMetrics, ShellDriver, ShellDriverConfig,
+    ShellDriverError, SyncState, start_ipc_server_with_wake,
 };
 use crate::scheduler::{SchedulerSignal, SchedulerState, config_dir_fingerprint};
 pub use crate::scheduler::{monotonic_since, now_wall};
@@ -392,20 +392,36 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
     state.any_surface_mounted.store(mounted, Ordering::Relaxed);
     state.scheduler.set_deadline(next_wake);
     let had_overlay_commands = !cmds.is_empty();
+    let mut mounted_this_tick: BTreeSet<SurfaceOverlayKey> = BTreeSet::new();
     for cmd in cmds {
+        if let OverlayCommand::MountSurface {
+            ref plugin,
+            ref surface,
+            ref display,
+            ..
+        } = cmd
+        {
+            mounted_this_tick.insert(SurfaceOverlayKey {
+                plugin: plugin.clone(),
+                surface: surface.clone(),
+                display: display.clone(),
+            });
+        }
         apply_overlay_command(state, cmd);
         dirty = true;
     }
     if had_overlay_commands {
         state.refresh_metric_handles();
-        state.driver.borrow_mut().headless.clear_cached();
+        if !mounted {
+            state.driver.borrow_mut().headless.clear_cached();
+        }
         insets::sync_live_insets(state);
     }
     if matches!(state.media_keys, SyncState::Failed { .. }) && accessibility_granted(&state.driver)
     {
         overlays::retry_media_keys(state);
     }
-    overlays::repaint_dirty_overlays(state, &flags);
+    overlays::repaint_dirty_overlays(state, &flags, &mounted_this_tick);
 
     if let Some(code) = exited {
         state.insets_pub.clear();
@@ -634,8 +650,8 @@ where
     .windowless()
     .keep_running()
     .image_gpu_budget(Some(GpuBudget {
-        resident: 24 * 1024 * 1024,
-        volatile: 32 * 1024 * 1024,
+        resident: 96 * 1024 * 1024,
+        volatile: 128 * 1024 * 1024,
     }));
 
     let overlay_guards = attach_overlays(&mut app, bridge);

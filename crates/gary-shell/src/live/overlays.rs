@@ -108,7 +108,6 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                             .interactive(true)
                             .macos_level(notch_level)
                             .window_backdrop(backdrop)
-                            .frame_latency(1)
                             .options(OverlayOptions {
                                 display: target,
                                 input: OverlayInput::All,
@@ -185,7 +184,9 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                     handle.set_placement(Some(placement));
                     handle.resize((width, height));
                     handle.set_macos_level(level);
-                    handle.update(|_, _| {});
+                    handle.update(|_, tx| {
+                        tx.instant();
+                    });
                     handle.show();
                     if focusable {
                         handle.request_keys();
@@ -205,8 +206,6 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                 let mut spec = OverlaySpec::new("gary-surface", (width, height), surface_view)
                     .interactive(focusable)
                     .macos_level(level)
-                    .release_gpu_when_hidden()
-                    .frame_latency(1)
                     .options(OverlayOptions {
                         display: target,
                         placement: Some(placement),
@@ -331,7 +330,11 @@ pub(super) fn retry_media_keys(state: &mut LiveAppState) {
     }
 }
 
-pub(super) fn repaint_dirty_overlays(state: &LiveAppState, dirty_flags: &DirtyOverlays) {
+pub(super) fn repaint_dirty_overlays(
+    state: &LiveAppState,
+    dirty_flags: &DirtyOverlays,
+    mounted_this_tick: &BTreeSet<SurfaceOverlayKey>,
+) {
     if dirty_flags.bar_dirty
         && let BuiltinBar::Enabled { overlays } = &state.builtin_bar
     {
@@ -343,7 +346,10 @@ pub(super) fn repaint_dirty_overlays(state: &LiveAppState, dirty_flags: &DirtyOv
     }
     if !dirty_flags.dirty_surfaces.is_empty() {
         for (key, overlay) in &state.surface_overlays {
-            if dirty_flags.dirty_surfaces.contains(&key.plugin) && overlay.is_mounted() {
+            if dirty_flags.dirty_surfaces.contains(&key.plugin)
+                && overlay.is_mounted()
+                && !mounted_this_tick.contains(key)
+            {
                 if let Some((placement, width, height)) = remeasure_surface(state, key) {
                     overlay.handle().set_placement(Some(placement));
                     overlay.handle().resize((width, height));

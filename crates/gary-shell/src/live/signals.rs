@@ -19,12 +19,29 @@ pub(super) struct LiveTick {
     pub(super) mounted: bool,
 }
 
+fn run_tick_phases<T>(
+    ctx: &mut T,
+    drain_ipc: impl FnOnce(&mut T) -> usize,
+    fire_timers: impl FnOnce(&mut T) -> usize,
+    tick_feeds: impl FnOnce(&mut T) -> usize,
+    flush_plugin_events: impl FnOnce(&mut T) -> bool,
+) -> bool {
+    let ipc_changed = drain_ipc(ctx) > 0;
+    let timer_changed = fire_timers(ctx) > 0;
+    let feed_changed = tick_feeds(ctx) > 0;
+    let plugin_changed = flush_plugin_events(ctx);
+    ipc_changed || timer_changed || feed_changed || plugin_changed
+}
+
 pub(super) fn drain_live_tick(state: &LiveAppState, now: Instant, wall: WallTime) -> LiveTick {
     let mut drv = state.driver.borrow_mut();
-    let changed = drv.drain_ipc(&state.inbox, now, wall) > 0
-        || drv.fire_due_timers(now, wall) > 0
-        || drv.tick_feeds(now, wall) > 0
-        || drv.flush_plugin_events(now, wall);
+    let changed = run_tick_phases(
+        &mut *drv,
+        |d| d.drain_ipc(&state.inbox, now, wall),
+        |d| d.fire_due_timers(now, wall),
+        |d| d.tick_feeds(now, wall),
+        |d| d.flush_plugin_events(now, wall),
+    );
     LiveTick {
         changed,
         cmds: drv.drain_overlay_commands(),
@@ -123,5 +140,49 @@ pub(super) fn handle_driver_signal(
         BackgroundSignal::ConfigChanged
         | BackgroundSignal::DaemonTheme { .. }
         | BackgroundSignal::DaemonAction(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tear_pbt::prelude::*;
+
+    use super::run_tick_phases;
+
+    #[tear_pbt::test]
+    fn tick_phases_always_flush_plugin_events_without_short_circuiting() {
+        property(
+            gens::tuple((
+                gens::usize_range(0..=4),
+                gens::usize_range(0..=4),
+                gens::usize_range(0..=4),
+                gens::bool(),
+            )),
+            |_cx, (ipc, timers, feeds, plugin)| {
+                let mut calls = [false; 4];
+                let changed = run_tick_phases(
+                    &mut calls,
+                    |c| {
+                        c[0] = true;
+                        ipc
+                    },
+                    |c| {
+                        c[1] = true;
+                        timers
+                    },
+                    |c| {
+                        c[2] = true;
+                        feeds
+                    },
+                    |c| {
+                        c[3] = true;
+                        plugin
+                    },
+                );
+                prop_assert_eq!(calls, [true, true, true, true]);
+                prop_assert_eq!(changed, ipc > 0 || timers > 0 || feeds > 0 || plugin);
+            },
+        )
+        .check();
     }
 }

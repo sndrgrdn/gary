@@ -1,6 +1,7 @@
 //! Asset queueing, thumbnail resolution, pre-warm batching, and cache eviction for `gary-theme`.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use rune::Pixels;
 
@@ -11,9 +12,25 @@ use crate::asset_loader::{
 };
 use crate::catalog::NamedPalette;
 use crate::overlay::ThemeOverlayState;
-use crate::thumb_worker::BACKDROP_JPEG_QUALITY;
+use crate::thumb_worker::{BACKDROP_JPEG_QUALITY, PREVIEW_JPEG_QUALITY, ThumbKey};
 
 impl ThemeOverlayState {
+    fn try_retry_stale_thumb(&self, src: &Path, max_side: u32, jpeg_quality: f32) -> bool {
+        let key: ThumbKey = (src.to_path_buf(), max_side, true);
+        let is_stale = self
+            .thumb_worker
+            .borrow()
+            .resolved_path(&key)
+            .is_some_and(|p| p != src && !p.exists());
+        if !is_stale || !self.retried_thumbs.borrow_mut().insert(key.clone()) {
+            return false;
+        }
+        let mut worker = self.thumb_worker.borrow_mut();
+        let _ = worker.invalidate(&key);
+        let _ = worker.resolve_or_queue(src, max_side, Some(jpeg_quality));
+        true
+    }
+
     pub(super) fn queue_preview(
         &self,
         palette: &NamedPalette,
@@ -31,6 +48,11 @@ impl ThemeOverlayState {
         if let Some((tier, img)) = existing {
             if let Some(err) = img.error() {
                 self.images.borrow_mut().remove(&palette.id);
+                if let Some(src) = palette.preview.as_deref()
+                    && self.try_retry_stale_thumb(src, tier, PREVIEW_JPEG_QUALITY)
+                {
+                    return None;
+                }
                 if self.failed_previews.borrow_mut().insert(palette.id.clone()) {
                     eprintln!(
                         "gary-theme: preview decode failed for {}: {err:?}",
@@ -44,6 +66,9 @@ impl ThemeOverlayState {
                 if let Some(hi) = pending {
                     if hi.error().is_some() {
                         self.pending_hi.borrow_mut().remove(&palette.id);
+                        if let Some(src) = palette.preview.as_deref() {
+                            let _ = self.try_retry_stale_thumb(src, max_side, PREVIEW_JPEG_QUALITY);
+                        }
                     } else {
                         let out = {
                             let px = hi.pixels();
@@ -59,10 +84,11 @@ impl ThemeOverlayState {
                         }
                     }
                 } else if let Some(src) = palette.preview.as_deref()
-                    && let Some(path) = self
-                        .thumb_worker
-                        .borrow_mut()
-                        .resolve_or_queue(src, max_side, None)
+                    && let Some(path) = self.thumb_worker.borrow_mut().resolve_or_queue(
+                        src,
+                        max_side,
+                        Some(PREVIEW_JPEG_QUALITY),
+                    )
                 {
                     let hi = self
                         .image_cache
@@ -80,10 +106,11 @@ impl ThemeOverlayState {
         if self.failed_previews.borrow().contains(&palette.id) {
             return None;
         }
-        let path = self
-            .thumb_worker
-            .borrow_mut()
-            .resolve_or_queue(src, max_side, None)?;
+        let path = self.thumb_worker.borrow_mut().resolve_or_queue(
+            src,
+            max_side,
+            Some(PREVIEW_JPEG_QUALITY),
+        )?;
         let loaded = self
             .image_cache
             .borrow_mut()
@@ -132,6 +159,9 @@ impl ThemeOverlayState {
         };
         if let Some(err) = img.error() {
             self.backdrops.borrow_mut().remove(&cache_key);
+            if self.try_retry_stale_thumb(path, BACKDROP_MAX_SIDE, BACKDROP_JPEG_QUALITY) {
+                return None;
+            }
             let req_key = (cache_key, path.to_path_buf());
             if self.failed_backdrops.borrow_mut().insert(req_key) {
                 eprintln!(
@@ -177,7 +207,7 @@ impl ThemeOverlayState {
         let (dw, dh) = self.current_display_size();
         let layout = self.layout(dw, dh);
         let mut queued = 0usize;
-        while queued < 1 {
+        while queued < 4 {
             let Some(id) = self.prewarm_queue.borrow_mut().pop() else {
                 break;
             };
@@ -239,6 +269,7 @@ impl ThemeOverlayState {
         self.visible_previews.borrow_mut().clear();
         self.pending_hi.borrow_mut().clear();
         self.prewarm_queue.borrow_mut().clear();
+        self.retried_thumbs.borrow_mut().clear();
         let (dw, dh) = self.current_display_size();
         let layout = self.layout(dw, dh);
         let (preview_ids, backdrop_ids) =

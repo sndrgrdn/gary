@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// Maximum cached thumbnail files kept under `~/Library/Caches/gary/theme-thumbs/`.
-pub const MAX_THUMB_FILES: usize = 128;
+pub const MAX_THUMB_FILES: usize = 1024;
 
 fn cache_dir() -> Option<PathBuf> {
     #[expect(

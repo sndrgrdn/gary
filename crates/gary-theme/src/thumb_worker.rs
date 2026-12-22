@@ -6,19 +6,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
 use gary_types::Platform;
 use rune::OverlayHandle;
 
 use crate::overlay::ThemeOverlayState;
 
+/// JPEG compression quality used for opaque cached preview cards.
+pub(crate) const PREVIEW_JPEG_QUALITY: f32 = 0.90;
 /// JPEG compression quality used for opaque cached virtual wallpaper backdrops.
 pub(crate) const BACKDROP_JPEG_QUALITY: f32 = 0.90;
-const STARTUP_STAGGER: Duration = Duration::from_millis(2000);
 
 /// `(source_path, max_side_px, is_jpeg)` key identifying a cached thumbnail request.
 pub(crate) type ThumbKey = (PathBuf, u32, bool);
@@ -44,15 +44,6 @@ impl ThumbWorker {
         let thread = thread::Builder::new()
             .name("gary-theme-thumbs".to_owned())
             .spawn(move || {
-                // Stagger startup prewarm so it does not overlap initial wallpaper restore.
-                let first = match rx.recv_timeout(STARTUP_STAGGER) {
-                    Ok(job) => Some(job),
-                    Err(RecvTimeoutError::Timeout) => None,
-                    Err(RecvTimeoutError::Disconnected) => return,
-                };
-                if let Some(job) = first {
-                    process_job(&platform, &handle_slot, job);
-                }
                 while let Ok(job) = rx.recv() {
                     process_job(&platform, &handle_slot, job);
                 }
@@ -101,6 +92,16 @@ impl ThumbWorker {
         self.resolved.insert(key, path);
     }
 
+    pub(crate) fn resolved_path(&self, key: &ThumbKey) -> Option<&Path> {
+        self.resolved.get(key).map(PathBuf::as_path)
+    }
+
+    pub(crate) fn invalidate(&mut self, key: &ThumbKey) -> bool {
+        let removed_resolved = self.resolved.remove(key).is_some();
+        let removed_pending = self.pending.remove(key);
+        removed_resolved || removed_pending
+    }
+
     pub(crate) fn has_pending(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -131,5 +132,54 @@ fn process_job(
                 tx.instant();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::PathBuf;
+    use std::sync::mpsc;
+
+    use tear_pbt::prelude::*;
+
+    use super::{ThumbKey, ThumbWorker};
+
+    #[tear_pbt::test]
+    fn invalidate_clears_only_target_key_and_allows_reenqueue() {
+        property(gens::u32_range(64..=2048), |_cx, side| {
+            let (tx, rx) = mpsc::channel();
+            let mut worker = ThumbWorker {
+                resolved: BTreeMap::new(),
+                pending: BTreeSet::new(),
+                tx: Some(tx),
+                thread: None,
+            };
+            let target_src = PathBuf::from("/themes/alpha/preview.png");
+            let other_src = PathBuf::from("/themes/beta/preview.png");
+            let target_key: ThumbKey = (target_src.clone(), side, true);
+            let other_key: ThumbKey = (other_src.clone(), side, true);
+            worker.record_ready(target_key.clone(), PathBuf::from("/cache/alpha.jpg"));
+            worker.record_ready(other_key.clone(), PathBuf::from("/cache/beta.jpg"));
+
+            prop_assert!(worker.resolved_path(&target_key).is_some());
+            prop_assert!(worker.invalidate(&target_key));
+            prop_assert!(worker.resolved_path(&target_key).is_none());
+            prop_assert_eq!(
+                worker.resolved_path(&other_key),
+                Some(PathBuf::from("/cache/beta.jpg").as_path())
+            );
+            prop_assert!(!worker.invalidate(&target_key));
+
+            prop_assert!(
+                worker
+                    .resolve_or_queue(&target_src, side, Some(0.90))
+                    .is_none()
+            );
+            prop_assert!(worker.has_pending());
+            let job = rx.try_recv().expect("target re-enqueued");
+            prop_assert_eq!(job.key, target_key);
+        })
+        .check();
     }
 }

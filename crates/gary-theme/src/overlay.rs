@@ -53,6 +53,7 @@ pub struct ThemeOverlayState {
     pub(super) failed_previews: RefCell<BTreeSet<String>>,
     pub(super) backdrops: RefCell<BTreeMap<String, (PathBuf, Image)>>,
     pub(super) failed_backdrops: RefCell<BTreeSet<(String, PathBuf)>>,
+    pub(super) retried_thumbs: RefCell<BTreeSet<ThumbKey>>,
     handle: Arc<OnceLock<OverlayHandle<Self>>>,
     on_click: CardClickFn,
     on_hover: CardHoverFn,
@@ -158,7 +159,7 @@ impl ThemeOverlayState {
                 }
             }
         }
-        let max_previews = (keep_radius as usize) * 2 + 1;
+        let max_previews = ((keep_radius as usize) * 2 + 1).max(24);
         self.evict_previews(&keep_previews, max_previews);
 
         let mut active_backdrop = None;
@@ -169,6 +170,9 @@ impl ThemeOverlayState {
             let mut target_indices = vec![sel];
             if len > 1 {
                 target_indices.push((sel + 1) % len);
+            }
+            if len > 2 {
+                target_indices.push((sel + len - 1) % len);
             }
             for (rank, idx) in target_indices.into_iter().enumerate() {
                 if let Some((_, palette)) = filtered.get(idx) {
@@ -392,7 +396,6 @@ pub fn attach_theme_overlay(
         .macos_level(level)
         .window_backdrop(WindowBackdrop::None)
         .release_gpu_when_hidden()
-        .frame_latency(1)
         .options(OverlayOptions {
             display: DisplayTarget::UnderPointer,
             level: OverlayLevel::AboveOverlays,
@@ -436,6 +439,7 @@ pub fn attach_theme_overlay(
         failed_previews: RefCell::new(BTreeSet::new()),
         backdrops: RefCell::new(BTreeMap::new()),
         failed_backdrops: RefCell::new(BTreeSet::new()),
+        retried_thumbs: RefCell::new(BTreeSet::new()),
         handle: Arc::clone(&handle_slot),
         on_click,
         on_hover,
