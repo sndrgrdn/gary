@@ -7,13 +7,12 @@ use gary_launcher::{
 };
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::attach_text;
-use rune::render::{Gpu, Offscreen, Renderer};
 use rune::{ElementInfo, Env, Runtime, SystemMaterial, col, el};
 use tear_host::Failure;
 
 use super::super::SCALE;
 use super::super::assert_true;
-use super::{GpuState, PxRect, color_dist, pixel_at};
+use super::{GpuState, PxRect, color_dist, pixel_at, render_to_rgba};
 
 pub(super) fn check_outer_shadow_pixels(
     buf: &[u8],
@@ -103,8 +102,6 @@ pub(super) fn check_shadow_hole_and_interior(
 }
 
 pub(super) fn check_tight_canvas_edges(
-    gpu: &Gpu,
-    renderer: &mut Renderer,
     tokens: &ThemeTokens,
     phase: &LauncherPhase,
     card_h: f32,
@@ -112,11 +109,8 @@ pub(super) fn check_tight_canvas_edges(
 ) -> Result<(), Failure> {
     let tight_w = LAUNCHER_WIDTH + LAUNCHER_SHADOW_PAD * 2.0;
     let tight_h = card_h + LAUNCHER_SHADOW_PAD * 2.0;
-    let target = Offscreen::new(
-        &gpu.device,
-        (tight_w * SCALE).ceil() as u32,
-        (tight_h * SCALE).ceil() as u32,
-    );
+    let tw = (tight_w * SCALE).ceil() as u32;
+    let th = (tight_h * SCALE).ceil() as u32;
     let mut rt = Runtime::new(
         GpuState {
             phase: phase.clone(),
@@ -143,10 +137,9 @@ pub(super) fn check_tight_canvas_edges(
     attach_text(&mut rt.text.atlas);
     rt.settle_all();
     let _ = rt.frame(0.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-    let buf = target.read(&gpu.device);
-    let w = target.width as usize;
-    let h = target.height as usize;
+    let buf = render_to_rgba(&mut rt, tw, th)?;
+    let w = tw as usize;
+    let h = th as usize;
     for x in 0..w as i32 {
         for (edge, y) in [("top", 0), ("bottom", h as i32 - 1)] {
             if let Some(px) = pixel_at(&buf, w, x, y) {
@@ -179,19 +172,14 @@ pub(super) fn check_tight_canvas_edges(
 }
 
 pub(super) fn check_glass_interior_shadow_neutral(
-    gpu: &Gpu,
-    renderer: &mut Renderer,
     tokens: &ThemeTokens,
     phase: &LauncherPhase,
     step_name: &str,
 ) -> Result<(), Failure> {
     let tight_w = LAUNCHER_WIDTH + LAUNCHER_SHADOW_PAD * 2.0;
     let tight_h = SEARCH_BAR_HEIGHT + LAUNCHER_SHADOW_PAD * 2.0;
-    let target = Offscreen::new(
-        &gpu.device,
-        (tight_w * SCALE).ceil() as u32,
-        (tight_h * SCALE).ceil() as u32,
-    );
+    let tw = (tight_w * SCALE).ceil() as u32;
+    let th = (tight_h * SCALE).ceil() as u32;
     let mut rt_shadow = Runtime::new(
         GpuState {
             phase: phase.clone(),
@@ -218,8 +206,7 @@ pub(super) fn check_glass_interior_shadow_neutral(
     attach_text(&mut rt_shadow.text.atlas);
     rt_shadow.settle_all();
     let _ = rt_shadow.frame(0.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt_shadow);
-    let with_shadow = target.read(&gpu.device);
+    let with_shadow = render_to_rgba(&mut rt_shadow, tw, th)?;
 
     let (top, bottom) = tokens.glass_gradient();
     let mut rt_bare = Runtime::new(
@@ -249,10 +236,9 @@ pub(super) fn check_glass_interior_shadow_neutral(
     rt_bare.transparent = true;
     rt_bare.settle_all();
     let _ = rt_bare.frame(0.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt_bare);
-    let without_shadow = target.read(&gpu.device);
+    let without_shadow = render_to_rgba(&mut rt_bare, tw, th)?;
 
-    let w = target.width as usize;
+    let w = tw as usize;
     let sx = ((LAUNCHER_SHADOW_PAD + LAUNCHER_WIDTH - 40.0) * SCALE).round() as i32;
     let sy = ((LAUNCHER_SHADOW_PAD + SEARCH_BAR_HEIGHT * 0.5) * SCALE).round() as i32;
     let a = pixel_at(&with_shadow, w, sx, sy)

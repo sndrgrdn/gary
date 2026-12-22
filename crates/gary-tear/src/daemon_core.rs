@@ -38,10 +38,8 @@ fn make_theme(idx: u8) -> Result<Theme, Failure> {
             theme.bar.height = 36.0;
         }
         2 => {
-            let light = Palette::parse_toml(
-                "background = \"#f5f5f7\"\nforeground = \"#1d1d1f\"\naccent = \"#0071e3\"\ngood = \"#1e8e3e\"\nwarn = \"#b45309\"\nbad = \"#c5221f\"\nmuted = \"#6e6e73\"\nsurface = \"#ffffff\"\n",
-            )
-            .map_err(|e| Failure::assert("daemon-light-palette-parse", e.to_string()))?;
+            let light = Palette::parse_toml(crate::ui_check::LIGHT_PALETTE_TOML)
+                .map_err(|e| Failure::assert("daemon-light-palette-parse", e.to_string()))?;
             theme = Theme::from_palette(&light);
             theme.bar.height = 40.0;
         }

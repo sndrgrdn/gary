@@ -168,10 +168,11 @@ impl ShellDriver {
                 continue;
             };
             if let TopicPayload::NowPlaying(ref snap) = payload {
-                self.last_artwork_url = snap.artwork.clone();
-                if let Some(url) = snap.artwork.as_deref() {
-                    let _ = self.artwork_cache.borrow_mut().resolve(url);
-                }
+                Self::update_now_playing_artwork(
+                    &mut self.last_artwork_url,
+                    &self.artwork_cache,
+                    snap,
+                );
             }
             match runtime.dispatch(|s| s.dispatch_topic(payload)) {
                 Ok(mut more) => effects.append(&mut more),
@@ -180,6 +181,19 @@ impl ShellDriver {
             }
         }
         Ok(effects)
+    }
+
+    pub(crate) fn update_now_playing_artwork(
+        last_artwork_url: &mut Option<String>,
+        artwork_cache: &std::cell::RefCell<crate::ui_lower::ArtworkCache>,
+        snap: &gary_types::NowPlayingSnapshot,
+    ) {
+        *last_artwork_url = snap.artwork.clone();
+        if let Some(url) = snap.artwork.as_deref()
+            && let Ok(mut cache) = artwork_cache.try_borrow_mut()
+        {
+            let _ = cache.resolve(url);
+        }
     }
 
     pub(crate) fn consume_artwork_ready(&mut self) -> bool {

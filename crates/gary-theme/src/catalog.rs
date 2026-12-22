@@ -49,7 +49,7 @@ pub struct ThemeStateFile {
 pub struct NamedPalette {
     /// Stable normalized lowercase identifier (e.g. `"kanagawa-dragon-v2"`).
     pub id: String,
-    /// Human-readable display name (e.g. `"Kanagawa Dragon V2"`).
+    /// Human-readable display name (e.g. `"Kanagawa Dragon"`).
     pub name: String,
     /// Full resolved hex color map (`background`, `foreground`, `accent`, ANSI, bright, etc.).
     pub colors: BTreeMap<String, String>,
@@ -107,31 +107,21 @@ impl NamedPalette {
     }
 }
 
-/// Returns `true` when `palette` classifies as a dark theme.
-#[must_use]
-pub fn is_dark_palette(palette: &Palette) -> bool {
-    palette
-        .get("background")
-        .is_none_or(|bg| bg.relative_luminance() < 0.45)
-}
-
 /// Parses a `#rrggbb` hex color string into `[r, g, b]`.
 #[must_use]
 pub fn parse_hex_rgb(raw: &str) -> Option<[u8; 3]> {
     let trimmed = raw.trim();
-    let hex = trimmed.strip_prefix('#')?;
-    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if trimmed.len() != 7 || !trimmed.starts_with('#') {
         return None;
     }
-    let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
-    Some([r, g, b])
+    let rgba = Rgba::parse_hex(trimmed).ok()?;
+    let to_u8 = |c: f64| (c * 255.0).round().clamp(0.0, 255.0) as u8;
+    Some([to_u8(rgba.r()), to_u8(rgba.g()), to_u8(rgba.b())])
 }
 
 /// Linearly blends two `#rrggbb` hex strings by `fraction` in `0.0..=1.0`.
 #[must_use]
-pub fn mix_hex(start: &str, end: &str, fraction: f64) -> String {
+pub(crate) fn mix_hex(start: &str, end: &str, fraction: f64) -> String {
     let f = fraction.clamp(0.0, 1.0);
     let Some([ar, ag, ab]) = parse_hex_rgb(start) else {
         return start.to_owned();

@@ -78,20 +78,7 @@ pub(super) fn with_rendered_elements<R>(
 }
 
 fn check_rect_sanity(elements: &[ElementInfo]) -> Result<(), Failure> {
-    for el in elements {
-        if el.exiting {
-            continue;
-        }
-        let [x, y, w, h] = el.rect;
-        let ok = x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite();
-        assert_true(ok, "render-rect-finite", format!("non-finite rect {el:?}"))?;
-        assert_true(
-            w >= 0.0 && h >= 0.0,
-            "render-rect-non-negative",
-            format!("negative size {w}x{h} on {:?} ({})", el.key, el.path),
-        )?;
-    }
-    Ok(())
+    crate::ui_check::check_rect_sanity(elements, "render-rect", "launcher")
 }
 
 fn check_containment(elements: &[ElementInfo], surface: &ElementInfo) -> Result<(), Failure> {
@@ -147,28 +134,14 @@ fn check_direct_siblings_non_overlap(
     parent_idx: usize,
     check: &str,
 ) -> Result<(), Failure> {
-    let mut children: Vec<(usize, [f32; 4])> = elements
-        .iter()
-        .enumerate()
-        .filter(|(_, el)| !el.exiting && el.parent == Some(parent_idx))
-        .filter(|(_, el)| el.rect[2] > 0.0 && el.rect[3] > 0.0)
-        .map(|(idx, el)| (idx, el.rect))
-        .collect();
-    children.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
-    for pair in children.windows(2) {
-        let (ia, a) = pair[0];
-        let (ib, b) = pair[1];
-        let overlap_x = (a[0] + a[2]) - b[0];
-        assert_true(
-            overlap_x <= SIZE_EPS,
-            check,
-            format!(
-                "horizontal siblings overlap by {overlap_x:.2}pt: {:?} ({a:?}) vs {:?} ({b:?})",
-                elements[ia].key, elements[ib].key
-            ),
-        )?;
-    }
-    Ok(())
+    crate::ui_check::check_row_siblings_non_overlap(
+        elements,
+        parent_idx,
+        SIZE_EPS,
+        f32::NEG_INFINITY,
+        check,
+        "launcher",
+    )
 }
 
 fn check_search_bar_geometry(

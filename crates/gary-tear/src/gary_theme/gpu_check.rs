@@ -9,11 +9,13 @@ use gary_theme::{
 };
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::attach_text;
-use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::{El, ElementInfo, Env, Pixels, Runtime};
 use tear_host::Failure;
 
-use crate::ui_check::dark_tokens;
+use crate::ui_check::{
+    chroma, color_dist as dist, dark_tokens, find_by_key as find_key, pixel_at, render_to_rgba,
+    solid_pixels,
+};
 
 const VW: f32 = 1512.0;
 const VH: f32 = 982.0;
@@ -33,33 +35,7 @@ fn view(s: &GpuThemeState, _cx: &mut rune::Cx<GpuThemeState>) -> El {
 }
 
 fn px_at(buf: &[u8], w: usize, x: usize, y: usize) -> [u8; 4] {
-    let off = (y * w + x) * 4;
-    [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]
-}
-
-fn dist(a: [u8; 4], b: [u8; 3]) -> i32 {
-    (i32::from(a[0]) - i32::from(b[0])).abs()
-        + (i32::from(a[1]) - i32::from(b[1])).abs()
-        + (i32::from(a[2]) - i32::from(b[2])).abs()
-}
-
-fn chroma(px: [u8; 4]) -> u8 {
-    let max_c = px[0].max(px[1]).max(px[2]);
-    let min_c = px[0].min(px[1]).min(px[2]);
-    max_c.saturating_sub(min_c)
-}
-
-fn find_key<'a>(els: &'a [ElementInfo], key: &str) -> Option<&'a ElementInfo> {
-    els.iter()
-        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
-}
-
-fn make_solid_preview(rgb: [u8; 3]) -> Pixels {
-    let mut rgba = Vec::with_capacity(64 * 64 * 4);
-    for _ in 0..(64 * 64) {
-        rgba.extend_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
-    }
-    Pixels::from_rgba(64, 64, rgba)
+    pixel_at(buf, w, x as i32, y as i32).unwrap_or([0, 0, 0, 0])
 }
 
 fn allowed_surface_rects(els: &[ElementInfo]) -> Vec<[f32; 4]> {
@@ -123,16 +99,13 @@ fn assert_no_rogue_bleed(
 }
 
 pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
-    let gpu = Gpu::headless();
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let pw = (VW * SCALE) as u32;
     let ph = (VH * SCALE) as u32;
-    let target = Offscreen::new(&gpu.device, pw, ph);
 
     let mut previews = BTreeMap::new();
     // Give the selected theme a bright teal preview; leave others on 8-stripe fallback.
     let preview_rgb = [40, 190, 175];
-    previews.insert(catalog[0].id.clone(), make_solid_preview(preview_rgb));
+    previews.insert(catalog[0].id.clone(), solid_pixels(64, 64, preview_rgb));
 
     let mut rt = Runtime::new(
         GpuThemeState {
@@ -151,8 +124,7 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     // 1. Hidden canvas must be completely transparent (alpha == 0).
     rt.settle_all();
     let _ = rt.frame(0.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-    let hidden_buf = target.read(&gpu.device);
+    let hidden_buf = render_to_rgba(&mut rt, pw, ph)?;
     if hidden_buf.as_chunks::<4>().0.iter().any(|px| px[3] != 0) {
         return Err(Failure::assert(
             "theme-gpu-hidden-not-transparent",
@@ -165,8 +137,7 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     (rt.state.picker, _) = prev.step(ThemePickerEvent::Open, catalog);
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-    let mid_buf = target.read(&gpu.device);
+    let mid_buf = render_to_rgba(&mut rt, pw, ph)?;
     let mid_els = rt.elements();
     let mid_center_key = card_key(&catalog[0].id);
     let mid_center = find_key(&mid_els, &mid_center_key).ok_or_else(|| {
@@ -197,8 +168,7 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     // 3. Open & settle: verify preview pixels, 8-stripe fallback card, 2.5pt border, and all 6 dots.
     rt.settle_all();
     let _ = rt.frame(0.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-    let buf = target.read(&gpu.device);
+    let buf = render_to_rgba(&mut rt, pw, ph)?;
     let els = rt.elements();
     assert_no_rogue_bleed(&buf, pw as usize, ph as usize, &els, "open-settled")?;
 
@@ -273,8 +243,7 @@ pub(super) fn check_gpu_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
     (rt.state.picker, _) = prev.step(ThemePickerEvent::Move(1), catalog);
     rt.invalidate();
     let _ = rt.frame(1.0 / 60.0);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-    let move_buf = target.read(&gpu.device);
+    let move_buf = render_to_rgba(&mut rt, pw, ph)?;
     let move_els = rt.elements();
     assert_no_rogue_bleed(&move_buf, pw as usize, ph as usize, &move_els, "move-mid")?;
     Ok(())

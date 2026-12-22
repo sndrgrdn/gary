@@ -53,7 +53,7 @@ impl PxRect {
     }
 }
 
-fn pixel_at(buf: &[u8], width: usize, x: i32, y: i32) -> Option<[u8; 4]> {
+pub(crate) fn pixel_at(buf: &[u8], width: usize, x: i32, y: i32) -> Option<[u8; 4]> {
     if x < 0 || y < 0 {
         return None;
     }
@@ -67,12 +67,55 @@ fn pixel_at(buf: &[u8], width: usize, x: i32, y: i32) -> Option<[u8; 4]> {
     ])
 }
 
-fn luma([r, g, b, _]: [u8; 4]) -> f32 {
+pub(crate) fn luma([r, g, b, _]: [u8; 4]) -> f32 {
     0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
 }
 
-fn chroma([r, g, b, _]: [u8; 4]) -> u8 {
+pub(crate) fn chroma([r, g, b, _]: [u8; 4]) -> u8 {
     r.max(g).max(b).saturating_sub(r.min(g).min(b))
+}
+
+pub(crate) fn color_dist([r, g, b, _]: [u8; 4], [wr, wg, wb]: [u8; 3]) -> i32 {
+    (i32::from(r) - i32::from(wr)).abs()
+        + (i32::from(g) - i32::from(wg)).abs()
+        + (i32::from(b) - i32::from(wb)).abs()
+}
+
+pub(crate) fn solid_pixels(w: u32, h: u32, [r, g, b]: [u8; 3]) -> rune::Pixels {
+    let count = (w as usize).saturating_mul(h as usize);
+    let mut rgba = Vec::with_capacity(count.saturating_mul(4));
+    for _ in 0..count {
+        rgba.extend_from_slice(&[r, g, b, 255]);
+    }
+    rune::Pixels::from_rgba(w, h, rgba)
+}
+
+pub(crate) fn render_to_rgba<S: 'static>(
+    rt: &mut Runtime<S>,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, Failure> {
+    SHARED_GPU.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let sg = slot.get_or_insert_with(SharedGpu::new);
+        let needs_new = sg
+            .target
+            .as_ref()
+            .is_none_or(|t| t.width != width || t.height != height);
+        if needs_new {
+            sg.target = Some(Offscreen::new(&sg.gpu.device, width, height));
+        }
+        if let Some(target) = sg.target.as_ref() {
+            sg.renderer
+                .render_runtime_to_offscreen(&sg.gpu.device, &sg.gpu.queue, target, rt);
+            Ok(target.read(&sg.gpu.device))
+        } else {
+            Err(Failure::assert(
+                "ui-gpu-no-target",
+                "failed to allocate offscreen target",
+            ))
+        }
+    })
 }
 
 const ROGUE_CHROMA_THRESHOLD: u8 = 65;
@@ -167,24 +210,7 @@ pub(super) fn render_and_check_gpu(
     }
     let elements = rt.elements();
     let card = find_card_rect(&elements, opts, viewport);
-    let buf = SHARED_GPU.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        let sg = slot.get_or_insert_with(SharedGpu::new);
-        let needs_new = sg
-            .target
-            .as_ref()
-            .is_none_or(|t| t.width != tw || t.height != th);
-        if needs_new {
-            sg.target = Some(Offscreen::new(&sg.gpu.device, tw, th));
-        }
-        if let Some(target) = sg.target.as_ref() {
-            sg.renderer
-                .render_runtime_to_offscreen(&sg.gpu.device, &sg.gpu.queue, target, rt);
-            Ok(target.read(&sg.gpu.device))
-        } else {
-            Err(Failure::assert("ui-gpu-no-target", tag))
-        }
-    })?;
+    let buf = render_to_rgba(rt, tw, th).map_err(|_| Failure::assert("ui-gpu-no-target", tag))?;
     let w = tw as usize;
     let h = th as usize;
     let Some(card_rect) = card else {

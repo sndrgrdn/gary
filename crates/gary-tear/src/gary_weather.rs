@@ -11,14 +11,13 @@ use gary_types::{
     CapabilityName, Platform, Topic, TopicCapability, TopicPayload, WallTime, WeatherHour,
     WeatherSnapshot,
 };
-use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::{El, ElementInfo, Env, Runtime, col};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
 
 use crate::plugin_harness::PluginHarness;
-use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts, dark_tokens};
+use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts, dark_tokens, pixel_at, render_to_rgba};
 
 const WEATHER_ID: &str = "gary.weather";
 const BAR_TARGET: &str = "builtin.bar";
@@ -148,12 +147,8 @@ fn check_sparkline_plateau_and_fill_pixels() -> Result<(), Failure> {
     rt.transparent = true;
     rt.settle_all();
     let _ = rt.frame(0.0);
-    let gpu = Gpu::headless();
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(&gpu.device, 536, 136);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-    let buf = target.read(&gpu.device);
-    let alpha_at = |x: usize, y: usize| buf[(y * 536 + x) * 4 + 3];
+    let buf = render_to_rgba(&mut rt, 536, 136)?;
+    let alpha_at = |x: i32, y: i32| pixel_at(&buf, 536, x, y).map_or(0, |px| px[3]);
 
     // Values [7, 5, 5, 5, 5] with MIN_SPARKLINE_SPAN=4.0 map 5.0 to y = 6 + 56 * 0.75 = 48pt (96px).
     let mut stroke_hits = 0usize;

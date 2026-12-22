@@ -7,11 +7,13 @@ mod matrix_check;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gary_config::{Palette, Theme};
 use gary_launcher::{AppEntry, BuiltInCommand, LauncherPhase, LauncherRow};
-use gary_ui::ThemeTokens;
 use rune::{ElementInfo, Pixels};
 use tear_host::Failure;
+
+pub(super) use crate::ui_check::{
+    assert_near, assert_true, dark_tokens, find_by_key, light_tokens, solid_pixels,
+};
 
 use super::actions::AppsPreset;
 use super::utc_label;
@@ -48,36 +50,12 @@ pub(super) struct RenderCtx {
     pub(super) apps_preset: AppsPreset,
 }
 
-pub(super) fn dark_tokens() -> ThemeTokens {
-    ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()))
-}
-
-pub(super) fn light_tokens() -> ThemeTokens {
-    let raw = "\
-background = \"#f5f5f7\"
-foreground = \"#1d1d1f\"
-accent = \"#0071e3\"
-good = \"#1e8e3e\"
-warn = \"#b45309\"
-bad = \"#c5221f\"
-muted = \"#6e6e73\"
-surface = \"#ffffff\"
-";
-    let palette = Palette::parse_toml(raw).unwrap_or_else(|_| Palette::default());
-    ThemeTokens::from_theme(&Theme::from_palette(&palette))
-}
-
 pub(super) fn icon_color_for_index(idx: usize) -> [u8; 3] {
     DISTINCT_ICON_COLORS[idx % DISTINCT_ICON_COLORS.len()]
 }
 
-pub(super) fn solid_icon_pixels([r, g, b]: [u8; 3]) -> Pixels {
-    let count = (ICON_PX_DIM as usize) * (ICON_PX_DIM as usize);
-    let mut rgba = Vec::with_capacity(count * 4);
-    for _ in 0..count {
-        rgba.extend_from_slice(&[r, g, b, 255]);
-    }
-    Pixels::from_rgba(ICON_PX_DIM, ICON_PX_DIM, rgba)
+pub(super) fn solid_icon_pixels(rgb: [u8; 3]) -> Pixels {
+    solid_pixels(ICON_PX_DIM, ICON_PX_DIM, rgb)
 }
 
 pub(super) fn sample_app_icons(
@@ -108,37 +86,11 @@ pub(super) fn icons_for_results(
     (icons, colors)
 }
 
-pub(super) fn assert_true(cond: bool, check: &str, msg: impl Into<String>) -> Result<(), Failure> {
-    if cond {
-        Ok(())
-    } else {
-        Err(Failure::assert(check, msg.into()))
-    }
-}
-
-pub(super) fn assert_near(check: &str, got: f32, want: f32, eps: f32) -> Result<(), Failure> {
-    if got.is_finite() && (got - want).abs() <= eps {
-        Ok(())
-    } else {
-        Err(Failure::mismatch(
-            check,
-            format!("{want} (±{eps})"),
-            format!("{got}"),
-        ))
-    }
-}
-
 pub(super) fn count_by_key(elements: &[ElementInfo], key: &str) -> usize {
     elements
         .iter()
         .filter(|e| e.key.as_deref() == Some(key) && !e.exiting)
         .count()
-}
-
-pub(super) fn find_by_key<'a>(elements: &'a [ElementInfo], key: &str) -> Option<&'a ElementInfo> {
-    elements
-        .iter()
-        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
 }
 
 pub(super) fn has_text(elements: &[ElementInfo], target: &str) -> bool {
@@ -310,8 +262,9 @@ pub(super) fn check_render_matrix_once() -> Result<(), Failure> {
     if MATRIX_CHECKED.load(Ordering::Relaxed) {
         return Ok(());
     }
+    let light = light_tokens()?;
     let mut errors = Vec::new();
-    for (theme_name, tokens) in [("dark", dark_tokens()), ("light", light_tokens())] {
+    for (theme_name, tokens) in [("dark", dark_tokens()), ("light", light)] {
         if let Err(err) = matrix_check::check_layout_matrix(theme_name, &tokens) {
             errors.push(format!("[layout:{theme_name}] {err}"));
         }

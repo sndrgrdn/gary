@@ -2,6 +2,8 @@
 
 mod gpu;
 
+pub(crate) use gpu::{chroma, color_dist, pixel_at, render_to_rgba, solid_pixels};
+
 use std::cell::RefCell;
 
 use gary_config::{Palette, Theme};
@@ -117,12 +119,7 @@ thread_local! {
     static CHECK_RT: RefCell<Option<Runtime<CheckState>>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn dark_tokens() -> ThemeTokens {
-    ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()))
-}
-
-pub(crate) fn light_tokens() -> Result<ThemeTokens, Failure> {
-    let raw = "\
+pub(crate) const LIGHT_PALETTE_TOML: &str = "\
 background = \"#f5f5f7\"
 foreground = \"#1d1d1f\"
 accent = \"#0071e3\"
@@ -132,9 +129,101 @@ bad = \"#c5221f\"
 muted = \"#6e6e73\"
 surface = \"#ffffff\"
 ";
-    let palette = Palette::parse_toml(raw)
+
+pub(crate) fn dark_tokens() -> ThemeTokens {
+    ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()))
+}
+
+pub(crate) fn light_tokens() -> Result<ThemeTokens, Failure> {
+    let palette = Palette::parse_toml(LIGHT_PALETTE_TOML)
         .map_err(|e| Failure::assert("ui-light-palette-parse", e.to_string()))?;
     Ok(ThemeTokens::from_theme(&Theme::from_palette(&palette)))
+}
+
+pub(crate) fn assert_true(cond: bool, check: &str, msg: impl Into<String>) -> Result<(), Failure> {
+    if cond {
+        Ok(())
+    } else {
+        Err(Failure::assert(check, msg.into()))
+    }
+}
+
+pub(crate) fn assert_near(check: &str, got: f32, want: f32, eps: f32) -> Result<(), Failure> {
+    if got.is_finite() && (got - want).abs() <= eps {
+        Ok(())
+    } else {
+        Err(Failure::mismatch(
+            check,
+            format!("{want} (±{eps})"),
+            format!("{got}"),
+        ))
+    }
+}
+
+pub(crate) fn find_by_key<'a>(elements: &'a [ElementInfo], key: &str) -> Option<&'a ElementInfo> {
+    elements
+        .iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+pub(crate) fn check_rect_sanity(
+    elements: &[ElementInfo],
+    check_prefix: &str,
+    tag: &str,
+) -> Result<(), Failure> {
+    for el in elements {
+        if el.exiting {
+            continue;
+        }
+        let [x, y, w, h] = el.rect;
+        if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
+            return Err(Failure::assert(
+                format!("{check_prefix}-finite"),
+                format!("{tag}: non-finite rect {el:?}"),
+            ));
+        }
+        if w < 0.0 || h < 0.0 {
+            return Err(Failure::assert(
+                format!("{check_prefix}-non-negative"),
+                format!("{tag}: negative rect {w}x{h} on {:?} ({})", el.key, el.path),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_row_siblings_non_overlap(
+    elements: &[ElementInfo],
+    parent_idx: usize,
+    eps: f32,
+    min_y_overlap: f32,
+    check: &str,
+    tag: &str,
+) -> Result<(), Failure> {
+    let mut kids: Vec<(usize, [f32; 4])> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, k)| !k.exiting && k.parent == Some(parent_idx))
+        .filter(|(_, k)| k.rect[2] > 0.0 && k.rect[3] > 0.0)
+        .map(|(i, k)| (i, k.rect))
+        .collect();
+    kids.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+    for pair in kids.windows(2) {
+        let (ia, a) = pair[0];
+        let (ib, b) = pair[1];
+        let y_overlap = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+        let x_overlap = (a[0] + a[2]) - b[0];
+        if y_overlap >= min_y_overlap && x_overlap > eps {
+            return Err(Failure::assert(
+                check,
+                format!(
+                    "{tag}: siblings overlap by {x_overlap:.2}pt: {:?} ({a:?}) vs {:?} ({b:?})",
+                    elements[ia].key, elements[ib].key
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn check_surface_visuals(
@@ -408,24 +497,13 @@ fn check_layout(
     opts: &VisualOpts<'_>,
     tag: &str,
 ) -> Result<(), Failure> {
+    check_rect_sanity(elements, "ui-rect", tag)?;
     let [cx, cy, cw, ch] = card_rect;
     for (idx, el) in elements.iter().enumerate() {
         if el.exiting {
             continue;
         }
         let [x, y, w, h] = el.rect;
-        if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) {
-            return Err(Failure::assert(
-                "ui-rect-finite",
-                format!("{tag}: non-finite rect {el:?}"),
-            ));
-        }
-        if w < 0.0 || h < 0.0 {
-            return Err(Failure::assert(
-                "ui-rect-non-negative",
-                format!("{tag}: negative rect {w}x{h} on {:?} ({})", el.key, el.path),
-            ));
-        }
         if let Some(txt) = el.text.as_deref()
             && el.text_cut
         {
@@ -475,29 +553,14 @@ fn check_layout(
             .is_some_and(|l| matches!(l.direction, FlexDirection::Row))
             && !(opts.allow_marquee && in_marquee_subtree(elements, idx))
         {
-            let mut kids: Vec<(usize, [f32; 4])> = elements
-                .iter()
-                .enumerate()
-                .filter(|(_, k)| !k.exiting && k.parent == Some(idx))
-                .filter(|(_, k)| k.rect[2] > 0.0 && k.rect[3] > 0.0)
-                .map(|(i, k)| (i, k.rect))
-                .collect();
-            kids.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
-            for pair in kids.windows(2) {
-                let (ia, a) = pair[0];
-                let (ib, b) = pair[1];
-                let y_overlap = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
-                let x_overlap = (a[0] + a[2]) - b[0];
-                if y_overlap >= 4.0 && x_overlap > SIZE_EPS {
-                    return Err(Failure::assert(
-                        "ui-row-sibling-overlap",
-                        format!(
-                            "{tag}: siblings overlap by {x_overlap:.2}pt: {:?} ({a:?}) vs {:?} ({b:?})",
-                            elements[ia].key, elements[ib].key
-                        ),
-                    ));
-                }
-            }
+            check_row_siblings_non_overlap(
+                elements,
+                idx,
+                SIZE_EPS,
+                4.0,
+                "ui-row-sibling-overlap",
+                tag,
+            )?;
         }
     }
     Ok(())

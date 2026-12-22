@@ -140,10 +140,8 @@ impl OpenCtx {
     fn commit(self, catalog: &[NamedPalette]) -> (ThemePickerState, Vec<ThemePickerEffect>) {
         let filtered = filter_catalog(catalog, &self.query);
         let Some((_, chosen)) = filtered.get(self.selected) else {
-            self.selected_guard_noop();
             return (self.into_state(), Vec::new());
         };
-        // Emit Hide FIRST so the overlay closes immediately before target sync runs.
         (
             ThemePickerState::Hidden {
                 active_id: chosen.id.clone(),
@@ -155,8 +153,6 @@ impl OpenCtx {
             ],
         )
     }
-
-    const fn selected_guard_noop(&self) {}
 }
 
 /// Deterministically filters `catalog` by case-insensitive substring against id, name, or mode.

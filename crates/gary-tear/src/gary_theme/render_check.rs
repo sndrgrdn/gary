@@ -9,10 +9,10 @@ use gary_theme::{
 };
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::attach_text;
-use rune::{El, ElementInfo, Env, Runtime};
+use rune::{El, Env, Runtime};
 use tear_host::Failure;
 
-use crate::ui_check::{dark_tokens, light_tokens};
+use crate::ui_check::{dark_tokens, find_by_key as find_key, light_tokens};
 
 const VIEWPORT: (f32, f32) = (1512.0, 982.0);
 const SIZE_EPS: f32 = 1.0;
@@ -26,11 +26,6 @@ struct ViewState {
 fn view(s: &ViewState, _cx: &mut rune::Cx<ViewState>) -> El {
     let layout = compute_layout(VIEWPORT.0, VIEWPORT.1);
     render_theme_picker(&s.picker, &s.catalog, &s.tokens, &layout, &BTreeMap::new())
-}
-
-fn find_key<'a>(els: &'a [ElementInfo], key: &str) -> Option<&'a ElementInfo> {
-    els.iter()
-        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
 }
 
 fn check_theme_layout(

@@ -120,13 +120,7 @@ fn expect_eq<T: PartialEq + Debug>(check: &str, want: &T, got: &T) -> Result<(),
     }
 }
 
-fn assert_true(cond: bool, check: &str, msg: &str) -> Result<(), Failure> {
-    if cond {
-        Ok(())
-    } else {
-        Err(Failure::assert(check, msg))
-    }
-}
+use crate::ui_check::assert_true;
 
 fn assert_math(
     check: &str,

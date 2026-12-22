@@ -11,13 +11,13 @@ use gary_launcher::{
 };
 use gary_ui::ThemeTokens;
 use rune::render::cpu_boot::attach_text;
-use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::{El, ElementInfo, Env, Pixels, Runtime, TxHandler, col, el};
 use tear_host::Failure;
 
 use super::super::actions::{AppsPreset, apps_for_preset};
 use super::super::{BASE_NOW_UNIX, SAMPLE_FX_JSON};
 use super::{ICON_SLOT_SIZE, MAX_CARD_HEIGHT, SCALE, assert_true, find_by_key, sample_app_icons};
+pub(super) use crate::ui_check::{chroma, color_dist, pixel_at, render_to_rgba};
 
 const CANVAS_W: f32 = LAUNCHER_WIDTH + LAUNCHER_SHADOW_PAD * 2.0;
 const CANVAS_H: f32 = MAX_CARD_HEIGHT + LAUNCHER_SHADOW_PAD * 2.0;
@@ -73,30 +73,6 @@ impl PxRect {
     fn contains(self, x: i32, y: i32) -> bool {
         x >= self.x0 && x < self.x1 && y >= self.y0 && y < self.y1
     }
-}
-
-pub(super) fn pixel_at(buf: &[u8], width: usize, x: i32, y: i32) -> Option<[u8; 4]> {
-    if x < 0 || y < 0 {
-        return None;
-    }
-    let idx = (y as usize).checked_mul(width)?.checked_add(x as usize)?;
-    let off = idx.checked_mul(4)?;
-    Some([
-        *buf.get(off)?,
-        *buf.get(off + 1)?,
-        *buf.get(off + 2)?,
-        *buf.get(off + 3)?,
-    ])
-}
-
-fn chroma([r, g, b, _]: [u8; 4]) -> u8 {
-    r.max(g).max(b).saturating_sub(r.min(g).min(b))
-}
-
-pub(super) fn color_dist([r, g, b, _]: [u8; 4], [wr, wg, wb]: [u8; 3]) -> i32 {
-    (i32::from(r) - i32::from(wr)).abs()
-        + (i32::from(g) - i32::from(wg)).abs()
-        + (i32::from(b) - i32::from(wb)).abs()
 }
 
 fn is_rogue_icon_chroma(px: [u8; 4]) -> bool {
@@ -382,9 +358,6 @@ fn check_closed_transparent(
 }
 
 fn render_and_check(
-    gpu: &Gpu,
-    renderer: &mut Renderer,
-    target: &Offscreen,
     rt: &mut Runtime<GpuState>,
     icon_colors: &BTreeMap<String, [u8; 3]>,
     step_name: &str,
@@ -396,10 +369,11 @@ fn render_and_check(
     } else {
         let _ = rt.frame(1.0 / 60.0);
     }
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, rt);
-    let buf = target.read(&gpu.device);
-    let w = target.width as usize;
-    let h = target.height as usize;
+    let tw = (CANVAS_W * SCALE) as u32;
+    let th = (CANVAS_H * SCALE) as u32;
+    let buf = render_to_rgba(rt, tw, th)?;
+    let w = tw as usize;
+    let h = th as usize;
     let elements = rt.elements();
     let Some(surface) = find_by_key(&elements, "launcher.surface") else {
         if settled && matches!(rt.state.phase, LauncherPhase::Hidden) {
@@ -466,13 +440,6 @@ fn render_and_check(
 }
 
 pub(super) fn check_gpu_matrix(theme_name: &str, tokens: &ThemeTokens) -> Result<(), Failure> {
-    let gpu = Gpu::headless();
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(
-        &gpu.device,
-        (CANVAS_W * SCALE) as u32,
-        (CANVAS_H * SCALE) as u32,
-    );
     let apps = apps_for_preset(AppsPreset::Many);
     let (icons, icon_colors) = sample_app_icons(&apps);
     let mut rt = Runtime::new(
@@ -501,27 +468,11 @@ pub(super) fn check_gpu_matrix(theme_name: &str, tokens: &ThemeTokens) -> Result
         rt.state.pending_phase = Some(phase.clone());
         rt.click("gpu.driver");
         let mid_name = format!("{theme_name}/{label}/mid");
-        if let Err(err) = render_and_check(
-            &gpu,
-            &mut renderer,
-            &target,
-            &mut rt,
-            &icon_colors,
-            &mid_name,
-            false,
-        ) {
+        if let Err(err) = render_and_check(&mut rt, &icon_colors, &mid_name, false) {
             errors.push(err.to_string());
         }
         let settled_name = format!("{theme_name}/{label}/settled");
-        if let Err(err) = render_and_check(
-            &gpu,
-            &mut renderer,
-            &target,
-            &mut rt,
-            &icon_colors,
-            &settled_name,
-            true,
-        ) {
+        if let Err(err) = render_and_check(&mut rt, &icon_colors, &settled_name, true) {
             errors.push(err.to_string());
         }
     };
@@ -592,8 +543,6 @@ pub(super) fn check_gpu_matrix(theme_name: &str, tokens: &ThemeTokens) -> Result
     run_step("reopened", machine.phase());
 
     if let Err(err) = gpu_shadow::check_tight_canvas_edges(
-        &gpu,
-        &mut renderer,
         tokens,
         machine.phase(),
         gary_launcher::SEARCH_BAR_HEIGHT,
@@ -602,8 +551,6 @@ pub(super) fn check_gpu_matrix(theme_name: &str, tokens: &ThemeTokens) -> Result
         errors.push(err.to_string());
     }
     if let Err(err) = gpu_shadow::check_glass_interior_shadow_neutral(
-        &gpu,
-        &mut renderer,
         tokens,
         machine.phase(),
         &format!("{theme_name}/interior_shadow_neutral"),

@@ -6,20 +6,13 @@ pub const EXPANSION_WIDTH: f32 = 768.0;
 pub const EXPANDED_HEIGHT: f32 = 475.0;
 /// Flanking slice width in points.
 pub const SLICE_WIDTH: f32 = 84.0;
-/// Flanking slice base height in points.
-pub const SLICE_HEIGHT: f32 = 440.0;
-/// Horizontal gap between adjacent cards in points.
-pub const CAROUSEL_GAP: f32 = 10.0;
-/// Center-to-center step per flanking slot (`SLICE_WIDTH + CAROUSEL_GAP`).
-pub const CAROUSEL_STEP: f32 = SLICE_WIDTH + CAROUSEL_GAP;
-/// Top padding above the deck in points.
-pub const TOP_MARGIN: f32 = 30.0;
-/// Vertical gap between the deck and the caption pill in points.
-pub const CAPTION_GAP: f32 = 26.0;
+const SLICE_HEIGHT: f32 = 440.0;
+const CAROUSEL_GAP: f32 = 10.0;
+const TOP_MARGIN: f32 = 30.0;
+pub(crate) const CAPTION_GAP: f32 = 26.0;
 /// Caption pill height in points.
 pub const CAPTION_HEIGHT: f32 = 40.0;
-/// Total height reserved beneath the deck for caption pill chrome.
-pub const CHROME_HEIGHT: f32 = 104.0;
+const CHROME_HEIGHT: f32 = 104.0;
 
 /// One card slot rectangle in carousel-local coordinates (`[x, y, w, h]`).
 #[derive(Copy, Clone, Debug, PartialEq)]

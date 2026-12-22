@@ -29,10 +29,11 @@ impl ShellDriver {
             Effect::DeliverTopic { plugin, value, .. } => {
                 match &value {
                     TopicPayload::NowPlaying(snap) => {
-                        self.last_artwork_url = snap.artwork.clone();
-                        if let Some(url) = snap.artwork.as_deref() {
-                            let _ = self.artwork_cache.borrow_mut().resolve(url);
-                        }
+                        Self::update_now_playing_artwork(
+                            &mut self.last_artwork_url,
+                            &self.artwork_cache,
+                            snap,
+                        );
                     }
                     TopicPayload::Clock(snap) => {
                         self.last_clock = Some(snap.clone());

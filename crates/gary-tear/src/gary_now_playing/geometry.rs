@@ -7,13 +7,12 @@ use gary_types::Rect;
 use gary_types::{
     CapabilityName, NowPlayingSnapshot, Topic, TopicCapability, TopicPayload, WallTime,
 };
-use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use rune::{El, Env, Pixels, Runtime, col};
 use serde_json::Value;
 use tear_host::Failure;
 
 use crate::plugin_harness::PluginHarness;
-use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts, dark_tokens};
+use crate::ui_check::{PANEL_SHADOW_PAD, VisualOpts, dark_tokens, pixel_at, render_to_rgba};
 
 fn check_artwork_pixels() -> Result<(), Failure> {
     struct ArtworkState {
@@ -76,15 +75,11 @@ fn check_artwork_pixels() -> Result<(), Failure> {
                 "expected NowPlayingArtwork with role=\"image\" and 48x48 bounds",
             )
         })?;
-    let gpu = Gpu::headless();
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let target = Offscreen::new(&gpu.device, 720, 280);
-    renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
-    let buf = target.read(&gpu.device);
-    let cx = ((art.rect[0] + art.rect[2] * 0.5) * 2.0) as usize;
-    let cy = ((art.rect[1] + art.rect[3] * 0.5) * 2.0) as usize;
-    let off = (cy * 720 + cx) * 4;
-    let px = [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
+    let buf = render_to_rgba(&mut rt, 720, 280)?;
+    let cx = ((art.rect[0] + art.rect[2] * 0.5) * 2.0) as i32;
+    let cy = ((art.rect[1] + art.rect[3] * 0.5) * 2.0) as i32;
+    let px = pixel_at(&buf, 720, cx, cy)
+        .ok_or_else(|| Failure::assert("np-artwork-oob", format!("pixel ({cx},{cy}) oob")))?;
     if px[0] < 200 || px[1] < 80 || px[1] > 140 || px[2] > 90 || px[3] < 240 {
         return Err(Failure::assert(
             "np-artwork-pixels-mismatch",

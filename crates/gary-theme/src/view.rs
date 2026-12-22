@@ -160,7 +160,6 @@ fn build_card(props: CardProps<'_>) -> El {
     let scale = if pressed { 0.97 } else { 1.0 };
     let press_curve = Curve::tween(if pressed { 0.12 } else { 0.16 }, Easing::EASE_OUT);
 
-    // Non-material outer shadow wrapper on the selected card so Rune paints soft elevation.
     let mut slot = el()
         .key(card_key(&palette.id))
         .absolute(frame.x, frame.y)
@@ -254,7 +253,6 @@ fn build_caption_pill(selected: Option<&NamedPalette>, query: &str, tokens: &The
     } else {
         Color::BLACK.alpha(0.14)
     };
-    // Non-material outer shadow wrapper keeping the pill crisp with zero persistent backdrop_blur().
     el().key(CAPTION_PILL_KEY)
         .h(CAPTION_HEIGHT)
         .radius(CAPTION_HEIGHT * 0.5)
@@ -324,7 +322,6 @@ pub fn render_theme_picker_interactive(
     let mut deck = el()
         .key("theme.deck")
         .size(layout.container_width, layout.expanded_height);
-    // Emit cards furthest-first so the selected card (relative == 0) always paints last on top.
     for slot in slots {
         if let Some((_, palette)) = filtered.get(slot.match_index) {
             let preview = previews.get(&palette.id);
