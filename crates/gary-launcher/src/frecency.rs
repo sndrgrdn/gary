@@ -54,6 +54,26 @@ impl FrecencyStore {
         self.entries.get(key)
     }
 
+    /// Returns up to `limit` highest-scoring keys at `now_secs` in deterministic order.
+    #[must_use]
+    pub fn top_keys(&self, now_secs: u64, limit: usize) -> Vec<String> {
+        let mut ranked: Vec<(&str, u32, u64)> = self
+            .entries
+            .iter()
+            .map(|(k, v)| (k.as_str(), self.score(k, now_secs), v.last_used_secs))
+            .collect();
+        ranked.sort_by(|a, b| {
+            Reverse((a.1, a.2))
+                .cmp(&Reverse((b.1, b.2)))
+                .then(a.0.cmp(b.0))
+        });
+        ranked
+            .into_iter()
+            .take(limit)
+            .map(|(k, _, _)| k.to_owned())
+            .collect()
+    }
+
     /// Records one usage of `key` at `now_secs`, evicting the lowest-score entry if over cap.
     pub fn record(&mut self, key: &str, now_secs: u64) {
         if key.is_empty() {

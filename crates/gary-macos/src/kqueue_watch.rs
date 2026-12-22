@@ -9,8 +9,8 @@ use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -240,6 +240,210 @@ fn run_dir_watch_loop(
                 }
             }
             on_change();
+        }
+    }
+}
+
+struct SharedWatchEntry {
+    id: u64,
+    slots: Vec<(CString, Option<OwnedFd>)>,
+    on_change: Arc<dyn Fn() + Send + Sync>,
+}
+
+struct SharedWatchPending {
+    id: u64,
+    dirs: Vec<CString>,
+    on_change: Arc<dyn Fn() + Send + Sync>,
+}
+
+struct SharedWatchState {
+    next_id: u64,
+    pending_add: Vec<SharedWatchPending>,
+    pending_remove: Vec<u64>,
+}
+
+struct SharedWatcher {
+    kq: Arc<OwnedFd>,
+    state: Arc<Mutex<SharedWatchState>>,
+}
+
+static SHARED_WATCHER: OnceLock<Option<SharedWatcher>> = OnceLock::new();
+
+/// RAII registration handle for the process-wide shared `gary-fs-watch` `kqueue` thread.
+pub struct SharedDirWatchHandle {
+    id: u64,
+    kq: Arc<OwnedFd>,
+    state: Arc<Mutex<SharedWatchState>>,
+}
+
+impl Drop for SharedDirWatchHandle {
+    fn drop(&mut self) {
+        let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        st.pending_remove.push(self.id);
+        drop(st);
+        trigger_wake(&self.kq);
+    }
+}
+
+fn shared_watcher() -> Option<&'static SharedWatcher> {
+    SHARED_WATCHER
+        .get_or_init(|| {
+            let kq = create_kqueue_with_wake()?;
+            let state = Arc::new(Mutex::new(SharedWatchState {
+                next_id: 1,
+                pending_add: Vec::new(),
+                pending_remove: Vec::new(),
+            }));
+            let thread_kq = Arc::clone(&kq);
+            let thread_state = Arc::clone(&state);
+            thread::Builder::new()
+                .name("gary-fs-watch".to_owned())
+                .spawn(move || run_shared_watch_loop(&thread_kq, &thread_state))
+                .ok()?;
+            Some(SharedWatcher { kq, state })
+        })
+        .as_ref()
+}
+
+/// Registers `dirs` on the shared single-thread `gary-fs-watch` `kqueue` multiplexer (`0 Hz` idle).
+pub fn watch_dir_shared(
+    dirs: Vec<PathBuf>,
+    on_change: impl Fn() + Send + Sync + 'static,
+) -> Option<SharedDirWatchHandle> {
+    let mut c_paths: Vec<CString> = Vec::with_capacity(dirs.len());
+    for dir in dirs {
+        if let Ok(c_path) = CString::new(dir.as_os_str().as_bytes())
+            && !c_paths.contains(&c_path)
+        {
+            c_paths.push(c_path);
+        }
+    }
+    if c_paths.is_empty() {
+        return None;
+    }
+    let watcher = shared_watcher()?;
+    let id = {
+        let mut st = watcher.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let id = st.next_id;
+        st.next_id = st.next_id.saturating_add(1);
+        st.pending_add.push(SharedWatchPending {
+            id,
+            dirs: c_paths,
+            on_change: Arc::new(on_change),
+        });
+        id
+    };
+    trigger_wake(&watcher.kq);
+    Some(SharedDirWatchHandle {
+        id,
+        kq: Arc::clone(&watcher.kq),
+        state: Arc::clone(&watcher.state),
+    })
+}
+
+fn run_shared_watch_loop(kq: &OwnedFd, state: &Mutex<SharedWatchState>) {
+    let mut entries: Vec<SharedWatchEntry> = Vec::new();
+    let mut event = MaybeUninit::<libc::kevent>::zeroed();
+    let retry_ts = libc::timespec {
+        tv_sec: MISSING_DIR_RETRY_SECS,
+        tv_nsec: 0,
+    };
+
+    loop {
+        let (adds, removes) = {
+            let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                std::mem::take(&mut st.pending_add),
+                std::mem::take(&mut st.pending_remove),
+            )
+        };
+        if !removes.is_empty() {
+            entries.retain(|e| !removes.contains(&e.id));
+        }
+        for add in adds {
+            if removes.contains(&add.id) {
+                continue;
+            }
+            entries.push(SharedWatchEntry {
+                id: add.id,
+                slots: add.dirs.into_iter().map(|d| (d, None)).collect(),
+                on_change: add.on_change,
+            });
+        }
+
+        let mut any_missing = false;
+        for entry in &mut entries {
+            for (c_path, slot) in &mut entry.slots {
+                if slot.is_some() {
+                    continue;
+                }
+                // SAFETY: `c_path` is NUL-terminated; `O_EVTONLY` opens dir for vnode events only.
+                let fd_raw = unsafe { libc::open(c_path.as_ptr(), libc::O_EVTONLY) };
+                if fd_raw < 0 {
+                    any_missing = true;
+                    continue;
+                }
+                // SAFETY: `fd_raw >= 0` is wrapped immediately in `OwnedFd`.
+                let dir_fd = unsafe { OwnedFd::from_raw_fd(fd_raw) };
+                if register_vnode(kq, &dir_fd) {
+                    *slot = Some(dir_fd);
+                } else {
+                    any_missing = true;
+                }
+            }
+        }
+
+        let timeout_ptr = if any_missing {
+            &raw const retry_ts
+        } else {
+            std::ptr::null()
+        };
+        // SAFETY: Valid `kq`, single output slot, timeout either null (`0 Hz`) or valid `timespec`.
+        let n = unsafe {
+            libc::kevent(
+                kq.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                event.as_mut_ptr(),
+                1,
+                timeout_ptr,
+            )
+        };
+        if n < 0 {
+            if std::io::Error::last_os_error().kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        if n == 0 {
+            continue;
+        }
+        // SAFETY: `n > 0` guarantees `event` was initialized by `kevent`.
+        let ev = unsafe { event.assume_init() };
+        if ev.filter != libc::EVFILT_VNODE {
+            continue;
+        }
+        let reset_slot = (ev.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME)) != 0;
+        let mut callbacks: Vec<Arc<dyn Fn() + Send + Sync>> = Vec::new();
+        for entry in &mut entries {
+            let mut hit = false;
+            for (_, slot) in &mut entry.slots {
+                if slot
+                    .as_ref()
+                    .is_some_and(|fd| fd.as_raw_fd() as usize == ev.ident)
+                {
+                    hit = true;
+                    if reset_slot {
+                        *slot = None;
+                    }
+                }
+            }
+            if hit {
+                callbacks.push(Arc::clone(&entry.on_change));
+            }
+        }
+        for cb in callbacks {
+            cb();
         }
     }
 }

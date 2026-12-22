@@ -8,10 +8,12 @@ mod asset_loader;
 pub mod catalog;
 pub mod layout;
 pub mod overlay;
+mod overlay_assets;
 pub mod state;
 mod target_io;
 pub mod target_templates;
 pub mod targets;
+mod thumb_worker;
 pub mod view;
 
 pub use asset_loader::{

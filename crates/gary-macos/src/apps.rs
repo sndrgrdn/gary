@@ -314,7 +314,7 @@ pub fn scan_installed_apps_in(roots: &[PathBuf]) -> Vec<InstalledApp> {
 }
 
 static APPS_CACHE: Mutex<Option<Vec<InstalledApp>>> = Mutex::new(None);
-static APPS_WATCH: OnceLock<Option<crate::kqueue_watch::DirWatchHandle>> = OnceLock::new();
+static APPS_WATCH: OnceLock<Option<crate::kqueue_watch::SharedDirWatchHandle>> = OnceLock::new();
 
 fn standard_app_roots() -> Vec<PathBuf> {
     let mut roots = vec![
@@ -353,7 +353,7 @@ pub(crate) fn ensure_apps_cache_started() {
                 .spawn(move || refresh_apps_cache(&initial_roots)),
         );
         let watch_roots = roots.clone();
-        crate::kqueue_watch::spawn_dir_watch("gary-apps-watch", roots, move || {
+        crate::kqueue_watch::watch_dir_shared(roots, move || {
             refresh_apps_cache(&watch_roots);
         })
     });

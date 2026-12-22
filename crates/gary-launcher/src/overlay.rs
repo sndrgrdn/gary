@@ -66,27 +66,29 @@ pub struct LauncherOverlayState {
 }
 
 impl LauncherOverlayState {
+    fn queue_icon_paths(&self, paths: impl IntoIterator<Item = String>) {
+        let cache = self.icon_cache.borrow();
+        let mut pending = self.pending_icons.borrow_mut();
+        let failed = self.failed_icons.borrow();
+        for path in paths {
+            if cache.contains_key(&path) || pending.contains(&path) || failed.contains(&path) {
+                continue;
+            }
+            if self.icon_tx.send(path.clone()).is_ok() {
+                pending.insert(path);
+            }
+        }
+    }
+
     fn queue_missing_icons(&self) {
         let LauncherPhase::Open { results, .. } = self.machine.phase() else {
             return;
         };
-        let cache = self.icon_cache.borrow();
-        let mut pending = self.pending_icons.borrow_mut();
-        let failed = self.failed_icons.borrow();
-        for row in results {
-            let LauncherRow::App(app) = row else {
-                continue;
-            };
-            if cache.contains_key(&app.path)
-                || pending.contains(&app.path)
-                || failed.contains(&app.path)
-            {
-                continue;
-            }
-            if self.icon_tx.send(app.path.clone()).is_ok() {
-                pending.insert(app.path.clone());
-            }
-        }
+        let paths = results.iter().filter_map(|row| match row {
+            LauncherRow::App(app) => Some(app.path.clone()),
+            LauncherRow::Math(_) | LauncherRow::Command(_) => None,
+        });
+        self.queue_icon_paths(paths);
     }
 
     fn store_rasterized_icon(&self, path: String, pixels: Option<Pixels>) {
@@ -291,11 +293,16 @@ pub fn attach_launcher_overlay(
     let initial_margin = top_margin_for_display(bridge.display_frame_for_pointer());
 
     let frecency = FrecencyStore::load(&frecency_path);
+    let now_unix = now_unix_secs();
+    let prewarm_paths: Vec<String> = frecency
+        .top_keys(now_unix, 16)
+        .into_iter()
+        .filter(|p| p.ends_with(".app"))
+        .collect();
     let mut machine = LauncherMachine::new(Vec::new(), frecency);
     let cached_fx = FxRates::load(&fx_path);
     let fx_has_rates = !cached_fx.rates.is_empty();
     let fx_updated_unix = cached_fx.updated_unix;
-    let now_unix = now_unix_secs();
     drop(machine.step(LauncherEvent::SetFxRates(cached_fx), now_unix));
     drop(machine.step(
         LauncherEvent::SetUtcOffset(platform.local_utc_offset_secs()),
@@ -380,6 +387,11 @@ pub fn attach_launcher_overlay(
     };
     let handle = app.overlay(spec, state);
     drop(handle_slot.set(handle.clone()));
+    if !prewarm_paths.is_empty() {
+        handle.update(move |state, _tx| {
+            state.queue_icon_paths(prewarm_paths);
+        });
+    }
 
     let action_handle = handle.clone();
     bridge.on_action(move |action| {

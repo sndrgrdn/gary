@@ -275,12 +275,19 @@ impl Platform for MacosPlatform {
         dir: &std::path::Path,
         on_change: std::sync::Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Box<dyn Send>> {
-        let handle = crate::kqueue_watch::spawn_dir_watch(
-            "gary-config-watch",
-            vec![dir.to_path_buf()],
-            move || on_change(),
-        )?;
+        let handle = crate::kqueue_watch::watch_dir_shared(vec![dir.to_path_buf()], move || {
+            on_change();
+        })?;
         Some(Box::new(handle))
+    }
+
+    fn cached_thumbnail_path(
+        &self,
+        src: &std::path::Path,
+        max_side_px: u32,
+        jpeg_quality: Option<f32>,
+    ) -> Option<std::path::PathBuf> {
+        crate::thumb_cache::cached_thumbnail_path(src, max_side_px, jpeg_quality)
     }
 
     fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {

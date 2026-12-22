@@ -266,6 +266,18 @@ pub trait Platform: Send + Sync + 'static {
         None
     }
 
+    /// Returns a cached downscaled thumbnail path for `src` (`jpeg_quality: Some(q)` for opaque
+    /// JPEG backdrops, `None` for PNG preview cards), or `None` when native caching is
+    /// unavailable (for example in hermetic test doubles).
+    fn cached_thumbnail_path(
+        &self,
+        _src: &std::path::Path,
+        _max_side_px: u32,
+        _jpeg_quality: Option<f32>,
+    ) -> Option<std::path::PathBuf> {
+        None
+    }
+
     /// Lists available AirPlay audio targets and which one is currently selected.
     fn airplay_targets(&self) -> Result<Vec<AirPlayTarget>, String> {
         Err("airplay unavailable on this platform".to_owned())

@@ -16,14 +16,13 @@ use rune::{
 };
 
 use crate::asset_loader::{
-    BACKDROP_CACHE_CAP, BACKDROP_MAX_SIDE, CloseTimer, FADE_OUT_MS, FLANKING_PREVIEW_MAX_SIDE,
-    PREVIEW_MAX_SIDE, PREVIEW_SCALE, backdrop_cache_key, prewarm_plan, theme_backdrop_limits,
-    theme_flanking_preview_limits, theme_preview_limits,
+    CloseTimer, FADE_OUT_MS, FLANKING_PREVIEW_MAX_SIDE, PREVIEW_MAX_SIDE, backdrop_cache_key,
 };
 use crate::catalog::{NamedPalette, default_theme_dirs, load_catalog_from_dirs, load_theme_state};
 use crate::layout::{CarouselLayout, compute_layout, hit_test, visible_slots};
 use crate::state::{ThemePickerEffect, ThemePickerEvent, ThemePickerState, filter_catalog};
 use crate::targets::{ExternalTargetPaths, TargetSyncWorker, WallpaperHook};
+use crate::thumb_worker::{ThumbKey, ThumbWorker};
 use crate::view::{CardClickFn, CardHoverFn, DismissFn, render_theme_picker_with_filtered};
 
 /// Action emitted by `gary.menu` and `gary-launcher` to open/close the theme switcher.
@@ -33,26 +32,27 @@ pub const NEXT_WALLPAPER_ACTION: &str = "gary-theme:next-wallpaper";
 
 /// Live overlay state backing the attached `gary-theme` Rune window.
 pub struct ThemeOverlayState {
-    picker: ThemePickerState,
-    catalog: Vec<NamedPalette>,
+    pub(super) picker: ThemePickerState,
+    pub(super) catalog: Vec<NamedPalette>,
     tokens: ThemeTokens,
     committed_theme: gary_config::Theme,
     state_file: PathBuf,
     saved_backgrounds: BTreeMap<String, usize>,
     saved_bg_stamp: Option<(SystemTime, u64)>,
     bridge: LiveShellBridge,
-    platform: Arc<dyn Platform>,
+    pub(super) platform: Arc<dyn Platform>,
     worker: Option<TargetSyncWorker>,
     close_timer: Option<CloseTimer>,
-    image_cache: RefCell<ImageCache>,
-    images: RefCell<BTreeMap<String, (u32, Image)>>,
-    pending_hi: RefCell<BTreeMap<String, Image>>,
-    prewarm_queue: RefCell<Vec<String>>,
-    prewarm_active_id: RefCell<Option<String>>,
-    visible_previews: RefCell<BTreeMap<String, Pixels>>,
-    failed_previews: RefCell<BTreeSet<String>>,
-    backdrops: RefCell<BTreeMap<String, (PathBuf, Image)>>,
-    failed_backdrops: RefCell<BTreeSet<(String, PathBuf)>>,
+    pub(super) thumb_worker: RefCell<ThumbWorker>,
+    pub(super) image_cache: RefCell<ImageCache>,
+    pub(super) images: RefCell<BTreeMap<String, (u32, Image)>>,
+    pub(super) pending_hi: RefCell<BTreeMap<String, Image>>,
+    pub(super) prewarm_queue: RefCell<Vec<String>>,
+    pub(super) prewarm_active_id: RefCell<Option<String>>,
+    pub(super) visible_previews: RefCell<BTreeMap<String, Pixels>>,
+    pub(super) failed_previews: RefCell<BTreeSet<String>>,
+    pub(super) backdrops: RefCell<BTreeMap<String, (PathBuf, Image)>>,
+    pub(super) failed_backdrops: RefCell<BTreeSet<(String, PathBuf)>>,
     handle: Arc<OnceLock<OverlayHandle<Self>>>,
     on_click: CardClickFn,
     on_hover: CardHoverFn,
@@ -90,11 +90,22 @@ pub fn apply_token_effect(
 }
 
 impl ThemeOverlayState {
-    fn layout(&self, display_w: f32, display_h: f32) -> CarouselLayout {
+    pub(crate) fn is_visible(&self) -> bool {
+        self.picker.is_visible()
+    }
+
+    pub(crate) fn on_thumb_ready(&self, key: ThumbKey, path: PathBuf) {
+        self.thumb_worker.borrow_mut().record_ready(key, path);
+        if !self.picker.is_visible() {
+            self.prewarm_assets();
+        }
+    }
+
+    pub(super) fn layout(&self, display_w: f32, display_h: f32) -> CarouselLayout {
         compute_layout(display_w, display_h)
     }
 
-    fn current_display_size(&self) -> (f32, f32) {
+    pub(super) fn current_display_size(&self) -> (f32, f32) {
         self.bridge
             .display_frame_for_pointer()
             .map_or((1512.0, 982.0), |r| {
@@ -111,233 +122,13 @@ impl ThemeOverlayState {
         self.saved_bg_stamp = stamp;
     }
 
-    fn backdrop_path_for<'a>(&self, palette: &'a NamedPalette) -> Option<&'a Path> {
+    pub(super) fn backdrop_path_for<'a>(&self, palette: &'a NamedPalette) -> Option<&'a Path> {
         let idx = self
             .saved_backgrounds
             .get(&palette.id)
             .copied()
             .unwrap_or(0);
         palette.background_at(idx)
-    }
-
-    fn queue_preview(
-        &self,
-        palette: &NamedPalette,
-        target_width: f32,
-        max_side: u32,
-    ) -> Option<Pixels> {
-        let existing = self.images.borrow().get(&palette.id).cloned();
-        let limits = if max_side <= FLANKING_PREVIEW_MAX_SIDE {
-            theme_flanking_preview_limits()
-        } else {
-            theme_preview_limits()
-        };
-        let target_px = (target_width * PREVIEW_SCALE).min(max_side as f32);
-
-        if let Some((tier, img)) = existing {
-            if let Some(err) = img.error() {
-                self.images.borrow_mut().remove(&palette.id);
-                if self.failed_previews.borrow_mut().insert(palette.id.clone()) {
-                    eprintln!(
-                        "gary-theme: preview decode failed for {}: {err:?}",
-                        palette.id
-                    );
-                }
-                return None;
-            }
-            if tier < max_side && !self.failed_previews.borrow().contains(&palette.id) {
-                let pending = self.pending_hi.borrow().get(&palette.id).cloned();
-                if let Some(hi) = pending {
-                    if hi.error().is_some() {
-                        self.pending_hi.borrow_mut().remove(&palette.id);
-                    } else {
-                        let out = {
-                            let px = hi.pixels();
-                            let (w, h) = px.size();
-                            (w > 0 && h > 0).then(|| px.clone())
-                        };
-                        if let Some(out) = out {
-                            self.pending_hi.borrow_mut().remove(&palette.id);
-                            self.images
-                                .borrow_mut()
-                                .insert(palette.id.clone(), (max_side, hi));
-                            return Some(out);
-                        }
-                    }
-                } else if let Some(path) = palette.preview.as_deref() {
-                    let hi = self
-                        .image_cache
-                        .borrow_mut()
-                        .file_scaled_with_limits(path, target_px, 1.0, limits);
-                    self.pending_hi.borrow_mut().insert(palette.id.clone(), hi);
-                }
-            }
-            let px = img.pixels();
-            let (w, h) = px.size();
-            return (w > 0 && h > 0).then(|| px.clone());
-        }
-
-        let path = palette.preview.as_deref()?;
-        if self.failed_previews.borrow().contains(&palette.id) {
-            return None;
-        }
-        let loaded = self
-            .image_cache
-            .borrow_mut()
-            .file_scaled_with_limits(path, target_px, 1.0, limits);
-        self.images
-            .borrow_mut()
-            .insert(palette.id.clone(), (max_side, loaded.clone()));
-        let px = loaded.pixels();
-        let (w, h) = px.size();
-        (w > 0 && h > 0).then(|| px.clone())
-    }
-
-    fn queue_backdrop(&self, palette: &NamedPalette, target_width: f32) -> Option<Pixels> {
-        let path = self.backdrop_path_for(palette)?;
-        let cache_key = backdrop_cache_key(&palette.id);
-        let existing = self.backdrops.borrow().get(&cache_key).cloned();
-        let img = if let Some((cached_path, img)) = existing
-            && cached_path == path
-        {
-            img
-        } else {
-            let req_key = (cache_key.clone(), path.to_path_buf());
-            if self.failed_backdrops.borrow().contains(&req_key) {
-                return None;
-            }
-            let target_px = (target_width * PREVIEW_SCALE).min(BACKDROP_MAX_SIDE as f32);
-            let loaded = self.image_cache.borrow_mut().file_scaled_with_limits(
-                path,
-                target_px,
-                1.0,
-                theme_backdrop_limits(),
-            );
-            self.backdrops
-                .borrow_mut()
-                .insert(cache_key.clone(), (path.to_path_buf(), loaded.clone()));
-            loaded
-        };
-        if let Some(err) = img.error() {
-            self.backdrops.borrow_mut().remove(&cache_key);
-            let req_key = (cache_key, path.to_path_buf());
-            if self.failed_backdrops.borrow_mut().insert(req_key) {
-                eprintln!(
-                    "gary-theme: backdrop decode failed for {}: {err:?}",
-                    palette.id
-                );
-            }
-            return None;
-        }
-        let px = img.pixels();
-        let (w, h) = px.size();
-        (w > 0 && h > 0).then(|| px.clone())
-    }
-
-    fn evict_previews(&self, keep: &BTreeSet<String>, cap: usize) {
-        self.pending_hi.borrow_mut().retain(|k, _| keep.contains(k));
-        let mut map = self.images.borrow_mut();
-        if map.len() > cap {
-            map.retain(|k, _| keep.contains(k));
-        }
-    }
-
-    fn evict_backdrops(&self, keep: &BTreeSet<String>) {
-        let mut map = self.backdrops.borrow_mut();
-        if map.len() <= BACKDROP_CACHE_CAP {
-            return;
-        }
-        let evict_keys: Vec<String> = map
-            .keys()
-            .filter(|k| !keep.contains(*k))
-            .take(map.len() - BACKDROP_CACHE_CAP)
-            .cloned()
-            .collect();
-        for key in evict_keys {
-            map.remove(&key);
-        }
-    }
-
-    fn drain_prewarm_batch(&self) {
-        if self.prewarm_queue.borrow().is_empty() {
-            return;
-        }
-        let (dw, dh) = self.current_display_size();
-        let layout = self.layout(dw, dh);
-        let mut queued = 0usize;
-        while queued < 2 {
-            let Some(id) = self.prewarm_queue.borrow_mut().pop() else {
-                break;
-            };
-            let Some(palette) = self.catalog.iter().find(|p| p.id == id) else {
-                continue;
-            };
-            let before = (self.images.borrow().len(), self.pending_hi.borrow().len());
-            let _ = self.queue_preview(palette, layout.expanded_width, FLANKING_PREVIEW_MAX_SIDE);
-            let after = (self.images.borrow().len(), self.pending_hi.borrow().len());
-            if after.0 > before.0 || after.1 > before.1 {
-                queued += 1;
-            }
-        }
-        if self.prewarm_queue.borrow().is_empty() {
-            self.platform.trim_memory();
-        }
-    }
-
-    fn prewarm_assets(&self) {
-        let active_id = self.picker.active_id();
-        let same_in_progress = !self.prewarm_queue.borrow().is_empty()
-            && self.prewarm_active_id.borrow().as_deref() == Some(active_id);
-        let (dw, dh) = self.current_display_size();
-        let layout = self.layout(dw, dh);
-        let (preview_ids, backdrop_ids) = prewarm_plan(&self.catalog, active_id, layout.radius);
-        let keep_previews: BTreeSet<String> = preview_ids.iter().cloned().collect();
-        if let Some(center_id) = preview_ids.first()
-            && let Some(palette) = self.catalog.iter().find(|p| p.id == *center_id)
-        {
-            let _ = self.queue_preview(palette, layout.expanded_width, PREVIEW_MAX_SIDE);
-        }
-        if !same_in_progress {
-            *self.prewarm_active_id.borrow_mut() = Some(active_id.to_owned());
-            let mut q = self.prewarm_queue.borrow_mut();
-            q.clear();
-            for id in preview_ids.into_iter().skip(1).rev() {
-                q.push(id);
-            }
-            drop(q);
-            self.drain_prewarm_batch();
-        }
-        let max_previews = (layout.radius as usize) * 2 + 3;
-        self.evict_previews(&keep_previews, max_previews);
-        let mut keep_backdrops = BTreeSet::new();
-        for id in backdrop_ids {
-            if let Some(palette) = self.catalog.iter().find(|p| p.id == id) {
-                keep_backdrops.insert(backdrop_cache_key(&palette.id));
-                let _ = self.queue_backdrop(palette, dw);
-            }
-        }
-        self.evict_backdrops(&keep_backdrops);
-    }
-
-    fn trim_caches_on_hide(&self) {
-        self.visible_previews.borrow_mut().clear();
-        self.pending_hi.borrow_mut().clear();
-        self.prewarm_queue.borrow_mut().clear();
-        let (dw, dh) = self.current_display_size();
-        let layout = self.layout(dw, dh);
-        let (preview_ids, backdrop_ids) =
-            prewarm_plan(&self.catalog, self.picker.active_id(), layout.radius);
-        let keep_previews: BTreeSet<String> = preview_ids.into_iter().collect();
-        self.images
-            .borrow_mut()
-            .retain(|k, _| keep_previews.contains(k));
-        let keep_backdrops: BTreeSet<String> = backdrop_ids
-            .into_iter()
-            .map(|id| backdrop_cache_key(&id))
-            .collect();
-        self.backdrops
-            .borrow_mut()
-            .retain(|k, _| keep_backdrops.contains(k));
     }
 
     fn load_visible_assets(
@@ -617,6 +408,10 @@ pub fn attach_theme_overlay(
         let bg = palette.background_at(idx)?;
         bg.is_file().then(|| bg.to_string_lossy().into_owned())
     });
+    let thumb_worker = RefCell::new(ThumbWorker::spawn(
+        Arc::clone(&platform),
+        Arc::clone(&handle_slot),
+    ));
     let state = ThemeOverlayState {
         picker: ThemePickerState::new(initial_id),
         catalog,
@@ -629,6 +424,7 @@ pub fn attach_theme_overlay(
         platform,
         worker,
         close_timer,
+        thumb_worker,
         image_cache,
         images: RefCell::new(BTreeMap::new()),
         pending_hi: RefCell::new(BTreeMap::new()),

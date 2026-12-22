@@ -322,109 +322,16 @@ pub fn local_utc_offset_secs() -> i32 {
     tm.tm_gmtoff as i32
 }
 
-/// Spawns a single `kqueue`/`EVFILT_VNODE` thread watching `~/Library/DoNotDisturb/DB` (`0 Hz` idle).
+/// Registers `~/Library/DoNotDisturb/DB` on the shared `gary-fs-watch` `kqueue` thread (`0 Hz` idle).
 pub(crate) fn ensure_focus_watcher() {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    let _ = STARTED.get_or_init(|| {
-        let Some(paths) = focus_paths() else {
-            return;
-        };
-        let Some(dir) = paths.assertions.parent().map(Path::to_path_buf) else {
-            return;
-        };
-        drop(
-            std::thread::Builder::new()
-                .name("gary-focus-watch".to_owned())
-                .spawn(move || watch_focus_dir(&dir)),
-        );
+    static HANDLE: OnceLock<Option<crate::kqueue_watch::SharedDirWatchHandle>> = OnceLock::new();
+    let _ = HANDLE.get_or_init(|| {
+        let paths = focus_paths()?;
+        let dir = paths.assertions.parent().map(Path::to_path_buf)?;
+        crate::kqueue_watch::watch_dir_shared(vec![dir], || {
+            crate::feed_wake::notify(gary_types::CapabilityName::Focus);
+        })
     });
-}
-
-fn watch_focus_dir(dir: &Path) {
-    use std::ffi::CString;
-    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    use std::os::unix::ffi::OsStrExt;
-
-    let Ok(c_path) = CString::new(dir.as_os_str().as_bytes()) else {
-        return;
-    };
-    // SAFETY: `kqueue()` takes no arguments and returns an owned fd or `-1`.
-    let kq_raw = unsafe { libc::kqueue() };
-    if kq_raw < 0 {
-        return;
-    }
-    // SAFETY: `kq_raw >= 0` is a freshly created owned fd wrapped immediately in `OwnedFd`.
-    let kq = unsafe { OwnedFd::from_raw_fd(kq_raw) };
-    loop {
-        // SAFETY: `c_path` is NUL-terminated; `O_EVTONLY` opens dir for vnode events only.
-        let fd_raw = unsafe { libc::open(c_path.as_ptr(), libc::O_EVTONLY) };
-        if fd_raw < 0 {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "background focus watcher retries if DoNotDisturb DB dir is missing"
-            )]
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            continue;
-        }
-        // SAFETY: `fd_raw >= 0` is a freshly opened owned fd wrapped immediately in `OwnedFd`.
-        let dir_fd = unsafe { OwnedFd::from_raw_fd(fd_raw) };
-        let fflags = libc::NOTE_WRITE | libc::NOTE_RENAME | libc::NOTE_DELETE | libc::NOTE_ATTRIB;
-        let changelist = libc::kevent {
-            ident: dir_fd.as_raw_fd() as usize,
-            filter: libc::EVFILT_VNODE,
-            flags: libc::EV_ADD | libc::EV_CLEAR | libc::EV_ENABLE,
-            fflags,
-            data: 0,
-            udata: std::ptr::null_mut(),
-        };
-        // SAFETY: Register `EVFILT_VNODE` once per opened `dir_fd`.
-        let reg = unsafe {
-            libc::kevent(
-                kq.as_raw_fd(),
-                &raw const changelist,
-                1,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-            )
-        };
-        if reg < 0 {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "background focus watcher backs off if kevent registration fails"
-            )]
-            std::thread::sleep(std::time::Duration::from_secs(5));
-            continue;
-        }
-        let mut event = std::mem::MaybeUninit::<libc::kevent>::zeroed();
-        loop {
-            // SAFETY: Valid `kq`, single output slot, null timeout blocks at 0 Hz.
-            let n = unsafe {
-                libc::kevent(
-                    kq.as_raw_fd(),
-                    std::ptr::null(),
-                    0,
-                    event.as_mut_ptr(),
-                    1,
-                    std::ptr::null(),
-                )
-            };
-            if n < 0 {
-                if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                    continue;
-                }
-                break;
-            }
-            if n > 0 {
-                crate::feed_wake::notify(gary_types::CapabilityName::Focus);
-                // SAFETY: `n > 0` guarantees `event` was initialized by `kevent`.
-                let ev = unsafe { event.assume_init() };
-                if (ev.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME)) != 0 {
-                    break;
-                }
-            }
-        }
-    }
 }
 
 /// Registers system clock, timezone, and wake notifications to refresh the minute-aligned clock.

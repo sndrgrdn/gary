@@ -21,18 +21,12 @@ use std::time::{Duration, Instant};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject};
-use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, msg_send};
+use objc2::{MainThreadMarker, MainThreadOnly, msg_send};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSImage, NSScreen, NSWindow, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSScreen, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
-use objc2_core_foundation::{
-    CFRetained, CFRunLoop, CGPoint, CGRect, CGSize, kCFRunLoopCommonModes,
-};
-use objc2_core_graphics::{
-    CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage,
-    CGImageAlphaInfo, CGImageByteOrderInfo, CGWindowLevelForKey, CGWindowLevelKey,
-};
+use objc2_core_foundation::{CFRetained, CFRunLoop, CGPoint, CGRect, kCFRunLoopCommonModes};
+use objc2_core_graphics::{CGImage, CGWindowLevelForKey, CGWindowLevelKey};
 use objc2_foundation::{NSNumber, NSString};
 
 use state::{
@@ -159,51 +153,8 @@ fn dispatch_main(f: impl FnOnce() + 'static) {
 }
 
 fn decode_scaled_cgimage(path: &str, max_side_px: u32) -> Option<SendCgImage> {
-    objc2::rc::autoreleasepool(|_| {
-        let ns_path = NSString::from_str(path);
-        let img = NSImage::initWithContentsOfFile(NSImage::alloc(), &ns_path)?;
-        // SAFETY: Passing null rect/context/hints retrieves the image's default `CGImage`.
-        let src =
-            unsafe { img.CGImageForProposedRect_context_hints(std::ptr::null_mut(), None, None) }?;
-        let src_w = CGImage::width(Some(&src));
-        let src_h = CGImage::height(Some(&src));
-        if src_w == 0 || src_h == 0 {
-            return None;
-        }
-        let cap = max_side_px.clamp(1, MAX_BACKDROP_DECODE_SIDE_PX) as usize;
-        let longest = src_w.max(src_h);
-        let (dst_w, dst_h) = if longest > cap {
-            let scale = cap as f64 / longest as f64;
-            (
-                ((src_w as f64 * scale).round() as usize).max(1),
-                ((src_h as f64 * scale).round() as usize).max(1),
-            )
-        } else {
-            (src_w, src_h)
-        };
-        let cs = CGColorSpace::new_device_rgb()?;
-        let bitmap_info =
-            CGImageByteOrderInfo::Order32Little.0 | CGImageAlphaInfo::PremultipliedFirst.0;
-        // SAFETY: Passing null data lets CoreGraphics allocate and own the bitmap backing buffer.
-        let ctx = unsafe {
-            CGBitmapContextCreate(
-                std::ptr::null_mut(),
-                dst_w,
-                dst_h,
-                8,
-                dst_w.saturating_mul(4),
-                Some(&cs),
-                bitmap_info,
-            )
-        }?;
-        let rect = CGRect::new(
-            CGPoint::new(0.0, 0.0),
-            CGSize::new(dst_w as f64, dst_h as f64),
-        );
-        CGContext::draw_image(Some(&ctx), rect, Some(&src));
-        let out = CGBitmapContextCreateImage(Some(&ctx))?;
-        Some(SendCgImage(out))
-    })
+    let cap = max_side_px.clamp(1, MAX_BACKDROP_DECODE_SIDE_PX);
+    crate::imageio::decode_thumbnail_cgimage(std::path::Path::new(path), cap).map(SendCgImage)
 }
 
 fn decode_worker_loop() {
