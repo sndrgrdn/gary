@@ -1,10 +1,8 @@
-# Gary
+# Gary glossary
 
-Gary is a macOS desktop shell made up of a background daemon, a top menu bar, transient indicators, and interactive desktop apps.
+Gary is a macOS desktop shell made up of a background Daemon, a top Menu Bar, transient OSDs, and interactive Gary Apps. Use these canonical terms in code, docs, and RFCs, and avoid the listed alternatives.
 
-## Language
-
-### Runtime
+## Runtime
 
 **Daemon**:
 The headless background process that owns the Hyper Key, global Hotkeys, Reserved Menu Bar Space, and live Theme state so they survive Shell restarts.
@@ -26,7 +24,7 @@ _Avoid_: Screen, monitor
 The screen-edge area reserved by the Menu Bar on each Display and published by the Daemon so window managers do not place windows underneath it.
 _Avoid_: Inset, strut, margin
 
-### Input and Capabilities
+## Input and capabilities
 
 **Hyper Key**:
 A dedicated modifier key (typically remapped from Caps Lock) intercepted by the Daemon for global Hotkeys, combinable with modifiers such as Shift.
@@ -37,7 +35,7 @@ A user-configured global keyboard shortcut (such as `hyper+return` or `cmd+space
 _Avoid_: Shortcut, keybinding, binding
 
 **Media Key**:
-A macOS hardware key (volume, mute, brightness, playback) routed by the Shell to Plugins.
+A macOS hardware key (volume, mute, brightness, or playback) routed by the Shell to Plugins.
 _Avoid_: Hardware key, function key
 
 **Topic**:
@@ -45,21 +43,21 @@ A named stream of live system state (such as audio, Wi-Fi, battery, or clock) th
 _Avoid_: Feed, signal, event stream
 
 **Capability**:
-A host action a Plugin declares it is allowed to invoke (such as controlling audio or scanning Wi-Fi).
+A host action a Plugin declares it can invoke (such as controlling audio or scanning Wi-Fi).
 _Avoid_: Privilege, scope, host API
 
 **Permission**:
-A macOS privacy grant (such as Accessibility, Location, Bluetooth, or Calendar) that the user approves in System Settings.
+A macOS privacy grant (such as Accessibility, Automation, Bluetooth, or Location) that you approve in System Settings.
 _Avoid_: Capability, entitlement
 
-### Plugins and Surfaces
+## Plugins and surfaces
 
 **Plugin**:
-An installable or compiled-in feature unit in Gary's ecosystem. A plugin provides one or more kinds of user presence: a Menu Bar Item, an OSD, or a Gary App.
+A compiled-in feature unit in `crates/gary-plugins` implementing `GaryPlugin`. A Plugin provides one kind of user presence: a Menu Bar Item (with optional Panel) or an OSD.
 _Avoid_: Extension, addon, module
 
 **Surface**:
-Any single visible UI canvas owned by a Plugin, such as a Menu Bar Item, Panel, OSD, or Gary App window.
+Any single visible UI area owned by a Plugin, such as a Menu Bar Item, Panel, OSD, or Gary App window.
 _Avoid_: View, window, canvas
 
 **Menu Bar**:
@@ -71,17 +69,17 @@ macOS's native top menu bar, which Gary hides by default and can reveal on deman
 _Avoid_: Native bar, macOS bar
 
 **Menu Bar Item**:
-A plugin item placed in the Menu Bar that displays live status and may open a Panel when clicked. It does not own a floating OSD.
+A Plugin item placed in the Menu Bar that displays live status and may open a Panel when clicked. It does not own a floating OSD.
 _Avoid_: Widget, bar widget, pill
 
 **Panel**:
-A dropdown window anchored beneath a Menu Bar Item when clicked.
+A floating menu anchored beneath a Menu Bar Item when clicked.
 _Avoid_: Popover, dropdown, menu
 
 **OSD**:
-A transient floating on-screen indicator triggered by a hardware key or system event (such as volume or brightness), independent of any Menu Bar Item.
+A transient floating on-screen indicator triggered by a Media Key or system event (such as volume or brightness), independent of any Menu Bar Item.
 _Avoid_: HUD, banner, popup
 
 **Gary App**:
-An interactive desktop tool (such as Launcher or Theme Picker) that opens on demand as its own window and never lives in the Menu Bar.
+An interactive desktop application (such as **Launcher** or **Theme Picker**) that opens on demand as its own window and never lives in the Menu Bar.
 _Avoid_: Overlay, widget, tool

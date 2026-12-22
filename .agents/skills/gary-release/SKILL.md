@@ -5,18 +5,22 @@ description: Release a new Gary version. Use when asked to cut, ship, or publish
 
 # Release Gary
 
-1. Review the delta since the newest tag:
+Follow these steps to cut and publish a Gary release.
 
-   ```sh
-   last="$(git tag --list 'v*' --sort=-v:refname | head -1)"
-   git log --no-merges --format='%h %s' "$last"..origin/main
-   git diff --stat "$last"..origin/main
-   ```
+1. Inspect the commits and file changes since the newest tag:
 
-2. Check the docs against the delta. For every changed capability, config key, command, or default, search `README.md`, `docs/`, and `AGENTS.md`. Fix stale text before you write release notes.
-3. Make `## Unreleased` in `CHANGELOG.md` cover the delta, grouped by user-facing area, with `### Upgrading` first and `### Fixes` last. Write for Gary users: what they can now do, what changed for them, and what they must change. Leave out refactors, tests, CI, and tooling.
-4. Pick the version. Before 1.0, a release with features or upgrade steps bumps the minor version, and a release with only fixes bumps the patch version.
-5. Show the user the version and the final `## Unreleased` section verbatim, and the docs you checked. Get approval for that version and those notes.
-6. Commit the changelog and doc fixes, and push them to `main`. Wait for CI to pass on that commit.
-7. Run `just release <version>` from a clean `main`. It needs the Developer ID Application certificate and the `GaryNotary` notarytool profile in the keychain. `just package <version>` builds, notarizes, and writes `dist/` without publishing. After a failure, run the same command again; it reuses the `Release <version>` commit and a published release only retries the tap.
-8. Confirm that `gh release view v<version>` shows the notes and the zip, checksum, and cask, and that `gh api repos/sndrgrdn/homebrew-tap/contents/Casks/gary.rb -q .content | base64 -d` names the version.
+	```sh
+	last="$(git tag --list 'v*' --sort=-v:refname | head -1)"
+	git log --no-merges --format='%h %s' "$last"..origin/main
+	git diff --stat "$last"..origin/main
+	```
+
+2. Check documentation against the delta. For every changed Capability, configuration key, command, or default, search `README.md`, `docs/`, and `AGENTS.md`. Fix stale text before writing release notes.
+3. Update `## Unreleased` in `CHANGELOG.md` to cover the delta, grouped by user-facing area. Put `### Upgrading` first and `### Fixes` last. Write for Gary users: what they can now do, what changed, and what they must change. Omit refactors, tests, CI, and tooling.
+4. Choose the version number. Before `1.0`, bump the minor version when the release adds new behavior or upgrade steps. Bump the patch version when the release contains only fixes.
+5. Present the proposed version, the exact `## Unreleased` text, and the list of docs you checked. Wait for explicit user approval before committing or publishing.
+6. Commit the changelog and doc fixes, push them to `main`, and wait for CI to pass on that commit.
+7. Run `just release <version>` from a clean `main` branch. Confirm that the Developer ID Application certificate and `GaryNotary` notarytool profile exist in the keychain. To build, notarize, and write `dist/` without publishing, run `just package <version>`. If a step fails, rerun the same command. It reuses the `Release <version>` commit, and a published release retries only the Homebrew tap update.
+8. Verify both release artifacts before reporting completion:
+   - `gh release view v<version>` lists the release notes, zip archive, checksum, and cask.
+   - `gh api repos/sndrgrdn/homebrew-tap/contents/Casks/gary.rb -q .content | base64 -d` matches `<version>`.
