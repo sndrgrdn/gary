@@ -299,9 +299,10 @@ fn run_app(
             },
             Some(daemon_socket),
             |app, bridge| {
-                vec![Box::new(gary_launcher::attach_launcher_overlay(
-                    app, bridge,
-                ))]
+                vec![
+                    Box::new(gary_launcher::attach_launcher_overlay(app, bridge.clone())),
+                    Box::new(gary_theme::attach_theme_overlay(app, bridge)),
+                ]
             },
         ) {
             Ok(code) => exit_with(code),

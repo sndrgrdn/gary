@@ -1,0 +1,241 @@
+//! CPU layout, draw-order, caption-pill, and mid-spring animation checks for `gary-theme`.
+
+use std::collections::BTreeMap;
+
+use gary_theme::{
+    CAPTION_DOT_KEYS, CAPTION_HEIGHT, CAPTION_PILL_KEY, EXPANDED_HEIGHT, EXPANSION_WIDTH,
+    NamedPalette, SLICE_WIDTH, ThemePickerEvent, ThemePickerState, card_key, compute_layout,
+    render_theme_picker,
+};
+use gary_ui::ThemeTokens;
+use rune::render::cpu_boot::attach_text;
+use rune::{El, ElementInfo, Env, Runtime};
+use tear_host::Failure;
+
+use crate::ui_check::{dark_tokens, light_tokens};
+
+const VIEWPORT: (f32, f32) = (1512.0, 982.0);
+const SIZE_EPS: f32 = 1.0;
+
+struct ViewState {
+    picker: ThemePickerState,
+    catalog: Vec<NamedPalette>,
+    tokens: ThemeTokens,
+}
+
+fn view(s: &ViewState, _cx: &mut rune::Cx<ViewState>) -> El {
+    let layout = compute_layout(VIEWPORT.0, VIEWPORT.1);
+    render_theme_picker(&s.picker, &s.catalog, &s.tokens, &layout, &BTreeMap::new())
+}
+
+fn find_key<'a>(els: &'a [ElementInfo], key: &str) -> Option<&'a ElementInfo> {
+    els.iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+}
+
+fn check_theme_layout(
+    name: &str,
+    tokens: ThemeTokens,
+    catalog: &[NamedPalette],
+) -> Result<(), Failure> {
+    let mut picker = ThemePickerState::new(catalog[0].id.clone());
+    (picker, _) = picker.step(ThemePickerEvent::Open, catalog);
+    let selected_id = catalog[0].id.clone();
+    let mut rt = Runtime::new(
+        ViewState {
+            picker,
+            catalog: catalog.to_vec(),
+            tokens,
+        },
+        view,
+        VIEWPORT,
+        Env::new(true, 2.0),
+    );
+    rt.transparent = true;
+    attach_text(&mut rt.text.atlas);
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+    let els = rt.elements();
+
+    // 1. Center card settled at exact 768x475.
+    let center_key = card_key(&selected_id);
+    let center = find_key(&els, &center_key).ok_or_else(|| {
+        Failure::assert(
+            "theme-center-card-missing",
+            format!("{name}: missing {center_key}"),
+        )
+    })?;
+    if (center.rect[2] - EXPANSION_WIDTH).abs() > SIZE_EPS
+        || (center.rect[3] - EXPANDED_HEIGHT).abs() > SIZE_EPS
+    {
+        return Err(Failure::assert(
+            "theme-center-card-size",
+            format!(
+                "{name}: expected {EXPANSION_WIDTH}x{EXPANDED_HEIGHT}, got {:?}",
+                center.rect
+            ),
+        ));
+    }
+
+    // 2. Selected card MUST be drawn last (highest element index among cards).
+    let last_card_key = els
+        .iter()
+        .rev()
+        .filter(|e| !e.exiting)
+        .find_map(|e| e.key.as_deref().filter(|k| k.starts_with("theme.card.")))
+        .unwrap_or("");
+    if last_card_key != center_key {
+        return Err(Failure::assert(
+            "theme-draw-order",
+            format!("{name}: expected selected card {center_key} last, got {last_card_key}"),
+        ));
+    }
+
+    // 3. Caption pill 40pt tall, zero text_cut, 6 non-overlapping 9x9 swatch dots.
+    let pill = find_key(&els, CAPTION_PILL_KEY).ok_or_else(|| {
+        Failure::assert(
+            "theme-caption-pill-missing",
+            format!("{name}: missing pill"),
+        )
+    })?;
+    if (pill.rect[3] - CAPTION_HEIGHT).abs() > SIZE_EPS {
+        return Err(Failure::assert(
+            "theme-caption-height",
+            format!(
+                "{name}: expected {CAPTION_HEIGHT}pt pill, got {:?}",
+                pill.rect
+            ),
+        ));
+    }
+    let mut dot_rects = Vec::new();
+    for dk in CAPTION_DOT_KEYS {
+        let dot = find_key(&els, dk).ok_or_else(|| {
+            Failure::assert("theme-caption-dot-missing", format!("{name}: missing {dk}"))
+        })?;
+        if (dot.rect[2] - 9.0).abs() > SIZE_EPS || (dot.rect[3] - 9.0).abs() > SIZE_EPS {
+            return Err(Failure::assert(
+                "theme-caption-dot-size",
+                format!("{name}: {dk} expected 9x9, got {:?}", dot.rect),
+            ));
+        }
+        dot_rects.push(dot.rect);
+    }
+    for pair in dot_rects.windows(2) {
+        if pair[0][0] + pair[0][2] > pair[1][0] + 0.25 {
+            return Err(Failure::assert(
+                "theme-caption-dots-overlap",
+                format!("{name}: dots overlap: {:?} vs {:?}", pair[0], pair[1]),
+            ));
+        }
+    }
+    for el in &els {
+        if !el.exiting && el.text_cut {
+            return Err(Failure::assert(
+                "theme-text-cut",
+                format!("{name}: truncated text {:?} at {:?}", el.text, el.rect),
+            ));
+        }
+    }
+
+    // 4. Filter query pill & "No matches" empty state.
+    let prev = std::mem::replace(&mut rt.state.picker, ThemePickerState::new(String::new()));
+    (rt.state.picker, _) = prev.step(ThemePickerEvent::SetQuery("zzzz-none".to_owned()), catalog);
+    rt.invalidate();
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+    let empty_els = rt.elements();
+    let has_empty = empty_els
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some("No matches"));
+    if !has_empty {
+        return Err(Failure::assert(
+            "theme-empty-label-missing",
+            format!("{name}: expected \"No matches\" in caption pill"),
+        ));
+    }
+    let has_query = empty_els
+        .iter()
+        .any(|e| !e.exiting && e.text.as_deref() == Some("zzzz-none"));
+    if !has_query {
+        return Err(Failure::assert(
+            "theme-query-label-missing",
+            format!("{name}: expected filter query in caption pill"),
+        ));
+    }
+
+    Ok(())
+}
+
+fn check_mid_spring_progression(catalog: &[NamedPalette]) -> Result<(), Failure> {
+    let mut picker = ThemePickerState::new(catalog[0].id.clone());
+    (picker, _) = picker.step(ThemePickerEvent::Open, catalog);
+    let next_id = catalog[1].id.clone();
+    let mut rt = Runtime::new(
+        ViewState {
+            picker,
+            catalog: catalog.to_vec(),
+            tokens: dark_tokens(),
+        },
+        view,
+        VIEWPORT,
+        Env::new(true, 2.0),
+    );
+    rt.transparent = true;
+    attach_text(&mut rt.text.atlas);
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+
+    // Move selection right by 1 to trigger Spring::smooth(0.35, 0.0) between slice and expanded.
+    let prev = std::mem::replace(&mut rt.state.picker, ThemePickerState::new(String::new()));
+    (rt.state.picker, _) = prev.step(ThemePickerEvent::Move(1), catalog);
+    rt.invalidate();
+    let _ = rt.frame(1.0 / 60.0);
+    let mut saw_intermediate = false;
+    let next_key = card_key(&next_id);
+    for _ in 0..8 {
+        let _ = rt.frame(1.0 / 60.0);
+        if let Some(el) = find_key(&rt.elements(), &next_key)
+            && el.rect[2] > SLICE_WIDTH + 4.0
+            && el.rect[2] < EXPANSION_WIDTH - 4.0
+        {
+            saw_intermediate = true;
+            break;
+        }
+    }
+    if !saw_intermediate {
+        let last = find_key(&rt.elements(), &next_key).map(|e| (e.rect, e.target));
+        return Err(Failure::assert(
+            "theme-spring-no-intermediate-frame",
+            format!("expected intermediate animated width for {next_key}, got {last:?}"),
+        ));
+    }
+    rt.settle_all();
+    let _ = rt.frame(0.0);
+    let settled_els = rt.elements();
+    let settled = find_key(&settled_els, &next_key).ok_or_else(|| {
+        Failure::assert(
+            "theme-spring-settled-missing",
+            "next card vanished after settle",
+        )
+    })?;
+    if (settled.rect[2] - EXPANSION_WIDTH).abs() > SIZE_EPS
+        || (settled.rect[3] - EXPANDED_HEIGHT).abs() > SIZE_EPS
+    {
+        return Err(Failure::assert(
+            "theme-spring-settled-size",
+            format!(
+                "expected settled {EXPANSION_WIDTH}x{EXPANDED_HEIGHT}, got {:?}",
+                settled.rect
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_render_suite(catalog: &[NamedPalette]) -> Result<(), Failure> {
+    check_theme_layout("dark", dark_tokens(), catalog)?;
+    let light = light_tokens()?;
+    check_theme_layout("light", light, catalog)?;
+    check_mid_spring_progression(catalog)?;
+    Ok(())
+}

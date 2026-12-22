@@ -5,6 +5,7 @@
 mod bridge;
 mod insets;
 mod overlays;
+mod signals;
 
 use std::any::Any;
 use std::cell::RefCell;
@@ -15,12 +16,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
-use gary_core::Event;
 use gary_protocol::ProcessExit;
 use gary_socket::SocketError;
 use gary_types::{
-    CapabilityName, DisplayId, Instant, MediaKey, Permission, PermissionState, PluginId, Rect,
-    SurfaceName, Topic, TopicCapability, TopicPayload,
+    DisplayId, Instant, MediaKey, Permission, PermissionState, PluginId, Rect, SurfaceName,
 };
 use rune::{App, AppHandle, AppSpec, Cx, DisplayTarget, El, NativeDisplayId, OverlayHandle, Tx};
 
@@ -35,6 +34,7 @@ use crate::driver::{
 use crate::scheduler::{SchedulerSignal, SchedulerState, config_dir_fingerprint};
 pub use crate::scheduler::{monotonic_since, now_wall};
 use overlays::apply_overlay_command;
+use signals::{LiveTick, drain_live_tick, handle_driver_signal};
 
 thread_local! {
     /// Main UI-thread handle to [`ShellDriver`], accessed lock-free by Rune bar/surface views.
@@ -334,96 +334,6 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
     }
 }
 
-fn handle_driver_signal(
-    drv: &mut ShellDriver,
-    sig: BackgroundSignal,
-    now: Instant,
-    wall: gary_types::WallTime,
-) -> bool {
-    match sig {
-        BackgroundSignal::PowerChanged(mode) => {
-            let Some(tc) = TopicCapability::try_new(CapabilityName::Power) else {
-                return false;
-            };
-            drv.dispatch(
-                now,
-                wall,
-                Event::TopicPublished {
-                    topic: Topic::Capability(tc),
-                    value: TopicPayload::Power(mode),
-                },
-            );
-            true
-        }
-        BackgroundSignal::Quit => {
-            drv.dispatch(
-                now,
-                wall,
-                Event::ShutdownRequested {
-                    exit: ProcessExit::Ok,
-                },
-            );
-            true
-        }
-        BackgroundSignal::PointerNearTop {
-            display_id,
-            near_top,
-        } => {
-            let ev = if near_top {
-                Event::TopEdgeEntered {
-                    display: display_id,
-                    native_menu_bar_shown: true,
-                }
-            } else {
-                Event::MenuBarRevealSampled {
-                    display: display_id,
-                    pointer_in_band: false,
-                    native_menu_bar_revealed: false,
-                }
-            };
-            drv.dispatch(now, wall, ev);
-            true
-        }
-        BackgroundSignal::OutsidePress => {
-            drv.dismiss_open_surfaces(now, wall);
-            true
-        }
-        BackgroundSignal::DesktopClick { x, y } => drv.handle_desktop_click(now, wall, x, y),
-        BackgroundSignal::SurfaceKey { plugin, key } => {
-            if key == "escape" {
-                drv.dismiss_open_surfaces(now, wall);
-            }
-            drv.flush_plugin_events(now, wall);
-            drv.mark_plugin_dirty(&plugin);
-            true
-        }
-        BackgroundSignal::MediaKey(ev) => {
-            if drv
-                .shell()
-                .input_gates()
-                .media_key_targets(ev.key)
-                .is_empty()
-            {
-                return false;
-            }
-            drv.dispatch(
-                now,
-                wall,
-                Event::MediaKeyPressed {
-                    key: ev.key,
-                    down: ev.down,
-                    repeat: ev.is_repeat,
-                    modifiers: ev.modifiers,
-                },
-            );
-            true
-        }
-        BackgroundSignal::ConfigChanged
-        | BackgroundSignal::DaemonTheme { .. }
-        | BackgroundSignal::DaemonAction(_) => false,
-    }
-}
-
 fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
     install_pointer_monitor(state);
 
@@ -476,25 +386,23 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
         }
     }
 
-    let (overlay_cmds, dirty_flags, exited, next_wake, mounted) = {
-        let mut drv = state.driver.borrow_mut();
-        let ipc_count = drv.drain_ipc(&state.inbox, now, wall);
-        let timer_count = drv.fire_due_timers(now, wall);
-        let feed_count = drv.tick_feeds(now, wall);
-        let plugin_dirty = drv.flush_plugin_events(now, wall);
-        dirty |= ipc_count > 0 || timer_count > 0 || feed_count > 0 || plugin_dirty;
-        let cmds = drv.drain_overlay_commands();
-        let flags = drv.take_dirty_overlays();
-        let exited = drv.exited();
-        let next_wake = drv.next_wake_deadline();
-        let mounted = drv.has_any_surface_mounted();
-        (cmds, flags, exited, next_wake, mounted)
-    };
+    let LiveTick {
+        changed,
+        cmds,
+        flags,
+        actions,
+        exited,
+        next_wake,
+        mounted,
+    } = drain_live_tick(state, now, wall);
+    dirty |= changed;
+    actions
+        .iter()
+        .for_each(|a| state.bridge_callbacks.emit_action(a));
     state.any_surface_mounted.store(mounted, Ordering::Relaxed);
     state.scheduler.set_deadline(next_wake);
-
-    let had_overlay_commands = !overlay_cmds.is_empty();
-    for cmd in overlay_cmds {
+    let had_overlay_commands = !cmds.is_empty();
+    for cmd in cmds {
         apply_overlay_command(state, cmd);
         dirty = true;
     }
@@ -504,13 +412,11 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
     if had_overlay_commands || dirty {
         insets::sync_live_insets(state);
     }
-
-    let want_media_retry = matches!(state.media_keys, SyncState::Failed { .. });
-    if want_media_retry && accessibility_granted(&state.driver) {
+    if matches!(state.media_keys, SyncState::Failed { .. }) && accessibility_granted(&state.driver)
+    {
         overlays::retry_media_keys(state);
     }
-
-    overlays::repaint_dirty_overlays(state, &dirty_flags);
+    overlays::repaint_dirty_overlays(state, &flags);
 
     if let Some(code) = exited {
         state.insets_pub.clear();

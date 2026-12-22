@@ -318,6 +318,13 @@ impl Platform for FakePlatform {
     fn sample_wallpaper_band(&self, _display: &DisplayId) -> Option<Rgba> {
         self.with_state(|g| g.desktop.wallpaper_band_avg)
     }
+    fn set_wallpaper(&self, path: &str) -> Result<(), String> {
+        if path.is_empty() {
+            return Err("wallpaper path must not be empty".to_owned());
+        }
+        self.record(FakeMutation::SetWallpaper(path.to_owned()));
+        Ok(())
+    }
     fn seek_media(&self, seconds: f64) -> bool {
         self.record(FakeMutation::SeekMedia(seconds));
         seconds.is_finite() && seconds >= 0.0

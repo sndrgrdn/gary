@@ -1,0 +1,25 @@
+[package]
+name = "gary-theme"
+description = "Cover-flow Tinted Glass theme switcher overlay, catalog loader, and approved target sync for Gary"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+gary-config = { workspace = true }
+gary-shell = { workspace = true }
+gary-types = { workspace = true }
+gary-ui = { workspace = true }
+libc = { workspace = true }
+rune = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[dev-dependencies]
+tear-pbt = { workspace = true }
+
+[lints]
+workspace = true

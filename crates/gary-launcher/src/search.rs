@@ -24,13 +24,15 @@ pub enum BuiltInCommand {
     StayAwakeOff,
     StayAwakeSystem,
     StayAwakeDisplay,
+    SwitchTheme,
+    NextWallpaper,
     ReloadGary,
     QuitGary,
 }
 
 impl BuiltInCommand {
     /// All built-in commands in canonical order.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::LockScreen,
         Self::Sleep,
         Self::Restart,
@@ -38,6 +40,8 @@ impl BuiltInCommand {
         Self::StayAwakeOff,
         Self::StayAwakeSystem,
         Self::StayAwakeDisplay,
+        Self::SwitchTheme,
+        Self::NextWallpaper,
         Self::ReloadGary,
         Self::QuitGary,
     ];
@@ -53,6 +57,8 @@ impl BuiltInCommand {
             Self::StayAwakeOff => "Stay Awake: Off",
             Self::StayAwakeSystem => "Stay Awake: System",
             Self::StayAwakeDisplay => "Stay Awake: Display",
+            Self::SwitchTheme => "Switch Theme",
+            Self::NextWallpaper => "Next Wallpaper",
             Self::ReloadGary => "Reload Gary",
             Self::QuitGary => "Quit Gary",
         }
@@ -69,6 +75,8 @@ impl BuiltInCommand {
             Self::StayAwakeOff => "Allow normal sleep",
             Self::StayAwakeSystem => "Keep system awake",
             Self::StayAwakeDisplay => "Keep display awake",
+            Self::SwitchTheme => "Switch theme",
+            Self::NextWallpaper => "Next wallpaper",
             Self::ReloadGary => "Reload config",
             Self::QuitGary => "Quit Gary",
         }
@@ -91,6 +99,8 @@ impl BuiltInCommand {
             Self::StayAwakeOff => "Press Enter to disable Stay Awake",
             Self::StayAwakeSystem => "Press Enter to keep system awake",
             Self::StayAwakeDisplay => "Press Enter to keep display awake",
+            Self::SwitchTheme => "Press Enter to switch theme",
+            Self::NextWallpaper => "Press Enter to cycle wallpaper",
             Self::ReloadGary => "Press Enter to reload Gary",
             Self::QuitGary => "Press Enter again to quit Gary",
         }
@@ -107,6 +117,8 @@ impl BuiltInCommand {
             Self::StayAwakeOff => "cmd:stay-awake-off",
             Self::StayAwakeSystem => "cmd:stay-awake-system",
             Self::StayAwakeDisplay => "cmd:stay-awake-display",
+            Self::SwitchTheme => "cmd:switch-theme",
+            Self::NextWallpaper => "cmd:next-wallpaper",
             Self::ReloadGary => "cmd:reload-gary",
             Self::QuitGary => "cmd:quit-gary",
         }

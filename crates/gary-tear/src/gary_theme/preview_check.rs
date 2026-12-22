@@ -1,0 +1,108 @@
+//! Retina `2880x1800` PNG decode regression check and display-name suffix check for `gary-theme`.
+
+use gary_theme::{PREVIEW_MAX_SIDE, display_name_from_stem, theme_preview_limits};
+use tear_host::Failure;
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffffu32;
+    for &byte in data {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xedb8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let mut s1 = 1u32;
+    let mut s2 = 0u32;
+    for &byte in data {
+        s1 = (s1 + u32::from(byte)) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    (s2 << 16) | s1
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(tag);
+    out.extend_from_slice(body);
+    let mut crc_buf = Vec::with_capacity(4 + body.len());
+    crc_buf.extend_from_slice(tag);
+    crc_buf.extend_from_slice(body);
+    out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
+}
+
+fn encode_solid_rgb_png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let row_bytes = 1 + (w as usize) * 3;
+    let mut raw = vec![0u8; row_bytes * (h as usize)];
+    for row in raw.chunks_exact_mut(row_bytes) {
+        row[0] = 0;
+        for px in row[1..].as_chunks_mut::<3>().0 {
+            px.copy_from_slice(&rgb);
+        }
+    }
+    let mut zlib = Vec::with_capacity(raw.len() + (raw.len() / 65_535 + 2) * 5 + 6);
+    zlib.extend_from_slice(&[0x78, 0x01]);
+    let chunks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let is_last = u8::from(idx + 1 == chunks.len());
+        let len = chunk.len() as u16;
+        zlib.push(is_last);
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(chunk);
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&w.to_be_bytes());
+    ihdr.extend_from_slice(&h.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &zlib);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+pub(super) fn check_retina_preview_decode() -> Result<(), Failure> {
+    let png = encode_solid_rgb_png(2880, 1800, [48, 128, 196]);
+    let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+    let img = cache.load_scaled_with_limits(png, 768.0, 2.0, theme_preview_limits());
+    let [w, h] = img
+        .wait()
+        .map_err(|e| Failure::assert("retina-preview-decode-failed", format!("{e:?}")))?;
+    if w == 0 || h == 0 || w > PREVIEW_MAX_SIDE || h > PREVIEW_MAX_SIDE {
+        return Err(Failure::assert(
+            "retina-preview-bad-dimensions",
+            format!("expected scaled 2880x1800 preview in 1..={PREVIEW_MAX_SIDE}, got {w}x{h}"),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_display_names() -> Result<(), Failure> {
+    for (stem, want) in [
+        ("kanagawa-dragon-v2", "Kanagawa Dragon"),
+        ("kanagawa-lotus-v2", "Kanagawa Lotus"),
+        ("nord-v2", "Nord"),
+        ("amber-console-v3", "Amber Console"),
+        ("v2", "V2"),
+    ] {
+        let got = display_name_from_stem(stem);
+        if got != want {
+            return Err(Failure::assert(
+                "display-name-suffix",
+                format!("display_name_from_stem({stem:?}) = {got:?}, expected {want:?}"),
+            ));
+        }
+    }
+    Ok(())
+}

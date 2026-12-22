@@ -14,6 +14,7 @@ mod gary_network;
 mod gary_now_playing;
 mod gary_osd;
 mod gary_power;
+mod gary_theme;
 mod gary_weather;
 mod gary_wm;
 mod plugin_harness;
@@ -45,6 +46,7 @@ fn main() {
         Box::new(gary_now_playing::GaryNowPlayingTest),
         Box::new(gary_osd::GaryOsdTest),
         Box::new(gary_power::GaryPowerTest),
+        Box::new(gary_theme::GaryThemeTest),
         Box::new(gary_weather::GaryWeatherTest),
         Box::new(gary_wm::GaryWmTest),
     ]) {

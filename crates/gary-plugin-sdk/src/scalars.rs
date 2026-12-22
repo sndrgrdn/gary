@@ -315,6 +315,8 @@ pub enum Icon {
     CloudBolt,
     CloudFog,
     X,
+    Palette,
+    Photo,
 }
 
 /// Semantic color tone resolved against the active Gary theme.

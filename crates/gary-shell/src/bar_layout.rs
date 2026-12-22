@@ -142,25 +142,13 @@ pub(crate) fn build_bar_el(
     let pad_x = theme.bar.padding_x as f32;
     let section_gap = theme.spacing.section as f32;
     let item_gap = theme.spacing.item as f32;
-    let mut bar = rune::row().key("bar.root").w_full().h(height).center_y();
+    let mut row_content = rune::row().w_full().h(height).center_y();
     let bg_rgba = theme
         .colors
         .get("background")
         .copied()
         .unwrap_or(Rgba::from_u8(20, 20, 24, 255));
     let bg_color = rgba_to_rune_color(bg_rgba);
-    match theme.bar.background {
-        BarBackground::Glassy => {
-            let tint_alpha = (theme.bar.glassy_alpha as f32).clamp(0.0, 0.35);
-            bar = bar
-                .fill(bg_color.alpha(tint_alpha))
-                .system_material(rune::SystemMaterial::Glass);
-        }
-        BarBackground::Solid => {
-            bar = bar.fill(bg_color);
-        }
-        BarBackground::None => {}
-    }
 
     let left = render_section(BarSection::Left, item_gap);
     let center_begin = render_section(BarSection::CenterBegin, item_gap);
@@ -200,7 +188,7 @@ pub(crate) fn build_bar_el(
             .child(rune::spacer())
             .child(right);
 
-        bar = bar
+        row_content = row_content
             .child(left_wing)
             .child(rune::el().key("bar.notch-gap").w(notch_w).h_full())
             .child(right_wing);
@@ -226,9 +214,27 @@ pub(crate) fn build_bar_el(
             .child(rune::spacer())
             .child(right);
 
-        bar = bar.child(left_wing).child(center).child(right_wing);
+        row_content = row_content.child(left_wing).child(center).child(right_wing);
     }
-    bar
+    match theme.bar.background {
+        BarBackground::Glassy => {
+            // NSGlassEffectView ignores `.fill()` on the same element, so apply the backing
+            // tint on an inner child layer; light themes need a higher alpha for legible dark text.
+            let tint_alpha = if bg_rgba.relative_luminance() >= 0.45 {
+                (theme.bar.glassy_alpha as f32).max(0.84)
+            } else {
+                (theme.bar.glassy_alpha as f32).clamp(0.0, 0.35)
+            };
+            rune::el()
+                .key("bar.root")
+                .w_full()
+                .h(height)
+                .system_material(rune::SystemMaterial::Glass)
+                .child(row_content.key("bar.tint").fill(bg_color.alpha(tint_alpha)))
+        }
+        BarBackground::Solid => row_content.key("bar.root").fill(bg_color),
+        BarBackground::None => row_content.key("bar.root"),
+    }
 }
 
 #[cfg(test)]
@@ -266,6 +272,53 @@ mod tests {
             let key = bar_widget_key(id.as_str());
             prop_assert_eq!(parse_bar_widget_key(&key), Some(id.as_str()));
             prop_assert_eq!(parse_bar_widget_key(hostile), None);
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn glassy_light_bar_paints_bright_tint_in_inner_layer() {
+        let gpu = rune::render::Gpu::headless();
+        let mut renderer = rune::render::Renderer::new(&gpu.device, rune::render::OFFSCREEN_FORMAT);
+        let target = rune::render::Offscreen::new(&gpu.device, 400, 32);
+        let Ok(id) = gary_types::DisplayId::parse("main") else {
+            panic!("valid display id");
+        };
+        let display = DisplayInfo {
+            id,
+            index: 0,
+            frame: gary_types::Rect::new(0.0, 0.0, 400.0, 800.0),
+            band: 32.0,
+            notch: None,
+            refresh_rate: 60,
+        };
+        property(gens::constant_from([0.0f64, 0.28, 0.35]), |_cx, alpha| {
+            let mut theme = Theme::from_palette(&gary_config::Palette::default());
+            theme
+                .colors
+                .insert("background".to_owned(), Rgba::from_u8(242, 236, 188, 255));
+            theme
+                .colors
+                .insert("foreground".to_owned(), Rgba::from_u8(84, 84, 100, 255));
+            theme.bar.background = BarBackground::Glassy;
+            theme.bar.glassy_alpha = alpha;
+
+            let mut rt = rune::Runtime::new(
+                (display.clone(), theme),
+                |(display, theme), _cx| {
+                    build_bar_el(display, theme, 32.0, |_, _| rune::row(), |_| false)
+                },
+                (400.0, 32.0),
+                rune::Env::new(true, 1.0),
+            );
+            rt.transparent = true;
+            rt.settle_all();
+            let _ = rt.frame(0.0);
+            renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, &target, &mut rt);
+            let buf = target.read(&gpu.device);
+            let off = (16 * 400 + 200) * 4;
+            let px = [buf[off], buf[off + 1], buf[off + 2], buf[off + 3]];
+            prop_assert!(px[0] >= 180 && px[1] >= 175 && px[2] >= 140 && px[3] >= 200);
         })
         .check();
     }

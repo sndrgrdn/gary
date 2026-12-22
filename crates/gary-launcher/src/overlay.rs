@@ -528,6 +528,14 @@ fn run_command(cmd: BuiltInCommand, platform: &Arc<dyn Platform>, bridge: &LiveS
             bridge.set_stay_awake(AwakeMode::Display);
             None
         }
+        BuiltInCommand::SwitchTheme => {
+            bridge.emit_action("gary-theme:toggle");
+            None
+        }
+        BuiltInCommand::NextWallpaper => {
+            bridge.emit_action("gary-theme:next-wallpaper");
+            None
+        }
         BuiltInCommand::ReloadGary => {
             bridge.reload_config();
             None

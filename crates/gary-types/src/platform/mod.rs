@@ -228,6 +228,11 @@ pub trait Platform: Send + Sync + 'static {
         None
     }
 
+    /// Sets the desktop wallpaper image on all active screens to `path`.
+    fn set_wallpaper(&self, _path: &str) -> Result<(), String> {
+        Err("set_wallpaper unavailable on this platform".to_owned())
+    }
+
     /// Lists available AirPlay audio targets and which one is currently selected.
     fn airplay_targets(&self) -> Result<Vec<AirPlayTarget>, String> {
         Err("airplay unavailable on this platform".to_owned())

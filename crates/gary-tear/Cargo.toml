@@ -10,6 +10,7 @@ publish = false
 gary-config.workspace = true
 gary-core = { workspace = true, features = ["sim"] }
 gary-launcher.workspace = true
+gary-theme.workspace = true
 gary-plugin-sdk.workspace = true
 gary-protocol.workspace = true
 gary-shell.workspace = true
@@ -20,6 +21,7 @@ garyd-core.workspace = true
 rune.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 tear-host = { workspace = true }
 
 [lints]

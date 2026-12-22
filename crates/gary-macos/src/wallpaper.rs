@@ -14,7 +14,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGImageAlphaInfo, CGImageByteOrderInfo,
 };
-use objc2_foundation::NSString;
+use objc2_foundation::{NSDictionary, NSString, NSURL};
 
 type BandCacheMap = BTreeMap<(String, u128, u64), Rgba>;
 
@@ -114,4 +114,31 @@ fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
 pub fn sample_wallpaper_band(_display: &DisplayId) -> Option<Rgba> {
     let first = first_wallpaper_path()?;
     sample_image_top_band(&first)
+}
+
+/// Sets the desktop wallpaper image on every active screen to `image_path`.
+pub fn set_wallpaper(image_path: &str) -> Result<(), String> {
+    if image_path.is_empty() {
+        return Err("wallpaper path is empty".to_owned());
+    }
+    let meta = fs::metadata(image_path).map_err(|e| format!("wallpaper {image_path}: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("wallpaper path is not a file: {image_path}"));
+    }
+    let mtm = objc2::MainThreadMarker::new()
+        .ok_or_else(|| "set_wallpaper must run on the main thread".to_owned())?;
+    let ns_path = NSString::from_str(image_path);
+    let url = NSURL::fileURLWithPath_isDirectory(&ns_path, false);
+    let ws = NSWorkspace::sharedWorkspace();
+    let options = NSDictionary::new();
+    let screens = NSScreen::screens(mtm);
+    if screens.is_empty() {
+        return Err("no active screens for wallpaper update".to_owned());
+    }
+    for screen in screens.iter() {
+        // SAFETY: MainThreadMarker is held, `url` is a valid file URL, and `options` is empty.
+        unsafe { ws.setDesktopImageURL_forScreen_options_error(&url, &screen, &options) }
+            .map_err(|e| format!("setDesktopImageURL failed: {e}"))?;
+    }
+    Ok(())
 }

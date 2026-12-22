@@ -45,26 +45,29 @@ type DesktopClickCallback = Rc<dyn Fn(f64, f64)>;
 
 #[derive(Clone, Default)]
 pub(super) struct BridgeCallbacks {
-    action: Rc<RefCell<Option<ActionCallback>>>,
-    theme: Rc<RefCell<Option<ThemeCallback>>>,
-    desktop_click: Rc<RefCell<Option<DesktopClickCallback>>>,
+    actions: Rc<RefCell<Vec<ActionCallback>>>,
+    themes: Rc<RefCell<Vec<ThemeCallback>>>,
+    desktop_clicks: Rc<RefCell<Vec<DesktopClickCallback>>>,
 }
 
 impl BridgeCallbacks {
     pub(super) fn emit_action(&self, action: &str) {
-        if let Some(cb) = self.action.borrow().clone() {
+        let listeners = self.actions.borrow().clone();
+        for cb in listeners {
             cb(action);
         }
     }
 
     pub(super) fn emit_theme(&self, theme: &Theme) {
-        if let Some(cb) = self.theme.borrow().clone() {
+        let listeners = self.themes.borrow().clone();
+        for cb in listeners {
             cb(theme);
         }
     }
 
     pub(super) fn emit_desktop_click(&self, x: f64, y: f64) {
-        if let Some(cb) = self.desktop_click.borrow().clone() {
+        let listeners = self.desktop_clicks.borrow().clone();
+        for cb in listeners {
             cb(x, y);
         }
     }
@@ -114,20 +117,39 @@ impl LiveShellBridge {
         }
     }
 
-    /// Registers a UI-thread callback invoked for every `BusMessage::Action` delivered by `garyd`.
+    /// Registers a UI-thread callback invoked for every `BusMessage::Action` delivered by `garyd`
+    /// or emitted by a built-in plugin via `Effect::EmitAction`.
     pub fn on_action(&self, cb: impl Fn(&str) + 'static) {
-        *self.callbacks.action.borrow_mut() = Some(Rc::new(cb));
+        self.callbacks.actions.borrow_mut().push(Rc::new(cb));
     }
 
     /// Registers a UI-thread callback invoked after the live shell applies a theme change.
     pub fn on_theme(&self, cb: impl Fn(&Theme) + 'static) {
-        *self.callbacks.theme.borrow_mut() = Some(Rc::new(cb));
+        self.callbacks.themes.borrow_mut().push(Rc::new(cb));
     }
 
     /// Registers a UI-thread callback invoked for desktop pointer-down events while
     /// [`Self::set_desktop_click_active`] or any shell surface is active.
     pub fn on_desktop_click(&self, cb: impl Fn(f64, f64) + 'static) {
-        *self.callbacks.desktop_click.borrow_mut() = Some(Rc::new(cb));
+        self.callbacks.desktop_clicks.borrow_mut().push(Rc::new(cb));
+    }
+
+    /// Broadcasts an internal shell action (such as `"gary-theme:toggle"`) to attached overlays.
+    pub fn emit_action(&self, action: &str) {
+        drop(
+            self.bg_tx
+                .send(BackgroundSignal::DaemonAction(action.to_owned())),
+        );
+        self.wake();
+    }
+
+    /// Applies a theme update on the live shell (with `preview == true` for transient previews).
+    pub fn apply_theme(&self, theme: Theme, preview: bool) {
+        drop(
+            self.bg_tx
+                .send(BackgroundSignal::DaemonTheme { theme, preview }),
+        );
+        self.wake();
     }
 
     /// Enables or disables forwarding desktop pointer-down events to [`Self::on_desktop_click`]

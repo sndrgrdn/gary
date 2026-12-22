@@ -472,6 +472,9 @@ impl ShellDriver {
                         }
                     }
                 }
+                HostEffect::EmitAction(action) => {
+                    self.pending_actions.push(action);
+                }
                 HostEffect::WmSwitchWorkspace(workspace) => {
                     let sock = self.paths.wm_socket();
                     self.native_async.run_detached("wm-switch", move || {

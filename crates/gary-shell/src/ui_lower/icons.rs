@@ -65,6 +65,8 @@ const fn sf_symbol(icon: Icon) -> Option<&'static str> {
         Icon::CloudBolt => Some("cloud.bolt.fill"),
         Icon::CloudFog => Some("cloud.fog.fill"),
         Icon::X => Some("xmark"),
+        Icon::Palette => Some("paintpalette"),
+        Icon::Photo => Some("photo"),
     }
 }
 
@@ -230,7 +232,7 @@ mod tests {
 
     use super::*;
 
-    const ALL_ICONS: [Icon; 45] = [
+    const ALL_ICONS: [Icon; 47] = [
         Icon::SpeakerSlash,
         Icon::SpeakerWave1,
         Icon::SpeakerWave2,
@@ -276,6 +278,8 @@ mod tests {
         Icon::CloudBolt,
         Icon::CloudFog,
         Icon::X,
+        Icon::Palette,
+        Icon::Photo,
     ];
 
     #[tear_pbt::test]

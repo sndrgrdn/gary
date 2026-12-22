@@ -9,11 +9,13 @@ use gary_plugin_sdk::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuEvent {
     TogglePanel,
+    SwitchTheme,
+    NextWallpaper,
     ReloadConfig,
     Power(PowerAction),
 }
 
-/// Stateless menu bar item and panel exposing Reload Config, Lock Screen, and Sleep.
+/// Stateless menu bar item and panel exposing theme switching, reload, and power actions.
 pub struct MenuPlugin;
 
 impl GaryPlugin for MenuPlugin {
@@ -37,6 +39,14 @@ impl GaryPlugin for MenuPlugin {
     ) -> (Self::State, Vec<Effect<Self::Timer>>) {
         let effects = match input {
             Input::Action(MenuEvent::TogglePanel) => vec![Effect::SurfaceToggle(Surface::Panel)],
+            Input::Action(MenuEvent::SwitchTheme) => vec![
+                Effect::SurfaceHide(Surface::Panel),
+                Effect::EmitAction("gary-theme:toggle".to_owned()),
+            ],
+            Input::Action(MenuEvent::NextWallpaper) => vec![
+                Effect::SurfaceHide(Surface::Panel),
+                Effect::EmitAction("gary-theme:next-wallpaper".to_owned()),
+            ],
             Input::Action(MenuEvent::ReloadConfig) => {
                 vec![Effect::SurfaceHide(Surface::Panel), Effect::ReloadConfig]
             }
@@ -69,6 +79,17 @@ impl GaryPlugin for MenuPlugin {
             }
             Surface::Panel => {
                 ui.panel(236.0, |ui| {
+                    ui.list_row(
+                        ListRow::new("Switch Theme…")
+                            .icon(Icon::Palette)
+                            .on_press(MenuEvent::SwitchTheme),
+                    );
+                    ui.list_row(
+                        ListRow::new("Next Wallpaper")
+                            .icon(Icon::Photo)
+                            .on_press(MenuEvent::NextWallpaper),
+                    );
+                    ui.hairline();
                     ui.list_row(
                         ListRow::new("Reload Config")
                             .icon(Icon::Refresh)

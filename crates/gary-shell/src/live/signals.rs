@@ -1,0 +1,127 @@
+//! Driver signal translation and per-tick event draining for the live Rune host.
+
+use gary_core::Event;
+use gary_protocol::ProcessExit;
+use gary_types::{CapabilityName, Instant, Topic, TopicCapability, TopicPayload, WallTime};
+
+use super::LiveAppState;
+use super::bridge::BackgroundSignal;
+use crate::driver::{DirtyOverlays, OverlayCommand, ShellDriver};
+
+/// Snapshot of state mutations drained on one live polling tick.
+pub(super) struct LiveTick {
+    pub(super) changed: bool,
+    pub(super) cmds: Vec<OverlayCommand>,
+    pub(super) flags: DirtyOverlays,
+    pub(super) actions: Vec<String>,
+    pub(super) exited: Option<ProcessExit>,
+    pub(super) next_wake: Option<Instant>,
+    pub(super) mounted: bool,
+}
+
+pub(super) fn drain_live_tick(state: &LiveAppState, now: Instant, wall: WallTime) -> LiveTick {
+    let mut drv = state.driver.borrow_mut();
+    let changed = drv.drain_ipc(&state.inbox, now, wall) > 0
+        || drv.fire_due_timers(now, wall) > 0
+        || drv.tick_feeds(now, wall) > 0
+        || drv.flush_plugin_events(now, wall);
+    LiveTick {
+        changed,
+        cmds: drv.drain_overlay_commands(),
+        flags: drv.take_dirty_overlays(),
+        actions: drv.drain_pending_actions(),
+        exited: drv.exited(),
+        next_wake: drv.next_wake_deadline(),
+        mounted: drv.has_any_surface_mounted(),
+    }
+}
+
+pub(super) fn handle_driver_signal(
+    drv: &mut ShellDriver,
+    sig: BackgroundSignal,
+    now: Instant,
+    wall: WallTime,
+) -> bool {
+    match sig {
+        BackgroundSignal::PowerChanged(mode) => {
+            let Some(tc) = TopicCapability::try_new(CapabilityName::Power) else {
+                return false;
+            };
+            drv.dispatch(
+                now,
+                wall,
+                Event::TopicPublished {
+                    topic: Topic::Capability(tc),
+                    value: TopicPayload::Power(mode),
+                },
+            );
+            true
+        }
+        BackgroundSignal::Quit => {
+            drv.dispatch(
+                now,
+                wall,
+                Event::ShutdownRequested {
+                    exit: ProcessExit::Ok,
+                },
+            );
+            true
+        }
+        BackgroundSignal::PointerNearTop {
+            display_id,
+            near_top,
+        } => {
+            let ev = if near_top {
+                Event::TopEdgeEntered {
+                    display: display_id,
+                    native_menu_bar_shown: true,
+                }
+            } else {
+                Event::MenuBarRevealSampled {
+                    display: display_id,
+                    pointer_in_band: false,
+                    native_menu_bar_revealed: false,
+                }
+            };
+            drv.dispatch(now, wall, ev);
+            true
+        }
+        BackgroundSignal::OutsidePress => {
+            drv.dismiss_open_surfaces(now, wall);
+            true
+        }
+        BackgroundSignal::DesktopClick { x, y } => drv.handle_desktop_click(now, wall, x, y),
+        BackgroundSignal::SurfaceKey { plugin, key } => {
+            if key == "escape" {
+                drv.dismiss_open_surfaces(now, wall);
+            }
+            drv.flush_plugin_events(now, wall);
+            drv.mark_plugin_dirty(&plugin);
+            true
+        }
+        BackgroundSignal::MediaKey(ev) => {
+            if drv
+                .shell()
+                .input_gates()
+                .media_key_targets(ev.key)
+                .is_empty()
+            {
+                return false;
+            }
+            drv.dispatch(
+                now,
+                wall,
+                Event::MediaKeyPressed {
+                    key: ev.key,
+                    down: ev.down,
+                    repeat: ev.is_repeat,
+                    modifiers: ev.modifiers,
+                },
+            );
+            true
+        }
+        BackgroundSignal::ConfigChanged
+        | BackgroundSignal::DaemonTheme { .. }
+        | BackgroundSignal::DaemonAction(_) => false,
+    }
+}

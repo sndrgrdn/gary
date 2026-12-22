@@ -100,6 +100,7 @@ pub struct ShellDriver {
     pub(crate) ui_wake: WakeSlot,
     pub(crate) open_surfaces: BTreeSet<(PluginId, String)>,
     pub(crate) plugin_logs: Vec<(PluginId, &'static str, String)>,
+    pub(crate) pending_actions: Vec<String>,
     pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
     pub(crate) feeds: TopicFeedScheduler,
     pub(crate) overlay_commands: VecDeque<OverlayCommand>,
@@ -176,6 +177,7 @@ impl ShellDriver {
             ui_wake,
             open_surfaces: BTreeSet::new(),
             plugin_logs: Vec::new(),
+            pending_actions: Vec::new(),
             armed_timers: BTreeMap::new(),
             feeds: TopicFeedScheduler::new(),
             overlay_commands: VecDeque::new(),
@@ -383,6 +385,11 @@ impl ShellDriver {
     #[must_use]
     pub fn has_plugin(&self, plugin: &PluginId) -> bool {
         self.plugins.contains_key(plugin)
+    }
+
+    /// Drains host actions emitted by plugins (such as `"gary-theme:toggle"`).
+    pub fn drain_pending_actions(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_actions)
     }
 
     /// Returns whether any display currently has a mounted surface.

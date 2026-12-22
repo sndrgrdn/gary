@@ -243,6 +243,10 @@ impl Platform for MacosPlatform {
         wallpaper::sample_wallpaper_band(display)
     }
 
+    fn set_wallpaper(&self, path: &str) -> Result<(), String> {
+        wallpaper::set_wallpaper(path)
+    }
+
     fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {
         airplay::airplay_targets()
     }

@@ -40,4 +40,5 @@ pub enum FakeMutation {
     BluetoothPair(String),
     BluetoothDiscover(String, bool),
     StopPluginResources(String),
+    SetWallpaper(String),
 }
