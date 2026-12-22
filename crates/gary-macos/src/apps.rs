@@ -435,6 +435,89 @@ pub fn read_clipboard_text() -> Option<String> {
     })
 }
 
+const ALLOWED_URL_SCHEMES: &[&str] = &[
+    "https://",
+    "http://",
+    "zoommtg://",
+    "msteams://",
+    "facetime://",
+    "webex://",
+    "calshow:",
+];
+
+/// Opens an allow-listed URL (video meeting link, `calshow:`, `http`, or `https`).
+pub fn open_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if !ALLOWED_URL_SCHEMES.iter().any(|s| lower.starts_with(s)) {
+        return Err(format!(
+            "refusing to open unsupported URL scheme: {trimmed}"
+        ));
+    }
+    let status = Command::new("/usr/bin/open")
+        .arg("--")
+        .arg(trimmed)
+        .status()
+        .map_err(|e| format!("failed to run /usr/bin/open: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("open failed with {status}"))
+    }
+}
+
+/// Writes `text` to the clipboard and synthesizes `Cmd+V` into the previously active app when
+/// Accessibility post-event access is granted.
+#[must_use]
+pub fn paste_text(text: &str) -> bool {
+    use objc2_core_graphics::{
+        CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    };
+
+    const K_VK_ANSI_V: u16 = 9;
+
+    if !write_clipboard_text(text) {
+        return false;
+    }
+    if !crate::spi::cg_preflight_post_event() {
+        return false;
+    }
+    let src = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
+    for down in [true, false] {
+        let Some(ev) = CGEvent::new_keyboard_event(src.as_deref(), K_VK_ANSI_V, down) else {
+            return false;
+        };
+        CGEvent::set_flags(Some(&ev), CGEventFlags::MaskCommand);
+        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&ev));
+    }
+    true
+}
+
+/// Encodes straight-alpha RGBA8 pixels as PNG and places them on the macOS general pasteboard.
+#[must_use]
+pub fn write_clipboard_image_png(rgba: &[u8], width: u32, height: u32) -> bool {
+    let Some(bytes) = crate::imageio::encode_rgba_png(rgba, width, height) else {
+        return false;
+    };
+    autoreleasepool(|_| {
+        let Some(data_cls) = objc2::runtime::AnyClass::get(c"NSData") else {
+            return false;
+        };
+        // SAFETY: Valid byte slice passed to `+dataWithBytes:length:`.
+        let data: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> = unsafe {
+            objc2::msg_send![data_cls, dataWithBytes: bytes.as_ptr(), length: bytes.len()]
+        };
+        let Some(data) = data else {
+            return false;
+        };
+        let pasteboard = NSPasteboard::generalPasteboard();
+        let _ = pasteboard.clearContents();
+        let png_type = NSString::from_str("public.png");
+        // SAFETY: Calls standard `NSPasteboard -setData:forType:` with live `NSData` and UTI.
+        unsafe { objc2::msg_send![&*pasteboard, setData: &*data, forType: &*png_type] }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;

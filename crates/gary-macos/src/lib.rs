@@ -13,6 +13,8 @@ pub mod audio;
 pub mod battery;
 pub mod bluetooth;
 mod cache;
+pub mod calendar;
+pub mod camera;
 pub mod desktop_wallpaper;
 pub mod display;
 pub mod equalizer;

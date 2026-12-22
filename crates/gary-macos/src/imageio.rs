@@ -235,3 +235,46 @@ pub fn write_thumbnail_file(
     };
     write_bytes_atomic(dest, &encoded)
 }
+
+/// Encodes straight-alpha RGBA8 pixels into PNG bytes via CoreGraphics + ImageIO.
+#[must_use]
+pub fn encode_rgba_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGBitmapContextCreateImage, CGColorSpace, CGImageAlphaInfo,
+    };
+
+    let w = width as usize;
+    let h = height as usize;
+    let bpr = w.checked_mul(4)?;
+    let expected = bpr.checked_mul(h)?;
+    if w == 0 || h == 0 || rgba.len() < expected {
+        return None;
+    }
+    let mut owned = rgba.get(..expected)?.to_vec();
+    let cs = CGColorSpace::new_device_rgb()?;
+    // SAFETY: `owned` holds `bpr * h` bytes matching `w x h` RGBA8888 premultiplied/straight layout.
+    let ctx = unsafe {
+        CGBitmapContextCreate(
+            owned.as_mut_ptr().cast::<c_void>(),
+            w,
+            h,
+            8,
+            bpr,
+            Some(&cs),
+            CGImageAlphaInfo::PremultipliedLast.0,
+        )
+    }?;
+    let image = CGBitmapContextCreateImage(Some(&ctx))?;
+    encode_cgimage(&image, None)
+}
+
+/// Encodes straight-alpha RGBA8 pixels as PNG and writes them atomically to `dest`.
+pub fn save_rgba_png(dest: &Path, rgba: &[u8], width: u32, height: u32) -> Result<(), String> {
+    let bytes =
+        encode_rgba_png(rgba, width, height).ok_or_else(|| "failed to encode PNG".to_owned())?;
+    if write_bytes_atomic(dest, &bytes) {
+        Ok(())
+    } else {
+        Err(format!("failed to write {}", dest.display()))
+    }
+}

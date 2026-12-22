@@ -9,8 +9,8 @@ use gary_types::{
 
 use crate::permissions::MacosPermissions;
 use crate::{
-    airplay, apps, audio, battery, bluetooth, display, hyperkey, mediakeys, nowplaying, power, spi,
-    symbols, telemetry, wallpaper, wifi,
+    airplay, apps, audio, battery, bluetooth, calendar, camera, display, hyperkey, imageio,
+    mediakeys, nowplaying, power, spi, symbols, telemetry, wallpaper, wifi,
 };
 
 /// The single macOS 27.3 translation adapter ("the mapper") implementing [`Platform`].
@@ -348,5 +348,58 @@ impl Platform for MacosPlatform {
 
     fn stop_plugin_resources(&self, holder: &str) {
         bluetooth::stop_discovery(holder);
+    }
+
+    fn open_url(&self, url: &str) -> Result<(), String> {
+        apps::open_url(url)
+    }
+
+    fn paste_text(&self, text: &str) -> bool {
+        apps::paste_text(text)
+    }
+
+    fn write_clipboard_image_png(&self, rgba: &[u8], width: u32, height: u32) -> bool {
+        apps::write_clipboard_image_png(rgba, width, height)
+    }
+
+    fn save_image_png(
+        &self,
+        path: &std::path::Path,
+        rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        imageio::save_rgba_png(path, rgba, width, height)
+    }
+
+    fn calendar_snapshot(&self) -> gary_types::CalendarSnapshot {
+        calendar::calendar_snapshot()
+    }
+
+    fn camera_devices(&self) -> Vec<gary_types::CameraDevice> {
+        camera::camera_devices()
+    }
+
+    fn camera_system_effects(&self, device_id: Option<&str>) -> gary_types::CameraSystemEffects {
+        camera::camera_system_effects(device_id)
+    }
+
+    fn set_camera_center_stage(&self, enabled: bool) -> bool {
+        camera::set_camera_center_stage(enabled)
+    }
+
+    fn show_camera_video_effects(&self) -> bool {
+        camera::show_camera_video_effects()
+    }
+
+    fn start_camera_capture(
+        &self,
+        device_id: Option<&str>,
+        resolution: gary_types::CameraResolution,
+        on_frame: std::sync::Arc<dyn Fn(gary_types::CameraFrame) + Send + Sync>,
+        _on_error: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<Box<dyn Send>, String> {
+        camera::start_camera_capture(device_id, resolution, on_frame)
+            .map(|h| Box::new(h) as Box<dyn Send>)
     }
 }

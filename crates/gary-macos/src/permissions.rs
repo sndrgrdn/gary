@@ -25,6 +25,8 @@ impl MacosPermissions {
             Permission::AudioCapture => "kTCCServiceAudioCapture",
             Permission::Automation => "kTCCServiceAppleEvents",
             Permission::Bluetooth => "kTCCServiceBluetoothAlways",
+            Permission::Calendars => "kTCCServiceCalendar",
+            Permission::Camera => "kTCCServiceCamera",
             Permission::Location => "kTCCServiceLocation",
         }
     }
@@ -42,6 +44,12 @@ impl MacosPermissions {
             }
             Some(Permission::Bluetooth) => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Bluetooth"
+            }
+            Some(Permission::Calendars) => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
+            }
+            Some(Permission::Camera) => {
+                "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
             }
             Some(Permission::Location) => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices"
@@ -75,6 +83,18 @@ impl PermissionsPort for MacosPermissions {
         }
         if perm == Permission::Accessibility && spi::ax_request_trust_prompt() == Some(true) {
             return PermissionState::Granted;
+        }
+        if perm == Permission::Calendars {
+            let state = crate::calendar::request_calendar_access();
+            if state.is_granted() {
+                return state;
+            }
+        }
+        if perm == Permission::Camera {
+            let state = crate::camera::request_camera_access();
+            if state.is_granted() {
+                return state;
+            }
         }
         let _opened = self.open_settings(Some(perm));
         self.check(perm)

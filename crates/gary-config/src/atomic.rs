@@ -47,6 +47,21 @@ pub fn resolve_symlink_target(path: &Path) -> PathBuf {
 /// Atomically writes `bytes` to `path` via a PID- and sequence-unique sibling temp file,
 /// `sync_all()`, and `rename()`, cleaning up the temp file on any error.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    write_tmp_atomic(path, |file| file.write_all(bytes))
+}
+
+/// Atomically streams `value` as JSON to `path` via a PID- and sequence-unique sibling temp file,
+/// `flush()`, `sync_all()`, and `rename()`, cleaning up the temp file on any error.
+pub fn write_json_atomic<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> io::Result<()> {
+    write_tmp_atomic(path, |file| {
+        serde_json::to_writer(&mut *file, value).map_err(io::Error::other)
+    })
+}
+
+fn write_tmp_atomic(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
         fs::create_dir_all(parent)?;
@@ -63,7 +78,10 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         .write(true)
         .create_new(true)
         .open(&tmp_path)?;
-    if let Err(err) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+    let write_res = write(&mut file)
+        .and_then(|()| file.flush())
+        .and_then(|()| file.sync_all());
+    if let Err(err) = write_res {
         drop(file);
         drop(fs::remove_file(&tmp_path));
         return Err(err);

@@ -18,15 +18,19 @@ pub enum Permission {
     AudioCapture,
     Automation,
     Bluetooth,
+    Calendars,
+    Camera,
     Location,
 }
 
 impl Permission {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Accessibility,
         Self::AudioCapture,
         Self::Automation,
         Self::Bluetooth,
+        Self::Calendars,
+        Self::Camera,
         Self::Location,
     ];
 
@@ -37,6 +41,8 @@ impl Permission {
             Self::AudioCapture => "audio-capture",
             Self::Automation => "automation",
             Self::Bluetooth => "bluetooth",
+            Self::Calendars => "calendars",
+            Self::Camera => "camera",
             Self::Location => "location",
         }
     }
@@ -47,6 +53,8 @@ impl Permission {
             "audio-capture" => Ok(Self::AudioCapture),
             "automation" => Ok(Self::Automation),
             "bluetooth" => Ok(Self::Bluetooth),
+            "calendars" => Ok(Self::Calendars),
+            "camera" => Ok(Self::Camera),
             "location" => Ok(Self::Location),
             _ => Err(IdError::UnknownPermission(raw.to_owned())),
         }

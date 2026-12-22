@@ -16,7 +16,8 @@ use crate::invariant::InvariantViolation;
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
     AirPlayTarget, AudioDeviceSummary, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
-    BluetoothSnapshot, DiagnosticsSnapshot, DockEdge, Equalizer, FocusSnapshot, InstalledApp,
+    BluetoothSnapshot, CalendarSnapshot, CameraDevice, CameraFrame, CameraResolution,
+    CameraSystemEffects, DiagnosticsSnapshot, DockEdge, Equalizer, FocusSnapshot, InstalledApp,
     MediaCommand, NowPlayingSnapshot, Platform, PowerAction, RasterImage, WifiNetwork,
     WifiSnapshot,
 };
@@ -26,6 +27,18 @@ pub use mutations::FakeMutation;
 use desktop::DesktopState;
 use media::{AudioState, ConnectivityState};
 use system::{InputState, PermissionsState};
+
+struct FakeCameraGuard {
+    inner: Arc<Mutex<Inner>>,
+}
+
+impl Drop for FakeCameraGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.mutations.push(FakeMutation::StopCameraCapture);
+        }
+    }
+}
 
 struct Inner {
     desktop: DesktopState,
@@ -37,6 +50,10 @@ struct Inner {
     now_playing: NowPlayingSnapshot,
     installed_apps: Vec<InstalledApp>,
     clipboard_text: Option<String>,
+    calendar: CalendarSnapshot,
+    camera_devices: Vec<CameraDevice>,
+    camera_effects: CameraSystemEffects,
+    camera_error: Option<String>,
     mutations: Vec<FakeMutation>,
 }
 
@@ -52,6 +69,10 @@ impl Default for Inner {
             now_playing: NowPlayingSnapshot::default(),
             installed_apps: Vec::new(),
             clipboard_text: None,
+            calendar: CalendarSnapshot::default(),
+            camera_devices: Vec::new(),
+            camera_effects: CameraSystemEffects::default(),
+            camera_error: None,
             mutations: Vec::new(),
         }
     }
@@ -72,7 +93,7 @@ pub(super) fn clamp_unit(value: f32) -> f32 {
 
 /// Hermetic in-memory fake implementing both [`Platform`] and [`PermissionsPort`].
 pub struct FakePlatform {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
 }
 
 impl Default for FakePlatform {
@@ -86,7 +107,7 @@ impl FakePlatform {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            inner: Mutex::new(Inner::default()),
+            inner: Arc::new(Mutex::new(Inner::default())),
         }
     }
 
@@ -145,6 +166,31 @@ impl FakePlatform {
         self.mutate(|g| g.audio.set_equalizer_error(err));
     }
 
+    /// Sets the authorization state for one permission without recording a mutation.
+    pub fn set_permission(&self, perm: Permission, state: PermissionState) {
+        self.mutate(|g| g.permissions.set_state(perm, state));
+    }
+
+    /// Replaces the snapshot reported by [`Platform::calendar_snapshot`].
+    pub fn set_calendar_snapshot(&self, snapshot: CalendarSnapshot) {
+        self.mutate(|g| g.calendar = snapshot);
+    }
+
+    /// Replaces the device list reported by [`Platform::camera_devices`].
+    pub fn set_camera_devices(&self, devices: Vec<CameraDevice>) {
+        self.mutate(|g| g.camera_devices = devices);
+    }
+
+    /// Replaces the simulated AVFoundation video effects state for camera tests.
+    pub fn set_camera_effects(&self, effects: CameraSystemEffects) {
+        self.mutate(|g| g.camera_effects = effects);
+    }
+
+    /// Forces [`Platform::start_camera_capture`] to fail with `err` (or clears the injected error).
+    pub fn set_camera_error(&self, err: Option<String>) {
+        self.mutate(|g| g.camera_error = err);
+    }
+
     /// Returns the currently registered global hotkey set.
     #[must_use]
     pub fn global_hotkeys(&self) -> BTreeSet<Hotkey> {
@@ -196,6 +242,9 @@ impl PermissionsPort for FakePlatform {
     fn request(&self, perm: Permission) -> PermissionState {
         self.mutate(|g| {
             let (state, m) = g.permissions.request(perm);
+            if perm == Permission::Calendars {
+                g.calendar.permission = state;
+            }
             g.mutations.push(m);
             state
         })
@@ -412,6 +461,81 @@ impl Platform for FakePlatform {
     }
     fn stop_plugin_resources(&self, holder: &str) {
         self.record(FakeMutation::StopPluginResources(holder.to_owned()));
+    }
+    fn open_url(&self, url: &str) -> Result<(), String> {
+        self.record(FakeMutation::OpenUrl(url.to_owned()));
+        Ok(())
+    }
+    fn paste_text(&self, text: &str) -> bool {
+        self.mutate_record(|g| {
+            g.clipboard_text = Some(text.to_owned());
+            FakeMutation::PasteText(text.to_owned())
+        })
+    }
+    fn write_clipboard_image_png(&self, _rgba: &[u8], width: u32, height: u32) -> bool {
+        self.mutate_record(|_| FakeMutation::WriteClipboardImage(width, height))
+    }
+    fn save_image_png(
+        &self,
+        path: &std::path::Path,
+        _rgba: &[u8],
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
+        self.record(FakeMutation::SaveImagePng(
+            path.display().to_string(),
+            width,
+            height,
+        ));
+        Ok(())
+    }
+    fn calendar_snapshot(&self) -> CalendarSnapshot {
+        self.with_state(|g| g.calendar.clone()).unwrap_or_default()
+    }
+    fn camera_devices(&self) -> Vec<CameraDevice> {
+        self.with_state(|g| g.camera_devices.clone())
+            .unwrap_or_default()
+    }
+    fn camera_system_effects(&self, _device_id: Option<&str>) -> CameraSystemEffects {
+        self.with_state(|g| g.camera_effects).unwrap_or_default()
+    }
+    fn set_camera_center_stage(&self, enabled: bool) -> bool {
+        self.mutate(|g| {
+            g.mutations
+                .push(FakeMutation::SetCameraCenterStage(enabled));
+            if g.camera_effects.center_stage_supported {
+                g.camera_effects.center_stage_enabled = enabled;
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false)
+    }
+    fn show_camera_video_effects(&self) -> bool {
+        self.record(FakeMutation::ShowCameraVideoEffects);
+        true
+    }
+    fn start_camera_capture(
+        &self,
+        device_id: Option<&str>,
+        resolution: CameraResolution,
+        _on_frame: Arc<dyn Fn(CameraFrame) + Send + Sync>,
+        _on_error: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<Box<dyn Send>, String> {
+        let err = self.mutate(|g| {
+            g.mutations.push(FakeMutation::StartCameraCapture(
+                device_id.map(ToOwned::to_owned),
+                resolution,
+            ));
+            g.camera_error.clone()
+        });
+        if let Some(Some(message)) = err {
+            return Err(message);
+        }
+        Ok(Box::new(FakeCameraGuard {
+            inner: Arc::clone(&self.inner),
+        }))
     }
 }
 

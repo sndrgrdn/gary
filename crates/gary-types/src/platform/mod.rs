@@ -4,6 +4,7 @@
 //! crate above it (`gary-core`, `gary-plugin-sdk`, `gary-shell`, `gary`) programs strictly
 //! against these pure-Rust types and traits, so OS breakage touches only one mapper crate.
 
+pub mod calendar_camera;
 pub mod dto;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
@@ -11,6 +12,10 @@ pub mod fake;
 pub use crate::equalizer::{
     AudioOutputKind, BiquadCoeffs, Equalizer, EqualizerBand, EqualizerBandType, EqualizerSummary,
     QuickEqPreset,
+};
+pub use calendar_camera::{
+    CalendarEvent, CalendarSnapshot, CameraDevice, CameraFrame, CameraPosition, CameraResolution,
+    CameraSystemEffects, extract_meeting_url,
 };
 pub use dto::{
     AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
@@ -354,4 +359,68 @@ pub trait Platform: Send + Sync + 'static {
 
     /// Releases long-lived OS resources (Bluetooth discovery) held by `holder`.
     fn stop_plugin_resources(&self, _holder: &str) {}
+
+    /// Opens an allowed URL (meeting links, `calshow:`, `http://`, `https://`) with the host OS.
+    fn open_url(&self, _url: &str) -> Result<(), String> {
+        Err("open_url unavailable on this platform".to_owned())
+    }
+
+    /// Writes plain UTF-8 text to the clipboard and synthesizes paste into the previously active app.
+    /// Returns `true` when paste was synthesized (otherwise text may still be on the clipboard).
+    fn paste_text(&self, _text: &str) -> bool {
+        false
+    }
+
+    /// Encodes straight-alpha RGBA8 pixels as PNG and writes them to the host clipboard.
+    fn write_clipboard_image_png(&self, _rgba: &[u8], _width: u32, _height: u32) -> bool {
+        false
+    }
+
+    /// Encodes straight-alpha RGBA8 pixels as PNG and saves them atomically to `path`.
+    fn save_image_png(
+        &self,
+        _path: &std::path::Path,
+        _rgba: &[u8],
+        _width: u32,
+        _height: u32,
+    ) -> Result<(), String> {
+        Err("save_image_png unavailable on this platform".to_owned())
+    }
+
+    /// Reads upcoming calendar events and current calendar access state.
+    fn calendar_snapshot(&self) -> CalendarSnapshot {
+        CalendarSnapshot::default()
+    }
+
+    /// Lists available camera capture devices.
+    fn camera_devices(&self) -> Vec<CameraDevice> {
+        Vec::new()
+    }
+
+    /// Reads system-wide AVFoundation video effects state for `device_id`.
+    fn camera_system_effects(&self, _device_id: Option<&str>) -> CameraSystemEffects {
+        CameraSystemEffects::default()
+    }
+
+    /// Enables or disables Center Stage when supported by the host and active camera.
+    fn set_camera_center_stage(&self, _enabled: bool) -> bool {
+        false
+    }
+
+    /// Opens the native macOS Control Center Video Effects popover.
+    fn show_camera_video_effects(&self) -> bool {
+        false
+    }
+
+    /// Starts live camera frame capture, delivering frames to `on_frame`.
+    /// Dropping the returned guard stops capture immediately.
+    fn start_camera_capture(
+        &self,
+        _device_id: Option<&str>,
+        _resolution: CameraResolution,
+        _on_frame: Arc<dyn Fn(CameraFrame) + Send + Sync>,
+        _on_error: Arc<dyn Fn(String) + Send + Sync>,
+    ) -> Result<Box<dyn Send>, String> {
+        Err("camera capture unavailable on this platform".to_owned())
+    }
 }

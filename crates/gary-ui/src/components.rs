@@ -1,7 +1,10 @@
 //! Core Tinted Glass Rune element builders.
 
+use std::sync::OnceLock;
+
 use rune::{
-    Align, Color, Cursor, Curve, Easing, El, Shadow, SystemMaterial, TextStyle, col, el, row, text,
+    Align, Color, Cursor, Curve, Easing, El, Pixels, Shadow, Side, SurfaceFit, SvgRasterOptions,
+    SystemMaterial, TextStyle, TxHandler, col, el, row, svg_rgba_with_options, text,
 };
 
 use crate::tokens::ThemeTokens;
@@ -291,4 +294,211 @@ pub fn empty_state(tokens: &ThemeTokens, message: &str) -> El {
             .align(Align::Center)
             .wrap(),
     )
+}
+
+const CHEVRON_DOWN_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>"##;
+const CHECK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>"##;
+const MENU_ICON_SIZE: f32 = 12.0;
+const MENU_ICON_RASTER_PX: u32 = 24;
+
+fn cached_svg(slot: &'static OnceLock<Option<Pixels>>, svg: &str) -> Option<&'static Pixels> {
+    slot.get_or_init(|| {
+        let opts = SvgRasterOptions::new(MENU_ICON_RASTER_PX);
+        svg_rgba_with_options(svg.as_bytes(), &opts)
+            .ok()
+            .map(|(w, h, rgba)| Pixels::from_rgba(w, h, rgba))
+    })
+    .as_ref()
+}
+
+fn tinted_small_icon(
+    slot: &'static OnceLock<Option<Pixels>>,
+    svg: &str,
+    fallback: &str,
+    color: Color,
+) -> El {
+    if let Some(pixels) = cached_svg(slot, svg) {
+        el().size(MENU_ICON_SIZE, MENU_ICON_SIZE)
+            .shrink_by(0.0)
+            .role("image")
+            .pixels_fit(pixels, SurfaceFit::Fit)
+            .pixels_tint(color)
+    } else {
+        text(fallback)
+            .font(TextStyle::new(11.0, 600.0))
+            .color(color)
+            .nowrap()
+    }
+}
+
+/// Option descriptor rendered inside [`dropdown_menu`].
+#[derive(Debug, Clone, Copy)]
+pub struct DropdownOption<'a> {
+    /// Stable Rune element key for this menu item.
+    pub key: &'a str,
+    /// Single-line option label.
+    pub label: &'a str,
+    /// Whether this option is currently active and displays a trailing checkmark.
+    pub selected: bool,
+}
+
+/// Compact Tinted Glass dropdown trigger pill with a trailing disclosure chevron.
+#[must_use]
+pub fn dropdown_trigger(
+    tokens: &ThemeTokens,
+    key: &str,
+    label: &str,
+    active: bool,
+    open: bool,
+    max_label_w: Option<f32>,
+    on_press: Option<TxHandler>,
+) -> El {
+    static CHEVRON_ICON: OnceLock<Option<Pixels>> = OnceLock::new();
+    let highlighted = open || active;
+    let mut lbl = text(label)
+        .font(TextStyle::new(11.0, 500.0).features("'tnum' 1"))
+        .color(if highlighted {
+            tokens.fg
+        } else {
+            tokens.fg_secondary
+        })
+        .nowrap()
+        .truncate();
+    if let Some(max_w) = max_label_w {
+        lbl = lbl.max_w(max_w);
+    }
+
+    let mut trigger = row()
+        .key(key)
+        .px(8.0)
+        .h(24.0)
+        .gap(5.0)
+        .radius(6.0)
+        .shrink_by(0.0)
+        .items_center()
+        .fill(if highlighted {
+            tokens.accent.alpha(if open { 0.28 } else { 0.20 })
+        } else {
+            tokens.hover
+        })
+        .border(
+            1.0,
+            if highlighted {
+                tokens.accent.alpha(if open { 0.65 } else { 0.50 })
+            } else {
+                tokens.border_subtle
+            },
+        )
+        .child(lbl)
+        .child(tinted_small_icon(
+            &CHEVRON_ICON,
+            CHEVRON_DOWN_SVG,
+            "▾",
+            if highlighted {
+                tokens.fg
+            } else {
+                tokens.fg_muted
+            },
+        ));
+    if let Some(handler) = on_press {
+        trigger = trigger
+            .hover(if highlighted {
+                tokens.accent.alpha(0.30)
+            } else {
+                tokens.press
+            })
+            .cursor(Cursor::Pointer)
+            .on_press(handler);
+    }
+    trigger
+}
+
+/// Floating Tinted Glass menu anchored to `anchor_key` via [`El::anchored_fit`].
+///
+/// Uses an opaque-enough glass wash without nesting a second `SystemMaterial` layer.
+#[must_use]
+pub fn dropdown_menu(
+    tokens: &ThemeTokens,
+    menu_key: &str,
+    anchor_key: &str,
+    side: Side,
+    align: Align,
+    min_width: f32,
+    options: Vec<(DropdownOption<'_>, Option<TxHandler>)>,
+) -> El {
+    static CHECK_ICON: OnceLock<Option<Pixels>> = OnceLock::new();
+    let (top, bottom) = tokens.glass_gradient();
+    let elevation_alpha = if tokens.is_dark { 120 } else { 52 };
+    let mut items = Vec::with_capacity(options.len());
+    for (opt, on_press) in options {
+        let mut r = row()
+            .key(opt.key)
+            .w_full()
+            .h(28.0)
+            .px(8.0)
+            .gap(10.0)
+            .radius(6.0)
+            .items_center()
+            .fill(if opt.selected {
+                tokens.selected
+            } else {
+                Color::TRANSPARENT
+            })
+            .child(
+                text(opt.label)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .font(TextStyle::new(
+                        12.0,
+                        if opt.selected { 500.0 } else { 400.0 },
+                    ))
+                    .color(tokens.fg)
+                    .nowrap()
+                    .truncate(),
+            );
+        if opt.selected {
+            r = r.child(tinted_small_icon(
+                &CHECK_ICON,
+                CHECK_SVG,
+                "✓",
+                tokens.accent,
+            ));
+        } else {
+            r = r.child(el().size(MENU_ICON_SIZE, MENU_ICON_SIZE).shrink_by(0.0));
+        }
+        if let Some(handler) = on_press {
+            r = r
+                .hover(if opt.selected {
+                    tokens.selected_hover
+                } else {
+                    tokens.hover
+                })
+                .cursor(Cursor::Pointer)
+                .on_press(handler);
+        }
+        items.push(r);
+    }
+
+    col()
+        .key(menu_key)
+        .min_w(min_width)
+        .px(4.0)
+        .py(4.0)
+        .gap(2.0)
+        .radius(10.0)
+        .linear_gradient(
+            180_f32.to_radians(),
+            [(0.0, top.alpha(0.96)), (1.0, bottom.alpha(0.98))],
+        )
+        .border(1.0, tokens.border)
+        .box_shadow(Shadow {
+            x: 0.0,
+            y: 4.0,
+            blur: 14.0,
+            spread: 0.0,
+            color: Color::srgba_u8(0, 0, 0, elevation_alpha),
+            inset: false,
+        })
+        .children(items)
+        .anchored_fit(anchor_key, side, align, 4.0)
 }

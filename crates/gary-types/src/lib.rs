@@ -39,10 +39,11 @@ pub use permissions::{Permission, PermissionReport, PermissionState, Permissions
 pub use platform::{
     AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
     AwakeMode, BatterySnapshot, BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot,
-    BrightnessDisplay, BrightnessSnapshot, CapabilityProbe, DiagnosticsSnapshot, DockEdge,
-    FocusSnapshot, InstalledApp, MediaCommand, NowPlayingSnapshot, Platform, PowerAction,
-    RasterImage, RestoreState, WeatherHour, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
-    WorkspaceInfo,
+    BrightnessDisplay, BrightnessSnapshot, CalendarEvent, CalendarSnapshot, CameraDevice,
+    CameraFrame, CameraPosition, CameraResolution, CameraSystemEffects, CapabilityProbe,
+    DiagnosticsSnapshot, DockEdge, FocusSnapshot, InstalledApp, MediaCommand, NowPlayingSnapshot,
+    Platform, PowerAction, RasterImage, RestoreState, WeatherHour, WeatherSnapshot, WifiNetwork,
+    WifiSnapshot, WmSnapshot, WorkspaceInfo, extract_meeting_url,
 };
 pub use time::{Instant, WallTime, nanos};
 pub use topic_payload::{ClockSnapshot, TopicPayload};

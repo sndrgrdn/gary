@@ -68,6 +68,10 @@ impl PermissionsState {
             .unwrap_or(PermissionState::NotDetermined)
     }
 
+    pub(super) fn set_state(&mut self, perm: Permission, state: PermissionState) {
+        self.states.insert(perm, state);
+    }
+
     pub(super) fn request(&mut self, perm: Permission) -> (PermissionState, FakeMutation) {
         self.states.insert(perm, PermissionState::Granted);
         (
