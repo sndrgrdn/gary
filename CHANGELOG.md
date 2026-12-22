@@ -2,8 +2,6 @@
 
 ## Unreleased
 
-## 0.11.0
-
 ### Upgrading
 
 - Grant the new Audio Capture (`audio-capture`) Permission if you plan to use the system-wide Equalizer. Run `gary permissions grant audio-capture` or approve Gary in **System Settings > Privacy & Security > System Audio Recording Only**.

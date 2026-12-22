@@ -28,6 +28,25 @@ changelog_section() {
         sed -e '/./,$!d' | sed -e ':a' -e '/^\n*$/{$d;N;ba' -e '}'
 }
 
+bump_workspace_version() {
+    local target="$1"
+    local tmp
+    tmp="$(mktemp)"
+    awk -v ver="$target" '
+        /^\[workspace\.package\]/ { in_pkg = 1; print; next }
+        /^\[/ { in_pkg = 0 }
+        in_pkg && !done && /^version[[:space:]]*=[[:space:]]*"[^"]*"/ {
+            print "version = \"" ver "\""
+            done = 1
+            next
+        }
+        { print }
+        END { if (!done) exit 1 }
+    ' Cargo.toml >"$tmp" || { rm -f "$tmp"; fail "failed to update [workspace.package].version in Cargo.toml"; }
+    mv "$tmp" Cargo.toml
+    cargo metadata --format-version 1 >/dev/null
+}
+
 version="${1:-}"
 version="${version#v}"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "usage: scripts/release.sh <X.Y.Z>"
@@ -46,10 +65,11 @@ else
     [[ -n "$(changelog_section Unreleased)" ]] || fail "the ## Unreleased section of CHANGELOG.md is empty"
     ! grep -qx "## $version" CHANGELOG.md || fail "CHANGELOG.md already has a ## $version section"
     ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || fail "tag $tag already exists"
+    bump_workspace_version "$version"
     /usr/bin/sed -i '' "s/^## Unreleased\$/## Unreleased\\
 \\
 ## $version/" CHANGELOG.md
-    git commit -qm "Release $version" CHANGELOG.md
+    git commit -qm "Release $version" Cargo.toml Cargo.lock CHANGELOG.md
     git push -q origin HEAD:main
     echo "==> Prepared and pushed Release $version"
 fi

@@ -9,6 +9,8 @@ identity="${DEVELOPER_ID_APPLICATION:-$(security find-identity -v -p codesigning
 [[ -n "$identity" ]] || { echo "no Developer ID Application identity; set DEVELOPER_ID_APPLICATION" >&2; exit 1; }
 APP=build/Gary.app
 zip="Gary-$version.zip"
+cargo_version="$(awk -F'"' '/^\[workspace\.package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version *=/{print $2; exit}' Cargo.toml)"
+[[ "$cargo_version" == "$version" ]] || { echo "Cargo.toml [workspace.package].version is $cargo_version, expected $version" >&2; exit 1; }
 
 echo "==> Building and signing Gary $version with $identity"
 VERSION="$version" BUILD="$(git rev-list --count HEAD)" IDENTITY="$identity" TIMESTAMP=--timestamp scripts/bundle.sh --release

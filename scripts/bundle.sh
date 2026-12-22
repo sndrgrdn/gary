@@ -9,7 +9,11 @@ developer_id() {
         awk -F'"' '/"Developer ID Application: / && !found { print $2; found = 1 }' || true
 }
 
-VERSION="${VERSION:-0.10.0}"
+workspace_version() {
+    awk -F'"' '/^\[workspace\.package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version *=/{print $2; exit}' Cargo.toml
+}
+
+VERSION="${VERSION:-$(workspace_version)}"
 BUILD="${BUILD:-1}"
 IDENTITY="${IDENTITY:-$(developer_id)}"
 IDENTITY="${IDENTITY:-Sander Local Signing}"
