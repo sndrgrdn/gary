@@ -9,7 +9,7 @@ developer_id() {
         awk -F'"' '/"Developer ID Application: / && !found { print $2; found = 1 }' || true
 }
 
-VERSION="${VERSION:-0.10.0-alpha.1}"
+VERSION="${VERSION:-0.10.0}"
 BUILD="${BUILD:-1}"
 IDENTITY="${IDENTITY:-$(developer_id)}"
 IDENTITY="${IDENTITY:-Sander Local Signing}"

@@ -2,6 +2,48 @@
 
 ## Unreleased
 
+### Upgrading
+
+- Gary now requires macOS 27.3 or later on Apple Silicon (`arm64`).
+- Compiled-in Rust Plugins replace TypeScript external plugins. Update `bar` and `enabled` in `~/.config/gary/shell.json` to use built-in `gary.*` Plugin IDs. Run `gary plugin list` to see the available IDs.
+- Global Hotkeys and the Hyper Key moved to `~/.config/gary/keys.toml` (`[hyper]` and `[shortcuts]`), owned by the `garyd` Daemon. Add shortcuts for `gary-launcher:toggle`, `gary-theme:toggle`, and `gary-theme:next-wallpaper` there.
+- `~/.config/gary/theme.json` now resolves color expressions over `~/.config/gary/palette.toml`, accepts `"solid"`, `"glassy"`, or `"none"` for `bar.background` with `bar.glassyAlpha`, and rejects unknown fields. Remove obsolete keys such as `radius.card` if present.
+- `gary permissions grant all` replaces `gary onboarding`. After upgrading, run `gary permissions grant all` and `gary doctor` to verify macOS Permissions and configuration.
+- `gary report` is removed. Use `gary doctor`, `gary stats`, `gary frames`, and `gary trace` instead.
+
+### Rust and Rune Shell
+
+- Rewrote Gary from Swift and TypeScript into a native Rust Shell rendered on Rune with event-driven macOS feeds and zero-wakeup file, Wi-Fi, Bluetooth, and minute-clock watchers.
+- Published per-Display Reserved Menu Bar Space to `~/.config/gary/insets.json` for window managers and companion tools.
+
+### Built-in Menu Bar Plugins
+
+- Shipped compiled-in Plugins covering the Gary menu (`gary.menu`), workspace switching (`gary.wm`), Now Playing (`gary.now-playing`), Focus/microphone/Stay Awake indicators (`gary.indicators`), weather forecast (`gary.weather`), Wi-Fi (`gary.network`), Bluetooth (`gary.bluetooth`), audio routing (`gary.audio`), calendar clock (`gary.clock`), Display brightness (`gary.monitor`), battery and Stay Awake (`gary.power`), and hardware Media Key OSD (`gary.osd`).
+
+### Launcher
+
+- Added a native Tinted Glass Launcher (`gary-launcher:toggle`) with application search, frecency ranking, math evaluation, smart conversions (units, number bases, colors, Unix timestamps, time zones, and cached currency exchange rates), and built-in system commands with two-Enter confirmation for destructive actions.
+
+### Theme Picker and Wallpapers
+
+- Added a cover-flow Theme Picker (`gary-theme:toggle`) with cached thumbnails, live backdrop preview, keyboard search and navigation, wallpaper cycling (`gary-theme:next-wallpaper`), and palette sync across supported apps.
+- Added a virtual desktop wallpaper layer for instant wallpaper switching and optional intro video playback, followed by macOS wallpaper persistence on commit.
+
+### Daemon (`garyd`)
+
+- Added the headless `garyd` Daemon bundled inside `Gary.app` to manage the Hyper Key, global Hotkeys, Reserved Menu Bar Space, and live Theme bus over `$TMPDIR/garyd.sock`.
+
+### Fixes
+
+- Menu Bar Panels open immediately on click without stalling on Metal drawable waits, and switching between Panels reuses mounted windows.
+- Theme Picker thumbnails persist in the disk cache and pre-warm smoothly without dropped frames or blank previews.
+- Launching apps or running power commands from the Launcher hides the overlay first and executes off the UI thread so the interface does not freeze. Clicking outside the Launcher, including on the Menu Bar, dismisses it.
+- Wi-Fi Location status queries `CLLocationManager` on a live run loop and hides the Location warning when SSIDs are already visible.
+- AirPlay targets in `gary.audio` load on explicit refresh rather than scanning on every Panel open.
+- Now Playing hover marquee keeps its Panel width stable without bouncing and tracks elapsed time cleanly across seeks.
+- Stay Awake renders in `gary.indicators` with the neutral foreground tone.
+- Background cursor handling no longer causes CleanShot or macOS cursor flicker over the Menu Bar or Panels.
+
 ## 0.9.2
 
 ### Fixed
