@@ -270,6 +270,19 @@ impl Platform for MacosPlatform {
         crate::feed_wake::set_panel_open(cap, open);
     }
 
+    fn watch_directory(
+        &self,
+        dir: &std::path::Path,
+        on_change: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Box<dyn Send>> {
+        let handle = crate::kqueue_watch::spawn_dir_watch(
+            "gary-config-watch",
+            vec![dir.to_path_buf()],
+            move || on_change(),
+        )?;
+        Some(Box::new(handle))
+    }
+
     fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {
         airplay::airplay_targets()
     }

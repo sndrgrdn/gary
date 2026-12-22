@@ -129,16 +129,27 @@ impl FxBridge {
         now_unix: u64,
         on_update: impl FnOnce(FxRates) + Send + 'static,
     ) {
+        let cached = FxRates::load(&path);
+        self.refresh_if_needed(path, cached.is_stale(now_unix), now_unix, on_update);
+    }
+
+    /// Spawns a detached background `curl` refresh when `is_stale` is true (zero disk I/O on the
+    /// caller thread) and no refresh is already in flight.
+    pub fn refresh_if_needed(
+        &mut self,
+        path: PathBuf,
+        is_stale: bool,
+        now_unix: u64,
+        on_update: impl FnOnce(FxRates) + Send + 'static,
+    ) {
+        if !is_stale {
+            return;
+        }
         if self
             .in_flight
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
-            return;
-        }
-        let cached = FxRates::load(&path);
-        if !cached.is_stale(now_unix) {
-            self.in_flight.store(false, Ordering::Release);
             return;
         }
         let guard = InFlightGuard(Arc::clone(&self.in_flight));

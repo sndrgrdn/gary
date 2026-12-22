@@ -26,7 +26,7 @@ use rune::{
 };
 
 pub use bridge::LiveShellBridge;
-use bridge::{BackgroundSignal, BridgeCallbacks};
+use bridge::{AtomicPointer, BackgroundSignal, BridgeCallbacks};
 
 use crate::daemon_bridge::{DaemonBridge, DaemonBridgeEvent};
 use crate::driver::{
@@ -145,7 +145,7 @@ pub struct LiveAppState {
     media_keys: SyncState<BTreeSet<MediaKey>>,
     exit_slot: Arc<Mutex<Option<ProcessExit>>>,
     displays_for_ptr: Arc<[(DisplayId, Rect)]>,
-    last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
+    last_pointer: Arc<AtomicPointer>,
     bridge_callbacks: BridgeCallbacks,
     any_surface_mounted: Arc<AtomicBool>,
     desktop_click_active: Arc<AtomicBool>,
@@ -277,12 +277,10 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
     let last_pointer = Arc::clone(&state.last_pointer);
     let any_mounted = Arc::clone(&state.any_surface_mounted);
     let desktop_click_active = Arc::clone(&state.desktop_click_active);
-    let last_near_display: Arc<Mutex<Option<DisplayId>>> = Arc::new(Mutex::new(None));
+    let mut last_near_display: Option<DisplayId> = None;
     match handle.observe_desktop_pointer(move |ev| {
         let (px, py) = (f64::from(ev.position().0), f64::from(ev.position().1));
-        if let Ok(mut pos) = last_pointer.lock() {
-            *pos = Some((px, py));
-        }
+        last_pointer.store(px, py);
         if matches!(ev.kind, rune::DesktopPointerKind::Down(_))
             && (any_mounted.load(Ordering::Relaxed) || desktop_click_active.load(Ordering::Relaxed))
         {
@@ -294,25 +292,15 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
             let near_top = py >= rect.min_y() - 1.0 && py <= rect.min_y() + 1.5;
             (in_x && near_top).then(|| id.clone())
         });
-        let transition = {
-            let Ok(mut prev) = last_near_display.lock() else {
-                return;
-            };
-            if *prev == matched {
-                None
-            } else {
-                let old_id = std::mem::replace(&mut *prev, matched.clone());
-                Some((old_id, matched))
-            }
-        };
-        if let Some((old_id, new_id)) = transition {
+        if last_near_display != matched {
+            let old_id = std::mem::replace(&mut last_near_display, matched.clone());
             if let Some(old_id) = old_id {
                 drop(bg_tx_ptr.send(BackgroundSignal::PointerNearTop {
                     display_id: old_id,
                     near_top: false,
                 }));
             }
-            if let Some(new_id) = new_id {
+            if let Some(new_id) = matched {
                 drop(bg_tx_ptr.send(BackgroundSignal::PointerNearTop {
                     display_id: new_id,
                     near_top: true,
@@ -565,7 +553,7 @@ where
     let (bg_tx, bg_rx) = mpsc::channel::<BackgroundSignal>();
     let any_surface_mounted = Arc::new(AtomicBool::new(false));
     let desktop_click_active = Arc::new(AtomicBool::new(false));
-    let last_pointer = Arc::new(Mutex::new(None));
+    let last_pointer = Arc::new(AtomicPointer::default());
     let bridge_callbacks = BridgeCallbacks::default();
 
     let bridge = LiveShellBridge::new(
@@ -661,26 +649,49 @@ where
         .name("gary-scheduler".to_owned())
         .spawn(move || run_scheduler_loop(&sched_bg, start_instant, &handle_bg));
 
-    // Isolated config-dir watcher thread; never blocks or polls the main scheduler.
-    let (watch_stop_tx, watch_stop_rx) = mpsc::channel::<()>();
+    // Isolated config-dir watcher: 0 Hz kqueue EVFILT_VNODE via Platform, falling back to 500ms
+    // polling only on platforms without native directory watching.
     let bg_tx_watch = bg_tx.clone();
     let handle_watch = handle.clone();
-    let config_watch_dir = config_dir;
-    let watch_thread = std::thread::Builder::new()
-        .name("gary-config-watch".to_owned())
-        .spawn(move || {
-            let mut last_fp = config_dir_fingerprint(&config_watch_dir);
-            while let Err(mpsc::RecvTimeoutError::Timeout) =
-                watch_stop_rx.recv_timeout(Duration::from_millis(500))
-            {
-                let fp = config_dir_fingerprint(&config_watch_dir);
-                if fp != last_fp {
-                    last_fp = fp;
-                    drop(bg_tx_watch.send(BackgroundSignal::ConfigChanged));
-                    handle_watch.wake();
-                }
+    let last_fp_watch = Arc::new(Mutex::new(config_dir_fingerprint(&config_dir)));
+    let watch_dir = config_dir.clone();
+    let on_dir_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let fp = config_dir_fingerprint(&watch_dir);
+        let changed = {
+            let Ok(mut prev) = last_fp_watch.lock() else {
+                return;
+            };
+            if *prev == fp {
+                false
+            } else {
+                *prev = fp;
+                true
             }
-        });
+        };
+        if changed {
+            drop(bg_tx_watch.send(BackgroundSignal::ConfigChanged));
+            handle_watch.wake();
+        }
+    });
+    let native_watch =
+        platform_for_cleanup.watch_directory(&config_dir, Arc::clone(&on_dir_change));
+    let (watch_stop_tx, watch_thread) = if native_watch.is_some() {
+        (None, None)
+    } else {
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let fallback_cb = Arc::clone(&on_dir_change);
+        let th = std::thread::Builder::new()
+            .name("gary-config-watch".to_owned())
+            .spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    stop_rx.recv_timeout(Duration::from_millis(500))
+                {
+                    fallback_cb();
+                }
+            })
+            .ok();
+        (Some(stop_tx), th)
+    };
 
     handle.wake();
     app.run();
@@ -691,11 +702,12 @@ where
         *slot.borrow_mut() = None;
     });
     scheduler.shutdown();
+    drop(native_watch);
     drop(watch_stop_tx);
     if let Ok(th) = bg_thread {
         drop(th.join());
     }
-    if let Ok(th) = watch_thread {
+    if let Some(th) = watch_thread {
         drop(th.join());
     }
     driver.borrow_mut().drain_plugin_logs();

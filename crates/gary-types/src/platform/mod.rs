@@ -254,6 +254,18 @@ pub trait Platform: Send + Sync + 'static {
     /// Informs the platform layer whether a plugin panel for `cap` is currently mounted.
     fn set_panel_open(&self, _cap: crate::CapabilityName, _open: bool) {}
 
+    /// Spawns a native directory watcher invoking `on_change` when entries inside `dir` change.
+    ///
+    /// Dropping the returned handle stops watching immediately. Returns `None` when native
+    /// directory watching is unavailable on this platform.
+    fn watch_directory(
+        &self,
+        _dir: &std::path::Path,
+        _on_change: std::sync::Arc<dyn Fn() + Send + Sync>,
+    ) -> Option<Box<dyn Send>> {
+        None
+    }
+
     /// Lists available AirPlay audio targets and which one is currently selected.
     fn airplay_targets(&self) -> Result<Vec<AirPlayTarget>, String> {
         Err("airplay unavailable on this platform".to_owned())

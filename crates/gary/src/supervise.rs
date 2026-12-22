@@ -5,13 +5,14 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use gary_config::GaryPaths;
 use gary_core::{Supervisor, SupervisorAction};
+use gary_macos::kqueue_watch::{ProcWake, ProcWatcher};
 use gary_macos::signals::install_shutdown_signals;
 use gary_protocol::{MAX_MESSAGE_BYTES, ProcessExit, Request, Response};
 use gary_shell::monotonic_since;
@@ -21,13 +22,13 @@ use garyd_core::ClientId;
 
 use crate::daemon_cli::ping_daemon;
 use crate::paths::supervisor_child_args_with_daemon;
+use crate::supervise_proc::{stop_children, wait_for_supervisor_event};
 
 const COMPANION_BASE_BACKOFF: Duration = Duration::from_secs(1);
 const COMPANION_MAX_BACKOFF: Duration = Duration::from_secs(30);
 const APP_PING_TIMEOUT: Duration = Duration::from_millis(250);
 const GARYD_READY_TIMEOUT: Duration = Duration::from_secs(5);
 const GARYD_POLL_INTERVAL: Duration = Duration::from_millis(50);
-const SUPERVISOR_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
 /// Resolved executable paths for the managed desktop stack (`gary` + `garyd`).
@@ -352,6 +353,22 @@ impl ManagedDaemon {
         }
     }
 
+    fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
+    fn next_deadline(&self, origin: std::time::Instant) -> Option<std::time::Instant> {
+        match self.supervisor.state() {
+            CompanionState::BackingOff { retry_at } => {
+                origin.checked_add(Duration::from_nanos(retry_at.as_nanos()))
+            }
+            CompanionState::Stopped
+            | CompanionState::External
+            | CompanionState::Running
+            | CompanionState::GaveUp => None,
+        }
+    }
+
     fn poll(&mut self, daemon_socket: &Path, now: Instant) {
         match self.supervisor.state() {
             CompanionState::Running => {
@@ -392,64 +409,7 @@ fn is_gary_app_running(socket_path: &Path) -> bool {
     matches!(Response::decode_line(&raw), Ok(Response::Ok { .. }))
 }
 
-fn send_sigterm(pid: u32) {
-    drop(
-        Command::new("/bin/kill")
-            .args(["-TERM", &pid.to_string()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status(),
-    );
-}
-
-fn stop_children(children: &mut [(&'static str, Child)], grace: Duration) {
-    if children.is_empty() {
-        return;
-    }
-    for (_, child) in children.iter_mut() {
-        if matches!(child.try_wait(), Ok(None)) {
-            send_sigterm(child.id());
-        }
-    }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "supervisor shutdown waits a bounded grace period for SIGTERM exit"
-    )]
-    let deadline = std::time::Instant::now().checked_add(grace);
-    loop {
-        let mut any_running = false;
-        for (_, child) in children.iter_mut() {
-            if matches!(child.try_wait(), Ok(None)) {
-                any_running = true;
-            }
-        }
-        if !any_running {
-            return;
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "supervisor shutdown checks grace deadline"
-        )]
-        if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
-            break;
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "supervisor shutdown polls exiting children briefly"
-        )]
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    for (name, child) in children.iter_mut() {
-        if matches!(child.try_wait(), Ok(None)) {
-            eprintln!("gary supervise: escalating {name} to SIGKILL");
-            drop(child.kill());
-        }
-        drop(child.wait());
-    }
-}
-
-fn spawn_shutdown_watcher() -> Arc<AtomicBool> {
+fn spawn_shutdown_watcher(wake: Option<ProcWake>) -> Arc<AtomicBool> {
     let flag = Arc::new(AtomicBool::new(false));
     match install_shutdown_signals() {
         Ok(sig) => {
@@ -459,6 +419,9 @@ fn spawn_shutdown_watcher() -> Arc<AtomicBool> {
                 .spawn(move || {
                     if sig.wait().is_ok() {
                         thread_flag.store(true, Ordering::SeqCst);
+                        if let Some(w) = wake {
+                            w.wake();
+                        }
                     }
                 });
         }
@@ -535,6 +498,24 @@ pub fn run_supervisor_with_binaries(
     shutdown_requested: Arc<AtomicBool>,
     restore_after: impl FnOnce(),
 ) -> ProcessExit {
+    run_supervisor_with_watcher(
+        paths,
+        daemon_socket,
+        binaries,
+        shutdown_requested,
+        None,
+        restore_after,
+    )
+}
+
+fn run_supervisor_with_watcher(
+    paths: &GaryPaths,
+    daemon_socket: &Path,
+    binaries: StackBinaries,
+    shutdown_requested: Arc<AtomicBool>,
+    proc_watcher: Option<ProcWatcher>,
+    restore_after: impl FnOnce(),
+) -> ProcessExit {
     if is_gary_app_running(&paths.socket_path) {
         return ProcessExit::AlreadyRunning;
     }
@@ -544,6 +525,9 @@ pub fn run_supervisor_with_binaries(
         reason = "supervisor process samples real monotonic clock for restart budget"
     )]
     let origin = std::time::Instant::now();
+    let watcher = proc_watcher.or_else(ProcWatcher::new);
+    let mut watched_app_pid: Option<u32> = None;
+    let mut watched_daemon_pid: Option<u32> = None;
 
     let mut daemon: Option<ManagedDaemon> = None;
     if ping_daemon(daemon_socket).is_ok() {
@@ -615,6 +599,7 @@ pub fn run_supervisor_with_binaries(
                     Ok(Some(status)) => {
                         let code = status.code().unwrap_or(1);
                         app_slot = AppSlot::Idle;
+                        watched_app_pid = None;
                         Some(sup.on_child_exit(code, now))
                     }
                     Ok(None) => None,
@@ -651,11 +636,27 @@ pub fn run_supervisor_with_binaries(
                 d.poll(daemon_socket, now);
             }
 
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "supervisor process sleeps briefly between child status polls"
-            )]
-            std::thread::sleep(SUPERVISOR_POLL_INTERVAL);
+            let app_pid = match &app_slot {
+                AppSlot::Running(c) => Some(c.id()),
+                AppSlot::Idle | AppSlot::WaitingToRespawn { .. } => None,
+            };
+            let app_deadline = match app_slot {
+                AppSlot::WaitingToRespawn { at } => at,
+                AppSlot::Idle | AppSlot::Running(_) => None,
+            };
+            let daemon_deadline = daemon.as_ref().and_then(|d| d.next_deadline(origin));
+            let next_deadline = match (app_deadline, daemon_deadline) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            wait_for_supervisor_event(
+                watcher.as_ref(),
+                &mut watched_app_pid,
+                &mut watched_daemon_pid,
+                app_pid,
+                daemon.as_ref().and_then(ManagedDaemon::pid),
+                next_deadline,
+            );
         }
     };
 
@@ -695,12 +696,15 @@ pub fn run_supervisor(
     )]
     let path_var = std::env::var_os("PATH");
     let binaries = resolve_stack_binaries(&exe, path_var.as_deref());
-    let shutdown_requested = spawn_shutdown_watcher();
-    run_supervisor_with_binaries(
+    let watcher = ProcWatcher::new();
+    let wake = watcher.as_ref().map(ProcWatcher::wake_handle);
+    let shutdown_requested = spawn_shutdown_watcher(wake);
+    run_supervisor_with_watcher(
         paths,
         daemon_socket,
         binaries,
         shutdown_requested,
+        watcher,
         restore_after,
     )
 }

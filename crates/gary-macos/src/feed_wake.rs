@@ -36,6 +36,7 @@ pub(crate) fn set_feed_wake(wake: Option<FeedWakeFn>) {
     drop(prev);
     if should_start {
         LISTENERS_STARTED.call_once(|| {
+            crate::apps::ensure_apps_cache_started();
             crate::battery::ensure_listener();
             crate::audio::ensure_listener();
             crate::telemetry::ensure_focus_watcher();

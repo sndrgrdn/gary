@@ -3,8 +3,8 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
 
 use gary_config::{GaryPaths, Theme};
 use gary_types::{AwakeMode, DisplayId, Platform, PluginId, Rect};
@@ -73,6 +73,47 @@ impl BridgeCallbacks {
     }
 }
 
+/// Lock-free atomic `(x, y)` pointer slot storing `f64::to_bits()`.
+#[derive(Default)]
+pub(super) struct AtomicPointer {
+    seq: AtomicU64,
+    x_bits: AtomicU64,
+    y_bits: AtomicU64,
+}
+
+impl AtomicPointer {
+    pub(super) fn store(&self, x: f64, y: f64) {
+        let prev = self.seq.load(Ordering::Relaxed);
+        let writing = prev | 1;
+        self.seq.store(writing, Ordering::Release);
+        std::sync::atomic::fence(Ordering::Release);
+        self.x_bits.store(x.to_bits(), Ordering::Relaxed);
+        self.y_bits.store(y.to_bits(), Ordering::Relaxed);
+        let next = writing.wrapping_add(1).max(2);
+        self.seq.store(next, Ordering::Release);
+    }
+
+    pub(super) fn load(&self) -> Option<(f64, f64)> {
+        for _ in 0..8 {
+            let before = self.seq.load(Ordering::Acquire);
+            if before == 0 {
+                return None;
+            }
+            if (before & 1) != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let x = f64::from_bits(self.x_bits.load(Ordering::Relaxed));
+            let y = f64::from_bits(self.y_bits.load(Ordering::Relaxed));
+            std::sync::atomic::fence(Ordering::Acquire);
+            if self.seq.load(Ordering::Relaxed) == before {
+                return Some((x, y));
+            }
+        }
+        None
+    }
+}
+
 /// UI-thread handle allowing attached overlays (such as the launcher) to subscribe to live
 /// daemon actions and theme changes, read shell context, and control Stay Awake/reload/quit.
 #[derive(Clone)]
@@ -83,7 +124,7 @@ pub struct LiveShellBridge {
     bg_tx: mpsc::Sender<BackgroundSignal>,
     app_handle: Arc<OnceLock<AppHandle<LiveAppState>>>,
     displays_for_ptr: Arc<[(DisplayId, Rect)]>,
-    last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
+    last_pointer: Arc<AtomicPointer>,
     desktop_click_active: Arc<AtomicBool>,
     callbacks: BridgeCallbacks,
 }
@@ -100,7 +141,7 @@ impl LiveShellBridge {
         bg_tx: mpsc::Sender<BackgroundSignal>,
         app_handle: Arc<OnceLock<AppHandle<LiveAppState>>>,
         displays_for_ptr: Arc<[(DisplayId, Rect)]>,
-        last_pointer: Arc<Mutex<Option<(f64, f64)>>>,
+        last_pointer: Arc<AtomicPointer>,
         desktop_click_active: Arc<AtomicBool>,
         callbacks: BridgeCallbacks,
     ) -> Self {
@@ -203,7 +244,7 @@ impl LiveShellBridge {
     /// falling back to the primary display frame.
     #[must_use]
     pub fn display_frame_for_pointer(&self) -> Option<Rect> {
-        let ptr = self.last_pointer.lock().ok().and_then(|g| *g);
+        let ptr = self.last_pointer.load();
         if let Some((px, py)) = ptr
             && let Some((_, rect)) = self.displays_for_ptr.iter().find(|(_, rect)| {
                 px >= rect.min_x() && px <= rect.max_x() && py >= rect.min_y() && py <= rect.max_y()

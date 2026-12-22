@@ -19,6 +19,7 @@ mod event_tap;
 mod feed_wake;
 mod hid_remap;
 pub mod hyperkey;
+pub mod kqueue_watch;
 pub mod mediakeys;
 pub mod nowplaying;
 pub mod permissions;

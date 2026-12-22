@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
 use block2::RcBlock;
@@ -313,10 +313,10 @@ pub fn scan_installed_apps_in(roots: &[PathBuf]) -> Vec<InstalledApp> {
     by_name.into_values().collect()
 }
 
-/// Scans standard macOS application directories (`/Applications`, `/System/Applications`,
-/// `/System/Applications/Utilities`, and `~/Applications`) up to depth 2.
-#[must_use]
-pub fn scan_installed_apps() -> Vec<InstalledApp> {
+static APPS_CACHE: Mutex<Option<Vec<InstalledApp>>> = Mutex::new(None);
+static APPS_WATCH: OnceLock<Option<crate::kqueue_watch::DirWatchHandle>> = OnceLock::new();
+
+fn standard_app_roots() -> Vec<PathBuf> {
     let mut roots = vec![
         PathBuf::from("/Applications"),
         PathBuf::from("/System/Applications"),
@@ -329,7 +329,44 @@ pub fn scan_installed_apps() -> Vec<InstalledApp> {
     if let Some(home) = std::env::var_os("HOME") {
         roots.push(PathBuf::from(home).join("Applications"));
     }
-    scan_installed_apps_in(&roots)
+    roots
+}
+
+fn refresh_apps_cache(roots: &[PathBuf]) {
+    let scanned = scan_installed_apps_in(roots);
+    let lock = APPS_CACHE.lock();
+    if let Ok(mut guard) = lock {
+        let prev = guard.replace(scanned);
+        drop(guard);
+        drop(prev);
+    }
+}
+
+/// Starts the background macOS apps cache scanner and `0 Hz` `kqueue` watcher on app directories.
+pub(crate) fn ensure_apps_cache_started() {
+    let _ = APPS_WATCH.get_or_init(|| {
+        let roots = standard_app_roots();
+        let initial_roots = roots.clone();
+        drop(
+            std::thread::Builder::new()
+                .name("gary-apps-scan".to_owned())
+                .spawn(move || refresh_apps_cache(&initial_roots)),
+        );
+        let watch_roots = roots.clone();
+        crate::kqueue_watch::spawn_dir_watch("gary-apps-watch", roots, move || {
+            refresh_apps_cache(&watch_roots);
+        })
+    });
+}
+
+/// Returns the cached installed macOS applications without scanning on the caller's thread.
+///
+/// Starts a background scan and `0 Hz` `kqueue` directory watcher on first call.
+#[must_use]
+pub fn scan_installed_apps() -> Vec<InstalledApp> {
+    ensure_apps_cache_started();
+    let guard = APPS_CACHE.lock();
+    guard.ok().and_then(|slot| slot.clone()).unwrap_or_default()
 }
 
 /// Reveals an existing file or application bundle in Finder via `/usr/bin/open -R`.

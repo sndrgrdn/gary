@@ -6,3 +6,4 @@ pub mod daemon_cli;
 pub mod login;
 pub mod paths;
 pub mod supervise;
+mod supervise_proc;

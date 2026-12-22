@@ -1,9 +1,9 @@
 //! Floating Rune overlay host wrapping [`LauncherMachine`] with zero-race content sizing.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, mpsc};
 
 use gary_shell::live::{LiveAppState, LiveShellBridge};
 use gary_shell::now_wall;
@@ -17,7 +17,7 @@ use rune::{
 };
 
 use crate::frecency::FrecencyStore;
-use crate::fx::{FxBridge, FxRates};
+use crate::fx::{FX_STALE_SECS, FxBridge, FxRates};
 use crate::search::{AppEntry, BuiltInCommand, LauncherRow};
 use crate::state::{
     LauncherEffect, LauncherEvent, LauncherMachine, LauncherPhase, MAX_QUERY_CHARS,
@@ -55,47 +55,54 @@ pub struct LauncherOverlayState {
     frecency_path: PathBuf,
     fx_path: PathBuf,
     fx_bridge: FxBridge,
+    fx_has_rates: bool,
+    fx_updated_unix: u64,
     icon_cache: RefCell<BTreeMap<String, Pixels>>,
+    pending_icons: RefCell<BTreeSet<String>>,
+    failed_icons: RefCell<BTreeSet<String>>,
+    icon_tx: mpsc::Sender<String>,
     handle: Arc<OnceLock<OverlayHandle<Self>>>,
     on_activate: ActivateRowFn,
 }
 
 impl LauncherOverlayState {
-    fn resolve_visible_icons(&self) -> BTreeMap<String, Pixels> {
-        let paths: Vec<String> = match self.machine.phase() {
-            LauncherPhase::Hidden => return BTreeMap::new(),
-            LauncherPhase::Open { results, .. } => results
-                .iter()
-                .filter_map(|row| match row {
-                    LauncherRow::App(app) => Some(app.path.clone()),
-                    LauncherRow::Math(_) | LauncherRow::Command(_) => None,
-                })
-                .collect(),
+    fn queue_missing_icons(&self) {
+        let LauncherPhase::Open { results, .. } = self.machine.phase() else {
+            return;
         };
-        let mut out = BTreeMap::new();
-        for path in paths {
-            if let Some(pixels) = self.resolve_app_icon(&path) {
-                out.insert(path, pixels);
+        let cache = self.icon_cache.borrow();
+        let mut pending = self.pending_icons.borrow_mut();
+        let failed = self.failed_icons.borrow();
+        for row in results {
+            let LauncherRow::App(app) = row else {
+                continue;
+            };
+            if cache.contains_key(&app.path)
+                || pending.contains(&app.path)
+                || failed.contains(&app.path)
+            {
+                continue;
+            }
+            if self.icon_tx.send(app.path.clone()).is_ok() {
+                pending.insert(app.path.clone());
             }
         }
-        out
     }
 
-    fn resolve_app_icon(&self, path: &str) -> Option<Pixels> {
-        let cached = self.icon_cache.borrow().get(path).cloned();
-        if let Some(pixels) = cached {
-            return Some(pixels);
+    fn store_rasterized_icon(&self, path: String, pixels: Option<Pixels>) {
+        self.pending_icons.borrow_mut().remove(&path);
+        match pixels {
+            Some(px) => {
+                let mut cache = self.icon_cache.borrow_mut();
+                while cache.len() >= MAX_ICON_CACHE {
+                    drop(cache.pop_first());
+                }
+                cache.insert(path, px);
+            }
+            None => {
+                self.failed_icons.borrow_mut().insert(path);
+            }
         }
-        let raster = self
-            .platform
-            .rasterize_app_icon(path, ICON_SIZE, ICON_SCALE)?;
-        let pixels = Pixels::from_rgba(raster.width, raster.height, raster.rgba);
-        let mut cache = self.icon_cache.borrow_mut();
-        while cache.len() >= MAX_ICON_CACHE {
-            drop(cache.pop_first());
-        }
-        cache.insert(path.to_owned(), pixels.clone());
-        Some(pixels)
     }
 
     fn refresh_context_on_open(&mut self, now_unix: u64) {
@@ -109,9 +116,11 @@ impl LauncherOverlayState {
     }
 
     fn start_fx_refresh(&mut self, now_unix: u64, handle: &OverlayHandle<Self>) {
+        let is_stale =
+            !self.fx_has_rates || now_unix.saturating_sub(self.fx_updated_unix) > FX_STALE_SECS;
         let fx_handle = handle.clone();
         self.fx_bridge
-            .refresh_if_stale(self.fx_path.clone(), now_unix, move |rates| {
+            .refresh_if_needed(self.fx_path.clone(), is_stale, now_unix, move |rates| {
                 fx_handle.update(move |s, tx| {
                     s.apply_fx_rates(rates);
                     tx.instant();
@@ -175,6 +184,8 @@ impl LauncherOverlayState {
     }
 
     fn apply_fx_rates(&mut self, rates: FxRates) {
+        self.fx_has_rates = !rates.rates.is_empty();
+        self.fx_updated_unix = rates.updated_unix;
         let now_unix = now_unix_secs();
         drop(
             self.machine
@@ -282,6 +293,8 @@ pub fn attach_launcher_overlay(
     let frecency = FrecencyStore::load(&frecency_path);
     let mut machine = LauncherMachine::new(Vec::new(), frecency);
     let cached_fx = FxRates::load(&fx_path);
+    let fx_has_rates = !cached_fx.rates.is_empty();
+    let fx_updated_unix = cached_fx.updated_unix;
     let now_unix = now_unix_secs();
     drop(machine.step(LauncherEvent::SetFxRates(cached_fx), now_unix));
     drop(machine.step(
@@ -290,6 +303,24 @@ pub fn attach_launcher_overlay(
     ));
 
     let handle_slot: Arc<OnceLock<OverlayHandle<LauncherOverlayState>>> = Arc::new(OnceLock::new());
+    let (icon_tx, icon_rx) = mpsc::channel::<String>();
+    let icon_platform = Arc::clone(&platform);
+    let icon_handle_slot = Arc::clone(&handle_slot);
+    spawn_background("gary-launcher-icons", move || {
+        while let Ok(path) = icon_rx.recv() {
+            let pixels = icon_platform
+                .rasterize_app_icon(&path, ICON_SIZE, ICON_SCALE)
+                .map(|r| Pixels::from_rgba(r.width, r.height, r.rgba));
+            if let Some(handle) = icon_handle_slot.get() {
+                handle.update(move |state, tx| {
+                    state.store_rasterized_icon(path, pixels);
+                    if state.machine.is_open() {
+                        tx.instant();
+                    }
+                });
+            }
+        }
+    });
     let activate_slot = Arc::clone(&handle_slot);
     let on_activate: ActivateRowFn = Arc::new(move |idx| {
         if let Some(handle) = activate_slot.get() {
@@ -338,7 +369,12 @@ pub fn attach_launcher_overlay(
         frecency_path,
         fx_path,
         fx_bridge: FxBridge::default(),
+        fx_has_rates,
+        fx_updated_unix,
         icon_cache: RefCell::new(BTreeMap::new()),
+        pending_icons: RefCell::new(BTreeSet::new()),
+        failed_icons: RefCell::new(BTreeSet::new()),
+        icon_tx,
         handle: Arc::clone(&handle_slot),
         on_activate,
     };
@@ -394,7 +430,8 @@ fn launcher_view(state: &LauncherOverlayState, cx: &mut rune::Cx<LauncherOverlay
     state
         .rendered_height
         .set((cx.window_size().1 - LAUNCHER_SHADOW_PAD * 2.0).max(SEARCH_BAR_HEIGHT));
-    let icons = state.resolve_visible_icons();
+    state.queue_missing_icons();
+    let icons = state.icon_cache.borrow();
     render_launcher_padded(
         state.machine.phase(),
         &state.tokens,

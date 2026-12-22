@@ -23,7 +23,6 @@ use crate::palette_file::write_palette_atomic;
 
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 const CLIENT_OUTBOUND_CAPACITY: usize = 64;
-const TICK_INTERVAL: Duration = Duration::from_millis(500);
 
 /// Runtime hooks implemented by the OS adapter (or a test double) for [`DaemonHandle`].
 pub trait DaemonEffectsSink: Send + Sync + 'static {
@@ -141,6 +140,7 @@ enum LoopCommand {
         request: BusRequest,
     },
     InjectEvent(DaemonEvent),
+    KeysConfigChanged,
     RefreshAfterWake,
     Shutdown,
 }
@@ -302,6 +302,7 @@ pub fn start_daemon_with_keys_path(
         .spawn(move || run_effects_worker(worker_sink, effects_rx))
         .map_err(|e| format!("failed to spawn garyd-effects thread: {e}"))?;
 
+    let keys_watch_tx = tx.clone();
     let loop_thread = thread::Builder::new()
         .name("garyd-core".to_owned())
         .spawn(move || {
@@ -309,6 +310,7 @@ pub fn start_daemon_with_keys_path(
                 initial_theme,
                 keys,
                 keys_path,
+                keys_watch_tx,
                 effects_tx,
                 worker_handle,
                 rx,
@@ -611,38 +613,41 @@ fn dispatch_effects(
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "imperative daemon runtime schedules periodic retry and keys.toml watch ticks"
-)]
-fn monotonic_now() -> std::time::Instant {
-    std::time::Instant::now()
-}
-
 fn run_event_loop(
     initial_theme: Theme,
     keys: KeysConfig,
     keys_path: Option<PathBuf>,
+    keys_watch_tx: mpsc::Sender<LoopCommand>,
     effects_tx: mpsc::Sender<EffectCommand>,
     worker_handle: JoinHandle<()>,
     rx: mpsc::Receiver<LoopCommand>,
 ) {
     let mut core = DaemonCore::new(initial_theme, keys);
     let mut clients: BTreeMap<ClientId, ClientOutbound> = BTreeMap::new();
-    let mut keys_watcher = keys_path.map(KeysWatcher::new);
+    let mut keys_watcher = keys_path.as_ref().map(|p| KeysWatcher::new(p.clone()));
+    let _keys_dir_watch = keys_path
+        .as_ref()
+        .and_then(|p| p.parent())
+        .filter(|d| !d.as_os_str().is_empty())
+        .and_then(|dir| {
+            gary_macos::kqueue_watch::spawn_dir_watch(
+                "garyd-keys-watch",
+                vec![dir.to_path_buf()],
+                move || {
+                    drop(keys_watch_tx.send(LoopCommand::KeysConfigChanged));
+                },
+            )
+        });
     let boot_fx = core.boot_effects();
     dispatch_effects(&mut core, boot_fx, &mut clients, &effects_tx);
 
-    let mut next_tick = monotonic_now() + TICK_INTERVAL;
-
-    loop {
-        let remaining = next_tick.saturating_duration_since(monotonic_now());
-        match rx.recv_timeout(remaining) {
-            Ok(LoopCommand::ClientConnected {
+    while let Ok(cmd) = rx.recv() {
+        match cmd {
+            LoopCommand::ClientConnected {
                 client,
                 name,
                 writer,
-            }) => {
+            } => {
                 let Some(outbound) = ClientOutbound::spawn(client, writer) else {
                     continue;
                 };
@@ -650,14 +655,14 @@ fn run_event_loop(
                 let fx = core.step(DaemonEvent::ClientConnected { client, name });
                 dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
             }
-            Ok(LoopCommand::ClientDisconnected { client }) => {
+            LoopCommand::ClientDisconnected { client } => {
                 if let Some(outbound) = clients.remove(&client) {
                     outbound.shutdown();
                     let fx = core.step(DaemonEvent::ClientDisconnected { client });
                     dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
                 }
             }
-            Ok(LoopCommand::ClientRequest { client, request }) => {
+            LoopCommand::ClientRequest { client, request } => {
                 let fx = match request {
                     BusRequest::Hello { .. } => Vec::new(),
                     BusRequest::Ping => vec![DaemonEffect::SendToClient {
@@ -689,34 +694,31 @@ fn run_event_loop(
                 };
                 dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
             }
-            Ok(LoopCommand::InjectEvent(event)) => {
+            LoopCommand::InjectEvent(event) => {
                 let fx = core.step(event);
                 dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
             }
-            Ok(LoopCommand::RefreshAfterWake) => {
+            LoopCommand::KeysConfigChanged => {
+                if let Some(watcher) = keys_watcher.as_mut()
+                    && let Some(config) = watcher.poll_update()
+                {
+                    let fx = core.step(DaemonEvent::LoadKeysConfig { config });
+                    dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
+                }
+            }
+            LoopCommand::RefreshAfterWake => {
                 drop(effects_tx.send(EffectCommand::RefreshAfterWake));
             }
-            Ok(LoopCommand::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            LoopCommand::Shutdown => {
                 for (_, outbound) in std::mem::take(&mut clients) {
                     outbound.shutdown();
                 }
                 break;
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-        }
-
-        if monotonic_now() >= next_tick {
-            next_tick = monotonic_now() + TICK_INTERVAL;
-            drop(effects_tx.send(EffectCommand::RetryTick));
-            if let Some(watcher) = keys_watcher.as_mut()
-                && let Some(config) = watcher.poll_update()
-            {
-                let fx = core.step(DaemonEvent::LoadKeysConfig { config });
-                dispatch_effects(&mut core, fx, &mut clients, &effects_tx);
-            }
         }
     }
 
+    drop(_keys_dir_watch);
     drop(effects_tx.send(EffectCommand::Shutdown));
     drop(effects_tx);
     drop(worker_handle.join());
