@@ -8,6 +8,7 @@ Gary (`Gary.app`, `com.sndrgrdn.gary`) is a macOS 27.3+ Apple Silicon desktop sh
 - Before naming a type, module, command, or doc term, read [`GLOSSARY.md`](GLOSSARY.md). Avoid every `_Avoid_` term.
 - Before changing `gary-core`, adding a state machine, or modifying a state machine, read and update [`docs/architecture/state-machines.md`](docs/architecture/state-machines.md) and the matching file under [`docs/architecture/`](docs/architecture/).
 - Before writing or reviewing user docs, read [`docs/README.md`](docs/README.md).
+- Before changing UI, Theme tokens, or Rune views, read [`DESIGN.md`](DESIGN.md).
 
 ## Build and run
 

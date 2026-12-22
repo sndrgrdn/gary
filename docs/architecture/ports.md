@@ -12,14 +12,14 @@ Only `crates/gary-macos` implements these traits against macOS 27.3 Apple Silico
 - Displays, window Z-levels, brightness, System Menu Bar visibility, and Dock auto-hide and edge reservation.
 - Symbol and application icon rasterization, wallpaper sampling and switching, display wallpaper sync, thumbnail caching, and memory trimming.
 - Installed applications, activation, Finder reveal, focus restoration, plain-text clipboard, local UTC offset, diagnostics, battery, and Focus snapshots.
-- Audio volume, mute, default devices, AirPlay targets, now-playing metadata, playback controls, and seeking.
+- Audio volume, mute, default devices, system equalizer DSP, AirPlay targets, now-playing metadata, playback controls, and seeking.
 - Hyper Key taps, global Hotkey interception, Media Key claims, power actions, Stay Awake assertions, push capability wakes, Panel open state, and directory watching.
 - Wi-Fi power, scanning, joining, forgetting, and Location requests.
 - Bluetooth power, device control, pairing, ref-counted discovery, access requests, and Plugin resource cleanup.
 
 ## `PermissionsPort` boundary
 
-`PermissionsPort` isolates macOS privacy grants from Plugin manifests and `gary-core`. It checks, requests, and opens System Settings for the app-level grants enumerated in `Permission::ALL` (`Accessibility`, `Automation`, `Bluetooth`, and `Location`).
+`PermissionsPort` isolates macOS privacy grants from Plugin manifests and `gary-core`. It checks, requests, and opens System Settings for the app-level grants enumerated in `Permission::ALL` (`Accessibility`, `AudioCapture`, `Automation`, `Bluetooth`, and `Location`).
 
 ## Testing boundary
 

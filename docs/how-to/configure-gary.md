@@ -81,6 +81,7 @@ The Daemon (`garyd`) reads `~/.config/gary/keys.toml`. Changes apply to global H
 	"cmd+space" = { emit = "gary-launcher:toggle" }
 	"hyper+t" = { emit = "gary-theme:toggle" }
 	"hyper+shift+t" = { emit = "gary-theme:next-wallpaper" }
+	"hyper+e" = { emit = "gary-equalizer:toggle" }
 	"hyper+return" = { activate = "com.apple.Terminal" }
 	```
 
@@ -143,7 +144,7 @@ Gary reads color tokens from `~/.config/gary/palette.toml` and layout styling fr
 	}
 	```
 
-	Valid values for `bar.background` are `"solid"`, `"glassy"`, and `"none"`.
+	Valid values for `bar.background` are `"solid"`, `"glassy"`, and `"none"`. In `"glassy"` mode, Gary clamps `bar.glassyAlpha` to `0.0` through `0.35` over the native backdrop layer and adjusts Menu Bar text contrast automatically for dark and light Themes.
 
 3. Reload the running Shell:
 

@@ -4,7 +4,7 @@
 
 > meow.
 
-Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on [Rune](https://github.com/anomalyco/rune). It combines compiled-in Plugins, the **Launcher** and **Theme Picker** Gary Apps, and the `garyd` Daemon.
+Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on [Rune](https://github.com/anomalyco/rune). It combines compiled-in Plugins, the **Launcher**, **Theme Picker**, and **Equalizer** Gary Apps, and the `garyd` Daemon.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/sndrgrdn/gary/main/scripts/install.sh | sh
@@ -22,6 +22,7 @@ Gary also attaches Gary Apps and runs a background Daemon:
 
 - **Launcher** (`gary-launcher`): application search, math evaluation, conversions, frecency ranking, and system commands.
 - **Theme Picker** (`gary-theme`): cover-flow Theme switcher with cached thumbnails, live preview, and wallpaper cycling.
+- **Equalizer** (`gary-equalizer`): system-wide audio equalizer with measurement-derived presets, 10-band graphic and parametric modes, per-output auto-switching, and AutoEQ import.
 - **Daemon** (`garyd`): headless process managing the Hyper Key, global Hotkeys, Reserved Menu Bar Space, and live Theme bus.
 
 ## Screenshots

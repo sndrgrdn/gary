@@ -39,6 +39,7 @@ Unless you pass global path flags, Gary uses these paths:
 | `~/.config/gary/theme.json` | Shell | Color expressions, font, spacing, radii, and Menu Bar styling. |
 | `~/.config/gary/palette.toml` | Shell | Base hex color tokens and optional `mode`. |
 | `~/.config/gary/insets.json` | Shell | Published Reserved Menu Bar Space per Display. |
+| `~/.config/gary/equalizer.json` | Shell | Per-output Equalizer profiles, active mode, and imported custom presets. |
 | `~/Library/Application Support/Gary/system-restore.json` | Shell | Saved System Menu Bar and Dock auto-hide state for crash recovery. |
 | `~/Library/Logs/gary.log` | Shell | Runtime log output. |
 | `$TMPDIR/gary.sock` | Shell | Exclusive Shell IPC Unix domain socket. |
@@ -93,7 +94,7 @@ Built-in default tokens are `background`, `foreground`, `accent`, `good`, `warn`
 | `font` | object | `family`, `size`, and `title`. |
 | `spacing` | object | `item`, `section`, and `panel`. |
 | `radius` | object | `item` and `panel`. |
-| `bar` | object | `height`, `paddingX`, `background` (`"solid"`, `"glassy"`, or `"none"`), and `glassyAlpha`. |
+| `bar` | object | `height`, `paddingX`, `background` (`"solid"`, `"glassy"`, or `"none"`), and `glassyAlpha` (clamped to `0.0` through `0.35` in glassy mode). |
 
 ## Compiled-in Plugins
 
@@ -101,7 +102,7 @@ Run `gary plugin list` for the authoritative list of compiled-in Plugins in your
 
 | Plugin ID | Presence | Role |
 | --- | --- | --- |
-| `gary.audio` | `MenuBarItemWithPanel` | Volume Menu Bar Item and audio routing Panel. |
+| `gary.audio` | `MenuBarItemWithPanel` | Volume Menu Bar Item and audio routing Panel with output-aware quick EQ controls. |
 | `gary.bluetooth` | `MenuBarItemWithPanel` | Bluetooth status icon and device control Panel. |
 | `gary.clock` | `MenuBarItemWithPanel` | Date and time Menu Bar Item with monthly calendar Panel. |
 | `gary.indicators` | `MenuBarItem` | Transient Menu Bar Items for Focus, microphone use, and Stay Awake. |
@@ -122,4 +123,5 @@ Gary attaches Gary Apps to the Shell and runs a background Daemon:
 | --- | --- | --- | --- |
 | Launcher | `gary-launcher` | `gary-launcher:toggle` | App search, math evaluation, unit and currency conversions, frecency ranking, and system commands. |
 | Theme Picker | `gary-theme` | `gary-theme:toggle`, `gary-theme:next-wallpaper` | Cover-flow Theme switcher with cached thumbnails, live preview, and wallpaper cycling. |
+| Equalizer | `gary-equalizer` | `gary-equalizer:toggle`, `gary-equalizer:open`, `gary-equalizer:bypass`, `gary-equalizer:preset:<id>`, `gary-equalizer:bass:<db>` | System-wide audio equalizer with measurement-derived presets, 10-band graphic and parametric modes, per-output profiles, and AutoEQ import. |
 | Daemon | `garyd` | None | Headless process owning the Hyper Key, global Hotkeys, Reserved Menu Bar Space, and live Theme bus. |

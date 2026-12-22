@@ -1,6 +1,6 @@
 # Gary documentation
 
-Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on Rune. It combines a background Daemon (`garyd`), a Menu Bar with compiled-in Plugins, and Gary Apps (**Launcher** and **Theme Picker**).
+Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on Rune. It combines a background Daemon (`garyd`), a Menu Bar with compiled-in Plugins, and Gary Apps (**Launcher**, **Theme Picker**, and **Equalizer**).
 
 This index groups documentation by purpose. Each page serves one role and links to related pages.
 
@@ -30,6 +30,7 @@ Look up flags, schemas, crates, events, state machines, and trait contracts:
 - [Host wiring](architecture/wiring.md): process startup, IPC, `TopicFeedScheduler`, and Surface attachment in `gary` and `gary-shell`.
 - [RFC index](rfcs/INDEX.md): generated index of enforced domain rules and decisions.
 - [Glossary](../GLOSSARY.md): canonical project vocabulary and avoided terms.
+- [Design system](../DESIGN.md): Tinted Glass tokens, typography, layout metrics, materials, motion, and component rules.
 
 ## Explanation
 

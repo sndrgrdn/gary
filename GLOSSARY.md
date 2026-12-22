@@ -47,7 +47,7 @@ A host action a Plugin declares it can invoke (such as controlling audio or scan
 _Avoid_: Privilege, scope, host API
 
 **Permission**:
-A macOS privacy grant (such as Accessibility, Automation, Bluetooth, or Location) that you approve in System Settings.
+A macOS privacy grant (such as Accessibility, Audio Capture, Automation, Bluetooth, or Location) that you approve in System Settings.
 _Avoid_: Capability, entitlement
 
 ## Plugins and surfaces
@@ -81,5 +81,5 @@ A transient floating on-screen indicator triggered by a Media Key or system even
 _Avoid_: HUD, banner, popup
 
 **Gary App**:
-An interactive desktop application (such as **Launcher** or **Theme Picker**) that opens on demand as its own window and never lives in the Menu Bar.
+An interactive desktop application (such as **Launcher**, **Theme Picker**, or **Equalizer**) that opens on demand as its own window and never lives in the Menu Bar.
 _Avoid_: Overlay, widget, tool

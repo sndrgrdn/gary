@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+### Upgrading
+
+- Grant the new Audio Capture (`audio-capture`) Permission if you plan to use the system-wide Equalizer. Run `gary permissions grant audio-capture` or approve Gary in **System Settings > Privacy & Security > System Audio Recording Only**.
+- Bind `gary-equalizer:toggle` in `~/.config/gary/keys.toml` if you want a global Hotkey for **Equalizer**. You can also open **Equalizer** from **Launcher** or from the `gary.audio` Panel.
+
+### Equalizer
+
+- Added the native **Equalizer** Gary App (`gary-equalizer:toggle`) powered by a Core Audio Process Tap DSP pipeline with a `-1 dBFS` output limiter.
+- Added measurement-derived presets for headphones, MacBook speakers, Studio Display, and general listening, plus a filter toggle between presets matching the active output and all presets.
+- Added 10-band ISO graphic sliders, interactive parametric filter nodes with live frequency-response curves, A/B comparison, and EqualizerAPO or AutoEQ text import and export.
+- Saved Equalizer profiles per audio output device in `~/.config/gary/equalizer.json` and switched active profiles automatically when your macOS output device changes.
+- Added output-aware quick EQ controls and an **Equalizer** button inside the `gary.audio` Panel, and added an **Equalizer** command to **Launcher**.
+
+### Menu Bar and Themes
+
+- Switched the glassy Menu Bar (`bar.background = "glassy"`) to a native macOS backdrop material (`CABackdropLayer`, falling back to `UnderWindowBackground`) with translucent theme tinting clamped to `0.0` through `0.35` across both dark and light Themes.
+- Synced macOS application appearance to the active or previewed Theme mode so Menu Bar and Panel materials match light and dark Themes.
+- Enforced deterministic WCAG AA contrast for Menu Bar labels, secondary metadata, muted text, and status icons across all light and dark Themes.
+
+### Fixes
+
+- Switching Theme Picker presets now writes `bar.glassyAlpha` in `~/.config/gary/theme.json` instead of the legacy `background-alpha` key and keeps `bar` fields merged without losing unrelated settings.
+- Preset selection and bypass toggles in **Equalizer** and the `gary.audio` Panel now update the UI immediately while DSP and disk writes coalesce off the UI thread.
+- Updated the Homebrew cask description and minimum macOS requirement to match macOS 27.3 on Apple Silicon.
+
 ## 0.10.0
 
 ### Upgrading
