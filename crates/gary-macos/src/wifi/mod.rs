@@ -1,26 +1,23 @@
 #![allow(unsafe_code)]
 
 //! Native macOS CoreWLAN (`CWWiFiClient`, `CWInterface`, `CWNetwork`) and CoreLocation
-//! (`CLLocationManager`) Wi-Fi adapter.
+//! (`CLLocationManager`) Wi-Fi adapter with push-driven background event monitoring.
 //!
 //! Dynamically loads `CoreWLAN.framework` and `CoreLocation.framework` once via `OnceLock` +
 //! `dlopen`, keeping all Objective-C handles internal and exposing pure [`WifiSnapshot`] and
 //! [`WifiNetwork`] DTOs.
 
-use std::collections::{BTreeSet, VecDeque};
-use std::ffi::c_void;
+use std::collections::BTreeSet;
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock};
 
-use gary_types::{WifiNetwork, WifiSnapshot};
+use gary_types::{CapabilityName, WifiNetwork, WifiSnapshot};
 use objc2::msg_send;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool};
-use objc2_core_foundation::{
-    CFRetained, CFRunLoop, CFRunLoopSource, CFRunLoopSourceContext, kCFRunLoopCommonModes,
-};
 use objc2_foundation::{NSArray, NSString};
+
+mod worker;
 
 const CORE_WLAN_PATH: &str = "/System/Library/Frameworks/CoreWLAN.framework/CoreWLAN";
 const CORE_LOCATION_PATH: &str = "/System/Library/Frameworks/CoreLocation.framework/CoreLocation";
@@ -33,30 +30,7 @@ const CW_SECURITY_NONE: isize = 0;
 static CORE_WLAN_LOADED: OnceLock<bool> = OnceLock::new();
 static CORE_LOCATION_LOADED: OnceLock<bool> = OnceLock::new();
 static LATEST_SCAN: Mutex<Option<Vec<WifiNetwork>>> = Mutex::new(None);
-enum LocationCmd {
-    AuthorizationStatus(mpsc::SyncSender<i32>),
-    RequestWhenInUse(mpsc::SyncSender<Result<(), String>>),
-}
-
-struct LocationWorker {
-    queue: Arc<Mutex<VecDeque<LocationCmd>>>,
-    runloop: CFRetained<CFRunLoop>,
-    source: CFRetained<CFRunLoopSource>,
-}
-
-// SAFETY: `CFRetain`/`CFRelease`, `CFRunLoopSourceSignal`, and `CFRunLoopWakeUp` are thread-safe
-// on retained CoreFoundation handles; `queue` is synchronized with a `Mutex`.
-unsafe impl Send for LocationWorker {}
-// SAFETY: `queue` is guarded by a `Mutex`; callers only invoke thread-safe CoreFoundation signal
-// and wake-up operations on `source` and `runloop`.
-unsafe impl Sync for LocationWorker {}
-
-struct LocationCallbackCtx {
-    queue: Arc<Mutex<VecDeque<LocationCmd>>>,
-    manager: Retained<AnyObject>,
-}
-
-static LOCATION_WORKER: OnceLock<Option<LocationWorker>> = OnceLock::new();
+static LATEST_SNAPSHOT: Mutex<Option<WifiSnapshot>> = Mutex::new(None);
 
 #[derive(Debug, Clone, PartialEq)]
 struct InterfaceReading {
@@ -74,136 +48,18 @@ fn ensure_framework_loaded(slot: &OnceLock<bool>, path: &str) -> bool {
     *slot.get_or_init(|| !crate::spi::dlopen_framework(path).is_null())
 }
 
-fn cw_wifi_client_class() -> Option<&'static AnyClass> {
+pub(super) fn cw_wifi_client_class() -> Option<&'static AnyClass> {
     if !ensure_framework_loaded(&CORE_WLAN_LOADED, CORE_WLAN_PATH) {
         return None;
     }
     AnyClass::get(c"CWWiFiClient")
 }
 
-fn cl_location_manager_class() -> Option<&'static AnyClass> {
+pub(super) fn cl_location_manager_class() -> Option<&'static AnyClass> {
     if !ensure_framework_loaded(&CORE_LOCATION_LOADED, CORE_LOCATION_PATH) {
         return None;
     }
     AnyClass::get(c"CLLocationManager")
-}
-
-unsafe extern "C-unwind" fn location_source_perform(info: *mut c_void) {
-    if info.is_null() {
-        return;
-    }
-    // SAFETY: `info` points to `LocationCallbackCtx` kept alive on the `gary-location` thread
-    // until after the source is removed and invalidated.
-    let ctx = unsafe { &*(info.cast::<LocationCallbackCtx>()) };
-    let pending = {
-        let mut guard = ctx.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut *guard)
-    };
-    for cmd in pending {
-        match cmd {
-            LocationCmd::AuthorizationStatus(reply) => {
-                let status: i32 = autoreleasepool(|_| {
-                    // SAFETY: `ctx.manager` is a live `CLLocationManager` owned by this thread;
-                    // `-authorizationStatus` (macOS 11+) returns `CLAuthorizationStatus` (`int`).
-                    unsafe { msg_send![&*ctx.manager, authorizationStatus] }
-                });
-                let _ignored = reply.send(status);
-            }
-            LocationCmd::RequestWhenInUse(reply) => {
-                autoreleasepool(|_| {
-                    // SAFETY: `ctx.manager` is a live `CLLocationManager` owned by this CFRunLoop
-                    // thread.
-                    let (): () = unsafe { msg_send![&*ctx.manager, requestWhenInUseAuthorization] };
-                });
-                drop(reply.send(Ok(())));
-            }
-        }
-    }
-}
-
-fn spawn_location_worker() -> Option<LocationWorker> {
-    let (ready_tx, ready_rx) = mpsc::sync_channel::<Option<LocationWorker>>(1);
-    std::thread::Builder::new()
-        .name("gary-location".to_owned())
-        .spawn(move || {
-            let Some(manager) = autoreleasepool(|_| -> Option<Retained<AnyObject>> {
-                let cls = cl_location_manager_class()?;
-                // SAFETY: Standard `[[CLLocationManager alloc] init]` via `+new` on this
-                // CFRunLoop thread.
-                let mgr: Option<Retained<AnyObject>> = unsafe { msg_send![cls, new] };
-                mgr
-            }) else {
-                drop(ready_tx.send(None));
-                return;
-            };
-            let Some(runloop) = CFRunLoop::current() else {
-                autoreleasepool(|_| drop(manager));
-                drop(ready_tx.send(None));
-                return;
-            };
-            let queue = Arc::new(Mutex::new(VecDeque::new()));
-            let callback_ctx = Box::new(LocationCallbackCtx {
-                queue: Arc::clone(&queue),
-                manager,
-            });
-            let mut src_ctx = CFRunLoopSourceContext {
-                version: 0,
-                info: (&raw const *callback_ctx).cast_mut().cast::<c_void>(),
-                retain: None,
-                release: None,
-                copyDescription: None,
-                equal: None,
-                hash: None,
-                schedule: None,
-                cancel: None,
-                perform: Some(location_source_perform),
-            };
-            // SAFETY: `callback_ctx` outlives `source`, which is removed and invalidated on this
-            // thread before `callback_ctx` is dropped.
-            let Some(source) = (unsafe { CFRunLoopSource::new(None, 0, &mut src_ctx) }) else {
-                autoreleasepool(|_| drop(callback_ctx));
-                drop(ready_tx.send(None));
-                return;
-            };
-            // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
-            unsafe { runloop.add_source(Some(&source), kCFRunLoopCommonModes) };
-            drop(ready_tx.send(Some(LocationWorker {
-                queue,
-                runloop: runloop.clone(),
-                source: source.clone(),
-            })));
-            CFRunLoop::run();
-            // SAFETY: `kCFRunLoopCommonModes` is a valid system constant CFString.
-            unsafe { runloop.remove_source(Some(&source), kCFRunLoopCommonModes) };
-            source.invalidate();
-            drop(source);
-            autoreleasepool(|_| drop(callback_ctx));
-        })
-        .ok()?;
-    ready_rx.recv().ok().flatten()
-}
-
-fn send_location_cmd<T>(
-    make_cmd: impl FnOnce(mpsc::SyncSender<T>) -> LocationCmd,
-) -> Result<T, String> {
-    let worker = LOCATION_WORKER.get_or_init(spawn_location_worker);
-    let worker = worker
-        .as_ref()
-        .ok_or_else(|| "failed to start Location worker".to_owned())?;
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    {
-        let mut guard = worker.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        guard.push_back(make_cmd(reply_tx));
-    }
-    worker.source.signal();
-    worker.runloop.wake_up();
-    reply_rx
-        .recv()
-        .map_err(|_| "Location worker stopped".to_owned())
-}
-
-fn request_location_in_use() -> Result<(), String> {
-    send_location_cmd(LocationCmd::RequestWhenInUse)?
 }
 
 fn map_location_status(raw: i32) -> &'static str {
@@ -216,10 +72,7 @@ fn map_location_status(raw: i32) -> &'static str {
 }
 
 fn location_authorization_status() -> &'static str {
-    if cl_location_manager_class().is_none() {
-        return "notDetermined";
-    }
-    send_location_cmd(LocationCmd::AuthorizationStatus).map_or("notDetermined", map_location_status)
+    map_location_status(worker::cached_location_status_raw())
 }
 
 fn clean_wifi_string(raw: Option<&str>) -> Option<String> {
@@ -387,6 +240,36 @@ fn build_snapshot(
     }
 }
 
+pub(super) fn read_snapshot_native() -> WifiSnapshot {
+    autoreleasepool(|_| {
+        let location = location_authorization_status();
+        let reading = wifi_interface().ok().map(|iface| read_interface(&iface));
+        let cached = reading.as_ref().and_then(|_| latest_scan_get());
+        build_snapshot(reading, location, cached)
+    })
+}
+
+pub(super) fn publish_snapshot_if_changed(next: WifiSnapshot) {
+    let changed = {
+        let lock = LATEST_SNAPSHOT.lock();
+        if let Ok(mut guard) = lock {
+            if guard.as_ref() == Some(&next) {
+                false
+            } else {
+                let prev = guard.replace(next);
+                drop(guard);
+                drop(prev);
+                true
+            }
+        } else {
+            false
+        }
+    };
+    if changed {
+        crate::feed_wake::notify(CapabilityName::WiFi);
+    }
+}
+
 fn dedupe_and_sort_networks(mut networks: Vec<WifiNetwork>) -> Vec<WifiNetwork> {
     networks.sort_by(|a, b| {
         b.rssi
@@ -509,21 +392,33 @@ fn scan_raw_networks(iface: &AnyObject) -> Result<Retained<NSArray<AnyObject>>, 
     Ok(objects.unwrap_or_default())
 }
 
-/// Reads the current macOS Wi-Fi interface state, Location authorization status, and latest cached
-/// scan networks via CoreWLAN and CoreLocation.
+/// Starts the background CoreWLAN/CoreLocation event worker once (`0 Hz` idle).
+pub(crate) fn ensure_listener() {
+    worker::ensure_started();
+}
+
+/// Toggles the `2s` off-main-thread RSSI/noise refresh timer while the Wi-Fi panel is open.
+pub(crate) fn on_panel_open(open: bool) {
+    worker::set_panel_open(open);
+}
+
+/// Returns the latest cached macOS Wi-Fi snapshot without blocking on CoreWLAN XPC.
 #[must_use]
 pub fn wifi_snapshot() -> WifiSnapshot {
-    autoreleasepool(|_| {
-        let location = location_authorization_status();
-        let reading = wifi_interface().ok().map(|iface| read_interface(&iface));
-        let cached = reading.as_ref().and_then(|_| latest_scan_get());
-        build_snapshot(reading, location, cached)
-    })
+    let cached = {
+        let guard = LATEST_SNAPSHOT.lock();
+        guard.ok().and_then(|slot| slot.clone())
+    };
+    if let Some(snap) = cached {
+        return snap;
+    }
+    worker::request_refresh();
+    build_snapshot(None, location_authorization_status(), None)
 }
 
 /// Turns the default Wi-Fi interface power on or off via `-[CWInterface setPower:error:]`.
 pub fn wifi_set_power(enabled: bool) -> Result<(), String> {
-    autoreleasepool(|_| {
+    let result = autoreleasepool(|_| {
         let iface = wifi_interface()?;
         let mut err: *mut AnyObject = std::ptr::null_mut();
         // SAFETY: `-[CWInterface setPower:error:]` takes `BOOL` and autoreleased `NSError **`.
@@ -537,13 +432,17 @@ pub fn wifi_set_power(enabled: bool) -> Result<(), String> {
             let state = if enabled { "on" } else { "off" };
             Err(format!("cannot turn Wi-Fi {state}: {desc}"))
         }
-    })
+    });
+    if result.is_ok() {
+        worker::request_refresh();
+    }
+    result
 }
 
 /// Scans for nearby Wi-Fi networks, deduplicates and sorts descending by RSSI, marks known
 /// profiles from `CWConfiguration.networkProfiles`, and caches the result for [`wifi_snapshot`].
 pub fn wifi_scan() -> Result<Vec<WifiNetwork>, String> {
-    autoreleasepool(|_| {
+    let result = autoreleasepool(|_| {
         let iface = wifi_interface()?;
         let known = known_networks(&iface);
         let objects = scan_raw_networks(&iface)?;
@@ -554,13 +453,17 @@ pub fn wifi_scan() -> Result<Vec<WifiNetwork>, String> {
         let sorted = dedupe_and_sort_networks(found);
         latest_scan_store(&sorted);
         Ok(sorted)
-    })
+    });
+    if result.is_ok() {
+        worker::request_refresh();
+    }
+    result
 }
 
 /// Scans for `ssid` and associates the default Wi-Fi interface with the strongest matching AP.
 pub fn wifi_join(ssid: &str, password: Option<&str>) -> Result<String, String> {
     validate_ssid(ssid)?;
-    autoreleasepool(|_| {
+    let result = autoreleasepool(|_| {
         let iface = wifi_interface()?;
         let objects = scan_raw_networks(&iface)?;
         let total = objects.count();
@@ -611,14 +514,18 @@ pub fn wifi_join(ssid: &str, password: Option<&str>) -> Result<String, String> {
             let desc = unsafe { error_description(err) };
             Err(format!("cannot join {ssid}: {desc}"))
         }
-    })
+    });
+    if result.is_ok() {
+        worker::request_refresh();
+    }
+    result
 }
 
 /// Forgets a known Wi-Fi network via `/usr/sbin/networksetup -removepreferredwirelessnetwork`
 /// and clears its `known` flag in the cached scan results.
 pub fn wifi_forget(ssid: &str) -> Result<String, String> {
     validate_ssid(ssid)?;
-    autoreleasepool(|_| {
+    let result = autoreleasepool(|_| {
         let iface = wifi_interface()?;
         // SAFETY: `-[CWInterface interfaceName]` returns nullable `NSString *`.
         let raw_name: Option<Retained<NSString>> = unsafe { msg_send![&*iface, interfaceName] };
@@ -643,11 +550,16 @@ pub fn wifi_forget(ssid: &str) -> Result<String, String> {
 
         latest_scan_forget(ssid);
         Ok("forgotten".to_owned())
-    })
+    });
+    if result.is_ok() {
+        worker::request_refresh();
+    }
+    result
 }
 
 /// Requests macOS Location Services permission so CoreWLAN exposes Wi-Fi SSIDs and BSSIDs.
 pub fn wifi_request_location() -> Result<String, String> {
+    ensure_listener();
     autoreleasepool(|_| {
         if cl_location_manager_class().is_none() {
             return Err("CoreLocation framework unavailable".to_owned());
@@ -670,7 +582,7 @@ pub fn wifi_request_location() -> Result<String, String> {
                 )
             }
             _ => {
-                request_location_in_use()?;
+                worker::request_location_in_use()?;
                 Ok("macOS shows its Location prompt for Gary. Choose Allow.".to_owned())
             }
         }

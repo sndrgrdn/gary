@@ -18,6 +18,8 @@ pub(crate) const fn push_capabilities() -> u32 {
         | CapabilityName::Focus.bit()
         | CapabilityName::Audio.bit()
         | CapabilityName::Brightness.bit()
+        | CapabilityName::WiFi.bit()
+        | CapabilityName::Bluetooth.bit()
 }
 
 /// Installs or clears the host push-wake callback, registering native listeners once on install.
@@ -38,6 +40,8 @@ pub(crate) fn set_feed_wake(wake: Option<FeedWakeFn>) {
             crate::audio::ensure_listener();
             crate::telemetry::ensure_focus_watcher();
             crate::telemetry::ensure_clock_observers();
+            crate::wifi::ensure_listener();
+            crate::bluetooth::ensure_listener();
         });
     }
 }
@@ -60,6 +64,11 @@ pub(crate) fn set_panel_open(cap: CapabilityName, open: bool) {
         PANEL_OPEN_BITS.fetch_or(bit, Ordering::Release);
     } else {
         PANEL_OPEN_BITS.fetch_and(!bit, Ordering::Release);
+    }
+    match cap {
+        CapabilityName::WiFi => crate::wifi::on_panel_open(open),
+        CapabilityName::Bluetooth => crate::bluetooth::on_panel_open(open),
+        _ => {}
     }
 }
 

@@ -389,6 +389,11 @@ fn watch_focus_dir(dir: &Path) {
             )
         };
         if reg < 0 {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "background focus watcher backs off if kevent registration fails"
+            )]
+            std::thread::sleep(std::time::Duration::from_secs(5));
             continue;
         }
         let mut event = std::mem::MaybeUninit::<libc::kevent>::zeroed();

@@ -1,35 +1,34 @@
 #![allow(unsafe_code)]
 
-//! Asynchronous `IOBluetooth` connection, pairing, inquiry discovery, and permission access ops.
-//!
-//! Every Objective-C handle and run-loop-affine delegate lives exclusively on the dedicated
-//! `gary-bluetooth` worker thread. Callers communicate with pure-Rust commands and replies.
+//! Asynchronous `IOBluetooth` connection, pairing, inquiry discovery, permission access, and
+//! push-notification observer wiring executed on the dedicated `gary-bluetooth` worker thread.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
-use gary_types::BluetoothSnapshot;
-use objc2::rc::{Retained, autoreleasepool};
+use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
 use objc2::{ClassType, msg_send, sel};
-use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
+use objc2_core_foundation::{CFRetained, CFRunLoop, CFRunLoopTimer};
 use objc2_foundation::NSString;
 
 use crate::spi::has_bluetooth_usage_description;
 
 use super::lifecycle::{PendingEffect, PendingEvent, PendingPhase, advance_phase};
+use super::observers::{ensure_bt_observers, on_bt_device_connected, on_bt_device_disconnected};
+use super::worker::{reconcile_deadline_timer, request, send_signal};
 use super::{
-    DiscoveryHolders, bt_frameworks, controller_power_state, current_permission, record_device,
-    refuse_pairing_message, snapshot_native,
+    DiscoveryHolders, bt_frameworks, controller_power_state, current_permission,
+    publish_snapshot_if_changed, record_device, refuse_pairing_message, snapshot_native,
 };
 
 const IO_OK: i32 = 0;
 
-type Obj = *mut AnyObject;
+pub(super) type Obj = *mut AnyObject;
 
 struct PendingOp {
     label: String,
@@ -57,10 +56,16 @@ struct DiscoveryRuntime {
     delegate: Option<Retained<AnyObject>>,
 }
 
-struct Runtime {
+pub(super) struct Runtime {
     discovery: DiscoveryRuntime,
     pending: BTreeMap<u64, PendingOp>,
     access: Option<(Retained<AnyObject>, Retained<AnyObject>)>,
+    pub(super) observer_delegate: Option<Retained<AnyObject>>,
+    pub(super) connect_note: Option<Retained<AnyObject>>,
+    pub(super) disconnect_notes: BTreeMap<String, Retained<AnyObject>>,
+    pub(super) power_observers_registered: bool,
+    pub(super) runloop: Option<CFRetained<CFRunLoop>>,
+    pub(super) deadline_timer: Option<CFRetained<CFRunLoopTimer>>,
     retired: Vec<Retained<AnyObject>>,
 }
 
@@ -68,14 +73,26 @@ thread_local! {
     static RUNTIME: RefCell<Option<Runtime>> = const { RefCell::new(None) };
 }
 
-fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> Option<R> {
+pub(super) fn install_runtime(rt: Runtime) {
+    RUNTIME.with(|cell| {
+        *cell.borrow_mut() = Some(rt);
+    });
+}
+
+pub(super) fn take_runtime() {
+    RUNTIME.with(|cell| {
+        *cell.borrow_mut() = None;
+    });
+}
+
+pub(super) fn with_runtime<R>(f: impl FnOnce(&mut Runtime) -> R) -> Option<R> {
     RUNTIME.with(|cell| {
         let mut guard = cell.try_borrow_mut().ok()?;
         guard.as_mut().map(f)
     })
 }
 
-enum Command {
+pub(super) enum Command {
     Connect {
         address: String,
         reply: SyncSender<Result<String, String>>,
@@ -96,53 +113,30 @@ enum Command {
     RequestAccess {
         reply: SyncSender<Result<String, String>>,
     },
-    Snapshot {
-        reply: SyncSender<BluetoothSnapshot>,
-    },
     SetPower {
         enabled: bool,
         reply: SyncSender<bool>,
     },
 }
 
-enum Signal {
+pub(super) enum Signal {
     Command(Command),
     CoreBluetoothStateChanged,
+    RefreshSnapshot,
 }
 
-static WORKER: OnceLock<Option<Sender<Signal>>> = OnceLock::new();
 static NEXT_OP_ID: AtomicU64 = AtomicU64::new(1);
-
-fn worker_sender() -> Option<&'static Sender<Signal>> {
-    WORKER
-        .get_or_init(|| {
-            let (tx, rx) = mpsc::channel::<Signal>();
-            std::thread::Builder::new()
-                .name("gary-bluetooth".to_owned())
-                .spawn(move || worker_main(rx))
-                .ok()
-                .map(|_| tx)
-        })
-        .as_ref()
-}
-
-fn request<T>(make: impl FnOnce(SyncSender<T>) -> Command) -> Option<T> {
-    let sender = worker_sender()?;
-    let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-    sender.send(Signal::Command(make(reply_tx))).ok()?;
-    reply_rx.recv().ok()
-}
 
 #[expect(
     clippy::disallowed_methods,
     reason = "Bluetooth worker enforces bounded async operation deadlines"
 )]
-fn now() -> Instant {
+pub(super) fn now() -> Instant {
     Instant::now()
 }
 
 impl Runtime {
-    fn new() -> Self {
+    pub(super) fn new(runloop: CFRetained<CFRunLoop>) -> Self {
         Self {
             discovery: DiscoveryRuntime {
                 holders: DiscoveryHolders::new(),
@@ -151,6 +145,12 @@ impl Runtime {
             },
             pending: BTreeMap::new(),
             access: None,
+            observer_delegate: None,
+            connect_note: None,
+            disconnect_notes: BTreeMap::new(),
+            power_observers_registered: false,
+            runloop: Some(runloop),
+            deadline_timer: None,
             retired: Vec::new(),
         }
     }
@@ -159,7 +159,7 @@ impl Runtime {
         self.retired.push(object);
     }
 
-    fn drain_retired(&mut self) {
+    pub(super) fn drain_retired(&mut self) {
         self.retired.clear();
     }
 
@@ -173,15 +173,15 @@ impl Runtime {
         }
     }
 
-    fn has_active_work(&self) -> bool {
-        self.discovery.inquiry.is_some()
-            || self
-                .pending
-                .values()
-                .any(|op| op.phase == PendingPhase::Active)
+    pub(super) fn earliest_active_deadline(&self) -> Option<Instant> {
+        self.pending
+            .values()
+            .filter(|op| op.phase == PendingPhase::Active)
+            .map(|op| op.deadline)
+            .min()
     }
 
-    fn expire_pending(&mut self) {
+    pub(super) fn expire_pending(&mut self) {
         let now = now();
         let expired: Vec<u64> = self
             .pending
@@ -212,13 +212,28 @@ impl Runtime {
     }
 }
 
-fn handle_signal(signal: Signal) {
+pub(super) fn refresh_snapshot(rt: &mut Runtime) {
+    let snap = snapshot_native(&mut rt.discovery.holders, rt.discovery.inquiry.as_deref());
+    publish_snapshot_if_changed(snap);
+}
+
+pub(super) fn handle_signal(signal: Signal) {
     match signal {
         Signal::Command(command) => {
             let _ = with_runtime(|rt| handle_command(rt, command));
         }
         Signal::CoreBluetoothStateChanged => {
-            let _ = with_runtime(resume_inquiry_if_needed);
+            let _ = with_runtime(|rt| {
+                ensure_bt_observers(rt);
+                resume_inquiry_if_needed(rt);
+                refresh_snapshot(rt);
+            });
+        }
+        Signal::RefreshSnapshot => {
+            let _ = with_runtime(|rt| {
+                ensure_bt_observers(rt);
+                refresh_snapshot(rt);
+            });
         }
     }
 }
@@ -253,12 +268,13 @@ fn handle_command(rt: &mut Runtime, command: Command) {
                 },
                 reply,
                 |del| {
-                    // SAFETY: Exact `openConnection:withPageTimeout:authenticationRequired:` ABI (`u16`, `BOOL`).
+                    // SAFETY: Exact `openConnection:withPageTimeout:authenticationRequired:` ABI.
                     unsafe {
                         msg_send![&*dev, openConnection: del, withPageTimeout: 0x2000u16, authenticationRequired: Bool::NO]
                     }
                 },
             );
+            reconcile_deadline_timer(rt);
         }
         Command::Disconnect { address, reply } => {
             let result = if current_permission() != "allowed" {
@@ -267,6 +283,7 @@ fn handle_command(rt: &mut Runtime, command: Command) {
                 disconnect_native(&address)
             };
             drop(reply.send(result));
+            refresh_snapshot(rt);
         }
         Command::Pair { address, reply } => {
             if current_permission() != "allowed" {
@@ -299,6 +316,7 @@ fn handle_command(rt: &mut Runtime, command: Command) {
                     }
                 },
             );
+            reconcile_deadline_timer(rt);
         }
         Command::Discover { holder, on, reply } => {
             match rt.discovery.holders.set_holder(&holder, on) {
@@ -308,17 +326,17 @@ fn handle_command(rt: &mut Runtime, command: Command) {
                 None => {}
             }
             drop(reply.send(Ok(())));
+            refresh_snapshot(rt);
         }
         Command::RequestAccess { reply } => {
             drop(reply.send(request_access_native(rt)));
-        }
-        Command::Snapshot { reply } => {
-            let snap = snapshot_native(&mut rt.discovery.holders, rt.discovery.inquiry.as_deref());
-            drop(reply.send(snap));
+            ensure_bt_observers(rt);
+            refresh_snapshot(rt);
         }
         Command::SetPower { enabled, reply } => {
             let ok = current_permission() == "allowed" && crate::spi::set_bluetooth_power(enabled);
-            if reply.send(ok).is_err() {}
+            let _sent = reply.send(ok).is_ok();
+            refresh_snapshot(rt);
         }
     }
 }
@@ -412,7 +430,7 @@ fn require_paired_device(address: &str) -> Result<(Retained<AnyObject>, String, 
     Ok((dev, label, connected.as_bool()))
 }
 
-fn alloc_delegate(op_id: u64) -> Option<Retained<AnyObject>> {
+pub(super) fn alloc_delegate(op_id: u64) -> Option<Retained<AnyObject>> {
     let cls = bt_delegate_class()?;
     // SAFETY: Standard `[[GaryBluetoothDelegate alloc] init]`.
     let obj: Option<Retained<AnyObject>> = unsafe { msg_send![cls, new] };
@@ -566,6 +584,8 @@ fn complete_op(
             PendingEffect::None | PendingEffect::CancelAndReplyTimeout => {}
         }
         rt.retire_op(op);
+        reconcile_deadline_timer(rt);
+        refresh_snapshot(rt);
     });
 }
 
@@ -608,7 +628,10 @@ unsafe extern "C-unwind" fn on_inq_found(_: &AnyObject, _: Sel, _: Obj, dev: Obj
     }
     // SAFETY: `dev` is a live `IOBluetoothDevice *` for the duration of this callback.
     let device = unsafe { &*dev };
-    let _ = with_runtime(|rt| record_device(&mut rt.discovery.holders, device));
+    let _ = with_runtime(|rt| {
+        record_device(&mut rt.discovery.holders, device);
+        refresh_snapshot(rt);
+    });
 }
 unsafe extern "C-unwind" fn on_inq_named(_: &AnyObject, _: Sel, _: Obj, dev: Obj, _: u32) {
     if dev.is_null() {
@@ -616,7 +639,10 @@ unsafe extern "C-unwind" fn on_inq_named(_: &AnyObject, _: Sel, _: Obj, dev: Obj
     }
     // SAFETY: `dev` is a live `IOBluetoothDevice *` for the duration of this callback.
     let device = unsafe { &*dev };
-    let _ = with_runtime(|rt| record_device(&mut rt.discovery.holders, device));
+    let _ = with_runtime(|rt| {
+        record_device(&mut rt.discovery.holders, device);
+        refresh_snapshot(rt);
+    });
 }
 unsafe extern "C-unwind" fn on_inq_done(_: &AnyObject, _: Sel, _: Obj, err: i32, aborted: Bool) {
     if err == IO_OK && !aborted.as_bool() {
@@ -624,9 +650,7 @@ unsafe extern "C-unwind" fn on_inq_done(_: &AnyObject, _: Sel, _: Obj, err: i32,
     }
 }
 unsafe extern "C-unwind" fn on_cb_state(_: &AnyObject, _: Sel, _: Obj) {
-    if let Some(tx) = worker_sender() {
-        drop(tx.send(Signal::CoreBluetoothStateChanged));
-    }
+    send_signal(Signal::CoreBluetoothStateChanged);
 }
 
 fn bt_delegate_class() -> Option<&'static AnyClass> {
@@ -671,55 +695,15 @@ fn bt_delegate_class() -> Option<&'static AnyClass> {
             );
             m!(5, sel!(deviceInquiryComplete:error:aborted:), on_inq_done);
             m!(3, sel!(centralManagerDidUpdateState:), on_cb_state);
+            m!(4, sel!(btDeviceConnected:device:), on_bt_device_connected);
+            m!(
+                4,
+                sel!(btDeviceDisconnected:device:),
+                on_bt_device_disconnected
+            );
         }
         Some(b.register())
     })
-}
-
-fn worker_main(rx: Receiver<Signal>) {
-    RUNTIME.with(|cell| {
-        *cell.borrow_mut() = Some(Runtime::new());
-    });
-    loop {
-        let active = with_runtime(|rt| {
-            rt.expire_pending();
-            rt.has_active_work()
-        })
-        .unwrap_or(false);
-        if active {
-            let signal = match rx.recv_timeout(Duration::from_millis(10)) {
-                Ok(sig) => Some(sig),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break,
-            };
-            if let Some(sig) = signal {
-                autoreleasepool(|_| handle_signal(sig));
-            }
-            autoreleasepool(|_| {
-                // SAFETY: `kCFRunLoopDefaultMode` is a constant system CFString; pumps this
-                // worker thread's own CFRunLoop for at most 10ms.
-                unsafe {
-                    CFRunLoop::run_in_mode(kCFRunLoopDefaultMode, 0.01, true);
-                }
-            });
-            let _ = with_runtime(|rt| {
-                rt.drain_retired();
-                rt.expire_pending();
-            });
-        } else {
-            match rx.recv() {
-                Ok(sig) => autoreleasepool(|_| handle_signal(sig)),
-                Err(_) => break,
-            }
-            let _ = with_runtime(|rt| {
-                rt.drain_retired();
-                rt.expire_pending();
-            });
-        }
-    }
-    RUNTIME.with(|cell| {
-        *cell.borrow_mut() = None;
-    });
 }
 
 /// Opens an asynchronous ACL connection to a paired Bluetooth device (20s timeout).
@@ -769,12 +753,4 @@ pub fn stop_discovery(holder: &str) {
 pub fn bluetooth_request_access() -> Result<String, String> {
     request(|reply| Command::RequestAccess { reply })
         .unwrap_or_else(|| Err("Bluetooth worker unavailable".to_owned()))
-}
-
-pub(super) fn snapshot() -> BluetoothSnapshot {
-    request(|reply| Command::Snapshot { reply }).unwrap_or_default()
-}
-
-pub(super) fn set_power(enabled: bool) -> bool {
-    request(|reply| Command::SetPower { enabled, reply }).unwrap_or(false)
 }

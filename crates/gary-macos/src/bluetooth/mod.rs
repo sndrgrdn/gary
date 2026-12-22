@@ -6,9 +6,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{c_char, c_void};
 use std::ptr::NonNull;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
-use gary_types::{BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot};
+use gary_types::{BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot, CapabilityName};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
 use objc2::{msg_send, sel};
@@ -16,7 +16,9 @@ use objc2_core_foundation::{CFNumber, CFRetained, CFString, CFType};
 use objc2_foundation::{NSArray, NSString};
 
 mod lifecycle;
+mod observers;
 mod ops;
+mod worker;
 
 use crate::spi::{self, dlopen_framework, dlsym_fn, has_bluetooth_usage_description};
 
@@ -59,6 +61,28 @@ impl Drop for IoGuard {
 }
 
 static BT_FRAMEWORKS: OnceLock<BtFrameworks> = OnceLock::new();
+static LATEST_SNAPSHOT: Mutex<Option<BluetoothSnapshot>> = Mutex::new(None);
+
+pub(super) fn publish_snapshot_if_changed(next: BluetoothSnapshot) {
+    let changed = {
+        let lock = LATEST_SNAPSHOT.lock();
+        if let Ok(mut guard) = lock {
+            if guard.as_ref() == Some(&next) {
+                false
+            } else {
+                let prev = guard.replace(next);
+                drop(guard);
+                drop(prev);
+                true
+            }
+        } else {
+            false
+        }
+    };
+    if changed {
+        crate::feed_wake::notify(CapabilityName::Bluetooth);
+    }
+}
 
 pub(super) fn bt_frameworks() -> &'static BtFrameworks {
     BT_FRAMEWORKS.get_or_init(|| {
@@ -370,14 +394,36 @@ pub(super) fn snapshot_native(
     })
 }
 
-/// Samples macOS Bluetooth authorization, power state, paired devices with battery levels, and
-/// discovered unpaired nearby devices.
+/// Starts the background `gary-bluetooth` `CFRunLoop` worker once (`0 Hz` idle).
+pub(crate) fn ensure_listener() {
+    worker::ensure_started();
+}
+
+/// Refreshes paired/HID Bluetooth snapshot off the main thread when the Bluetooth panel opens.
+pub(crate) fn on_panel_open(open: bool) {
+    if open {
+        worker::request_refresh();
+    }
+}
+
+/// Returns the latest cached macOS Bluetooth snapshot without blocking on the worker thread.
 #[must_use]
 pub fn bluetooth_snapshot() -> BluetoothSnapshot {
-    ops::snapshot()
+    let cached = {
+        let guard = LATEST_SNAPSHOT.lock();
+        guard.ok().and_then(|slot| slot.clone())
+    };
+    if let Some(snap) = cached {
+        return snap;
+    }
+    worker::request_refresh();
+    BluetoothSnapshot {
+        permission: current_permission().to_owned(),
+        ..BluetoothSnapshot::default()
+    }
 }
 
 /// Sets Bluetooth controller power state via `IOBluetoothPreferenceSetControllerPowerState`.
 pub fn set_bluetooth_power(enabled: bool) -> bool {
-    ops::set_power(enabled)
+    worker::set_power(enabled)
 }
