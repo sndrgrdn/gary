@@ -130,7 +130,7 @@ Gary reads color tokens from `~/.config/gary/palette.toml` and layout styling fr
 			"title": 15.0
 		},
 		"spacing": {
-			"item": 6.0,
+			"item": 2.0,
 			"section": 12.0,
 			"panel": 12.0
 		},

@@ -49,4 +49,4 @@ These machines live outside `gary-core` to keep OS, socket, Daemon, Plugin, and 
 | `IntroPlaybackMachine` (`IntroPhase`) | `gary-macos/src/desktop_wallpaper/intro_state.rs` | `Idle`, `Fetching`, `Playing` | Lazy one-shot muted intro `.mp4` playback over the static wallpaper layer. |
 | `CompanionSupervisor` (`CompanionState`) | `gary/src/supervise.rs` | `Stopped`, `External`, `Running`, `BackingOff`, `GaveUp` | Supervises `garyd` inside `gary supervise` while reusing an externally running Daemon when present. |
 
-Plugin modules in `crates/gary-plugins/src/` also model local phases directly: `ScanPhase` (`network.rs`), `DiscoveryPhase` (`bluetooth.rs`), `AirplayPhase` and `ScrubPhase` (`audio.rs`), `OsdState` (`osd.rs`), `MonitorState` (`monitor.rs`), `ClockState` (`clock.rs`), and `NowPlayingState` (`now_playing.rs`).
+Plugin modules in `crates/gary-plugins/src/` also model local phases directly: `AgentsState` (`agents.rs`), `ScanPhase` (`network.rs`), `DiscoveryPhase` (`bluetooth.rs`), `AirplayPhase` and `ScrubPhase` (`audio.rs`), `OsdState` (`osd.rs`), `MonitorState` (`monitor.rs`), `ClockState` (`clock.rs`), and `NowPlayingState` (`now_playing.rs`).

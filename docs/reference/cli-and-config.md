@@ -44,6 +44,7 @@ Unless you pass global path flags, Gary uses these paths:
 | `~/.config/gary/emoji.json` | Shell | Pinned and recently used emoji plus active skin tone. |
 | `~/.config/gary/calc-history.json` | Shell | 90-day Launcher calculator and conversion history. |
 | `~/.config/gary/camera.json` | Shell | Camera device selection, capture resolution, framing guide, and geometry adjustments. |
+| `~/.config/gary/agents.json` | Shell | AI agent quota cache and per-provider enable/disable toggles. |
 | `~/Library/Application Support/Gary/system-restore.json` | Shell | Saved System Menu Bar and Dock auto-hide state for crash recovery. |
 | `~/Library/Logs/gary.log` | Shell | Runtime log output. |
 | `$TMPDIR/gary.sock` | Shell | Exclusive Shell IPC Unix domain socket. |
@@ -106,9 +107,10 @@ Run `gary plugin list` for the authoritative list of compiled-in Plugins in your
 
 | Plugin ID | Presence | Role |
 | --- | --- | --- |
+| `gary.agents` | `MenuBarItemWithPanel` | Monochrome icon-only Menu Bar Item and AI agent quota Panel (Antigravity Gemini, Codex, Grok, OpenCode Go). |
 | `gary.audio` | `MenuBarItemWithPanel` | Volume Menu Bar Item and audio routing Panel with output-aware quick EQ controls. |
 | `gary.bluetooth` | `MenuBarItemWithPanel` | Bluetooth status icon and device control Panel. |
-| `gary.clock` | `MenuBarItemWithPanel` | Date and time Menu Bar Item with monthly calendar Panel. |
+| `gary.clock` | `MenuBarItemWithPanel` | Date and time Menu Bar Item with monthly calendar and today's Calendar events Panel. |
 | `gary.indicators` | `MenuBarItem` | Transient Menu Bar Items for Focus, microphone use, and Stay Awake. |
 | `gary.menu` | `MenuBarItemWithPanel` | Menu Bar Item and Panel for reload and power actions. |
 | `gary.monitor` | `MenuBarItemWithPanel` | Display brightness Menu Bar Item and per-Display Panel. |

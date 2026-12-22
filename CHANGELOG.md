@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Upgrading
+
+- Add `"gary.agents"` to `enabled` and `bar.right` in `~/.config/gary/shell.json` (or run `gary plugin enable gary.agents`) to track AI agent quotas in the Menu Bar.
+- Grant the **Calendars** (`calendars`) Permission (`gary permissions grant calendars`) if you have not already to view today's events inside the `gary.clock` Panel.
+
+### Built-in Menu Bar Plugins
+
+- Added the compiled-in `gary.agents` plugin for tracking AI coding agent usage limits across Antigravity (Gemini Models), Codex, Grok, and OpenCode Go. It renders a monochrome dynamic gauge icon in the Menu Bar reflecting peak active usage, `% used` meters with even-pace markers and reset countdowns, provider toggles, and local persistence in `~/.config/gary/agents.json`.
+- Added today's macOS Calendar events to the `gary.clock` Panel with all-day, in-progress, and start-time indicators, an inline Calendar access prompt, and click-to-open meeting or `Calendar.app` links.
+
+### Menu Bar
+
+- Reduced the default Menu Bar item margin (`spacing.item`) from `6px` to `2px` and aligned Menu Bar pill padding (`6px`) and inner gap (`4px`) to the 2px/4px grid.
+
 ## 0.12.0
 
 ### Upgrading
