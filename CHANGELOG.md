@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Upgrading
+
+- Grant the new **Calendars** (`calendars`) and **Camera** (`camera`) Permissions if you want meeting integration in **Launcher** or the **Camera** Gary App. Run `gary permissions grant calendars` and `gary permissions grant camera`, or click the inline grant prompt inside **My Schedule** or **Camera**.
+- Optionally bind `gary-camera:toggle`, `gary-launcher:emoji`, or `gary-launcher:schedule` in `~/.config/gary/keys.toml`. You can also open all three directly from **Launcher**.
+
+### Camera
+
+- Added the native **Camera** Gary App (`gary-camera:toggle`, `gary-camera:open`, or the `Camera` command in **Launcher**) with live AVFoundation preview and immediate capture teardown on hide so the camera indicator turns off right away.
+- Added native macOS **Video Effects** (`E`), **Center Stage** (shown when supported by the active camera), and **720p**, **1080p**, and **4K** capture resolution presets.
+- Added Tinted Glass dropdown selectors for camera switching (`C`), framing guides (`Off`, `Thirds`, `Center`; `G`), and clockwise rotation (`R`), plus horizontal mirror (`M`), vertical flip (`V`), digital zoom (`+`/`-`, up to `3.00x`), reset (`0`), copy photo (`Return`), and save photo to Desktop (`Cmd+S`).
+- Persisted camera device selection and preview adjustments in `~/.config/gary/camera.json`.
+
+### Launcher
+
+- Upgraded root search with Raycast-style fuzzy ranking (acronym initials, word boundaries, diacritic folding, and 1-edit typo tolerance), learned query terms, pinned favorites (`Cmd+Shift+F`), custom aliases, hidden items (`~/.config/gary/launcher.json`), and an empty-state home view showing **Next Meeting**, **Favorites & Recent**, and featured commands.
+- Expanded calculator and conversion support with scientific functions, factorials, degree notation (`sin(30°)`), `mod`, implicit multiplication, percentage expressions (`20% off 50`, `$30 + 20%`, `50 as a % of 200`), Energy/Power/Pressure/Frequency units, mixed-unit and compound unit math (`5 ft 3 in to cm`, `60 mph * 2 h`), natural dates (`3 days from now`, `5 business days from now`, `days until christmas`), paste into the active app (`Cmd+Return`), copy full equation (`Cmd+Shift+C`), and 90-day **Calculator History** (`~/.config/gary/calc-history.json`).
+- Added the inline **Emoji & Symbols** picker (`gary-launcher:emoji`) with a Unicode 17 catalog and common symbols, skin-tone selector (`Cmd+T`), pinned and recently used sections (`Cmd+Shift+P`), and persistence in `~/.config/gary/emoji.json`.
+- Added macOS EventKit calendar integration with **My Schedule** (`gary-launcher:schedule`), **Join Next Meeting**, automatic video-call link detection (Meet, Zoom, Teams, FaceTime, Webex, Whereby, Jitsi, Slack Huddle, Tuple), and `Calendar.app` fallback.
+
+### macOS and Process Naming
+
+- Set distinct process display names (`Gary`, `Gary Daemon`, and `Gary Supervisor`) so Gary processes are easy to identify in Activity Monitor.
+
+### Fixes
+
+- Removed typing, caret, results, and dismiss animations in **Launcher** and **Camera** so input and overlays feel instantaneous, and enlarged the **Launcher** search icon to a crisp 20pt vector graphic.
+- Fixed an Objective-C `BOOL` selector ABI mismatch when querying AVFoundation system video effect states.
+
 ## 0.11.0
 
 ### Upgrading

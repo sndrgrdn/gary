@@ -1,6 +1,6 @@
 # Gary documentation
 
-Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on Rune. It combines a background Daemon (`garyd`), a Menu Bar with compiled-in Plugins, and Gary Apps (**Launcher**, **Theme Picker**, and **Equalizer**).
+Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on Rune. It combines a background Daemon (`garyd`), a Menu Bar with compiled-in Plugins, and Gary Apps (**Launcher**, **Theme Picker**, **Equalizer**, and **Camera**).
 
 This index groups documentation by purpose. Each page serves one role and links to related pages.
 

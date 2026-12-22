@@ -161,17 +161,18 @@ Each Surface family defines its own fixed geometry:
 - **OSDs.** `240px` wide with `16px` horizontal padding, `10px` vertical padding, `12px` gap between icon, track, and percentage readout, and `12px` outer shadow clearance.
 - **Launcher.** `560px` wide with a `52px` search bar, `16px` horizontal content padding, `360px` maximum scrollable results height, a `32px` keyboard hint footer, and `14px` outer shadow clearance.
 - **Equalizer.** `640px` wide with `24px` horizontal padding, `14px` vertical padding, `10px` vertical gap, and `16px` outer shadow clearance.
+- **Camera.** `640px` wide with a `608x342px` 16:9 preview viewport, collapsible 2-row Settings drawer, and `14px` outer shadow clearance.
 - **Theme Picker.** `768x475px` centered card flanked by `84x440px` slices separated by `10px` gaps, with a `40px` tall caption pill placed `26px` below the deck. Below `920px` Display width, `compute_layout` scales all card dimensions proportionally down to `0.42`.
 
 ## Elevation & Depth
 
 Depth relies on native macOS materials, a `1px` specular edge, and restrained drop shadows rather than heavy dark borders or multi-layer fills.
 
-- **Native materials.** `gary_ui::glass_surface_with_kind` applies `SystemMaterial::Popover` to Panels and OSDs, and `SystemMaterial::Glass` to **Launcher** and **Equalizer**. The Menu Bar uses `SystemMaterial::Backdrop` (`CABackdropLayer` with `blur(18.0)`, `saturation(1.6)`, dark `brightness(0.54)`, light `brightness(0.54)` and `lift(0.46)`, falling back to `UnderWindowBackground`) behind the `0.0..=0.35` theme tint for clearer, richer behind-window glass. Never use persistent `.backdrop_blur()` on macOS Metal Surfaces; it flips `framebufferOnly = false` and pins extra GPU blit memory.
+- **Native materials.** `gary_ui::glass_surface_with_kind` applies `SystemMaterial::Popover` to Panels and OSDs, and `SystemMaterial::Glass` to **Launcher**, **Equalizer**, and **Camera**. The Menu Bar uses `SystemMaterial::Backdrop` (`CABackdropLayer` with `blur(18.0)`, `saturation(1.6)`, dark `brightness(0.54)`, light `brightness(0.54)` and `lift(0.46)`, falling back to `UnderWindowBackground`) behind the `0.0..=0.35` theme tint for clearer, richer behind-window glass. Never use persistent `.backdrop_blur()` on macOS Metal Surfaces; it flips `framebufferOnly = false` and pins extra GPU blit memory.
 - **Tinted Glass stack.** Inside the clipped rounded container, render a `180deg` vertical gradient from `surface_top` to `surface_bottom`, a `1px` outer border in `tokens.border`, and a `1px` inner top specular highlight (`y: 1px`, white at alpha `31/255` in dark mode or `140/255` in light mode).
 - **Shadow wrapper.** Place the outer elevation shadow (`0 1.5px 6px`, black at alpha `71/255` in dark mode or `36/255` in light mode) on a non-material wrapper element outside `SystemMaterial` so Rune renders the shadow without clipping.
 - **Control elevation.** Use `1px` hairline dividers (`tokens.border_subtle`) to separate groups inside Panels and **Launcher**. Add a crisp knob shadow (`0 1px 2px rgba(0, 0, 0, 0.25)`) to slider thumbs, toggle thumbs, and the active tab in segmented controls.
-- **Window layering.** `SurfaceLayer` and `OverlayHandle::set_macos_level` order Surfaces from back to front: **Theme Picker** at `Notch - 1`, **Menu Bar** at `Notch` (dropping below the System Menu Bar during top-edge reveal), Panels, OSDs, and **Equalizer** at `Overlay`, and **Launcher** at `Notch + 1`.
+- **Window layering.** `SurfaceLayer` and `OverlayHandle::set_macos_level` order Surfaces from back to front: **Theme Picker** at `Notch - 1`, **Menu Bar** at `Notch` (dropping below the System Menu Bar during top-edge reveal), Panels, OSDs, **Equalizer**, and **Camera** at `Overlay`, and **Launcher** at `Notch + 1`.
 
 ## Shapes
 
@@ -256,10 +257,10 @@ Interface copy is part of the shell's density budget. Keep every label short eno
 Component tokens and implementations live in these repository files:
 
 - `@crates/gary-ui/src/tokens.rs` defines `ThemeTokens::from_theme` and `glass_gradient`.
-- `@crates/gary-ui/src/components.rs` builds `glass_surface_with_kind`, `panel_header`, `section_label`, `hairline`, `list_row_with_interactive`, `kbd`, `action_footer`, and `empty_state`.
+- `@crates/gary-ui/src/components.rs` builds `glass_surface_with_kind`, `panel_header`, `section_label`, `hairline`, `list_row_with_interactive`, `kbd`, `action_footer`, `empty_state`, `dropdown_trigger`, and `dropdown_menu`.
 - `@crates/gary-shell/src/ui_lower/mod.rs` and `@crates/gary-shell/src/ui_lower/controls.rs` lower pure `UiTree` Plugin nodes to Rune elements.
 - `@crates/gary-shell/src/bar_layout.rs` builds the five-section Menu Bar layout.
-- `@crates/gary-launcher/src/view.rs`, `@crates/gary-theme/src/view.rs`, and `@crates/gary-equalizer/src/view.rs` build the Gary App views.
+- `@crates/gary-launcher/src/view/mod.rs`, `@crates/gary-theme/src/view.rs`, `@crates/gary-equalizer/src/view.rs`, and `@crates/gary-camera/src/view/mod.rs` build the Gary App views.
 
 ```yaml
 components:

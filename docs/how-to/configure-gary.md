@@ -82,6 +82,9 @@ The Daemon (`garyd`) reads `~/.config/gary/keys.toml`. Changes apply to global H
 	"hyper+t" = { emit = "gary-theme:toggle" }
 	"hyper+shift+t" = { emit = "gary-theme:next-wallpaper" }
 	"hyper+e" = { emit = "gary-equalizer:toggle" }
+	"hyper+c" = { emit = "gary-camera:toggle" }
+	"hyper+ctrl+space" = { emit = "gary-launcher:emoji" }
+	"hyper+m" = { emit = "gary-launcher:schedule" }
 	"hyper+return" = { activate = "com.apple.Terminal" }
 	```
 

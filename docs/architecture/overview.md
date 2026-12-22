@@ -9,7 +9,7 @@ For crate tables, state machines, and wiring details, see [Modules](modules.md),
 Gary runs as a Daemon and a Shell per [RFC-0101](../rfcs/0101-two-process-daemon-and-shell-split.md):
 
 - The Daemon (`garyd`) runs headless and owns the Hyper Key, global Hotkeys, Reserved Menu Bar Space, and live Theme state. Those invariants survive Shell restarts.
-- The Shell (`gary`) owns one shared Metal and Rune GPU context that renders the Menu Bar, Panels, OSDs, and Gary Apps (`gary-launcher`, `gary-theme`, and `gary-equalizer`).
+- The Shell (`gary`) owns one shared Metal and Rune GPU context that renders the Menu Bar, Panels, OSDs, and Gary Apps (`gary-launcher`, `gary-theme`, `gary-equalizer`, and `gary-camera`).
 
 Running one GPU process avoids duplicating Metal devices, shader pipelines, font atlases, and AppKit stacks across separate UI apps. Keeping Shell-only hardware Topics out of `garyd` prevents the small Daemon from becoming a serialized IPC bottleneck.
 
@@ -39,7 +39,7 @@ On macOS 27.3, Gary builds its Menu Bar and Panel Surfaces with Rune's `OverlayS
 
 - Normally the Menu Bar sits above the System Menu Bar (`SurfaceLayer::Notch`).
 - When you hover the top edge to reveal the System Menu Bar, M4 (`MenuBarReveal`) lowers Gary's Menu Bar below it and restores stacking when the pointer leaves.
-- **Theme Picker** renders just below the Menu Bar, **Equalizer** renders at the Panel and OSD level, and **Launcher** renders just above the Menu Bar.
+- **Theme Picker** renders just below the Menu Bar, **Equalizer** and **Camera** render at the Panel and OSD level, and **Launcher** renders just above the Menu Bar.
 
 For frosted backgrounds, `gary-ui` wraps Tinted Glass Surfaces in `El::system_material` (`SystemMaterial::Popover` or `SystemMaterial::Glass`), and the glassy Menu Bar uses `SystemMaterial::Backdrop` (`CABackdropLayer`, falling back to `UnderWindowBackground`) instead of persistent `El::backdrop_blur`. Persistent backdrop blur sets `framebufferOnly = false` on Metal render targets and pins extra GPU blit memory. Placing the outer elevation shadow on a non-material wrapper lets Rune render shadows cleanly alongside native macOS material.
 

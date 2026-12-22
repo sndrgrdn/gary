@@ -4,7 +4,7 @@
 
 > meow.
 
-Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on [Rune](https://github.com/anomalyco/rune). It combines compiled-in Plugins, the **Launcher**, **Theme Picker**, and **Equalizer** Gary Apps, and the `garyd` Daemon.
+Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on [Rune](https://github.com/anomalyco/rune). It combines compiled-in Plugins, the **Launcher**, **Theme Picker**, **Equalizer**, and **Camera** Gary Apps, and the `garyd` Daemon.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/sndrgrdn/gary/main/scripts/install.sh | sh
@@ -20,9 +20,10 @@ Gary ships compiled-in Menu Bar Items and OSDs in the Shell. Run `gary plugin li
 
 Gary also attaches Gary Apps and runs a background Daemon:
 
-- **Launcher** (`gary-launcher`): application search, math evaluation, conversions, frecency ranking, and system commands.
+- **Launcher** (`gary-launcher`): fuzzy application search with learning and favorites, scientific calculator and conversions, **Emoji & Symbols**, **My Schedule** and **Next Meeting**, and system commands.
 - **Theme Picker** (`gary-theme`): cover-flow Theme switcher with cached thumbnails, live preview, and wallpaper cycling.
 - **Equalizer** (`gary-equalizer`): system-wide audio equalizer with measurement-derived presets, 10-band graphic and parametric modes, per-output auto-switching, and AutoEQ import.
+- **Camera** (`gary-camera`): live AVFoundation webcam previewer with Video Effects, Center Stage, resolution presets, framing guides, digital zoom/rotation/flip, and Copy/Save Photo.
 - **Daemon** (`garyd`): headless process managing the Hyper Key, global Hotkeys, Reserved Menu Bar Space, and live Theme bus.
 
 ## Screenshots

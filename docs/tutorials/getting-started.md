@@ -39,7 +39,7 @@ If you prefer Homebrew, run `brew install --cask sndrgrdn/tap/gary`, then run `g
 	gary permissions grant all
 	```
 
-	macOS prompts you for Accessibility, Audio Capture, Automation, Bluetooth, and Location. Terminal prints a JSON report showing each Permission state.
+	macOS prompts you for Accessibility, Audio Capture, Automation, Bluetooth, Calendars, Camera, and Location. Terminal prints a JSON report showing each Permission state.
 
 2. Check the live health report:
 

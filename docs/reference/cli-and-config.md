@@ -40,6 +40,10 @@ Unless you pass global path flags, Gary uses these paths:
 | `~/.config/gary/palette.toml` | Shell | Base hex color tokens and optional `mode`. |
 | `~/.config/gary/insets.json` | Shell | Published Reserved Menu Bar Space per Display. |
 | `~/.config/gary/equalizer.json` | Shell | Per-output Equalizer profiles, active mode, and imported custom presets. |
+| `~/.config/gary/launcher.json` | Shell | Launcher favorites, custom aliases, hidden items, and learned query terms. |
+| `~/.config/gary/emoji.json` | Shell | Pinned and recently used emoji plus active skin tone. |
+| `~/.config/gary/calc-history.json` | Shell | 90-day Launcher calculator and conversion history. |
+| `~/.config/gary/camera.json` | Shell | Camera device selection, capture resolution, framing guide, and geometry adjustments. |
 | `~/Library/Application Support/Gary/system-restore.json` | Shell | Saved System Menu Bar and Dock auto-hide state for crash recovery. |
 | `~/Library/Logs/gary.log` | Shell | Runtime log output. |
 | `$TMPDIR/gary.sock` | Shell | Exclusive Shell IPC Unix domain socket. |
@@ -121,7 +125,8 @@ Gary attaches Gary Apps to the Shell and runs a background Daemon:
 
 | Component | Crate | Bus action | Role |
 | --- | --- | --- | --- |
-| Launcher | `gary-launcher` | `gary-launcher:toggle` | App search, math evaluation, unit and currency conversions, frecency ranking, and system commands. |
+| Launcher | `gary-launcher` | `gary-launcher:toggle`, `gary-launcher:emoji`, `gary-launcher:schedule` | Fuzzy app search with learning and favorites, scientific calculator and conversions, Emoji & Symbols, My Schedule and Next Meeting, and system commands. |
 | Theme Picker | `gary-theme` | `gary-theme:toggle`, `gary-theme:next-wallpaper` | Cover-flow Theme switcher with cached thumbnails, live preview, and wallpaper cycling. |
 | Equalizer | `gary-equalizer` | `gary-equalizer:toggle`, `gary-equalizer:open`, `gary-equalizer:bypass`, `gary-equalizer:preset:<id>`, `gary-equalizer:bass:<db>` | System-wide audio equalizer with measurement-derived presets, 10-band graphic and parametric modes, per-output profiles, and AutoEQ import. |
+| Camera | `gary-camera` | `gary-camera:toggle`, `gary-camera:open` | Live AVFoundation webcam previewer with Video Effects, Center Stage, resolution presets, framing guides, digital zoom/rotation/flip, and Copy/Save Photo. |
 | Daemon | `garyd` | None | Headless process owning the Hyper Key, global Hotkeys, Reserved Menu Bar Space, and live Theme bus. |
