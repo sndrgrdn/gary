@@ -47,7 +47,7 @@ strict crate-local `clippy.toml` with `BuiltinPlugin::of::<P>()` for one-line re
      `ThemeCommit` automatically broadcasts `ThemeRevert`.
 4. **`gary-wm` stays standalone**: keeps its own repository and standalone fallback; optionally
    connects to `garyd.sock` for live insets and live theme colors.
-5. **Visual language**: Tinted Glass (`../gary-plugins/DESIGN.md`) encapsulated once in
+5. **Visual language**: Tinted Glass encapsulated once in
    `crates/gary-ui`, shared by `gary-shell` and future native clients.
 
 ## Phases and Measurable Gates

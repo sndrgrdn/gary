@@ -4,7 +4,7 @@ cask "gary" do
 
   url "https://github.com/sndrgrdn/gary/releases/download/v#{version}/Gary-#{version}.zip"
   name "Gary"
-  desc "Shell that draws a bar, panels, overlays and menus from TypeScript plugins"
+  desc "Native macOS desktop shell in Rust on Rune"
   homepage "https://github.com/sndrgrdn/gary"
 
   livecheck do

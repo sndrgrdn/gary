@@ -58,6 +58,14 @@ tear *args:
     cargo build -p gary-tear
     bunx --bun @anomaly/tear test --host target/debug/gary-tear --masks run --runs 500 {{args}}
 
+# Build, sign, notarize, and package a release archive under dist/.
+package version:
+    scripts/package-release.sh {{version}}
+
+# Package, publish a GitHub release, and update the Homebrew tap.
+release version:
+    scripts/release.sh {{version}}
+
 # Inspect Mr. Boxington cache savings and last build critical path.
 build-stats:
     mbx stats

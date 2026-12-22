@@ -72,8 +72,8 @@ main() {
     cat <<EOF
 
 Next steps:
-  gary onboarding     grant the macOS permissions that your plugins need
-  gary skill setup    teach Claude Code and other agents to write Gary plugins
+  gary permissions grant all    grant the macOS permissions Gary needs
+  gary doctor                   check environment, platform, and config health
 EOF
 }
 

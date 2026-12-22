@@ -1,4 +1,4 @@
-//! Pure cover-flow carousel geometry matching the original Swift `Picker.swift` math.
+//! Pure cover-flow carousel geometry.
 
 /// Expanded center card width in points.
 pub const EXPANSION_WIDTH: f32 = 768.0;

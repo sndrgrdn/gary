@@ -1,4 +1,4 @@
-//! Animated cover-flow Rune view matching the reference Swift `Picker.swift` deck and caption pill.
+//! Animated cover-flow Rune view for the theme switcher deck and caption pill.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

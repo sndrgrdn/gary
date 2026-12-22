@@ -1,4 +1,4 @@
-//! `palette.toml` color palette compatible with Omarchy `colors.toml`.
+//! Theme color palette (`palette.toml`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
