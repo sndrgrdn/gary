@@ -42,6 +42,7 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                 BTreeMap<DisplayId, (f32, f32)>,
             ) = {
                 let drv = state.driver.borrow();
+                drv.platform().sync_wallpaper_displays();
                 let h = drv.shell().theme().bar.height as f32;
                 let lvl = drv.platform().window_level(SurfaceLayer::Notch);
                 let sizes = drv

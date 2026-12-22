@@ -13,6 +13,7 @@ pub mod audio;
 pub mod battery;
 pub mod bluetooth;
 mod cache;
+pub mod desktop_wallpaper;
 pub mod display;
 mod event_tap;
 mod hid_remap;

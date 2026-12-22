@@ -12,9 +12,9 @@ gary-types = { workspace = true }
 libc = { workspace = true }
 block2 = { workspace = true }
 objc2 = { workspace = true }
-objc2-app-kit = { workspace = true, features = ["NSEvent", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSRunningApplication", "NSScreen", "NSWorkspace", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
-objc2-core-foundation = { workspace = true, features = ["CFArray", "CFCGTypes", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString"] }
-objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGWindow"] }
+objc2-app-kit = { workspace = true, features = ["NSColor", "NSEvent", "NSFontDescriptor", "NSGraphics", "NSGraphicsContext", "NSImage", "NSImageRep", "NSPasteboard", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow", "NSWorkspace", "block2", "libc", "objc2-core-foundation", "objc2-core-graphics"] }
+objc2-core-foundation = { workspace = true, features = ["CFArray", "CFCGTypes", "CFDictionary", "CFMachPort", "CFNumber", "CFRunLoop", "CFString", "block2"] }
+objc2-core-graphics = { workspace = true, features = ["CGBitmapContext", "CGColorSpace", "CGContext", "CGDirectDisplay", "CGError", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGWindow", "CGWindowLevel"] }
 objc2-foundation = { workspace = true, features = ["NSArray", "NSBundle", "NSDictionary", "NSEnumerator", "NSString", "NSURL"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

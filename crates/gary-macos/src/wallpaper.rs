@@ -112,12 +112,18 @@ fn sample_image_top_band(image_path: &str) -> Option<Rgba> {
 /// Samples the top band of the current wallpaper for `display`.
 #[must_use]
 pub fn sample_wallpaper_band(_display: &DisplayId) -> Option<Rgba> {
-    let first = first_wallpaper_path()?;
-    sample_image_top_band(&first)
+    let path = crate::desktop_wallpaper::active_wallpaper_path().or_else(first_wallpaper_path)?;
+    sample_image_top_band(&path)
 }
 
-/// Sets the desktop wallpaper image on every active screen to `image_path`.
+/// Sets the desktop wallpaper via the instant `kCGDesktopWindowLevel + 1` virtual layer
+/// (coalescing native `NSWorkspace` Lock-Screen updates in the background).
 pub fn set_wallpaper(image_path: &str) -> Result<(), String> {
+    crate::desktop_wallpaper::request_set_wallpaper(image_path)
+}
+
+/// Applies `image_path` directly to every active `NSScreen` via `NSWorkspace` (main thread only).
+pub(crate) fn set_wallpaper_native_on_main(image_path: &str) -> Result<(), String> {
     if image_path.is_empty() {
         return Err("wallpaper path is empty".to_owned());
     }
@@ -136,6 +142,13 @@ pub fn set_wallpaper(image_path: &str) -> Result<(), String> {
         return Err("no active screens for wallpaper update".to_owned());
     }
     for screen in screens.iter() {
+        let current = ws
+            .desktopImageURLForScreen(&screen)
+            .and_then(|u| u.path())
+            .map(|s| s.to_string());
+        if current.as_deref() == Some(image_path) {
+            continue;
+        }
         // SAFETY: MainThreadMarker is held, `url` is a valid file URL, and `options` is empty.
         unsafe { ws.setDesktopImageURL_forScreen_options_error(&url, &screen, &options) }
             .map_err(|e| format!("setDesktopImageURL failed: {e}"))?;

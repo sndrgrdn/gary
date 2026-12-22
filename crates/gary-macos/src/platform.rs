@@ -247,6 +247,10 @@ impl Platform for MacosPlatform {
         wallpaper::set_wallpaper(path)
     }
 
+    fn sync_wallpaper_displays(&self) {
+        crate::desktop_wallpaper::sync_wallpaper_displays();
+    }
+
     fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {
         airplay::airplay_targets()
     }

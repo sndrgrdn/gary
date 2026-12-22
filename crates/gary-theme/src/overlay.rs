@@ -448,6 +448,7 @@ pub fn attach_theme_overlay(
     let state_file = support_dir.join("theme").join("state.json");
     let persisted = load_theme_state(&state_file);
     let saved_backgrounds = persisted.backgrounds;
+    let saved_theme = persisted.theme.clone();
     let initial_id = persisted
         .theme
         .filter(|id| catalog.iter().any(|p| p.id == *id))
@@ -549,6 +550,12 @@ pub fn attach_theme_overlay(
     spec.on_key = Some(on_theme_key);
     spec.on_outside_press = Some(on_theme_outside_press);
 
+    let startup_restore_bg: Option<String> = saved_theme.as_deref().and_then(|active_id| {
+        let idx = saved_backgrounds.get(active_id).copied()?;
+        let palette = catalog.iter().find(|p| p.id == active_id)?;
+        let bg = palette.background_at(idx)?;
+        bg.is_file().then(|| bg.to_string_lossy().into_owned())
+    });
     let state = ThemeOverlayState {
         picker: ThemePickerState::new(initial_id),
         catalog,
@@ -574,6 +581,14 @@ pub fn attach_theme_overlay(
     };
     let handle = app.overlay(spec, state);
     drop(handle_slot.set(handle.clone()));
+
+    if let Some(bg) = startup_restore_bg {
+        handle.update(move |s, _tx| {
+            if let Err(err) = s.platform.set_wallpaper(&bg) {
+                eprintln!("gary-theme: startup restore wallpaper {bg}: {err}");
+            }
+        });
+    }
 
     let action_handle = handle.clone();
     bridge.on_action(move |action| match action {

@@ -233,6 +233,9 @@ pub trait Platform: Send + Sync + 'static {
         Err("set_wallpaper unavailable on this platform".to_owned())
     }
 
+    /// Reconciles per-screen virtual desktop wallpaper windows after display changes.
+    fn sync_wallpaper_displays(&self) {}
+
     /// Lists available AirPlay audio targets and which one is currently selected.
     fn airplay_targets(&self) -> Result<Vec<AirPlayTarget>, String> {
         Err("airplay unavailable on this platform".to_owned())
