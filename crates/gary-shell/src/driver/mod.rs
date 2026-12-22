@@ -17,7 +17,7 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gary_config::GaryPaths;
@@ -94,8 +94,9 @@ pub struct ShellDriver {
     pub(crate) weather_bridge: Option<crate::weather_bridge::WeatherBridge>,
     pub(crate) last_weather: Option<Arc<gary_types::WeatherSnapshot>>,
     pub(crate) artwork_cache: Rc<RefCell<ArtworkCache>>,
-    pub(crate) last_artwork_url: Option<String>,
+    pub(crate) last_artwork_url: Option<Arc<str>>,
     pub(crate) artwork_ready: Arc<AtomicBool>,
+    pub(crate) feed_dirty_bits: Arc<AtomicU32>,
     pub(crate) icon_cache: Rc<RefCell<IconCache>>,
     pub(crate) ui_wake: WakeSlot,
     pub(crate) open_surfaces: BTreeSet<(PluginId, String)>,
@@ -154,6 +155,9 @@ impl ShellDriver {
         let mut shell = Shell::new(cfg.own_pid);
         shell.set_palette(disk.palette);
 
+        let mut feeds = TopicFeedScheduler::new();
+        feeds.set_push_capabilities(cfg.platform.push_capabilities());
+
         let mut driver = Self {
             platform: cfg.platform,
             drives_system: cfg.drives_system,
@@ -173,13 +177,14 @@ impl ShellDriver {
             artwork_cache,
             last_artwork_url: None,
             artwork_ready,
+            feed_dirty_bits: Arc::new(AtomicU32::new(0)),
             icon_cache,
             ui_wake,
             open_surfaces: BTreeSet::new(),
             plugin_logs: Vec::new(),
             pending_actions: Vec::new(),
             armed_timers: BTreeMap::new(),
-            feeds: TopicFeedScheduler::new(),
+            feeds,
             overlay_commands: VecDeque::new(),
             measured_surface_rects: BTreeMap::new(),
             surface_anchors: BTreeMap::new(),
@@ -242,6 +247,9 @@ impl ShellDriver {
         loop {
             let mut progressed = false;
             if self.consume_artwork_ready() {
+                progressed = true;
+            }
+            if self.drain_feed_wakes(now, queue) {
                 progressed = true;
             }
             if self.drain_wm_updates(queue) {
@@ -326,6 +334,12 @@ impl ShellDriver {
     pub fn set_command_wake(&mut self, cb: Arc<dyn Fn() + Send + Sync>) {
         state::set_wake(&self.ui_wake, cb);
         self.native_async.set_background(true);
+        let bits = Arc::clone(&self.feed_dirty_bits);
+        let wake = Arc::clone(&self.ui_wake);
+        self.platform.set_feed_wake(Some(Arc::new(move |cap| {
+            bits.fetch_or(cap.bit(), Ordering::AcqRel);
+            state::fire_wake(&wake);
+        })));
     }
 
     /// Returns the earliest deadline among all armed `gary-core` and plugin timers.

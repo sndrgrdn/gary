@@ -199,21 +199,23 @@ fn scheduler_clock_aligns_to_wall_second_boundary_and_dedups_within_second() {
 
             let due = sched.next_deadline().expect("clock deadline");
             let delta_us = (due.as_nanos() - now.as_nanos()) / 1_000;
-            prop_assert_eq!(delta_us, (1_000_000u64 - (sub_us as u64)).max(1_000));
+            let submin_us = wall.as_micros().rem_euclid(60_000_000) as u64;
+            prop_assert_eq!(delta_us, (60_000_000u64 - submin_us).max(1_000));
             if delta_us > 1 {
                 let early = sched.sample_due(
                     &p,
                     Instant::from_nanos(due.as_nanos() - 1),
-                    WallTime::from_micros((sec + 1) * 1_000_000),
+                    WallTime::from_micros((sec + 60) * 1_000_000),
                 );
                 prop_assert!(early.is_empty());
             }
             prop_assert!(sched.sample_due(&p, due, wall).is_empty());
 
-            let due2 = sched.next_deadline().expect("second deadline");
-            let next = sched.sample_due(&p, due2, WallTime::from_micros((sec + 1) * 1_000_000));
+            let due2 = sched.next_deadline().expect("next minute deadline");
+            let next_min_sec = (sec.div_euclid(60) + 1) * 60;
+            let next = sched.sample_due(&p, due2, WallTime::from_micros(next_min_sec * 1_000_000));
             prop_assert_eq!(next.len(), 1);
-            prop_assert!(matches!(&next[0].1, TopicPayload::Clock(s) if s.unix == sec + 1));
+            prop_assert!(matches!(&next[0].1, TopicPayload::Clock(s) if s.unix == next_min_sec));
         },
     )
     .check();

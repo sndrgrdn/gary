@@ -158,7 +158,7 @@ fn handle_tree(driver: &mut ShellDriver, target: &SurfaceAddress) -> Response {
                 runtime,
                 surface: target.surface.as_str().to_owned(),
                 tokens: driver.theme_tokens,
-                artwork_url: driver.last_artwork_url.clone(),
+                artwork_url: driver.last_artwork_url.as_deref().map(str::to_owned),
             };
             driver
                 .headless
@@ -207,7 +207,7 @@ fn try_interact(
             runtime,
             surface: target.surface.as_str().to_owned(),
             tokens: driver.theme_tokens,
-            artwork_url: driver.last_artwork_url.clone(),
+            artwork_url: driver.last_artwork_url.as_deref().map(str::to_owned),
         };
         let outcome = driver
             .headless
@@ -350,7 +350,7 @@ fn handle_capture(
             runtime,
             surface: target.surface.as_str().to_owned(),
             tokens: driver.theme_tokens,
-            artwork_url: driver.last_artwork_url.clone(),
+            artwork_url: driver.last_artwork_url.as_deref().map(str::to_owned),
         };
         driver
             .headless

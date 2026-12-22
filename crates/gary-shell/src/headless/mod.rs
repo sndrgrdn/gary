@@ -492,6 +492,7 @@ impl HeadlessEngine {
                         artwork_url: artwork_url.as_deref(),
                         icon_cache: icon_cache.as_ref(),
                         hovered_marquees: None,
+                        scroll_accums: None,
                         panel_open: false,
                     },
                 );
@@ -551,6 +552,7 @@ pub(super) fn surface_root(
                 artwork_url: snapshot.artwork_url.as_deref(),
                 icon_cache,
                 hovered_marquees,
+                scroll_accums: None,
                 panel_open: false,
             },
         ))

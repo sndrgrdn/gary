@@ -239,6 +239,21 @@ pub trait Platform: Send + Sync + 'static {
     /// Releases unused allocator magazine pages back to the OS after heavy transient work.
     fn trim_memory(&self) {}
 
+    /// Bitmask of [`CapabilityName::bit`] feeds driven by native push listeners (`0 Hz` polling).
+    fn push_capabilities(&self) -> u32 {
+        0
+    }
+
+    /// Installs or clears a push-wake callback invoked whenever a native feed changes.
+    fn set_feed_wake(
+        &self,
+        _wake: Option<std::sync::Arc<dyn Fn(crate::CapabilityName) + Send + Sync>>,
+    ) {
+    }
+
+    /// Informs the platform layer whether a plugin panel for `cap` is currently mounted.
+    fn set_panel_open(&self, _cap: crate::CapabilityName, _open: bool) {}
+
     /// Lists available AirPlay audio targets and which one is currently selected.
     fn airplay_targets(&self) -> Result<Vec<AirPlayTarget>, String> {
         Err("airplay unavailable on this platform".to_owned())

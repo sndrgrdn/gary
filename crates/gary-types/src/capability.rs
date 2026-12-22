@@ -41,6 +41,12 @@ macro_rules! capability_table {
                 }
             }
 
+            /// Returns the stable single-bit mask for this capability (`0..12`).
+            #[must_use]
+            pub const fn bit(self) -> u32 {
+                1u32 << (self as u32)
+            }
+
             /// Returns true if this capability publishes a subscribable topic in `StateHub`.
             #[must_use]
             pub const fn has_topic(self) -> bool {

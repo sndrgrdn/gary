@@ -107,7 +107,7 @@ impl ShellDriver {
                     continue;
                 }
             };
-            let runtime = SlotRuntime::new(dyn_slot);
+            let runtime = SlotRuntime::new(dyn_slot).with_event_sink(self.ui_event_sink(&plugin));
             let topics = self
                 .shell
                 .catalog()
@@ -184,16 +184,39 @@ impl ShellDriver {
     }
 
     pub(crate) fn update_now_playing_artwork(
-        last_artwork_url: &mut Option<String>,
+        last_artwork_url: &mut Option<Arc<str>>,
         artwork_cache: &std::cell::RefCell<crate::ui_lower::ArtworkCache>,
         snap: &gary_types::NowPlayingSnapshot,
     ) {
+        let unchanged = match (&*last_artwork_url, &snap.artwork) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
         *last_artwork_url = snap.artwork.clone();
         if let Some(url) = snap.artwork.as_deref()
             && let Ok(mut cache) = artwork_cache.try_borrow_mut()
         {
             let _ = cache.resolve(url);
         }
+    }
+
+    pub(crate) fn drain_feed_wakes(&mut self, now: Instant, queue: &mut VecDeque<Event>) -> bool {
+        let bits = self.feed_dirty_bits.swap(0, Ordering::AcqRel);
+        if bits == 0 {
+            return false;
+        }
+        let mut any = false;
+        for cap in CapabilityName::ALL {
+            if (bits & cap.bit()) != 0 {
+                self.refresh_topic_now(now, cap, queue);
+                any = true;
+            }
+        }
+        any
     }
 
     pub(crate) fn consume_artwork_ready(&mut self) -> bool {
@@ -229,14 +252,33 @@ impl ShellDriver {
         plugin: &PluginId,
         label: &str,
         next: &mut VecDeque<Event>,
-        f: impl FnOnce(&SlotRuntime) -> Result<Vec<HostEffect>, Option<RuntimeError>>,
+        f: impl FnOnce(&mut dyn gary_plugin_sdk::DynPluginSlot) -> Result<Vec<HostEffect>, RuntimeError>,
     ) {
+        let (has_bar, mounted_surfaces) = self
+            .shell
+            .catalog()
+            .get(plugin)
+            .map(|m| {
+                let mounted: Vec<gary_plugin_sdk::Surface> = self
+                    .open_surfaces
+                    .iter()
+                    .filter(|(owner, _)| owner == plugin)
+                    .filter_map(|(_, name)| gary_plugin_sdk::Surface::parse(name))
+                    .collect();
+                (m.has_bar_item, mounted)
+            })
+            .unwrap_or((false, Vec::new()));
         let Some(runtime) = self.plugins.get(plugin).cloned() else {
             return;
         };
-        match f(&runtime) {
-            Ok(effects) => {
-                self.mark_plugin_dirty(plugin);
+        match runtime.dispatch_diff(has_bar, &mounted_surfaces, f) {
+            Ok((effects, bar_changed, surface_changed)) => {
+                if bar_changed {
+                    self.mark_bar_dirty();
+                }
+                if surface_changed {
+                    self.dirty.dirty_surfaces.insert(plugin.clone());
+                }
                 if !effects.is_empty() {
                     self.apply_native_effects(now, plugin, effects, next);
                 }
@@ -263,7 +305,12 @@ impl ShellDriver {
         }
     }
 
-    fn refresh_topic_now(&mut self, now: Instant, cap: CapabilityName, next: &mut VecDeque<Event>) {
+    pub(crate) fn refresh_topic_now(
+        &mut self,
+        now: Instant,
+        cap: CapabilityName,
+        next: &mut VecDeque<Event>,
+    ) {
         if let Some(tc) = TopicCapability::try_new(cap) {
             let topic = Topic::Capability(tc);
             if let Some(payload) =
@@ -589,8 +636,8 @@ impl ShellDriver {
             let result = item.result;
             let refresh = item.refresh;
             let label = format!("async {id}");
-            self.invoke_native_plugin(now, &item.plugin, &label, queue, |rt| {
-                rt.dispatch(|s| s.dispatch_async(id, result))
+            self.invoke_native_plugin(now, &item.plugin, &label, queue, |s| {
+                s.dispatch_async(id, result)
             });
             if let Some(cap) = refresh {
                 self.refresh_topic_now(now, cap, queue);
@@ -605,9 +652,7 @@ impl ShellDriver {
             return false;
         }
         for (plugin, ev) in events {
-            self.invoke_native_plugin(now, &plugin, "ui event", queue, |rt| {
-                rt.dispatch(|s| s.dispatch_ui_event(ev))
-            });
+            self.invoke_native_plugin(now, &plugin, "ui event", queue, |s| s.dispatch_ui_event(ev));
         }
         true
     }
@@ -633,9 +678,7 @@ impl ShellDriver {
                 continue;
             }
             let label = format!("timer #{token}");
-            self.invoke_native_plugin(now, &plugin, &label, queue, |rt| {
-                rt.dispatch(|s| s.dispatch_timer(token))
-            });
+            self.invoke_native_plugin(now, &plugin, &label, queue, |s| s.dispatch_timer(token));
             fired += 1;
         }
         fired
@@ -655,9 +698,7 @@ impl ShellDriver {
             }
             self.headless.clear_interactive();
         }
-        self.invoke_native_plugin(now, plugin, label, next, |rt| {
-            rt.dispatch(|s| s.dispatch_surface(ev))
-        });
+        self.invoke_native_plugin(now, plugin, label, next, |s| s.dispatch_surface(ev));
     }
 
     pub(crate) fn drain_plugin_logs_for_disk(&mut self) -> Vec<(PluginId, &'static str, String)> {

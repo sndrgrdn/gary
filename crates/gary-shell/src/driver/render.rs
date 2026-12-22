@@ -196,15 +196,19 @@ impl ShellDriver {
     }
 
     fn live_render_ctx<'a>(&'a self, plugin: &'a PluginId, with_artwork: bool) -> RenderCtx<'a> {
+        let rt = self.plugins.get(plugin);
         RenderCtx {
-            sink: Some(self.ui_event_sink(plugin)),
+            sink: rt
+                .and_then(SlotRuntime::event_sink)
+                .or_else(|| Some(self.ui_event_sink(plugin))),
             symbols: Some(&self.symbol_resolver),
             artwork_cache: with_artwork.then_some(&self.artwork_cache),
             artwork_url: with_artwork
                 .then_some(self.last_artwork_url.as_deref())
                 .flatten(),
             icon_cache: Some(&self.icon_cache),
-            hovered_marquees: self.plugins.get(plugin).map(SlotRuntime::hovered_marquees),
+            hovered_marquees: rt.map(SlotRuntime::hovered_marquees),
+            scroll_accums: rt.map(SlotRuntime::scroll_accums),
             panel_open: self.is_panel_open(plugin),
         }
     }

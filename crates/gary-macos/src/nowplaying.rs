@@ -570,23 +570,23 @@ fn convert_image_bytes_to_png(bytes: &[u8]) -> Option<Vec<u8>> {
     })
 }
 
-fn normalize_artwork(raw_b64: &str, declared_mime: Option<&str>) -> Option<String> {
+fn normalize_artwork(raw_b64: &str, declared_mime: Option<&str>) -> Option<Arc<str>> {
     if raw_b64.is_empty() {
         return None;
     }
     let prefix = decode_base64_prefix(raw_b64);
     if let Some(mime) = prefix.as_deref().and_then(sniff_supported_mime) {
-        return Some(format!("data:{mime};base64,{raw_b64}"));
+        return Some(Arc::from(format!("data:{mime};base64,{raw_b64}")));
     }
     if let Some(decoded) = decode_base64(raw_b64)
         && let Some(png_bytes) = convert_image_bytes_to_png(&decoded)
     {
         let png_b64 = encode_base64(&png_bytes);
-        return Some(format!("data:image/png;base64,{png_b64}"));
+        return Some(Arc::from(format!("data:image/png;base64,{png_b64}")));
     }
     let is_tiff = prefix.as_deref().is_some_and(is_tiff_magic);
     if !is_tiff && let Some(mime) = declared_mime.and_then(canonical_supported_mime) {
-        return Some(format!("data:{mime};base64,{raw_b64}"));
+        return Some(Arc::from(format!("data:{mime};base64,{raw_b64}")));
     }
     None
 }
@@ -690,11 +690,17 @@ fn stream_loop() {
                     if !trimmed.is_empty()
                         && let Some(cached) = parse_cached_snapshot(trimmed)
                     {
-                        let prev = {
+                        let (prev, changed) = {
                             let mut guard = lock_unpoisoned(&LATEST);
-                            std::mem::replace(&mut *guard, cached)
+                            let diff = cached.snapshot != guard.snapshot
+                                || cached.timestamp_epoch != guard.timestamp_epoch
+                                || cached.playback_rate != guard.playback_rate;
+                            (std::mem::replace(&mut *guard, cached), diff)
                         };
                         drop(prev);
+                        if changed {
+                            crate::feed_wake::notify(gary_types::CapabilityName::NowPlaying);
+                        }
                     }
                 }
             }

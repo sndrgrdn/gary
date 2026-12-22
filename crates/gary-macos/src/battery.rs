@@ -2,18 +2,62 @@
 
 //! Read-only IOKit power-source battery reader (`IOPSCopyPowerSourcesInfo`).
 
+use std::ffi::c_void;
 use std::ptr::NonNull;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use gary_types::BatterySnapshot;
+use gary_types::{BatterySnapshot, CapabilityName};
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
+    CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFRunLoop, CFRunLoopSource, CFString,
+    CFType, kCFRunLoopCommonModes,
 };
 
 use crate::cache::TtlCache;
 use crate::spi;
 
 static BATTERY_CACHE: TtlCache<BatterySnapshot> = TtlCache::new(Duration::from_secs(2));
+static BATTERY_SOURCE_REGISTERED: OnceLock<bool> = OnceLock::new();
+
+type FnIopsNotificationCreateRunLoopSource =
+    unsafe extern "C" fn(unsafe extern "C" fn(*mut c_void), *mut c_void) -> *mut c_void;
+
+unsafe extern "C" fn on_power_source_change(_ctx: *mut c_void) {
+    BATTERY_CACHE.invalidate();
+    crate::feed_wake::notify(CapabilityName::Battery);
+}
+
+/// Registers `IOPSNotificationCreateRunLoopSource` on the main `CFRunLoop` once (`0 Hz` idle).
+pub(crate) fn ensure_listener() {
+    let _ = BATTERY_SOURCE_REGISTERED.get_or_init(|| {
+        let handle = spi::dlopen_framework("/System/Library/Frameworks/IOKit.framework/IOKit");
+        if handle.is_null() {
+            return false;
+        }
+        // SAFETY: Symbol signature matches `IOKit/ps/IOPowerSources.h`.
+        let create: Option<FnIopsNotificationCreateRunLoopSource> =
+            unsafe { spi::dlsym_fn(handle, "IOPSNotificationCreateRunLoopSource") };
+        let Some(create_fn) = create else {
+            return false;
+        };
+        let Some(main_rl) = CFRunLoop::main() else {
+            return false;
+        };
+        // SAFETY: Valid C callback and null context; returns a `+1` retained `CFRunLoopSourceRef`.
+        let raw = unsafe { create_fn(on_power_source_change, std::ptr::null_mut()) };
+        let Some(nn) = NonNull::new(raw) else {
+            return false;
+        };
+        // SAFETY: Wrapped immediately in `CFRetained<CFRunLoopSource>` and retained by `main_rl`.
+        let source: CFRetained<CFRunLoopSource> = unsafe { CFRetained::from_raw(nn.cast()) };
+        // SAFETY: `kCFRunLoopCommonModes` is a static system mode constant.
+        unsafe {
+            main_rl.add_source(Some(&source), kCFRunLoopCommonModes);
+        }
+        main_rl.wake_up();
+        true
+    });
+}
 
 /// Reads internal battery percentage, charging state, and power source via IOKit.
 #[must_use]

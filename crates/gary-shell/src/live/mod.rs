@@ -411,8 +411,6 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
     if had_overlay_commands {
         state.refresh_metric_handles();
         state.driver.borrow_mut().headless.clear_cached();
-    }
-    if had_overlay_commands || dirty {
         insets::sync_live_insets(state);
     }
     if matches!(state.media_keys, SyncState::Failed { .. }) && accessibility_granted(&state.driver)

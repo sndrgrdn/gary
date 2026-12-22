@@ -24,7 +24,7 @@ use super::{
 const PIXEL_SCROLL_THRESHOLD: f32 = 12.0;
 
 #[derive(Default)]
-pub(super) struct ScrollAccumulator {
+pub(crate) struct ScrollAccumulator {
     pending_dy: f32,
 }
 
@@ -106,7 +106,15 @@ pub(super) fn render_menu_bar_item(
         }
         if let Some(action) = p.on_scroll {
             let sink = Rc::clone(sink);
-            let acc = Rc::new(RefCell::new(ScrollAccumulator::default()));
+            let acc = if let Some(shared) = cx.scroll_accums {
+                let mut map = shared.borrow_mut();
+                Rc::clone(
+                    map.entry(action)
+                        .or_insert_with(|| Rc::new(RefCell::new(ScrollAccumulator::default()))),
+                )
+            } else {
+                Rc::new(RefCell::new(ScrollAccumulator::default()))
+            };
             pill = pill.on_wheel_handler(WheelHandler::any(move |ev, _| {
                 if let Some(dy) = acc.borrow_mut().push(&ev) {
                     sink(UiEvent::Scroll { action, dy });

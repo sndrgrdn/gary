@@ -9,6 +9,16 @@ use gary_types::{CapabilityName, Instant, Topic, WallTime};
 use crate::driver::{ProcessPhase, ShellDriver};
 use crate::ipc::OverlayCommand;
 
+fn panel_capability(plugin: &gary_types::PluginId) -> Option<CapabilityName> {
+    match plugin.as_str() {
+        "gary.monitor" => Some(CapabilityName::Brightness),
+        "gary.network" => Some(CapabilityName::WiFi),
+        "gary.bluetooth" => Some(CapabilityName::Bluetooth),
+        "gary.now-playing" => Some(CapabilityName::NowPlaying),
+        _ => None,
+    }
+}
+
 impl ShellDriver {
     pub(crate) fn execute_effect(
         &mut self,
@@ -40,9 +50,7 @@ impl ShellDriver {
                     }
                     _ => {}
                 }
-                self.invoke_native_plugin(now, &plugin, "topic", next, |rt| {
-                    rt.dispatch(|s| s.dispatch_topic(value))
-                });
+                self.invoke_native_plugin(now, &plugin, "topic", next, |s| s.dispatch_topic(value));
             }
             Effect::IpcReply { response, .. } => {
                 self.last_ipc_reply = Some(response);
@@ -128,6 +136,15 @@ impl ShellDriver {
                     .insert((plugin.clone(), surface_name.clone()));
                 if surface_name == Surface::Panel.as_str() {
                     self.mark_bar_dirty();
+                    if let Some(cap) = panel_capability(&plugin) {
+                        self.platform.set_panel_open(cap, true);
+                        if cap == CapabilityName::NowPlaying {
+                            self.feeds.set_now_playing_panel_open(true, now);
+                        }
+                        if self.drives_system {
+                            self.refresh_topic_now(now, cap, next);
+                        }
+                    }
                 }
                 if let Some(surf) = Surface::parse(&surface_name) {
                     self.notify_surface_event(
@@ -164,6 +181,12 @@ impl ShellDriver {
                     .remove(&(plugin.clone(), surface_name.clone()));
                 if was_open && surface_name == Surface::Panel.as_str() {
                     self.mark_bar_dirty();
+                    if let Some(cap) = panel_capability(&plugin) {
+                        self.platform.set_panel_open(cap, false);
+                        if cap == CapabilityName::NowPlaying {
+                            self.feeds.set_now_playing_panel_open(false, now);
+                        }
+                    }
                 }
                 if was_open && let Some(surf) = Surface::parse(&surface_name) {
                     self.notify_surface_event(
@@ -195,6 +218,12 @@ impl ShellDriver {
                 {
                     if surface_name == Surface::Panel.as_str() {
                         self.mark_bar_dirty();
+                        if let Some(cap) = panel_capability(&plugin) {
+                            self.platform.set_panel_open(cap, false);
+                            if cap == CapabilityName::NowPlaying {
+                                self.feeds.set_now_playing_panel_open(false, now);
+                            }
+                        }
                     }
                     if let Some(surf) = Surface::parse(&surface_name) {
                         self.notify_surface_event(
@@ -230,8 +259,8 @@ impl ShellDriver {
                     is_repeat: repeat,
                     modifiers,
                 };
-                self.invoke_native_plugin(now, &plugin, "on_media_key", next, |rt| {
-                    rt.dispatch(|s| s.dispatch_media_key(ev))
+                self.invoke_native_plugin(now, &plugin, "on_media_key", next, |s| {
+                    s.dispatch_media_key(ev)
                 });
             }
         }

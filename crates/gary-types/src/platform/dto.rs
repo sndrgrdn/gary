@@ -1,6 +1,7 @@
 //! Pure-Rust data transfer objects crossing Gary's single [`Platform`](super::Platform) boundary.
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -311,7 +312,7 @@ pub struct NowPlayingSnapshot {
     #[serde(default)]
     pub elapsed: Option<f64>,
     #[serde(default)]
-    pub artwork: Option<String>,
+    pub artwork: Option<Arc<str>>,
 }
 
 /// System power lifecycle action.

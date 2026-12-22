@@ -22,6 +22,7 @@ use rune::{
 };
 
 pub use artwork::ArtworkCache;
+pub(crate) use controls::ScrollAccumulator;
 use controls::{
     render_empty_state, render_icon_button, render_menu_bar_item, render_progress_track,
     render_segmented, render_slider, render_toggle_switch,
@@ -51,12 +52,15 @@ pub struct RenderAssets<'a> {
     pub icons: Option<&'a Rc<RefCell<IconCache>>>,
 }
 
+pub(crate) type ScrollAccumMap = Rc<RefCell<BTreeMap<ActionId, Rc<RefCell<ScrollAccumulator>>>>>;
+
 /// Callbacks and host-owned assets passed to [`render_tree_to_el`].
 #[derive(Clone, Default)]
 pub struct RenderOptions<'a> {
     pub on_event: Option<UiEventSink>,
     pub assets: RenderAssets<'a>,
     pub hovered_marquees: Option<&'a Rc<RefCell<BTreeSet<String>>>>,
+    pub(crate) scroll_accums: Option<&'a ScrollAccumMap>,
     pub panel_open: bool,
 }
 
@@ -91,6 +95,13 @@ impl<'a> RenderOptions<'a> {
         self
     }
 
+    /// Attaches persistent scroll accumulators surviving bar redraws.
+    #[must_use]
+    pub(crate) fn with_scroll_accums(mut self, scroll_accums: Option<&'a ScrollAccumMap>) -> Self {
+        self.scroll_accums = scroll_accums;
+        self
+    }
+
     /// Marks the rendered menu bar item as active when its panel surface is currently open.
     #[must_use]
     pub fn with_panel_open(mut self, panel_open: bool) -> Self {
@@ -104,6 +115,7 @@ pub(super) struct LowerCtx<'a> {
     pub(super) on_event: Option<&'a UiEventSink>,
     pub(super) assets: RenderAssets<'a>,
     pub(super) hovered_marquees: Option<&'a Rc<RefCell<BTreeSet<String>>>>,
+    pub(super) scroll_accums: Option<&'a ScrollAccumMap>,
     pub(super) panel_open: bool,
     local_icons: IconCache,
     control_counts: BTreeMap<String, usize>,
@@ -247,6 +259,7 @@ pub fn render_tree_to_el(tokens: &ThemeTokens, tree: &UiTree, opts: RenderOption
         on_event: opts.on_event.as_ref(),
         assets: opts.assets,
         hovered_marquees: opts.hovered_marquees,
+        scroll_accums: opts.scroll_accums,
         panel_open: opts.panel_open,
         local_icons: IconCache::new(),
         control_counts: BTreeMap::new(),

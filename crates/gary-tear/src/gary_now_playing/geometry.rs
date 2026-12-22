@@ -21,15 +21,12 @@ fn check_artwork_pixels() -> Result<(), Failure> {
         root: UiNode,
     }
     fn view(s: &ArtworkState, _cx: &mut rune::Cx<ArtworkState>) -> El {
-        let opts = RenderOptions {
-            on_event: None,
-            assets: RenderAssets {
+        let opts = RenderOptions::new()
+            .with_assets(RenderAssets {
                 now_playing_artwork: Some(&s.pixels),
                 ..RenderAssets::default()
-            },
-            hovered_marquees: None,
-            panel_open: true,
-        };
+            })
+            .with_panel_open(true);
         col()
             .w_full()
             .h_full()

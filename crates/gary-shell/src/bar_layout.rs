@@ -79,6 +79,7 @@ impl BarSnapshot {
                             artwork_url: None,
                             icon_cache: self.icon_cache.as_ref(),
                             hovered_marquees,
+                            scroll_accums: None,
                             panel_open: self.open_panels.contains(plugin),
                         },
                     ));

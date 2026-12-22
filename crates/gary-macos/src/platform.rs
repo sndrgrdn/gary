@@ -255,6 +255,21 @@ impl Platform for MacosPlatform {
         crate::trim_malloc_memory();
     }
 
+    fn push_capabilities(&self) -> u32 {
+        crate::feed_wake::push_capabilities()
+    }
+
+    fn set_feed_wake(
+        &self,
+        wake: Option<std::sync::Arc<dyn Fn(gary_types::CapabilityName) + Send + Sync>>,
+    ) {
+        crate::feed_wake::set_feed_wake(wake);
+    }
+
+    fn set_panel_open(&self, cap: gary_types::CapabilityName, open: bool) {
+        crate::feed_wake::set_panel_open(cap, open);
+    }
+
     fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {
         airplay::airplay_targets()
     }

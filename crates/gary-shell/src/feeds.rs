@@ -1,5 +1,6 @@
 //! Ref-counted live topic feed scheduler pulling from [`gary_types::Platform`] only for active
-//! subscribers, with per-topic cadence, local-time wall-aligned `clock`, and typed payload dedup.
+//! subscribers, with per-topic cadence, push-backed `0 Hz` skip mask, minute-aligned local-time
+//! `clock`, `1 Hz` panel-open+playing `now-playing` elapsed tick, and typed payload dedup.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -18,6 +19,9 @@ struct FeedEntry {
 #[derive(Default)]
 pub struct TopicFeedScheduler {
     active: BTreeMap<Topic, FeedEntry>,
+    push_bits: u32,
+    np_panel_open: bool,
+    np_is_playing: bool,
 }
 
 impl TopicFeedScheduler {
@@ -25,13 +29,72 @@ impl TopicFeedScheduler {
     pub const fn new() -> Self {
         Self {
             active: BTreeMap::new(),
+            push_bits: 0,
+            np_panel_open: false,
+            np_is_playing: false,
+        }
+    }
+
+    /// Installs the platform's bitmask of push-backed capabilities (`0 Hz` polling).
+    pub fn set_push_capabilities(&mut self, bits: u32) {
+        self.push_bits = bits;
+        let np_active = self.elapsed_tick_active(CapabilityName::NowPlaying);
+        for (topic, entry) in &mut self.active {
+            if let Topic::Capability(tc) = topic
+                && (bits & tc.get().bit()) != 0
+                && !(tc.get() == CapabilityName::NowPlaying && np_active)
+            {
+                entry.cadence = None;
+                entry.next_due = None;
+            }
+        }
+    }
+
+    /// Enables or disables the `1 Hz` `NowPlaying` elapsed tick (strictly panel-open AND playing).
+    pub fn set_now_playing_panel_open(&mut self, open: bool, now: Instant) {
+        self.np_panel_open = open;
+        self.reconcile_now_playing_cadence(now);
+    }
+
+    fn elapsed_tick_active(&self, cap: CapabilityName) -> bool {
+        cap == CapabilityName::NowPlaying && self.np_panel_open && self.np_is_playing
+    }
+
+    fn reconcile_now_playing_cadence(&mut self, now: Instant) {
+        let Some(tc) = gary_types::TopicCapability::try_new(CapabilityName::NowPlaying) else {
+            return;
+        };
+        let topic = Topic::Capability(tc);
+        let is_push = (self.push_bits & CapabilityName::NowPlaying.bit()) != 0;
+        let active = self.np_panel_open && self.np_is_playing;
+        if let Some(entry) = self.active.get_mut(&topic)
+            && is_push
+        {
+            if active {
+                entry.cadence = Some(Duration::from_secs(1));
+                entry.next_due = Some(now.saturating_add(Duration::from_secs(1)));
+            } else {
+                entry.cadence = None;
+                entry.next_due = None;
+            }
         }
     }
 
     /// Starts polling `topic` immediately (`next_due = now`) at its tuned cadence, or registers
-    /// push-only topics (`wm`, `weather`) with `next_due = None`.
+    /// push-only topics (`wm`, `weather`, and platform push-backed feeds) with `next_due = None`.
     pub fn start(&mut self, topic: Topic, now: Instant) {
-        let cadence = Self::cadence_for(&topic);
+        let is_push =
+            matches!(&topic, Topic::Capability(tc) if (self.push_bits & tc.get().bit()) != 0);
+        let cadence = if is_push {
+            match &topic {
+                Topic::Capability(tc) if self.elapsed_tick_active(tc.get()) => {
+                    Some(Duration::from_secs(1))
+                }
+                _ => None,
+            }
+        } else {
+            Self::cadence_for(&topic)
+        };
         self.active.entry(topic).or_insert(FeedEntry {
             cadence,
             next_due: cadence.map(|_| now),
@@ -69,11 +132,20 @@ impl TopicFeedScheduler {
         now: Instant,
         wall: WallTime,
     ) -> Option<TopicPayload> {
-        let entry = self.active.get_mut(topic)?;
-        if let Some(cadence) = entry.cadence {
-            entry.next_due = Some(next_deadline_for(topic, cadence, now, wall));
+        let changed = {
+            let entry = self.active.get_mut(topic)?;
+            if let Some(cadence) = entry.cadence {
+                entry.next_due = Some(next_deadline_for(topic, cadence, now, wall));
+            }
+            sample_topic_if_changed(platform, topic, wall, &mut entry.last_value)
+        };
+        if let Some(TopicPayload::NowPlaying(ref snap)) = changed
+            && self.np_is_playing != snap.is_playing
+        {
+            self.np_is_playing = snap.is_playing;
+            self.reconcile_now_playing_cadence(now);
         }
-        sample_topic_if_changed(platform, topic, wall, &mut entry.last_value)
+        changed
     }
 
     /// Returns the most recently sampled clock snapshot, if the clock feed has ticked.
@@ -94,6 +166,7 @@ impl TopicFeedScheduler {
         wall: WallTime,
     ) -> Vec<(Topic, TopicPayload)> {
         let mut updates = Vec::new();
+        let mut playing_changed: Option<bool> = None;
         for (topic, entry) in &mut self.active {
             let (Some(cadence), Some(next_due)) = (entry.cadence, entry.next_due) else {
                 continue;
@@ -105,8 +178,17 @@ impl TopicFeedScheduler {
             if let Some(changed) =
                 sample_topic_if_changed(platform, topic, wall, &mut entry.last_value)
             {
+                if let TopicPayload::NowPlaying(ref snap) = changed
+                    && self.np_is_playing != snap.is_playing
+                {
+                    playing_changed = Some(snap.is_playing);
+                }
                 updates.push((topic.clone(), changed));
             }
+        }
+        if let Some(playing) = playing_changed {
+            self.np_is_playing = playing;
+            self.reconcile_now_playing_cadence(now);
         }
         updates
     }
@@ -119,9 +201,8 @@ impl TopicFeedScheduler {
                 | CapabilityName::Weather
                 | CapabilityName::Wm
                 | CapabilityName::MediaKeys => None,
-                CapabilityName::Clock | CapabilityName::Audio | CapabilityName::Brightness => {
-                    Some(Duration::from_secs(1))
-                }
+                CapabilityName::Clock => Some(Duration::from_secs(60)),
+                CapabilityName::Audio | CapabilityName::Brightness => Some(Duration::from_secs(1)),
                 CapabilityName::NowPlaying => Some(Duration::from_millis(100)),
                 CapabilityName::Focus => Some(Duration::from_millis(500)),
                 CapabilityName::Battery | CapabilityName::Bluetooth | CapabilityName::WiFi => {
@@ -233,10 +314,17 @@ fn sample_topic_if_changed(
     }
 }
 
-fn next_deadline_for(topic: &Topic, cadence: Duration, now: Instant, wall: WallTime) -> Instant {
+/// Computes the next deadline for `topic`, aligning `Clock` strictly to the next minute boundary
+/// because Gary displays `HH:MM` without seconds.
+pub(crate) fn next_deadline_for(
+    topic: &Topic,
+    cadence: Duration,
+    now: Instant,
+    wall: WallTime,
+) -> Instant {
     if matches!(topic, Topic::Capability(tc) if tc.get() == CapabilityName::Clock) {
-        let subsec_us = wall.as_micros().rem_euclid(1_000_000) as u64;
-        let rem_us = 1_000_000u64.saturating_sub(subsec_us).max(1_000);
+        let submin_us = wall.as_micros().rem_euclid(60_000_000) as u64;
+        let rem_us = 60_000_000u64.saturating_sub(submin_us).max(1_000);
         now.saturating_add(Duration::from_micros(rem_us))
     } else {
         now.saturating_add(cadence)
@@ -276,29 +364,84 @@ fn clock_snapshot_from_wall(
 ) -> Option<TopicPayload> {
     let (utc_secs, hour, minute, second) = decompose_wall_clock(wall, utc_offset_secs);
     if let Some(TopicPayload::Clock(prev)) = slot.as_ref()
-        && prev.unix == utc_secs
         && prev.hour == hour
         && prev.minute == minute
-        && prev.second == second
+        && prev.utc_offset_secs == utc_offset_secs
     {
         return None;
     }
-    let (text, formatted) = match slot.as_ref() {
-        Some(TopicPayload::Clock(prev)) if prev.hour == hour && prev.minute == minute => {
-            (Arc::clone(&prev.text), Arc::clone(&prev.formatted))
-        }
-        _ => {
-            let formatted_text: Arc<str> = Arc::from(format!("{hour:02}:{minute:02}"));
-            (Arc::clone(&formatted_text), formatted_text)
-        }
-    };
+    let formatted_text: Arc<str> = Arc::from(format!("{hour:02}:{minute:02}"));
     Some(TopicPayload::Clock(ClockSnapshot {
         unix: utc_secs,
         hour,
         minute,
         second,
         utc_offset_secs,
-        text,
-        formatted,
+        text: Arc::clone(&formatted_text),
+        formatted: formatted_text,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gary_types::platform::fake::FakePlatform;
+    use gary_types::{NowPlayingSnapshot, TopicCapability};
+    use tear_pbt::prelude::*;
+
+    #[tear_pbt::test]
+    fn clock_deadline_aligns_to_next_minute_boundary() {
+        property(gens::u64_range(0..=59_999_999), |_cx, submin_us| {
+            let tc = TopicCapability::try_new(CapabilityName::Clock);
+            prop_assert!(tc.is_some());
+            let Some(tc) = tc else { return };
+            let topic = Topic::Capability(tc);
+            let now = Instant::from_nanos(10_000_000_000);
+            let wall = WallTime::from_micros(1_700_000_040_000_000i64 + submin_us as i64);
+            let due = next_deadline_for(&topic, Duration::from_secs(60), now, wall);
+            let delta_us = (due.as_nanos().saturating_sub(now.as_nanos())) / 1_000;
+            let expected_us = 60_000_000u64.saturating_sub(submin_us).max(1_000);
+            prop_assert_eq!(delta_us, expected_us);
+        })
+        .check();
+    }
+
+    #[tear_pbt::test]
+    fn now_playing_elapsed_ticks_only_when_panel_open_and_playing() {
+        property(
+            gens::tuple((gens::bool(), gens::bool())),
+            |_cx, (panel_open, is_playing)| {
+                let platform = FakePlatform::new();
+                platform.set_now_playing(NowPlayingSnapshot {
+                    title: Some("Track".to_owned()),
+                    is_playing,
+                    duration: Some(120.0),
+                    elapsed: Some(10.0),
+                    ..NowPlayingSnapshot::default()
+                });
+                let Some(tc) = TopicCapability::try_new(CapabilityName::NowPlaying) else {
+                    prop_assert!(false);
+                    return;
+                };
+                let topic = Topic::Capability(tc);
+                let mut sched = TopicFeedScheduler::new();
+                sched.set_push_capabilities(CapabilityName::NowPlaying.bit());
+                let t0 = Instant::from_nanos(1_000_000_000);
+                sched.start(topic.clone(), t0);
+                prop_assert!(sched.next_deadline().is_none());
+
+                sched.set_now_playing_panel_open(panel_open, t0);
+                let _ = sched.refresh_now(&platform, &topic, t0, WallTime::EPOCH);
+                if panel_open && is_playing {
+                    prop_assert_eq!(
+                        sched.next_deadline(),
+                        Some(t0.saturating_add(Duration::from_secs(1)))
+                    );
+                } else {
+                    prop_assert!(sched.next_deadline().is_none());
+                }
+            },
+        )
+        .check();
+    }
 }

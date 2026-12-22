@@ -16,6 +16,7 @@ mod cache;
 pub mod desktop_wallpaper;
 pub mod display;
 mod event_tap;
+mod feed_wake;
 mod hid_remap;
 pub mod hyperkey;
 pub mod mediakeys;

@@ -286,17 +286,24 @@ fn read_mic_users() -> Vec<AudioMicUser> {
     microphone
 }
 
-fn device_state(scope: AudioScope) -> Option<AudioDeviceState> {
-    let dev = default_device_id(scope).and_then(read_device_meta)?;
+fn device_state(devices: &[DeviceMeta], scope: AudioScope) -> Option<AudioDeviceState> {
+    let default_id = default_device_id(scope)?;
+    let owned;
+    let dev = if let Some(found) = devices.iter().find(|d| d.id == default_id) {
+        found
+    } else {
+        owned = read_device_meta(default_id)?;
+        &owned
+    };
     let sc = scope_code(scope);
     let volume = get_pod(dev.id, SEL_VIRTUAL_MAIN_VOL, sc, 0.0f32)
         .filter(|v| v.is_finite())
         .map(round_volume);
     let muted = get_pod(dev.id, SEL_MUTE, sc, 0u32).map(|m| m != 0);
     Some(AudioDeviceState {
-        id: dev.uid,
-        name: dev.name,
-        transport: dev.transport,
+        id: dev.uid.clone(),
+        name: dev.name.clone(),
+        transport: dev.transport.clone(),
         volume,
         muted,
     })
@@ -312,7 +319,10 @@ pub fn audio_snapshot() -> AudioSnapshot {
 }
 
 fn read_audio_native() -> AudioSnapshot {
-    let devices = all_visible_devices()
+    let raw_devices = all_visible_devices();
+    let output = device_state(&raw_devices, AudioScope::Output);
+    let input = device_state(&raw_devices, AudioScope::Input);
+    let devices = raw_devices
         .into_iter()
         .map(|d| AudioDeviceSummary {
             id: d.uid,
@@ -324,10 +334,219 @@ fn read_audio_native() -> AudioSnapshot {
         .collect();
     AudioSnapshot {
         devices,
-        output: device_state(AudioScope::Output),
-        input: device_state(AudioScope::Input),
+        output,
+        input,
         microphone: read_mic_users(),
     }
+}
+
+type FnAudioAddListener = unsafe extern "C" fn(
+    u32,
+    *const AudioObjectPropertyAddress,
+    unsafe extern "C" fn(u32, u32, *const AudioObjectPropertyAddress, *mut c_void) -> i32,
+    *mut c_void,
+) -> i32;
+
+type FnAudioRemoveListener = unsafe extern "C" fn(
+    u32,
+    *const AudioObjectPropertyAddress,
+    unsafe extern "C" fn(u32, u32, *const AudioObjectPropertyAddress, *mut c_void) -> i32,
+    *mut c_void,
+) -> i32;
+
+struct AudioListenerFns {
+    add: FnAudioAddListener,
+    remove: FnAudioRemoveListener,
+}
+
+static AUDIO_LISTENER_FNS: std::sync::OnceLock<Option<AudioListenerFns>> =
+    std::sync::OnceLock::new();
+static AUDIO_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AUDIO_RESYNC: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static AUDIO_WORKER: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+static DEFAULT_WATCHED: std::sync::Mutex<(u32, u32)> = std::sync::Mutex::new((0, 0));
+static PROCESS_WATCHED: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
+fn listener_fns() -> Option<&'static AudioListenerFns> {
+    AUDIO_LISTENER_FNS
+        .get_or_init(|| {
+            let h =
+                spi::dlopen_framework("/System/Library/Frameworks/CoreAudio.framework/CoreAudio");
+            if h.is_null() {
+                return None;
+            }
+            // SAFETY: Symbol signatures match CoreAudio `AudioHardware.h`.
+            unsafe {
+                let add = spi::dlsym_fn(h, "AudioObjectAddPropertyListener")?;
+                let remove = spi::dlsym_fn(h, "AudioObjectRemovePropertyListener")?;
+                Some(AudioListenerFns { add, remove })
+            }
+        })
+        .as_ref()
+}
+
+fn sync_default_device_listeners(fns: &AudioListenerFns) {
+    let next_out = default_device_id(AudioScope::Output).unwrap_or(0);
+    let next_in = default_device_id(AudioScope::Input).unwrap_or(0);
+    let (prev_out, prev_in) = {
+        let guard = DEFAULT_WATCHED.lock();
+        let Ok(mut slot) = guard else {
+            return;
+        };
+        let prev = *slot;
+        *slot = (next_out, next_in);
+        prev
+    };
+    let toggle = |dev: u32, scope: u32, add: bool| {
+        if dev == 0 {
+            return;
+        }
+        for sel in [SEL_VIRTUAL_MAIN_VOL, SEL_MUTE] {
+            let addr = prop_addr(sel, scope);
+            // SAFETY: Valid CoreAudio object/address and static C callback.
+            unsafe {
+                if add {
+                    let _ = (fns.add)(
+                        dev,
+                        &raw const addr,
+                        on_audio_property_change,
+                        std::ptr::null_mut(),
+                    );
+                } else {
+                    let _ = (fns.remove)(
+                        dev,
+                        &raw const addr,
+                        on_audio_property_change,
+                        std::ptr::null_mut(),
+                    );
+                }
+            }
+        }
+    };
+    if prev_out != next_out {
+        toggle(prev_out, SCOPE_OUTPUT, false);
+        toggle(next_out, SCOPE_OUTPUT, true);
+    }
+    if prev_in != next_in {
+        toggle(prev_in, SCOPE_INPUT, false);
+        toggle(next_in, SCOPE_INPUT, true);
+    }
+}
+
+fn sync_process_listeners(fns: &AudioListenerFns) {
+    let mut next_procs = process_object_list();
+    next_procs.sort_unstable();
+    next_procs.dedup();
+    let prev_procs = {
+        let guard = PROCESS_WATCHED.lock();
+        let Ok(mut slot) = guard else {
+            return;
+        };
+        std::mem::replace(&mut *slot, next_procs.clone())
+    };
+    let addr = prop_addr(SEL_PROCESS_RUNNING_IN, SCOPE_GLOBAL);
+    for &old in &prev_procs {
+        if next_procs.binary_search(&old).is_err() {
+            // SAFETY: Removes listener from previously registered process object.
+            unsafe {
+                let _ = (fns.remove)(
+                    old,
+                    &raw const addr,
+                    on_audio_property_change,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+    }
+    for &pid_obj in &next_procs {
+        if prev_procs.binary_search(&pid_obj).is_err() {
+            // SAFETY: Registers listener for `kAudioProcessPropertyIsRunningInput`.
+            unsafe {
+                let _ = (fns.add)(
+                    pid_obj,
+                    &raw const addr,
+                    on_audio_property_change,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn on_audio_property_change(
+    _obj: u32,
+    count: u32,
+    addrs: *const AudioObjectPropertyAddress,
+    _ctx: *mut c_void,
+) -> i32 {
+    if !addrs.is_null() {
+        // SAFETY: CoreAudio passes `count` valid `AudioObjectPropertyAddress` entries.
+        let slice = unsafe { std::slice::from_raw_parts(addrs, count as usize) };
+        if slice.iter().any(|a| {
+            matches!(
+                a.selector,
+                SEL_DEFAULT_OUT | SEL_DEFAULT_IN | SEL_PROCESS_OBJECTS
+            )
+        }) {
+            AUDIO_RESYNC.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+    AUDIO_DIRTY.store(true, std::sync::atomic::Ordering::Release);
+    if let Some(worker) = AUDIO_WORKER.get() {
+        worker.unpark();
+    }
+    0
+}
+
+fn audio_watch_loop() {
+    loop {
+        while !AUDIO_DIRTY.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            std::thread::park();
+        }
+        AUDIO_CACHE.invalidate();
+        if AUDIO_RESYNC.swap(false, std::sync::atomic::Ordering::AcqRel)
+            && let Some(fns) = listener_fns()
+        {
+            sync_default_device_listeners(fns);
+            sync_process_listeners(fns);
+        }
+        crate::feed_wake::notify(gary_types::CapabilityName::Audio);
+    }
+}
+
+/// Registers CoreAudio property listeners and spawns the non-HAL `gary-audio-watch` thread.
+pub(crate) fn ensure_listener() {
+    static REGISTERED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    let _ = REGISTERED.get_or_init(|| {
+        let Some(fns) = listener_fns() else {
+            return;
+        };
+        if let Ok(handle) = std::thread::Builder::new()
+            .name("gary-audio-watch".to_owned())
+            .spawn(audio_watch_loop)
+        {
+            drop(AUDIO_WORKER.set(handle.thread().clone()));
+        }
+        for sel in [
+            SEL_DEVICES,
+            SEL_DEFAULT_OUT,
+            SEL_DEFAULT_IN,
+            SEL_PROCESS_OBJECTS,
+        ] {
+            let addr = prop_addr(sel, SCOPE_GLOBAL);
+            // SAFETY: Valid system object, global address, and lock-free static C callback.
+            unsafe {
+                let _ = (fns.add)(
+                    K_AUDIO_OBJECT_SYSTEM,
+                    &raw const addr,
+                    on_audio_property_change,
+                    std::ptr::null_mut(),
+                );
+            }
+        }
+        sync_default_device_listeners(fns);
+        sync_process_listeners(fns);
+    });
 }
 
 /// Sets the virtual main volume (`0.0..=1.0`) of the default output or input device.
