@@ -41,7 +41,7 @@ Run these commands from the repository root:
 3. Run one Tear model while you iterate:
 
 	```sh
-	just tear-model gary-launcher
+	just tear-model gary-menu
 	```
 
 4. Run the full gate before you commit:

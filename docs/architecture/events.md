@@ -17,7 +17,7 @@ No file or network access, ambient clocks, randomness, Permission prompts, or OS
 `Event` groups incoming state changes into these categories:
 
 - Lifecycle events: startup, timer expiration, and shutdown requests.
-- Topology and Theme updates: Display changes, configuration reloads, live Theme updates, and wallpaper band samples.
+- Topology and Theme updates: Display changes, configuration reloads, and live Theme updates.
 - Surface events (M2): show, hide, and click-outside notifications.
 - Menu Bar reveal events (M4): top-edge hover and reveal sampling.
 - Topic updates (M5): typed `TopicPayload` publications.
@@ -28,9 +28,9 @@ No file or network access, ambient clocks, randomness, Permission prompts, or OS
 
 `Effect` returns plain data for `gary-shell` or `gary_core::sim::SimHost` to execute:
 
-- Timer commands: arm or cancel monotonic token-bearing timers (`TimerKind` covers Surface parking and wallpaper resampling).
+- Timer commands: arm or cancel monotonic token-bearing timers (`TimerKind` covers Surface parking).
 - Surface lifecycle (M2): mount, park, unmount, and restore application focus.
-- Menu Bar updates (M3 and M4): sync built-in Menu Bar layout, set WCAG contrast foreground color, sample wallpaper band, and move the Menu Bar aside during reveal.
+- Menu Bar updates (M3 and M4): sync built-in Menu Bar layout, set WCAG contrast foreground color, and move the Menu Bar aside during reveal.
 - Topic delivery (M5): start and stop Topic subscriptions and deliver typed `TopicPayload` values to Plugins.
 - Media Key routing (M7): sync claimed Media Keys and dispatch key events to active Plugins.
 - IPC and exit: send correlated `IpcReply` payloads and request process exit.

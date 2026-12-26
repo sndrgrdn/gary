@@ -4,7 +4,7 @@
 
 > meow.
 
-Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on [Rune](https://github.com/anomalyco/rune). It combines compiled-in Plugins, the **Launcher**, **Theme Picker**, **Equalizer**, and **Camera** Gary Apps, and the `garyd` Daemon.
+Gary is a native macOS 27.3 Apple Silicon desktop shell written in Rust on [Rune](https://github.com/anomalyco/rune). It combines compiled-in Plugins and the `garyd` Daemon.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/sndrgrdn/gary/main/scripts/install.sh | sh
@@ -12,25 +12,15 @@ curl -fsSL https://raw.githubusercontent.com/sndrgrdn/gary/main/scripts/install.
 
 ![A Gary Menu Bar with workspaces on the left, the playing track, date, time, and weather in the middle, and audio, Bluetooth, Wi-Fi, Display, and battery icons on the right](docs/images/bar.png)
 
-![A cover-flow Theme Picker over a wallpaper, with the selected Theme preview in the center, neighboring Themes on each side, and its name below](docs/images/theme-picker.jpg)
-
 ## What is included
 
 Gary ships compiled-in Menu Bar Items and OSDs in the Shell. Run `gary plugin list` or read [CLI and configuration reference](docs/reference/cli-and-config.md) for the current list.
 
-Gary also attaches Gary Apps and runs a background Daemon:
+Gary also runs a background Daemon:
 
-- **Launcher** (`gary-launcher`): fuzzy application search with learning and favorites, scientific calculator and conversions, **Emoji & Symbols**, **My Schedule** and **Next Meeting**, and system commands.
-- **Theme Picker** (`gary-theme`): cover-flow Theme switcher with cached thumbnails, live preview, and wallpaper cycling.
-- **Equalizer** (`gary-equalizer`): system-wide audio equalizer with measurement-derived presets, 10-band graphic and parametric modes, per-output auto-switching, and AutoEQ import.
-- **Camera** (`gary-camera`): live AVFoundation webcam previewer with Video Effects, Center Stage, resolution presets, framing guides, digital zoom/rotation/flip, and Copy/Save Photo.
 - **Daemon** (`garyd`): headless process managing the Hyper Key, global Hotkeys, Reserved Menu Bar Space, and live Theme bus.
 
 ## Screenshots
-
-<p>
-	<img alt="The Gary Launcher showing matching applications for the typed query" src="docs/images/launcher.png" height="200">
-</p>
 
 <p>
 	<img alt="Audio Panel with output and input volume sliders and devices" src="docs/images/audio.png" height="260">
@@ -39,7 +29,7 @@ Gary also attaches Gary Apps and runs a background Daemon:
 </p>
 
 <p>
-	<img alt="Gary Menu Panel with Theme, wallpaper, reload, lock, and sleep actions" src="docs/images/menu.png" height="150">
+	<img alt="Gary Menu Panel with reload, lock, and sleep actions" src="docs/images/menu.png" height="150">
 	<img alt="Now Playing Panel with album artwork and playback controls" src="docs/images/now-playing.png" height="150">
 	<img alt="Weather Panel with temperature and forecast" src="docs/images/weather.png" height="150">
 </p>

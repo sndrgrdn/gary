@@ -1,6 +1,6 @@
 # Gary glossary
 
-Gary is a macOS desktop shell made up of a background Daemon, a top Menu Bar, transient OSDs, and interactive Gary Apps. Use these canonical terms in code, docs, and RFCs, and avoid the listed alternatives.
+Gary is a macOS desktop shell made up of a background Daemon, a top Menu Bar, and transient OSDs. Use these canonical terms in code, docs, and RFCs, and avoid the listed alternatives.
 
 ## Runtime
 
@@ -47,7 +47,7 @@ A host action a Plugin declares it can invoke (such as controlling audio or scan
 _Avoid_: Privilege, scope, host API
 
 **Permission**:
-A macOS privacy grant (such as Accessibility, Audio Capture, Automation, Bluetooth, Calendars, Camera, or Location) that you approve in System Settings.
+A macOS privacy grant (such as Accessibility, Automation, Bluetooth, Calendars, or Location) that you approve in System Settings.
 _Avoid_: Capability, entitlement
 
 ## Plugins and surfaces
@@ -81,5 +81,5 @@ A transient floating on-screen indicator triggered by a Media Key or system even
 _Avoid_: HUD, banner, popup
 
 **Gary App**:
-An interactive desktop application (such as **Launcher**, **Theme Picker**, **Equalizer**, or **Camera**) that opens on demand as its own window and never lives in the Menu Bar.
+An interactive desktop application that opens on demand as its own window and never lives in the Menu Bar.
 _Avoid_: Overlay, widget, tool

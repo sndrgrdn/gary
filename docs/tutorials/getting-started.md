@@ -1,6 +1,6 @@
 # Get started with Gary
 
-In this tutorial, you install Gary on macOS, grant its required Permissions, verify the running Menu Bar, open **Launcher**, and switch a Theme with **Theme Picker**.
+In this tutorial, you install Gary on macOS, grant its required Permissions, and verify the running Menu Bar.
 
 For configuration details, see [Configure Gary](../how-to/configure-gary.md). For command flags and file keys, see [CLI and configuration reference](../reference/cli-and-config.md).
 
@@ -39,7 +39,7 @@ If you prefer Homebrew, run `brew install --cask sndrgrdn/tap/gary`, then run `g
 	gary permissions grant all
 	```
 
-	macOS prompts you for Accessibility, Audio Capture, Automation, Bluetooth, Calendars, Camera, and Location. Terminal prints a JSON report showing each Permission state.
+	macOS prompts you for Accessibility, Automation, Bluetooth, Calendars, and Location. Terminal prints a JSON report showing each Permission state.
 
 2. Check the live health report:
 
@@ -56,42 +56,6 @@ If you prefer Homebrew, run `brew install --cask sndrgrdn/tap/gary`, then run `g
 	```
 
 	Terminal prints `pong`. Your Menu Bar appears along the top edge of each connected Display with compiled-in Menu Bar Items.
-
-## Open Launcher
-
-1. Press `Cmd+Space` (if bound in `~/.config/gary/keys.toml`), or emit the **Launcher** action directly:
-
-	```sh
-	gary emit gary-launcher:toggle
-	```
-
-	**Launcher** opens as a centered floating **Gary App**.
-
-2. Type part of an application name or a math expression such as `12 * 8`.
-
-	**Launcher** filters matching applications and prints calculated results as you type.
-
-3. Press `Escape`.
-
-	**Launcher** closes and returns keyboard focus to the previous application.
-
-## Preview and apply a Theme
-
-1. Emit the **Theme Picker** action to open the switcher:
-
-	```sh
-	gary emit gary-theme:toggle
-	```
-
-	**Theme Picker** opens with your active Theme centered and neighboring Themes on each side.
-
-2. Press the `Left` or `Right` arrow key to highlight another Theme.
-
-	The Shell previews the highlighted Theme live across the Menu Bar and open Surfaces.
-
-3. Press `Return` to commit the Theme, or press `Escape` to revert to the previous Theme.
-
-	**Theme Picker** fades out and closes. If you pressed `Return`, the new Theme stays active.
 
 ## Next steps
 
