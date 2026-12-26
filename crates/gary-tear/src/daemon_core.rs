@@ -4,7 +4,7 @@ use gary_config::{Palette, Theme};
 use gary_types::{Hotkey, Rgba};
 use garyd_core::{
     BusMessage, BusTopic, ClientId, DaemonCore, DaemonEffect, DaemonEvent, HotkeyBinding,
-    KeysConfig, ThemeState,
+    KeysConfig,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,9 +23,6 @@ pub enum DaemonAction {
     SetHotkeys { client: u64, mask: u8 },
     HotkeyPressed { key_idx: u8 },
     LoadKeysConfig { profile: u8 },
-    ThemePreview { client: u64, theme_idx: u8 },
-    ThemeCommit { client: u64, theme_idx: u8 },
-    ThemeRevert { client: u64 },
 }
 
 fn make_theme(idx: u8) -> Result<Theme, Failure> {
@@ -38,9 +35,7 @@ fn make_theme(idx: u8) -> Result<Theme, Failure> {
             theme.bar.height = 36.0;
         }
         2 => {
-            let light = Palette::parse_toml(crate::ui_check::LIGHT_PALETTE_TOML)
-                .map_err(|e| Failure::assert("daemon-light-palette-parse", e.to_string()))?;
-            theme = Theme::from_palette(&light);
+            theme = Theme::builtin_light();
             theme.bar.height = 40.0;
         }
         _ => {}
@@ -107,8 +102,6 @@ impl DaemonCoreApp {
     }
 
     fn apply(&mut self, action: DaemonAction) -> Result<Value, Failure> {
-        let prev_theme = self.core.theme_state().clone();
-
         let (event, next_builtins) = match action.clone() {
             DaemonAction::Connect { client } => (
                 DaemonEvent::ClientConnected {
@@ -163,26 +156,6 @@ impl DaemonCoreApp {
                 let builtins: BTreeSet<Hotkey> = config.shortcuts.keys().copied().collect();
                 (DaemonEvent::LoadKeysConfig { config }, Some(builtins))
             }
-            DaemonAction::ThemePreview { client, theme_idx } => (
-                DaemonEvent::ThemePreview {
-                    client: ClientId(client),
-                    theme: make_theme(theme_idx)?,
-                },
-                None,
-            ),
-            DaemonAction::ThemeCommit { client, theme_idx } => (
-                DaemonEvent::ThemeCommit {
-                    client: ClientId(client),
-                    theme: make_theme(theme_idx)?,
-                },
-                None,
-            ),
-            DaemonAction::ThemeRevert { client } => (
-                DaemonEvent::ThemeRevert {
-                    client: ClientId(client),
-                },
-                None,
-            ),
         };
 
         let effects = self.core.step(event);
@@ -286,135 +259,6 @@ impl DaemonCoreApp {
             ));
         }
 
-        // Verify preview auto-revert when preview owner disconnects.
-        if let DaemonAction::Disconnect { client } = action
-            && let ThemeState::Previewing {
-                owner, committed, ..
-            } = &prev_theme
-        {
-            let cid = ClientId(client);
-            if *owner == cid {
-                let expected = ThemeState::Committed {
-                    theme: committed.clone(),
-                };
-                if self.core.theme_state() != &expected {
-                    return Err(Failure::assert(
-                        "preview-not-reverted-on-owner-disconnect",
-                        "disconnecting preview owner did not revert to committed theme",
-                    ));
-                }
-                for &sub in &self.theme_subscribers {
-                    let received = effects.iter().any(|fx| {
-                        matches!(
-                            fx,
-                            DaemonEffect::SendToClient {
-                                client: target,
-                                message: BusMessage::Theme { theme, preview: false },
-                            } if *target == sub && theme == committed
-                        )
-                    });
-                    if !received {
-                        return Err(Failure::assert(
-                            "revert-broadcast-missing",
-                            format!("subscriber {sub:?} missed Theme revert on owner disconnect"),
-                        ));
-                    }
-                }
-            } else if !matches!(
-                self.core.theme_state(),
-                ThemeState::Previewing { owner: cur, .. } if cur == owner
-            ) {
-                return Err(Failure::assert(
-                    "non-owner-disconnect-reverted-preview",
-                    "disconnecting a non-owner client reverted active theme preview",
-                ));
-            }
-        }
-
-        // Verify ThemeRevert by a non-owner never reverts an active preview.
-        if let DaemonAction::ThemeRevert { client } = action
-            && let ThemeState::Previewing { owner, .. } = &prev_theme
-            && *owner != ClientId(client)
-            && !matches!(
-                self.core.theme_state(),
-                ThemeState::Previewing { owner: cur, .. } if cur == owner
-            )
-        {
-            return Err(Failure::assert(
-                "non-owner-revert-cleared-preview",
-                "ThemeRevert by non-owner cleared active theme preview",
-            ));
-        }
-
-        // Verify ThemeCommit by a connected client persists and exits Previewing.
-        if let DaemonAction::ThemeCommit { client, .. } = action
-            && self.connected.contains(&ClientId(client))
-        {
-            let persisted = effects
-                .iter()
-                .any(|fx| matches!(fx, DaemonEffect::PersistTheme { .. }));
-            if !persisted {
-                return Err(Failure::assert(
-                    "commit-missing-persist",
-                    "ThemeCommit by connected client did not emit PersistTheme",
-                ));
-            }
-            if !matches!(self.core.theme_state(), ThemeState::Committed { .. }) {
-                return Err(Failure::assert(
-                    "commit-left-previewing",
-                    "ThemeCommit did not transition ThemeState to Committed",
-                ));
-            }
-        }
-
-        // Verify ThemePreview broadcast reaches all connected theme subscribers when accepted,
-        // and rejects with BusMessage::Error without stealing ownership when another client owns it.
-        if let DaemonAction::ThemePreview { client, theme_idx } = action
-            && self.connected.contains(&ClientId(client))
-        {
-            let cid = ClientId(client);
-            let blocked_by_other = matches!(
-                &prev_theme,
-                ThemeState::Previewing { owner, .. } if *owner != cid
-            );
-            if blocked_by_other {
-                let got_error = effects.iter().any(|fx| {
-                    matches!(
-                        fx,
-                        DaemonEffect::SendToClient {
-                            client: target,
-                            message: BusMessage::Error { .. },
-                        } if *target == cid
-                    )
-                });
-                if !got_error {
-                    return Err(Failure::assert(
-                        "preview-takeover-missing-error",
-                        format!("client {client} preview blocked by another owner without Error"),
-                    ));
-                }
-            } else {
-                let expected_theme = make_theme(theme_idx)?;
-                for &sub in &self.theme_subscribers {
-                    let received = effects.iter().any(|fx| {
-                        matches!(
-                            fx,
-                            DaemonEffect::SendToClient {
-                                client: target,
-                                message: BusMessage::Theme { theme, preview: true },
-                            } if *target == sub && theme == &expected_theme
-                        )
-                    });
-                    if !received {
-                        return Err(Failure::assert(
-                            "preview-broadcast-missing",
-                            format!("subscriber {sub:?} missed ThemePreview from client {client}"),
-                        ));
-                    }
-                }
-            }
-        }
-
         // Verify built-in hotkeys take precedence on HotkeyPressed, and client hotkeys route
         // strictly to the owning client(s) while preserving partial-disconnect isolation.
         if let DaemonAction::HotkeyPressed { key_idx } = action {
@@ -487,29 +331,19 @@ impl DaemonCoreApp {
         }
 
         // When all clients are disconnected: zero leaked client hotkeys and no stuck preview.
-        if self.connected.is_empty() {
-            if self.core.active_hotkeys() != self.builtin_hotkeys {
-                return Err(Failure::assert(
-                    "leaked-client-hotkeys",
-                    format!(
-                        "active hotkeys {:?} != built-in {:?} with 0 clients connected",
-                        self.core.active_hotkeys(),
-                        self.builtin_hotkeys
-                    ),
-                ));
-            }
-            if !matches!(self.core.theme_state(), ThemeState::Committed { .. }) {
-                return Err(Failure::assert(
-                    "stuck-theme-preview",
-                    "ThemeState remained Previewing with 0 clients connected",
-                ));
-            }
+        if self.connected.is_empty() && self.core.active_hotkeys() != self.builtin_hotkeys {
+            return Err(Failure::assert(
+                "leaked-client-hotkeys",
+                format!(
+                    "active hotkeys {:?} != built-in {:?} with 0 clients connected",
+                    self.core.active_hotkeys(),
+                    self.builtin_hotkeys
+                ),
+            ));
         }
-
         Ok(json!({
             "clients": self.core.client_count(),
             "hotkeys": self.core.active_hotkeys().len(),
-            "previewing": matches!(self.core.theme_state(), ThemeState::Previewing { .. }),
             "effects": effects.len(),
         }))
     }
@@ -540,7 +374,6 @@ impl Host for DaemonCoreHost {
         Some(json!({
             "clients": app.core.client_count(),
             "hotkeys": app.core.active_hotkeys().len(),
-            "previewing": matches!(app.core.theme_state(), ThemeState::Previewing { .. }),
         }))
     }
 }
@@ -591,20 +424,6 @@ impl Test for DaemonCoreTest {
                         mask,
                     }));
                 }
-                for theme_idx in 0u8..3 {
-                    out.push(
-                        Choice::exact(DaemonAction::ThemePreview {
-                            client: cid,
-                            theme_idx,
-                        })
-                        .weight(2),
-                    );
-                    out.push(Choice::exact(DaemonAction::ThemeCommit {
-                        client: cid,
-                        theme_idx,
-                    }));
-                }
-                out.push(Choice::exact(DaemonAction::ThemeRevert { client: cid }).weight(2));
             }
         }
         for key_idx in 0u8..3 {

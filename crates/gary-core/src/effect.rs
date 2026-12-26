@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    BarBackground, DisplayId, MediaKey, Modifiers, Pid, PluginId, Rect, Rgba, SurfaceLayer,
-    SurfaceName, Topic, TopicPayload,
+    BarBackground, DisplayId, MediaKey, Modifiers, PluginId, Rect, SurfaceLayer, SurfaceName,
+    Topic, TopicPayload,
 };
 
 use crate::timer::{RequestId, TimerCommand};
@@ -32,18 +32,10 @@ pub enum Effect {
         surface: SurfaceName,
         display: DisplayId,
     },
-    RestoreAppFocus(Pid),
     SyncBuiltinBar {
         enabled: bool,
         displays: Vec<DisplayId>,
         background: BarBackground,
-    },
-    SetBarContrastForeground {
-        display: DisplayId,
-        color: Option<Rgba>,
-    },
-    SampleWallpaperBand {
-        display: DisplayId,
     },
     /// Moves Gary's bar overlay aside (`aside = true`) to reveal the native menu bar, or restores it.
     SetBarOverlayReveal {

@@ -1,6 +1,6 @@
 //! Theme color palette (`palette.toml`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 
@@ -42,23 +42,23 @@ pub struct Palette {
 
 impl Default for Palette {
     fn default() -> Self {
-        Self::builtin_dark()
+        Self::dark()
     }
 }
 
 impl Palette {
-    /// Built-in default dark palette used when `palette.toml` is absent.
+    /// Compiled-in Carbon Glass dark palette.
     #[must_use]
-    fn builtin_dark() -> Self {
+    pub fn dark() -> Self {
         let entries = [
-            ("background", Rgba::from_u8(0x16, 0x16, 0x1e, 0xff)),
-            ("foreground", Rgba::from_u8(0xe5, 0xe9, 0xf0, 0xff)),
-            ("accent", Rgba::from_u8(0x7a, 0xa2, 0xf7, 0xff)),
-            ("good", Rgba::from_u8(0x9e, 0xce, 0x6a, 0xff)),
-            ("warn", Rgba::from_u8(0xe0, 0xaf, 0x68, 0xff)),
-            ("bad", Rgba::from_u8(0xf7, 0x76, 0x8e, 0xff)),
-            ("muted", Rgba::from_u8(0x56, 0x5f, 0x89, 0xff)),
-            ("surface", Rgba::from_u8(0x1f, 0x23, 0x35, 0xff)),
+            ("background", Rgba::from_u8(0x0a, 0x0a, 0x0a, 0xff)),
+            ("foreground", Rgba::from_u8(0xed, 0xec, 0xe7, 0xff)),
+            ("accent", Rgba::from_u8(0xdc, 0x1f, 0x3a, 0xff)),
+            ("good", Rgba::from_u8(0x8a, 0x9a, 0x7b, 0xff)),
+            ("warn", Rgba::from_u8(0xc4, 0xb2, 0x8a, 0xff)),
+            ("bad", Rgba::from_u8(0xff, 0x40, 0x57, 0xff)),
+            ("muted", Rgba::from_u8(0x68, 0x68, 0x68, 0xff)),
+            ("surface", Rgba::from_u8(0x1c, 0x1c, 0x1c, 0xff)),
         ];
         Self {
             colors: entries
@@ -68,18 +68,32 @@ impl Palette {
         }
     }
 
-    /// Parses a TOML table of `token = "#rrggbb[aa]"` entries overlaid on the built-in defaults.
-    pub fn parse_toml(raw: &str) -> Result<Self, PaletteError> {
-        Self::parse_toml_with_keys(raw).map(|(palette, _)| palette)
+    /// Compiled-in Carbon Glass light companion palette.
+    #[must_use]
+    pub fn light() -> Self {
+        let entries = [
+            ("background", Rgba::from_u8(0xf5, 0xf4, 0xf0, 0xff)),
+            ("foreground", Rgba::from_u8(0x14, 0x14, 0x14, 0xff)),
+            ("accent", Rgba::from_u8(0xc8, 0x19, 0x33, 0xff)),
+            ("good", Rgba::from_u8(0x2f, 0x6f, 0x46, 0xff)),
+            ("warn", Rgba::from_u8(0x8f, 0x5b, 0x12, 0xff)),
+            ("bad", Rgba::from_u8(0xc4, 0x1e, 0x35, 0xff)),
+            ("muted", Rgba::from_u8(0x6b, 0x6a, 0x65, 0xff)),
+            ("surface", Rgba::from_u8(0xff, 0xff, 0xff, 0xff)),
+        ];
+        Self {
+            colors: entries
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v))
+                .collect(),
+        }
     }
 
-    /// Parses a TOML palette and also returns the set of color token names explicitly present in
-    /// `raw` (excluding the `mode` key).
-    pub fn parse_toml_with_keys(raw: &str) -> Result<(Self, BTreeSet<String>), PaletteError> {
+    /// Parses a TOML table of `token = "#rrggbb[aa]"` entries overlaid on the built-in dark palette.
+    pub fn parse_toml(raw: &str) -> Result<Self, PaletteError> {
         let table: toml::Table =
             toml::from_str(raw).map_err(|e| PaletteError::InvalidToml(e.to_string()))?;
-        let mut colors = Self::builtin_dark().colors;
-        let mut explicit_keys = BTreeSet::new();
+        let mut colors = Self::dark().colors;
         for (key, value) in table {
             if key == "mode" {
                 if matches!(value.as_str(), Some("dark" | "light")) {
@@ -97,10 +111,9 @@ impl Palette {
                 key: key.clone(),
                 error,
             })?;
-            explicit_keys.insert(key.clone());
             colors.insert(key, rgba);
         }
-        Ok((Self { colors }, explicit_keys))
+        Ok(Self { colors })
     }
 
     #[must_use]

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use gary_types::{DisplayId, DisplayInfo, DockEdge, Rect};
+use gary_types::{DisplayId, DisplayInfo};
 use serde::Serialize;
 
 use super::{BuiltinBar, LiveAppState};
@@ -41,79 +41,16 @@ fn round_pt(v: f64) -> u32 {
     }
 }
 
-fn edge_inset_for_bar_surface(display: Rect, surface: Rect) -> EdgeInsets {
-    let mut out = EdgeInsets::default();
-    if surface.size.width <= 0.0 || surface.size.height <= 0.0 {
-        return out;
-    }
-    let horizontal = surface.size.width >= surface.size.height;
-    if horizontal {
-        let dist_top = (surface.origin.y - display.origin.y).abs();
-        let dist_bottom = ((display.origin.y + display.size.height)
-            - (surface.origin.y + surface.size.height))
-            .abs();
-        if dist_top <= dist_bottom {
-            let bottom = (surface.origin.y + surface.size.height) - display.origin.y;
-            if bottom < display.size.height * 0.5 {
-                out.top = round_pt(bottom);
-            }
-        } else {
-            let from_bottom = (display.origin.y + display.size.height) - surface.origin.y;
-            if from_bottom < display.size.height * 0.5 {
-                out.bottom = round_pt(from_bottom);
-            }
-        }
-    } else {
-        let dist_left = (surface.origin.x - display.origin.x).abs();
-        let dist_right = ((display.origin.x + display.size.width)
-            - (surface.origin.x + surface.size.width))
-            .abs();
-        if dist_left <= dist_right {
-            let right = (surface.origin.x + surface.size.width) - display.origin.x;
-            if right < display.size.width * 0.5 {
-                out.left = round_pt(right);
-            }
-        } else {
-            let from_right = (display.origin.x + display.size.width) - surface.origin.x;
-            if from_right < display.size.width * 0.5 {
-                out.right = round_pt(from_right);
-            }
-        }
-    }
-    out
-}
-
 pub(super) fn compute_display_insets(
     displays: &[DisplayInfo],
     builtin_bar_displays: &[&DisplayId],
     bar_height_of: impl Fn(&DisplayInfo) -> f32,
-    custom_bar_surfaces: &[(DisplayId, Rect)],
-    dock_reserve: Option<(DockEdge, f64)>,
 ) -> BTreeMap<String, EdgeInsets> {
     let mut out = BTreeMap::new();
     for display in displays {
         let mut edge = EdgeInsets::default();
         if builtin_bar_displays.iter().any(|id| **id == display.id) {
             edge.top = edge.top.max(round_pt(f64::from(bar_height_of(display))));
-        }
-        for (disp_id, rect) in custom_bar_surfaces {
-            if *disp_id == display.id {
-                let s = edge_inset_for_bar_surface(display.frame, *rect);
-                edge.top = edge.top.max(s.top);
-                edge.bottom = edge.bottom.max(s.bottom);
-                edge.left = edge.left.max(s.left);
-                edge.right = edge.right.max(s.right);
-            }
-        }
-        if display.is_main()
-            && let Some((dock_edge, size)) = dock_reserve
-        {
-            let pts = round_pt(size);
-            match dock_edge {
-                DockEdge::Bottom => edge.bottom = edge.bottom.max(pts),
-                DockEdge::Left => edge.left = edge.left.max(pts),
-                DockEdge::Right => edge.right = edge.right.max(pts),
-            }
         }
         if !edge.is_empty() {
             out.insert(display.id.as_str().to_owned(), edge);
@@ -170,15 +107,10 @@ impl InsetsPublisher {
             }
         };
         let payload = format!("{json}\n");
-        let tmp = self
-            .path
-            .with_file_name(format!(".insets.json.{}.tmp", self.pid));
-        if fs::write(&tmp, payload).is_ok() {
-            if fs::rename(&tmp, &self.path).is_ok() {
-                self.last = Some(insets);
-            } else {
-                drop(fs::remove_file(&tmp));
-            }
+        if let Err(e) = gary_config::atomic::write_atomic(&self.path, payload.as_bytes()) {
+            eprintln!("gary: failed to persist insets.json: {e}");
+        } else {
+            self.last = Some(insets);
         }
     }
 
@@ -202,15 +134,10 @@ pub(super) fn sync_live_insets(state: &mut LiveAppState) {
     let insets = {
         let drv = state.driver.borrow();
         let shell = drv.shell();
-        let custom_bars: Vec<(DisplayId, Rect)> = Vec::new();
         let builtin_refs: Vec<&DisplayId> = builtin_displays.iter().collect();
-        compute_display_insets(
-            shell.surfaces().displays(),
-            &builtin_refs,
-            |d| drv.bar_height_for(d),
-            &custom_bars,
-            None,
-        )
+        compute_display_insets(shell.surfaces().displays(), &builtin_refs, |d| {
+            drv.bar_height_for(d)
+        })
     };
     let bus_insets: BTreeMap<DisplayId, garyd_core::DisplayInsets> = insets
         .iter()

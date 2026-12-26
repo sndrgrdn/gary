@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Live macOS 27 verification and benchmark suite for Gary (Rune and compiled-in Rust widgets).
+"""Live macOS 27 verification and benchmark suite for Gary (Rune and compiled-in Rust Plugins).
 
 Runs inside the Tart guest only (exits 97 outside a VM). Exercises the live shell end-to-end:
-  1. Doctor and all 17 macOS 27.3 SPI probes
+  1. Doctor and all 10 macOS 27.3 SPI probes
   2. Live daemon permissions (flat TCC layer)
-  3. Finder (`open ~/Applications/Gary.app`) launch, warm launch_to_ping_ms, built-in widgets
+  3. Finder (`open ~/Applications/Gary.app`) launch, warm launch_to_ping_ms, built-in Plugins
   4. Rune bar rendering, `gary frames`, and real desktop screenshot (`bar_glassy.png`)
-  5. Live `apply-theme` (`Solid` vs `Glassy` and `palette.toml`) plus pixel-diff proof (`bar_solid.png`)
+  5. Live `theme.json` reload (`Solid` vs `Glassy` and `palette.toml`) plus pixel-diff proof (`bar_solid.png`)
   6. Pointer top-edge menu-bar reveal (`click` move to y=0 then back down)
   7. Live desktop claims and `kill -9` crash recovery (`gary restore-after`)
   8. 15s idle CPU (<1.5%), idle Rune presents (<=2), RSS, and 100x CLI `ping` latency
@@ -130,11 +130,11 @@ class GaryChecker:
         with open(os.path.join(CFG_DIR, "shell.json"), "w") as f:
             json.dump(
                 {
-                    "enabled": ["gary.clock", "gary.battery"],
+                    "enabled": ["gary.clock", "gary.power"],
                     "bar": {
                         "left": [],
                         "center": ["gary.clock"],
-                        "right": ["gary.battery"],
+                        "right": ["gary.power"],
                     },
                 },
                 f,
@@ -180,7 +180,7 @@ class GaryChecker:
             if 2 in steps:
                 rc, perms = self.cli_json("permissions", "check")
                 granted = set(perms.get("granted", [])) if isinstance(perms, dict) else set()
-                ok = rc == 0 and "accessibility" in granted and "screen-recording" in granted
+                ok = rc == 0 and "accessibility" in granted
                 self.record(2, "live_daemon_permissions", ok, {"granted": sorted(granted)})
 
             if 3 in steps:
@@ -189,7 +189,7 @@ class GaryChecker:
                 ok = (
                     warm_ms is not None
                     and rc_l == 0
-                    and {"gary.clock", "gary.battery"}.issubset(plugins)
+                    and {"gary.clock", "gary.power"}.issubset(plugins)
                 )
                 self.record(3, "finder_launch_and_builtins", ok, {
                     "cold_ms": self.metrics["launch_cold_ms"],
@@ -225,11 +225,14 @@ class GaryChecker:
                 })
 
             if 5 in steps:
+                theme_path = os.path.join(CFG_DIR, "theme.json")
                 solid_theme = json.dumps({
                     "colors": {"background": "$accent"},
                     "bar": {"height": 32, "paddingX": 10, "background": "solid", "glassyAlpha": 0.28},
                 })
-                rc_a, out_a = self.cli("apply-theme", solid_theme)
+                with open(theme_path, "w") as f:
+                    f.write(solid_theme)
+                rc_a, out_a = self.cli("reload-config")
                 shot_solid = self.capture_surface("builtin.bar", "bar_solid.png")
                 shot_glassy = os.path.join(self.out, "bar_glassy.png")
                 changed = False
@@ -240,9 +243,11 @@ class GaryChecker:
                     "colors": {"background": "$background"},
                     "bar": {"height": 32, "paddingX": 10, "background": "glassy", "glassyAlpha": 0.28},
                 })
-                self.cli("apply-theme", glassy_theme)
-                ok = rc_a == 0 and "applied" in out_a and shot_solid is not None and changed
-                self.record(5, "apply_theme_solid_palette_visual", ok, {
+                with open(theme_path, "w") as f:
+                    f.write(glassy_theme)
+                self.cli("reload-config")
+                ok = rc_a == 0 and "reloaded" in out_a and shot_solid is not None and changed
+                self.record(5, "reload_theme_solid_palette_visual", ok, {
                     "reply": out_a,
                     "pixels_changed": changed,
                 })

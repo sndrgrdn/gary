@@ -113,7 +113,7 @@ unsafe extern "C" fn display_reconfig_callback(_display: u32, flags: u32, user_i
     if !is_completed_display_reconfig(flags) {
         return;
     }
-    let token = user_info as usize;
+    let token = user_info.addr();
     let signal = {
         let slots = reconfig_slots()
             .lock()
@@ -188,7 +188,12 @@ impl DisplayReconfigObserver {
 
         // SAFETY: `token` is an opaque integer key looked up in `RECONFIG_SLOTS` (never
         // dereferenced), and `display_reconfig_callback` matches `CGDisplayReconfigurationCallBack`.
-        let err = unsafe { register(display_reconfig_callback, token as *mut c_void) };
+        let err = unsafe {
+            register(
+                display_reconfig_callback,
+                std::ptr::without_provenance_mut(token),
+            )
+        };
         if err != 0 {
             {
                 let mut slots = reconfig_slots()
@@ -222,7 +227,12 @@ impl Drop for DisplayReconfigObserver {
         }
         if let Some(remove) = cg_fns().remove {
             // SAFETY: Removes the exact callback + integer token pair registered in `new`.
-            let _ = unsafe { remove(display_reconfig_callback, self.token as *mut c_void) };
+            let _ = unsafe {
+                remove(
+                    display_reconfig_callback,
+                    std::ptr::without_provenance_mut(self.token),
+                )
+            };
         }
         if let Some(worker) = self.worker.take() {
             drop(worker.join());

@@ -72,7 +72,6 @@ pub enum TimerKind {
         surface: SurfaceName,
         display: DisplayId,
     },
-    WallpaperResample(DisplayId),
 }
 
 /// Concrete armed timer instance carrying a unique monotonic token.

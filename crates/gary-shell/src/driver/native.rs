@@ -35,7 +35,6 @@ fn sample_initial_topic(
     last_wm: Option<&Arc<gary_types::WmSnapshot>>,
     last_weather: Option<&Arc<gary_types::WeatherSnapshot>>,
     last_agents: Option<&Arc<gary_types::AgentsSnapshot>>,
-    last_eq_summary: Option<&gary_types::EqualizerSummary>,
 ) -> Option<TopicPayload> {
     let Topic::Capability(tc) = topic else {
         return None;
@@ -43,13 +42,7 @@ fn sample_initial_topic(
     match tc.get() {
         CapabilityName::Agents => last_agents.cloned().map(TopicPayload::Agents),
         CapabilityName::Clock => clock_seed.cloned().map(TopicPayload::Clock),
-        CapabilityName::Audio => {
-            let mut snap = platform.audio_snapshot();
-            if snap.eq_summary.is_none() {
-                snap.eq_summary = last_eq_summary.cloned();
-            }
-            Some(TopicPayload::Audio(Arc::new(snap)))
-        }
+        CapabilityName::Audio => Some(TopicPayload::Audio(Arc::new(platform.audio_snapshot()))),
         CapabilityName::Battery => {
             Some(TopicPayload::Battery(Arc::new(platform.battery_snapshot())))
         }
@@ -93,7 +86,6 @@ impl ShellDriver {
             if let Ok(mut queue) = self.ui_event_queue.try_borrow_mut() {
                 queue.retain(|(owner, _)| owner != &plugin);
             }
-            self.open_surfaces.retain(|(owner, _)| owner != &plugin);
             self.platform.stop_plugin_resources(plugin.as_str());
             if self.awake_owner.as_ref() == Some(&plugin) {
                 self.awake_owner = None;
@@ -126,7 +118,7 @@ impl ShellDriver {
                 .get(&plugin)
                 .map(|m| m.subscribes.clone())
                 .unwrap_or_default();
-            let boot_effects = match self.seed_native_plugin(&runtime, &topics) {
+            let boot_effects = match self.seed_native_plugin(&runtime, &topics, next) {
                 Ok(effects) => effects,
                 Err(err) => {
                     eprintln!("gary: plugin seed ({plugin}): {err}");
@@ -166,6 +158,7 @@ impl ShellDriver {
         &mut self,
         runtime: &SlotRuntime,
         topics: &BTreeSet<Topic>,
+        next: &mut VecDeque<Event>,
     ) -> Result<Vec<HostEffect>, RuntimeError> {
         let mut effects = runtime.take_initial_effects();
         let clock_seed = self.last_clock.as_ref().or_else(|| self.feeds.last_clock());
@@ -177,7 +170,6 @@ impl ShellDriver {
                 self.last_wm.as_ref(),
                 self.last_weather.as_ref(),
                 self.last_agents.as_ref(),
-                self.last_eq_summary.as_ref(),
             ) else {
                 continue;
             };
@@ -187,6 +179,14 @@ impl ShellDriver {
                     &self.artwork_cache,
                     snap,
                 );
+            }
+            let already_cached = self.shell.hub().has_live_latest(topic);
+            next.push_back(Event::TopicPublished {
+                topic: topic.clone(),
+                value: payload.clone(),
+            });
+            if already_cached {
+                continue;
             }
             match runtime.dispatch(|s| s.dispatch_topic(payload)) {
                 Ok(mut more) => effects.append(&mut more),
@@ -273,12 +273,16 @@ impl ShellDriver {
             .catalog()
             .get(plugin)
             .map(|m| {
-                let mounted: Vec<gary_plugin_sdk::Surface> = self
-                    .open_surfaces
-                    .iter()
-                    .filter(|(owner, _)| owner == plugin)
-                    .filter_map(|(_, name)| gary_plugin_sdk::Surface::parse(name))
-                    .collect();
+                let mut mounted_set = BTreeSet::new();
+                for (key, state) in self.shell.surfaces().mounts() {
+                    if &key.plugin == plugin
+                        && matches!(state, gary_core::MountState::Mounted { .. })
+                        && let Some(surf) = gary_plugin_sdk::Surface::parse(key.surface.as_str())
+                    {
+                        mounted_set.insert(surf);
+                    }
+                }
+                let mounted: Vec<gary_plugin_sdk::Surface> = mounted_set.into_iter().collect();
                 (m.has_bar_item, mounted)
             })
             .unwrap_or((false, Vec::new()));
@@ -429,25 +433,36 @@ impl ShellDriver {
                     );
                 }
                 HostEffect::BrightnessSet { level, display } => {
-                    let disp_id = display.as_deref().and_then(|d| DisplayId::parse(d).ok());
+                    let disp_id = match display.as_deref() {
+                        Some(raw) => match DisplayId::parse(raw) {
+                            Ok(id) => Some(id),
+                            Err(err) => {
+                                self.record_plugin_log(
+                                    plugin,
+                                    "warn",
+                                    format!("invalid brightness display {raw:?}: {err}"),
+                                );
+                                continue;
+                            }
+                        },
+                        None => None,
+                    };
                     let _ok = self
                         .platform
                         .set_brightness(disp_id.as_ref(), level.value());
                     self.refresh_topic_now(now, CapabilityName::Brightness, next);
                 }
                 HostEffect::CalendarRequestAccess => {
-                    self.spawn_native_action(
-                        plugin.clone(),
-                        RequestId(0),
-                        "calendar_access",
-                        Some(CapabilityName::Calendar),
-                        move |platform| {
-                            let _ = platform
-                                .permissions()
-                                .request(gary_types::Permission::Calendars);
-                            Ok(())
-                        },
-                    );
+                    let platform = Arc::clone(&self.platform);
+                    let bits = Arc::clone(&self.feed_dirty_bits);
+                    let wake = Arc::clone(&self.ui_wake);
+                    self.native_async.run_detached("calendar-access", move || {
+                        let _ = platform
+                            .permissions()
+                            .request(gary_types::Permission::Calendars);
+                        bits.fetch_or(CapabilityName::Calendar.bit(), Ordering::AcqRel);
+                        fire_wake(&wake);
+                    });
                 }
                 HostEffect::CalendarOpenUrl(url) => {
                     let platform = Arc::clone(&self.platform);
@@ -568,7 +583,7 @@ impl ShellDriver {
                     if reloaded_disk {
                         continue;
                     }
-                    match self.enqueue_disk_reload(next, true) {
+                    match self.enqueue_disk_reload(next) {
                         Ok(()) => reloaded_disk = true,
                         Err(err) => {
                             self.record_plugin_log(
@@ -578,9 +593,6 @@ impl ShellDriver {
                             );
                         }
                     }
-                }
-                HostEffect::EmitAction(action) => {
-                    self.pending_actions.push(action);
                 }
                 HostEffect::WmSwitchWorkspace(workspace) => {
                     let sock = self.paths.wm_socket();
@@ -666,7 +678,7 @@ impl ShellDriver {
         if !self.shell.hub().running_feeds().contains(&weather_topic) {
             return;
         }
-        let desired = crate::weather_bridge::weather_settings(self.shell.config());
+        let desired = Some(crate::weather_bridge::WeatherSettings::builtin());
         let current = self
             .weather_bridge
             .as_ref()

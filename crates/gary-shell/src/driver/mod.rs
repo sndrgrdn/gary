@@ -20,24 +20,23 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use gary_config::GaryPaths;
+use gary_config::{GaryPaths, ShellConfig, Theme};
 use gary_core::{Event, Input, Shell, TimerId, Tokens};
 use gary_plugin_sdk::UiEvent;
 use gary_plugins::BuiltinPlugin;
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    BarBackground, BarSection, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId,
+    BarBackground, CapabilityName, DisplayId, DisplayInfo, Instant, Pid, Platform, PluginId,
     TopicPayload, WallTime,
 };
 
-use crate::disk::load_disk_state;
+use crate::disk::builtin_state;
 use crate::feeds::TopicFeedScheduler;
 use crate::symbols::PlatformSymbolProvider;
 use crate::ui_lower::{ArtworkCache, IconCache, SymbolResolver};
 
-use reload::build_bar_plugins;
 pub(crate) use state::{
-    BarDismiss, ProcessPhase, RenderCtx, SlotRuntime, SyncState, ThemeSource, WakeSlot, fire_wake,
+    BarDismiss, ProcessPhase, RenderCtx, SlotRuntime, SyncState, WakeSlot, fire_wake,
 };
 
 /// Configuration for booting [`ShellDriver`].
@@ -48,6 +47,8 @@ pub struct ShellDriverConfig {
     pub own_pid: Pid,
     pub displays: Vec<DisplayInfo>,
     pub extra_builtins: Vec<BuiltinPlugin>,
+    pub config: Option<ShellConfig>,
+    pub theme: Option<Theme>,
 }
 
 /// Error booting or driving [`ShellDriver`].
@@ -83,7 +84,6 @@ pub struct ShellDriver {
     pub(crate) paths: GaryPaths,
     pub(crate) shell: Shell,
     pub(crate) builtins: Vec<BuiltinPlugin>,
-    pub(crate) bar_plugins: BTreeMap<BarSection, Vec<PluginId>>,
     pub(crate) symbol_resolver: SymbolResolver,
     pub(crate) plugins: BTreeMap<PluginId, SlotRuntime>,
     pub(crate) plugin_timers: BTreeMap<(PluginId, u64), Instant>,
@@ -101,19 +101,16 @@ pub struct ShellDriver {
     pub(crate) feed_dirty_bits: Arc<AtomicU32>,
     pub(crate) icon_cache: Rc<RefCell<IconCache>>,
     pub(crate) ui_wake: WakeSlot,
-    pub(crate) open_surfaces: BTreeSet<(PluginId, String)>,
+    pub(crate) applied_panel_caps: BTreeSet<CapabilityName>,
     pub(crate) plugin_logs: Vec<(PluginId, &'static str, String)>,
-    pub(crate) pending_actions: Vec<String>,
     pub(crate) armed_timers: BTreeMap<TimerId, Instant>,
     pub(crate) feeds: TopicFeedScheduler,
     pub(crate) overlay_commands: VecDeque<OverlayCommand>,
-    pub(crate) measured_surface_rects: BTreeMap<(PluginId, String), gary_types::Rect>,
+    pub(crate) measured_surface_rects: BTreeMap<(PluginId, String, DisplayId), gary_types::Rect>,
     pub(crate) surface_anchors: BTreeMap<(PluginId, String), gary_types::Rect>,
     pub(crate) bar_anchor_cache: BTreeMap<(DisplayId, PluginId), gary_types::Rect>,
     pub(crate) bar_dismiss: BarDismiss,
     pub(crate) bar_sync: Option<(bool, Vec<DisplayId>, BarBackground, u64)>,
-    pub(crate) theme_source: ThemeSource,
-    pub(crate) disk_theme: gary_config::Theme,
     pub(crate) theme_tokens: gary_ui::ThemeTokens,
     pub(crate) bar_tokens: gary_ui::ThemeTokens,
     pub(crate) dirty: DirtyOverlays,
@@ -123,10 +120,6 @@ pub struct ShellDriver {
     pub(crate) last_broadcast_awake: gary_types::AwakeMode,
     pub(crate) last_wall: WallTime,
     pub(crate) last_clock: Option<gary_types::topic_payload::ClockSnapshot>,
-    pub(crate) last_eq_summary: Option<gary_types::EqualizerSummary>,
-    pub(crate) last_audio_snapshot: Option<Arc<gary_types::AudioSnapshot>>,
-    pub(crate) last_audio_output_id: Option<String>,
-    pub(crate) pending_audio_outputs: Vec<Option<gary_types::AudioDeviceState>>,
     pub(crate) overlay_metrics: Vec<OverlaySurfaceMetrics>,
     pub(crate) headless: crate::headless::HeadlessEngine,
     pub(crate) metrics_sampler: Option<Box<dyn Fn() -> Vec<OverlaySurfaceMetrics>>>,
@@ -135,12 +128,11 @@ pub struct ShellDriver {
 }
 
 impl ShellDriver {
-    /// Boots a [`ShellDriver`] from `cfg`, loading config, palette, theme, and compiled-in plugins.
+    /// Boots a [`ShellDriver`] from `cfg` using compiled-in theme, layout, and plugins.
     pub fn boot(cfg: ShellDriverConfig) -> Result<Self, ShellDriverError> {
         let mut builtins = gary_plugins::builtin_plugins();
         builtins.extend(cfg.extra_builtins);
-        let disk = load_disk_state(&cfg.paths, &builtins)?;
-        let bar_plugins = build_bar_plugins(&disk.config);
+        let disk = builtin_state(&builtins, cfg.config, cfg.theme);
         let symbols = Arc::new(PlatformSymbolProvider::new(Arc::clone(&cfg.platform), 2));
         let symbol_resolver = crate::bar_layout::symbol_resolver(&symbols);
         let ui_wake: WakeSlot = Arc::new(Mutex::new(None));
@@ -160,8 +152,7 @@ impl ShellDriver {
             Some(Rc::clone(&icon_cache)),
         );
         let initial_awake = cfg.platform.stay_awake_mode();
-        let mut shell = Shell::new(cfg.own_pid);
-        shell.set_palette(disk.palette);
+        let shell = Shell::new(cfg.own_pid);
 
         let mut feeds = TopicFeedScheduler::new();
         feeds.set_push_capabilities(cfg.platform.push_capabilities());
@@ -172,7 +163,6 @@ impl ShellDriver {
             paths: cfg.paths,
             shell,
             builtins,
-            bar_plugins,
             symbol_resolver,
             plugins: BTreeMap::new(),
             plugin_timers: BTreeMap::new(),
@@ -190,9 +180,8 @@ impl ShellDriver {
             feed_dirty_bits: Arc::new(AtomicU32::new(0)),
             icon_cache,
             ui_wake,
-            open_surfaces: BTreeSet::new(),
+            applied_panel_caps: BTreeSet::new(),
             plugin_logs: Vec::new(),
-            pending_actions: Vec::new(),
             armed_timers: BTreeMap::new(),
             feeds,
             overlay_commands: VecDeque::new(),
@@ -201,8 +190,6 @@ impl ShellDriver {
             bar_anchor_cache: BTreeMap::new(),
             bar_dismiss: BarDismiss::Idle,
             bar_sync: None,
-            theme_source: ThemeSource::Disk,
-            disk_theme: disk.theme.clone(),
             theme_tokens,
             bar_tokens,
             dirty: DirtyOverlays {
@@ -215,10 +202,6 @@ impl ShellDriver {
             last_broadcast_awake: initial_awake,
             last_wall: WallTime::EPOCH,
             last_clock: None,
-            last_eq_summary: None,
-            last_audio_snapshot: None,
-            last_audio_output_id: None,
-            pending_audio_outputs: Vec::new(),
             overlay_metrics: Vec::new(),
             headless,
             metrics_sampler: None,
@@ -312,29 +295,13 @@ impl ShellDriver {
                 self.platform.local_utc_offset_secs(),
             ));
         }
-        while let Some(mut ev) = queue.pop_front() {
+        while let Some(ev) = queue.pop_front() {
             if let Event::TopicPublished {
                 value: TopicPayload::Clock(ref snap),
                 ..
             } = ev
             {
                 self.last_clock = Some(snap.clone());
-            } else if let Event::TopicPublished {
-                value: TopicPayload::Audio(ref mut snap),
-                ..
-            } = ev
-            {
-                if let Some(ref summary) = self.last_eq_summary
-                    && snap.eq_summary.as_ref() != Some(summary)
-                {
-                    Arc::make_mut(snap).eq_summary = Some(summary.clone());
-                }
-                self.last_audio_snapshot = Some(Arc::clone(snap));
-                let next_id = snap.output.as_ref().map(|o| o.id.as_str());
-                if next_id != self.last_audio_output_id.as_deref() {
-                    self.last_audio_output_id = next_id.map(ToOwned::to_owned);
-                    self.pending_audio_outputs.push(snap.output.clone());
-                }
             }
             let sync_plugins = matches!(
                 ev,
@@ -346,11 +313,40 @@ impl ShellDriver {
                 self.drain_plugin_logs();
             }
             let is_reload = matches!(ev, Event::ConfigReloaded { .. });
+            let is_theme_change = matches!(
+                ev,
+                Event::ConfigReloaded { .. } | Event::ThemeApplied { .. }
+            );
+            let is_displays_changed = matches!(ev, Event::DisplaysChanged { .. });
+            let prev_mounted: BTreeSet<(PluginId, String, DisplayId)> = self
+                .shell
+                .surfaces()
+                .mounts()
+                .iter()
+                .filter(|(_, st)| matches!(st, gary_core::MountState::Mounted { .. }))
+                .map(|(k, _)| {
+                    (
+                        k.plugin.clone(),
+                        k.surface.as_str().to_owned(),
+                        k.display.clone(),
+                    )
+                })
+                .collect();
             let effects = self.shell.step(Input {
                 now,
                 wall,
                 event: ev,
             });
+            if is_theme_change {
+                let theme = self.shell.theme().clone();
+                self.sync_theme(&theme);
+                self.invalidate_theme_views();
+                self.mark_bar_dirty();
+            }
+            if is_displays_changed {
+                self.bar_anchor_cache.clear();
+                self.mark_bar_dirty();
+            }
             if sync_plugins {
                 self.sync_active_plugins(now, queue);
             }
@@ -358,8 +354,9 @@ impl ShellDriver {
                 self.sync_weather_bridge();
             }
             for effect in effects {
-                self.execute_effect(now, effect, queue);
+                self.execute_effect(now, effect, &prev_mounted, queue);
             }
+            self.reconcile_panel_capabilities(now);
             self.drain_plugin_events_into(now, queue);
         }
     }
@@ -433,44 +430,6 @@ impl ShellDriver {
     #[must_use]
     pub fn has_plugin(&self, plugin: &PluginId) -> bool {
         self.plugins.contains_key(plugin)
-    }
-
-    /// Drains host actions emitted by plugins (such as `"gary-theme:toggle"`).
-    pub fn drain_pending_actions(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.pending_actions)
-    }
-
-    /// Drains audio output device transitions observed on `TopicPayload::Audio`.
-    pub fn drain_pending_audio_outputs(&mut self) -> Vec<Option<gary_types::AudioDeviceState>> {
-        std::mem::take(&mut self.pending_audio_outputs)
-    }
-
-    /// Updates the cached equalizer summary and republishes `TopicPayload::Audio` without blocking
-    /// on CoreAudio IPC when a snapshot is already cached.
-    pub fn set_equalizer_summary(
-        &mut self,
-        now: Instant,
-        wall: WallTime,
-        summary: Option<gary_types::EqualizerSummary>,
-    ) {
-        self.last_eq_summary.clone_from(&summary);
-        let Some(tc) = gary_types::TopicCapability::try_new(gary_types::CapabilityName::Audio)
-        else {
-            return;
-        };
-        let mut snap = match self.last_audio_snapshot.clone() {
-            Some(cached) => cached,
-            None => Arc::new(self.platform.audio_snapshot()),
-        };
-        Arc::make_mut(&mut snap).eq_summary = summary;
-        self.dispatch(
-            now,
-            wall,
-            Event::TopicPublished {
-                topic: gary_types::Topic::Capability(tc),
-                value: TopicPayload::Audio(snap),
-            },
-        );
     }
 
     /// Returns whether any display currently has a mounted surface.

@@ -70,6 +70,56 @@ const fn default_true() -> bool {
 }
 
 impl ShellConfig {
+    /// Compiled-in Shell layout enabling all built-in plugins in their fixed Menu Bar sections.
+    #[must_use]
+    pub fn builtin() -> Self {
+        const SECTIONS: [(BarSection, &[&str]); 5] = [
+            (BarSection::Left, &["gary.menu", "gary.wm"]),
+            (BarSection::CenterBegin, &["gary.now-playing"]),
+            (BarSection::Center, &[]),
+            (
+                BarSection::CenterEnd,
+                &["gary.indicators", "gary.clock", "gary.weather"],
+            ),
+            (
+                BarSection::Right,
+                &[
+                    "gary.agents",
+                    "gary.audio",
+                    "gary.bluetooth",
+                    "gary.network",
+                    "gary.monitor",
+                    "gary.power",
+                ],
+            ),
+        ];
+        const EXTRA_ENABLED: &[&str] = &["gary.osd"];
+
+        let mut bar = BTreeMap::new();
+        let mut enabled = BTreeSet::new();
+        for (section, ids) in SECTIONS {
+            let mut list = Vec::with_capacity(ids.len());
+            for raw in ids {
+                if let Ok(id) = PluginId::parse(raw) {
+                    enabled.insert(id.clone());
+                    list.push(id);
+                }
+            }
+            bar.insert(section, list);
+        }
+        for raw in EXTRA_ENABLED {
+            if let Ok(id) = PluginId::parse(raw) {
+                enabled.insert(id);
+            }
+        }
+        Self {
+            bar,
+            enabled,
+            settings: BTreeMap::new(),
+            reveal_menu_bar: true,
+        }
+    }
+
     /// Parses and validates `shell.json`.
     pub fn parse_json(raw: &str) -> Result<Self, ShellConfigError> {
         let parsed: RawShellConfig =

@@ -25,7 +25,6 @@ pub(crate) struct BarSnapshot {
     pub(crate) tokens: ThemeTokens,
     pub(crate) sections: BTreeMap<BarSection, Vec<(PluginId, SlotRuntime)>>,
     pub(crate) open_panels: BTreeSet<PluginId>,
-    pub(crate) contrast_fg: Option<Rgba>,
     pub(crate) symbols: Option<SymbolResolver>,
     pub(crate) icon_cache: Option<std::rc::Rc<std::cell::RefCell<IconCache>>>,
 }
@@ -45,15 +44,10 @@ impl BarSnapshot {
 
     fn render_inner<S: 'static>(
         &self,
-        cx: &mut rune::Cx<S>,
+        _cx: &mut rune::Cx<S>,
         live_hover: bool,
         mut sink_for: impl FnMut(&PluginId) -> Option<UiEventSink>,
     ) -> rune::El {
-        if matches!(self.theme.bar.background, BarBackground::None)
-            && let Some(color) = self.contrast_fg
-        {
-            cx.foreground(rgba_to_rune_color(color));
-        }
         let render_sec = |section: BarSection, item_gap: f32| {
             let mut group = rune::row()
                 .key(bar_section_key(section))
@@ -237,12 +231,29 @@ pub(crate) fn build_bar_el(
                     .lift(gary_ui::BAR_LIGHT_LIFT)
                     .macos_material(rune::MacVisualEffectMaterial::UnderWindowBackground)
             };
+            let hairline_color = if is_dark {
+                rune::Color::srgba_u8(255, 255, 255, 16)
+            } else {
+                rune::Color::srgba_u8(0, 0, 0, 18)
+            };
             rune::el()
                 .key("bar.root")
                 .w_full()
                 .h(height)
                 .system_material_with(rune::SystemMaterial::Backdrop, backdrop_params)
-                .child(row_content.key("bar.tint").fill(bg_color.alpha(tint_alpha)))
+                .child(
+                    row_content
+                        .key("bar.tint")
+                        .fill(bg_color.alpha(tint_alpha))
+                        .box_shadow(rune::Shadow {
+                            x: 0.0,
+                            y: -1.0,
+                            blur: 0.0,
+                            spread: 0.0,
+                            color: hairline_color,
+                            inset: true,
+                        }),
+                )
         }
         BarBackground::Solid => row_content.key("bar.root").fill(bg_color),
         BarBackground::None => row_content.key("bar.root"),

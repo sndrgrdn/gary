@@ -207,7 +207,7 @@ pub fn install_shutdown_signals() -> Result<ShutdownSignal, String> {
     {
         return Err("shutdown signals are already installed".to_owned());
     }
-    let handler = handle_shutdown_signal as *const () as usize;
+    let handler = (handle_shutdown_signal as *const ()).addr();
     signal.prev_sigint = Some(install_signal_action(libc::SIGINT, handler)?);
     signal.prev_sigterm = Some(install_signal_action(libc::SIGTERM, handler)?);
 

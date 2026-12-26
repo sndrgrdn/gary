@@ -9,10 +9,6 @@ publish = false
 [dependencies]
 gary-config.workspace = true
 gary-core = { workspace = true, features = ["sim"] }
-gary-launcher.workspace = true
-gary-theme.workspace = true
-gary-equalizer.workspace = true
-gary-camera.workspace = true
 gary-plugin-sdk.workspace = true
 gary-protocol.workspace = true
 gary-shell.workspace = true

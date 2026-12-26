@@ -1,11 +1,11 @@
 //! Built-in `gary.monitor` plugin: menu bar display brightness item and per-display panel.
 
 use gary_plugin_sdk::{
-    Align, CapabilityName, DragPhase, Effect, GaryPlugin, Icon, IconButton, Input, Label,
-    MenuBarItem, Never, Percent, PluginPresence, Slider, Stack, Surface, SurfaceEvent, Symbol,
-    Tone, TopicCapability, Topics, Ui,
+    Align, CapabilityName, DragPhase, Effect, GaryPlugin, Icon, IconButton, Input,
+    InvariantViolation, Label, MenuBarItem, Never, Percent, PluginPresence, Slider, Stack, Surface,
+    SurfaceEvent, Symbol, Tone, TopicCapability, Topics, Ui,
 };
-use gary_types::BrightnessDisplay;
+use gary_types::{BrightnessDisplay, ensure};
 
 const BRIGHTNESS_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Brightness)
 {
@@ -55,6 +55,18 @@ impl GaryPlugin for MonitorPlugin {
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
         (MonitorState::Idle, Vec::new())
+    }
+
+    fn check_invariants(state: &Self::State) -> Result<(), InvariantViolation> {
+        if let MonitorState::Dragging {
+            display: Some(id), ..
+        } = state
+        {
+            ensure(!id.trim().is_empty(), "MonitorPlugin", || {
+                "dragging brightness for empty display id".into()
+            })?;
+        }
+        Ok(())
     }
 
     fn step(
@@ -157,7 +169,7 @@ impl GaryPlugin for MonitorPlugin {
                             ui.row(Stack::gap(8.0).align(Align::Center), |ui| {
                                 ui.icon_button(
                                     IconButton::new(brightness_icon(level), label)
-                                        .size(26.0)
+                                        .size(18.0)
                                         .icon_size(13.5)
                                         .tone(Tone::Fg),
                                 );

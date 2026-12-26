@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use gary_types::{BarBackground, DisplayId, MediaKeyEvent, Rect, SurfaceLayer};
+use gary_types::{DisplayId, MediaKeyEvent, Rect, SurfaceLayer};
 use rune::{
     Align, KeyPolicy, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge,
     WindowBackdrop,
@@ -42,7 +42,6 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                 BTreeMap<DisplayId, (f32, f32)>,
             ) = {
                 let drv = state.driver.borrow();
-                drv.platform().sync_wallpaper_displays();
                 let h = drv.shell().theme().bar.height as f32;
                 let lvl = drv.platform().window_level(SurfaceLayer::Notch);
                 let sizes = drv
@@ -60,11 +59,8 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                 (h, lvl, sizes)
             };
 
-            let backdrop = match background {
-                BarBackground::Glassy | BarBackground::Solid | BarBackground::None => {
-                    WindowBackdrop::None
-                }
-            };
+            let backdrop = WindowBackdrop::None;
+            let _ = background;
 
             let previous = std::mem::replace(
                 &mut state.builtin_bar,
@@ -136,15 +132,12 @@ pub(super) fn apply_overlay_command(state: &mut LiveAppState, cmd: OverlayComman
                 BuiltinBar::Disabled => None,
             };
             if let Some(handle) = handle {
-                let level = if aside {
-                    23
+                let target_layer = if aside {
+                    SurfaceLayer::BelowMenuBar
                 } else {
-                    state
-                        .driver
-                        .borrow()
-                        .platform()
-                        .window_level(SurfaceLayer::Notch)
+                    SurfaceLayer::Notch
                 };
+                let level = state.driver.borrow().platform().window_level(target_layer);
                 handle.set_macos_level(level);
             }
         }
@@ -350,12 +343,20 @@ pub(super) fn repaint_dirty_overlays(
                 && overlay.is_mounted()
                 && !mounted_this_tick.contains(key)
             {
-                if let Some((placement, width, height)) = remeasure_surface(state, key) {
-                    overlay.handle().set_placement(Some(placement));
-                    overlay.handle().resize((width, height));
-                }
-                overlay.handle().update_urgent(|_, tx| {
-                    tx.instant();
+                let resized =
+                    if let Some((placement, width, height)) = remeasure_surface(state, key) {
+                        overlay.handle().set_placement(Some(placement));
+                        overlay.handle().resize((width, height));
+                        true
+                    } else {
+                        false
+                    };
+                overlay.handle().update_urgent(move |_, tx| {
+                    if resized {
+                        tx.instant();
+                    } else {
+                        tx.animated();
+                    }
                 });
             }
         }
@@ -375,7 +376,11 @@ pub(super) fn remeasure_surface(
         .find(|d| d.id == key.display)
         .map_or(gary_types::Point::ZERO, |d| d.frame.origin);
     let fallback = Rect::new(display_origin.x, display_origin.y, 320.0, 200.0);
-    let rect_key = (key.plugin.clone(), key.surface.as_str().to_owned());
+    let rect_key = (
+        key.plugin.clone(),
+        key.surface.as_str().to_owned(),
+        key.display.clone(),
+    );
     let prev = drv.measured_surface_rects.get(&rect_key).copied();
     let rect = drv.fit_surface_rect(&key.plugin, key.surface.as_str(), &key.display, fallback);
     drv.measured_surface_rects.insert(rect_key, rect);

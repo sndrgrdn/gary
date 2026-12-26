@@ -1,9 +1,8 @@
 //! Non-blocking bridge between `gary-bar` (`gary-shell`) and `garyd.sock`.
 //!
-//! Uses [`ClientSupervisor`] to maintain a persistent subscription to [`BusTopic::Theme`] and
-//! [`BusTopic::Actions`] with exponential reconnect backoff, and publishes per-display
-//! [`DisplayInsets`] asynchronously via a dedicated writer thread that caches and re-sends the
-//! latest insets on every (re)connect.
+//! Uses [`ClientSupervisor`] to maintain a persistent subscription to [`BusTopic::Actions`] with
+//! exponential reconnect backoff, and publishes per-display [`DisplayInsets`] asynchronously via
+//! a dedicated writer thread that caches and re-sends the latest insets on every (re)connect.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -20,9 +19,9 @@ use garyd_core::{BusMessage, BusTopic, DisplayInsets};
 /// Connection mode of [`DaemonBridge`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DaemonBridgeMode {
-    /// Connected to a live `garyd` bus; receives theme updates and publishes insets.
+    /// Connected to a live `garyd` bus; receives actions and publishes insets.
     Connected,
-    /// Attempting initial connection to `garyd` in the background (fallback theme active).
+    /// Attempting initial connection to `garyd` in the background.
     Connecting,
     /// Disconnected from `garyd`; reconnecting with exponential backoff in the background.
     Reconnecting,
@@ -35,8 +34,8 @@ pub enum DaemonBridgeMode {
 /// Event forwarded from `garyd` by [`DaemonBridge`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum DaemonBridgeEvent {
-    Theme { theme: Theme, preview: bool },
     Action(String),
+    Theme(Box<Theme>),
 }
 
 enum WriterCommand {
@@ -55,7 +54,7 @@ enum BridgeState {
     Closed,
 }
 
-/// Optional, non-blocking client bridge to `garyd.sock` for live theme sync and bar inset publishing.
+/// Optional, non-blocking client bridge to `garyd.sock` for actions and bar inset publishing.
 pub struct DaemonBridge {
     state: BridgeState,
 }
@@ -63,7 +62,7 @@ pub struct DaemonBridge {
 impl DaemonBridge {
     /// Creates an explicitly standalone bridge without attempting any socket connection.
     #[must_use]
-    pub fn standalone(_theme: Theme) -> Self {
+    pub fn standalone() -> Self {
         Self {
             state: BridgeState::Standalone,
         }
@@ -73,7 +72,7 @@ impl DaemonBridge {
     ///
     /// If `garyd` is already reachable, the bridge returns in [`DaemonBridgeMode::Connected`].
     /// Otherwise it reconnects in the background. `on_event` is invoked on the supervisor thread
-    /// for every [`BusMessage::Theme`] and [`BusMessage::Action`] pushed by `garyd`.
+    /// for every [`BusMessage::Action`] pushed by `garyd`.
     #[must_use]
     pub fn connect_or_standalone<F>(socket_path: &Path, on_event: F) -> Self
     where
@@ -82,17 +81,17 @@ impl DaemonBridge {
         let (writer_tx, writer_rx) = mpsc::channel::<WriterCommand>();
 
         let config = SupervisorConfig::new(socket_path.to_path_buf(), "gary-bar")
-            .with_subscriptions(vec![BusTopic::Theme, BusTopic::Actions]);
+            .with_subscriptions(vec![BusTopic::Actions, BusTopic::Theme]);
         let tx_for_events = writer_tx.clone();
         let supervisor = ClientSupervisor::connect_or_start(config, move |event| match event {
             SupervisorEvent::Connected { .. } => {
                 drop(tx_for_events.send(WriterCommand::Connected));
             }
-            SupervisorEvent::Message(BusMessage::Theme { theme, preview }) => {
-                on_event(DaemonBridgeEvent::Theme { theme, preview });
-            }
             SupervisorEvent::Message(BusMessage::Action { action }) => {
                 on_event(DaemonBridgeEvent::Action(action));
+            }
+            SupervisorEvent::Message(BusMessage::Theme { theme, .. }) => {
+                on_event(DaemonBridgeEvent::Theme(Box::new(theme)));
             }
             SupervisorEvent::Message(_) | SupervisorEvent::Disconnected => {}
         });

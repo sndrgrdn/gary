@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 pub enum ShortcutAction {
     /// Activate (or reopen/launch) a macOS application by bundle ID, `.app` path, or name.
     Activate(String),
-    /// Broadcast a named action event (e.g. `"gary-launcher:toggle"`) on the `garyd` bus.
+    /// Broadcast a named action event on the `garyd` bus.
     Emit(String),
 }
 

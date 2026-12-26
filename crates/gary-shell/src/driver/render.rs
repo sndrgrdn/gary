@@ -4,64 +4,12 @@ use std::collections::BTreeMap;
 
 use gary_core::Shell;
 use gary_plugin_sdk::Surface;
-use gary_types::{BarBackground, BarSection, DisplayId, DisplayInfo, PluginId};
+use gary_types::{BarSection, DisplayId, DisplayInfo, PluginId};
 
-use crate::bar_layout::{
-    BarSnapshot, bar_section_key, build_bar_el, default_surface_size, rgba_to_rune_color,
-};
+use crate::bar_layout::{BarSnapshot, bar_section_key, build_bar_el, default_surface_size};
 use crate::driver::{RenderCtx, ShellDriver, SlotRuntime};
 
 impl ShellDriver {
-    /// Applies a daemon theme update in memory with zero disk writes.
-    ///
-    /// Holds daemon override authority only while `preview` is `true` so background disk watches
-    /// cannot clobber uncommitted previews, and releases back to disk authority on commit/revert
-    /// (`preview == false`). Preserves the active `theme.json` layout fields (`font`, `spacing`,
-    /// `radius`, `bar`) when the incoming daemon theme leaves them at defaults.
-    pub fn apply_live_theme_with_preview(
-        &mut self,
-        mut theme: gary_config::Theme,
-        preview: bool,
-        now: gary_types::Instant,
-        wall: gary_types::WallTime,
-    ) {
-        let default_theme = gary_config::Theme::from_palette(&gary_config::Palette::default());
-        let baseline = &self.disk_theme;
-        if theme.font == default_theme.font {
-            theme.font = baseline.font.clone();
-        }
-        if theme.spacing == default_theme.spacing {
-            theme.spacing = baseline.spacing;
-        }
-        if theme.radius == default_theme.radius {
-            theme.radius = baseline.radius;
-        }
-        if theme.bar.height == default_theme.bar.height {
-            theme.bar.height = baseline.bar.height;
-        }
-        if theme.bar.padding_x == default_theme.bar.padding_x {
-            theme.bar.padding_x = baseline.bar.padding_x;
-        }
-        if theme.bar.background == default_theme.bar.background {
-            theme.bar.background = baseline.bar.background;
-        }
-        if theme.bar.glassy_alpha == default_theme.bar.glassy_alpha {
-            theme.bar.glassy_alpha = baseline.bar.glassy_alpha;
-        }
-
-        self.theme_source = if preview {
-            crate::driver::state::ThemeSource::DaemonPreview
-        } else {
-            crate::driver::state::ThemeSource::Disk
-        };
-        if theme == *self.shell.theme() {
-            return;
-        }
-        self.sync_theme(&theme);
-        self.dispatch(now, wall, gary_core::Event::ThemeApplied { theme });
-        self.invalidate_theme_views();
-    }
-
     /// Invalidates cached plugin UI trees and marks the bar and all surface plugins dirty.
     pub(crate) fn invalidate_theme_views(&mut self) {
         for runtime in self.plugins.values() {
@@ -85,6 +33,7 @@ impl ShellDriver {
     /// the number of records drained.
     pub fn drain_plugin_logs(&mut self) -> usize {
         use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
 
         let records = self.drain_plugin_logs_for_disk();
         if records.is_empty() {
@@ -99,12 +48,17 @@ impl ShellDriver {
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
             .open(&self.paths.log_path)
         {
             for (slot, level, message) in records {
                 let message = message.trim_end_matches('\n');
-                let line = format!("[plugin:{slot}] [{level}] {message}\n");
-                drop(file.write_all(line.as_bytes()));
+                if writeln!(file, "[plugin:{slot}] [{level}] {message}").is_err() {
+                    break;
+                }
+            }
+            if let Err(err) = file.flush() {
+                eprintln!("gary: plugin log flush failed: {err}");
             }
         }
         count
@@ -130,7 +84,9 @@ impl ShellDriver {
         let mut sections: BTreeMap<BarSection, Vec<(PluginId, SlotRuntime)>> = BTreeMap::new();
         for section in BarSection::ALL {
             let entries: Vec<(PluginId, SlotRuntime)> = self
-                .bar_plugins
+                .shell
+                .config()
+                .bar
                 .get(&section)
                 .map(|ids| {
                     ids.iter()
@@ -140,14 +96,16 @@ impl ShellDriver {
                 .unwrap_or_default();
             sections.insert(section, entries);
         }
-        let contrast_fg = matches!(theme.bar.background, BarBackground::None)
-            .then(|| self.shell.bar().contrast_fg(&display.id))
-            .flatten();
         let open_panels = self
-            .open_surfaces
+            .shell
+            .surfaces()
+            .mounts()
             .iter()
-            .filter(|(_, surface)| surface == Surface::Panel.as_str())
-            .map(|(plugin, _)| plugin.clone())
+            .filter(|(key, st)| {
+                key.surface.as_str() == Surface::Panel.as_str()
+                    && matches!(st, gary_core::MountState::Mounted { .. })
+            })
+            .map(|(key, _)| key.plugin.clone())
             .collect();
         Some(BarSnapshot {
             display,
@@ -156,7 +114,6 @@ impl ShellDriver {
             tokens: self.bar_tokens,
             sections,
             open_panels,
-            contrast_fg,
             symbols: Some(self.symbol_resolver.clone()),
             icon_cache: Some(std::rc::Rc::clone(&self.icon_cache)),
         })
@@ -178,7 +135,11 @@ impl ShellDriver {
                         } else {
                             let effective = self
                                 .measured_surface_rects
-                                .get(&(key.plugin.clone(), key.surface.as_str().to_owned()))
+                                .get(&(
+                                    key.plugin.clone(),
+                                    key.surface.as_str().to_owned(),
+                                    key.display.clone(),
+                                ))
                                 .copied()
                                 .unwrap_or(*rect);
                             (
@@ -199,9 +160,11 @@ impl ShellDriver {
     }
 
     pub(crate) fn is_panel_open(&self, plugin: &PluginId) -> bool {
-        self.open_surfaces
-            .iter()
-            .any(|(owner, surface)| owner == plugin && surface == Surface::Panel.as_str())
+        self.shell.surfaces().mounts().iter().any(|(key, st)| {
+            &key.plugin == plugin
+                && key.surface.as_str() == Surface::Panel.as_str()
+                && matches!(st, gary_core::MountState::Mounted { .. })
+        })
     }
 
     fn live_render_ctx<'a>(&'a self, plugin: &'a PluginId, with_artwork: bool) -> RenderCtx<'a> {
@@ -223,24 +186,19 @@ impl ShellDriver {
     }
 
     /// Renders the built-in 5-section bar for `display_index` into a Rune `El`.
-    pub fn render_bar<S: 'static>(&self, display_index: usize, cx: &mut rune::Cx<S>) -> rune::El {
+    pub fn render_bar<S: 'static>(&self, display_index: usize, _cx: &mut rune::Cx<S>) -> rune::El {
         let Some(display) = self.shell.surfaces().displays().get(display_index) else {
             return rune::el();
         };
         let theme = self.shell.theme();
         let height = self.bar_height_for(display);
-        if matches!(theme.bar.background, BarBackground::None)
-            && let Some(color) = self.shell.bar().contrast_fg(&display.id)
-        {
-            cx.foreground(rgba_to_rune_color(color));
-        }
         let render_sec = |section: BarSection, item_gap: f32| {
             let mut group = rune::row()
                 .key(bar_section_key(section))
                 .h_full()
                 .center_y()
                 .gap(item_gap);
-            if let Some(ids) = self.bar_plugins.get(&section) {
+            if let Some(ids) = self.shell.config().bar.get(&section) {
                 for id in ids {
                     if let Some(rt) = self.plugins.get(id) {
                         group = group.child(rt.render_bar_el(
@@ -254,7 +212,9 @@ impl ShellDriver {
             group
         };
         let has_vms = |section: BarSection| {
-            self.bar_plugins
+            self.shell
+                .config()
+                .bar
                 .get(&section)
                 .is_some_and(|ids| ids.iter().any(|k| self.plugins.contains_key(k)))
         };

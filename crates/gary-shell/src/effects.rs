@@ -1,15 +1,15 @@
 //! Effect execution and media-key delivery for [`ShellDriver`].
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use gary_core::{Effect, Event, TimerCommand};
 use gary_plugin_sdk::{MediaKeyEvent, Surface, SurfaceEvent, TopicPayload};
-use gary_types::{CapabilityName, Instant, Topic, WallTime};
+use gary_types::{CapabilityName, DisplayId, Instant, PluginId, Topic, WallTime};
 
 use crate::driver::{ProcessPhase, ShellDriver};
 use crate::ipc::OverlayCommand;
 
-fn panel_capability(plugin: &gary_types::PluginId) -> Option<CapabilityName> {
+fn panel_capability(plugin: &PluginId) -> Option<CapabilityName> {
     match plugin.as_str() {
         "gary.agents" => Some(CapabilityName::Agents),
         "gary.clock" => Some(CapabilityName::Calendar),
@@ -22,10 +22,54 @@ fn panel_capability(plugin: &gary_types::PluginId) -> Option<CapabilityName> {
 }
 
 impl ShellDriver {
+    pub(crate) fn mounted_panel_capabilities(&self) -> BTreeSet<CapabilityName> {
+        self.shell
+            .surfaces()
+            .mounts()
+            .iter()
+            .filter(|(k, st)| {
+                k.surface.as_str() == Surface::Panel.as_str()
+                    && matches!(st, gary_core::MountState::Mounted { .. })
+            })
+            .filter_map(|(k, _)| panel_capability(&k.plugin))
+            .collect()
+    }
+
+    pub(crate) fn reconcile_panel_capabilities(&mut self, now: Instant) {
+        let desired = self.mounted_panel_capabilities();
+        if desired == self.applied_panel_caps {
+            return;
+        }
+        let closed: Vec<CapabilityName> = self
+            .applied_panel_caps
+            .difference(&desired)
+            .copied()
+            .collect();
+        let opened: Vec<CapabilityName> = desired
+            .difference(&self.applied_panel_caps)
+            .copied()
+            .collect();
+        for cap in closed {
+            self.platform.set_panel_open(cap, false);
+            if cap == CapabilityName::NowPlaying {
+                self.feeds.set_now_playing_panel_open(false, now);
+            }
+        }
+        for cap in opened {
+            self.platform.set_panel_open(cap, true);
+            if cap == CapabilityName::NowPlaying {
+                self.feeds.set_now_playing_panel_open(true, now);
+            }
+        }
+        self.applied_panel_caps = desired;
+        self.mark_bar_dirty();
+    }
+
     pub(crate) fn execute_effect(
         &mut self,
         now: Instant,
         effect: Effect,
+        prev_mounted: &BTreeSet<(PluginId, String, DisplayId)>,
         next: &mut VecDeque<Event>,
     ) {
         match effect {
@@ -34,9 +78,6 @@ impl ShellDriver {
             }
             Effect::Timer(TimerCommand::Cancel(id)) => {
                 self.armed_timers.remove(&id);
-            }
-            Effect::RestoreAppFocus(pid) => {
-                let _ok = self.platform.restore_app_focus(pid);
             }
             Effect::DeliverTopic { plugin, value, .. } => {
                 match &value {
@@ -110,14 +151,6 @@ impl ShellDriver {
                     self.last_agents = None;
                 }
             }
-            Effect::SampleWallpaperBand { display } => {
-                if let Some(average) = self.platform.sample_wallpaper_band(&display) {
-                    next.push_back(Event::WallpaperBandSampled { display, average });
-                }
-            }
-            Effect::SetBarContrastForeground { .. } => {
-                self.mark_bar_dirty();
-            }
             Effect::SyncBuiltinBar {
                 enabled,
                 displays,
@@ -149,15 +182,9 @@ impl ShellDriver {
                 rect,
             } => {
                 let surface_name = surface.as_str().to_owned();
-                self.open_surfaces
-                    .insert((plugin.clone(), surface_name.clone()));
                 if surface_name == Surface::Panel.as_str() {
                     self.mark_bar_dirty();
                     if let Some(cap) = panel_capability(&plugin) {
-                        self.platform.set_panel_open(cap, true);
-                        if cap == CapabilityName::NowPlaying {
-                            self.feeds.set_now_playing_panel_open(true, now);
-                        }
                         if cap == CapabilityName::Agents
                             && let Some(bridge) = self.agents_bridge.as_ref()
                         {
@@ -179,8 +206,10 @@ impl ShellDriver {
                 }
                 let effective_rect =
                     self.fit_surface_rect(&plugin, surface.as_str(), &display, rect);
-                self.measured_surface_rects
-                    .insert((plugin.clone(), surface_name), effective_rect);
+                self.measured_surface_rects.insert(
+                    (plugin.clone(), surface_name, display.clone()),
+                    effective_rect,
+                );
                 self.dirty.dirty_surfaces.insert(plugin.clone());
                 self.overlay_commands
                     .push_back(OverlayCommand::MountSurface {
@@ -198,19 +227,15 @@ impl ShellDriver {
                 display,
             } => {
                 let surface_name = surface.as_str().to_owned();
-                let was_open = self
-                    .open_surfaces
-                    .remove(&(plugin.clone(), surface_name.clone()));
-                if was_open && surface_name == Surface::Panel.as_str() {
+                self.measured_surface_rects.remove(&(
+                    plugin.clone(),
+                    surface_name.clone(),
+                    display.clone(),
+                ));
+                if surface_name == Surface::Panel.as_str() {
                     self.mark_bar_dirty();
-                    if let Some(cap) = panel_capability(&plugin) {
-                        self.platform.set_panel_open(cap, false);
-                        if cap == CapabilityName::NowPlaying {
-                            self.feeds.set_now_playing_panel_open(false, now);
-                        }
-                    }
                 }
-                if was_open && let Some(surf) = Surface::parse(&surface_name) {
+                if let Some(surf) = Surface::parse(&surface_name) {
                     self.notify_surface_event(
                         now,
                         &plugin,
@@ -232,20 +257,11 @@ impl ShellDriver {
                 display,
             } => {
                 let surface_name = surface.as_str().to_owned();
-                self.measured_surface_rects
-                    .remove(&(plugin.clone(), surface_name.clone()));
-                if self
-                    .open_surfaces
-                    .remove(&(plugin.clone(), surface_name.clone()))
-                {
+                let key = (plugin.clone(), surface_name.clone(), display.clone());
+                self.measured_surface_rects.remove(&key);
+                if prev_mounted.contains(&key) {
                     if surface_name == Surface::Panel.as_str() {
                         self.mark_bar_dirty();
-                        if let Some(cap) = panel_capability(&plugin) {
-                            self.platform.set_panel_open(cap, false);
-                            if cap == CapabilityName::NowPlaying {
-                                self.feeds.set_now_playing_panel_open(false, now);
-                            }
-                        }
                     }
                     if let Some(surf) = Surface::parse(&surface_name) {
                         self.notify_surface_event(

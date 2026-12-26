@@ -89,3 +89,25 @@ fn generated_shell_configs_satisfy_invariants_and_roundtrip_json() {
     })
     .check();
 }
+
+#[tear_pbt::test]
+fn builtin_shell_config_and_dark_light_themes_satisfy_invariants() {
+    property(gens::bool(), |_cx, start_light| {
+        let cfg = ShellConfig::builtin();
+        prop_assert!(cfg.check_invariants().is_ok());
+        prop_assert!(cfg.enabled.len() >= 13);
+
+        let initial = if start_light {
+            gary_config::Theme::builtin_light()
+        } else {
+            gary_config::Theme::builtin_dark()
+        };
+        prop_assert!(initial.check_invariants().is_ok());
+        prop_assert_eq!(initial.is_dark(), !start_light);
+        let toggled = initial.toggle_mode();
+        prop_assert!(toggled.check_invariants().is_ok());
+        prop_assert_eq!(toggled.is_dark(), start_light);
+        prop_assert_eq!(toggled.toggle_mode(), initial);
+    })
+    .check();
+}

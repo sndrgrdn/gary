@@ -7,7 +7,7 @@ use gary_core::sim::SimHost;
 use gary_core::{Event, Shell, ShellPhase, Tokens};
 use gary_protocol::{ProcessExit, Request};
 use gary_types::{
-    CapabilityName, DisplayId, DisplayInfo, NotchRange, Pid, PluginId, Rect, Rgba, SurfaceAddress,
+    CapabilityName, DisplayId, DisplayInfo, NotchRange, Pid, PluginId, Rect, SurfaceAddress,
     SurfaceName, Topic, TopicCapability, TopicPayload,
 };
 use serde::{Deserialize, Serialize};
@@ -37,13 +37,6 @@ pub enum DeepAction {
         display: String,
         in_band: bool,
         native_revealed: bool,
-    },
-    ApplyTheme {
-        bg: String,
-    },
-    WallpaperSampled {
-        display: String,
-        dark: bool,
     },
     PublishTopic {
         topic: String,
@@ -247,74 +240,6 @@ impl DeepApp {
                     },
                 );
             }
-            DeepAction::ApplyTheme { bg } => {
-                let id = self
-                    .tokens
-                    .issue_request()
-                    .ok_or_else(|| Failure::assert("request-id", "token space exhausted"))?;
-                let theme_before = self.shell.theme().clone();
-                let theme_json = match bg.as_str() {
-                    "light" => {
-                        r##"{ "colors": { "background": "#f5f5f7", "foreground": "#1d1d1f", "accent": "#0071e3" }, "bar": { "height": 32, "paddingX": 10, "background": "solid", "glassyAlpha": 0.28 } }"##
-                            .to_owned()
-                    }
-                    "invalid" => "{ not valid json".to_owned(),
-                    _ => format!(
-                        r#"{{ "bar": {{ "height": 32, "paddingX": 10, "background": "{bg}", "glassyAlpha": 0.28 }} }}"#
-                    ),
-                };
-                let was_running = !matches!(self.shell.phase(), ShellPhase::ShuttingDown);
-                let effects = self.sim.drive(
-                    &mut self.shell,
-                    Event::IpcRequest {
-                        id,
-                        request: Request::ApplyTheme { theme_json },
-                    },
-                );
-                if bg == "invalid" {
-                    if self.shell.theme() != &theme_before {
-                        return Err(Failure::assert(
-                            "invalid-theme-mutated-state",
-                            "malformed ApplyTheme mutated shell theme",
-                        ));
-                    }
-                    if was_running {
-                        let got_err = effects.iter().any(|fx| {
-                            matches!(
-                                fx,
-                                gary_core::Effect::IpcReply {
-                                    id: reply_id,
-                                    response: gary_protocol::Response::Error { .. },
-                                } if *reply_id == id
-                            )
-                        });
-                        if !got_err {
-                            return Err(Failure::assert(
-                                "invalid-theme-missing-err-reply",
-                                format!(
-                                    "malformed ApplyTheme did not emit Error reply: {effects:?}"
-                                ),
-                            ));
-                        }
-                    }
-                }
-            }
-            DeepAction::WallpaperSampled { display, dark } => {
-                let d =
-                    DisplayId::parse(&display).map_err(|e| Failure::assert("id", e.to_string()))?;
-                let average = if dark {
-                    Rgba::from_u8(24, 24, 28, 255)
-                } else {
-                    Rgba::from_u8(220, 220, 225, 255)
-                };
-                self.sim.drive(
-                    &mut self.shell,
-                    Event::WallpaperBandSampled {
-                        display: d,
-                        average,
-                    },
-                );
-            }
             DeepAction::PublishTopic { topic, seq } => {
                 let cap = if topic == "battery" {
                     CapabilityName::Battery
@@ -477,26 +402,6 @@ impl Test for ShellDeepTest {
                 display: "d1".to_owned(),
                 in_band: true,
                 native_revealed: true,
-            }),
-            Choice::exact(DeepAction::ApplyTheme {
-                bg: "none".to_owned(),
-            }),
-            Choice::exact(DeepAction::ApplyTheme {
-                bg: "solid".to_owned(),
-            }),
-            Choice::exact(DeepAction::ApplyTheme {
-                bg: "light".to_owned(),
-            }),
-            Choice::exact(DeepAction::ApplyTheme {
-                bg: "invalid".to_owned(),
-            }),
-            Choice::exact(DeepAction::WallpaperSampled {
-                display: "d1".to_owned(),
-                dark: true,
-            }),
-            Choice::exact(DeepAction::WallpaperSampled {
-                display: "d1".to_owned(),
-                dark: false,
             }),
             Choice::exact(DeepAction::PublishTopic {
                 topic: "clock".to_owned(),

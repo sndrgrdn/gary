@@ -55,6 +55,18 @@ impl ShellDriver {
             })?;
         }
 
+        let expected_panel_caps = self.mounted_panel_capabilities();
+        ensure(
+            self.applied_panel_caps == expected_panel_caps,
+            "ShellDriver",
+            || {
+                format!(
+                    "applied panel capabilities {:?} differ from mounted panel capabilities {:?}",
+                    self.applied_panel_caps, expected_panel_caps
+                )
+            },
+        )?;
+
         Ok(())
     }
 }

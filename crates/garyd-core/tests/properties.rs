@@ -18,13 +18,12 @@ fn random_client_lifecycle_always_preserves_invariants() {
     ];
     let step_gen = gens::tuple((
         gens::u64_range(1..=4),
-        gens::u64_range(0..=7),
+        gens::u64_range(0..=4),
         gens::usize_range(0..=2),
-        gens::u64_range(24..=48),
     ));
     property(gens::vec(step_gen, 1..=40), |_cx, steps| {
         let mut core = DaemonCore::new(test_theme(), KeysConfig::default());
-        for (cid_raw, op, hk_idx, bar_h) in steps {
+        for (cid_raw, op, hk_idx) in steps {
             let cid = ClientId(cid_raw);
             let event = match op {
                 0 => DaemonEvent::ClientConnected {
@@ -40,22 +39,9 @@ fn random_client_lifecycle_always_preserves_invariants() {
                     client: cid,
                     bindings: vec![HotkeyBinding::new("b", hk_pool[hk_idx])],
                 },
-                4 => DaemonEvent::HotkeyPressed {
+                _ => DaemonEvent::HotkeyPressed {
                     hotkey: hk_pool[hk_idx],
                 },
-                5 => {
-                    let mut t = test_theme();
-                    t.bar.height = bar_h as f64;
-                    DaemonEvent::ThemePreview {
-                        client: cid,
-                        theme: t,
-                    }
-                }
-                6 => DaemonEvent::ThemeCommit {
-                    client: cid,
-                    theme: test_theme(),
-                },
-                _ => DaemonEvent::ThemeRevert { client: cid },
             };
             drop(core.step(event));
             prop_assert!(core.check_invariants().is_ok());

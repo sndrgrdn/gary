@@ -120,7 +120,6 @@ pub enum Effect<T = Never> {
     PowerExecute(PowerAction),
     LogWarn(String),
     ReloadConfig,
-    EmitAction(String),
     WmSwitchWorkspace(String),
 }
 
@@ -143,8 +142,7 @@ impl<T> Effect<T> {
             | Self::TimerSet { .. }
             | Self::TimerCancel(_)
             | Self::LogWarn(_)
-            | Self::ReloadConfig
-            | Self::EmitAction(_) => None,
+            | Self::ReloadConfig => None,
             Self::AgentsRefresh { .. } | Self::AgentsSetEnabled { .. } => {
                 Some(CapabilityName::Agents)
             }
@@ -210,7 +208,6 @@ impl<T> Effect<T> {
             | Self::PowerExecute(_)
             | Self::LogWarn(_)
             | Self::ReloadConfig
-            | Self::EmitAction(_)
             | Self::WmSwitchWorkspace(_) => None,
         }
     }
@@ -255,7 +252,6 @@ impl<T> Effect<T> {
             Self::PowerExecute(action) => Ok(Effect::PowerExecute(action)),
             Self::LogWarn(m) => Ok(Effect::LogWarn(m)),
             Self::ReloadConfig => Ok(Effect::ReloadConfig),
-            Self::EmitAction(action) => Ok(Effect::EmitAction(action)),
             Self::WmSwitchWorkspace(id) => Ok(Effect::WmSwitchWorkspace(id)),
         }
     }

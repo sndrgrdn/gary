@@ -14,15 +14,11 @@ pub mod battery;
 pub mod bluetooth;
 mod cache;
 pub mod calendar;
-pub mod camera;
-pub mod desktop_wallpaper;
 pub mod display;
-pub mod equalizer;
 mod event_tap;
 mod feed_wake;
 mod hid_remap;
 pub mod hyperkey;
-pub mod imageio;
 pub mod kqueue_watch;
 pub mod mediakeys;
 pub mod nowplaying;
@@ -33,23 +29,8 @@ pub mod signals;
 pub mod spi;
 pub mod symbols;
 pub mod telemetry;
-pub mod thumb_cache;
 pub mod wake;
-pub mod wallpaper;
 pub mod wifi;
 
 pub use permissions::MacosPermissions;
 pub use platform::MacosPlatform;
-
-/// Asks macOS malloc magazines to release empty large/small pages back to the kernel.
-#[allow(unsafe_code)]
-pub fn trim_malloc_memory() {
-    unsafe extern "C" {
-        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-    }
-    // SAFETY: Passing a null zone and `goal = 0` is documented by Darwin's libmalloc to relieve
-    // all default malloc zones of all currently reclaimable pages.
-    unsafe {
-        let _ = malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
-    }
-}

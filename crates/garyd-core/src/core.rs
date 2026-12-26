@@ -1,8 +1,6 @@
 //! Pure deterministic `garyd` coordinator state machine.
 //!
 //! Invariants enforced on every transition:
-//! - `ThemeState::Previewing { owner, .. }` always refers to a currently connected client.
-//!   Disconnecting `owner` automatically reverts the preview and broadcasts the committed theme.
 //! - Built-in `keys.toml` hotkeys take precedence over client claims; no hotkey has two active
 //!   owners; disconnecting a client releases all of its hotkey claims and re-syncs the OS tap.
 //! - Declarative `SetHotkeys` and `SetSubscriptions` replace the client's previous set atomically.
@@ -15,26 +13,18 @@ use gary_types::{DisplayId, DisplayInfo, Hotkey, HyperKeySpec, InvariantViolatio
 use crate::keys::{KeysConfig, ShortcutAction};
 use crate::protocol::{BusMessage, BusTopic, ClientId, DisplayInsets, HotkeyBinding};
 
-/// Explicit theme lifecycle state: illegal stuck-preview states are unrepresentable.
+/// Committed theme state owned by `garyd`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThemeState {
-    Committed {
-        theme: Theme,
-    },
-    Previewing {
-        committed: Theme,
-        preview: Theme,
-        owner: ClientId,
-    },
+    Committed { theme: Theme },
 }
 
 impl ThemeState {
-    /// Returns the theme currently visible to clients (preview if active, else committed).
+    /// Returns the active theme and whether it is a preview (always `false`).
     #[must_use]
     pub fn active(&self) -> (&Theme, bool) {
         match self {
             Self::Committed { theme } => (theme, false),
-            Self::Previewing { preview, .. } => (preview, true),
         }
     }
 
@@ -42,10 +32,7 @@ impl ThemeState {
     #[must_use]
     pub fn committed(&self) -> &Theme {
         match self {
-            Self::Committed { theme }
-            | Self::Previewing {
-                committed: theme, ..
-            } => theme,
+            Self::Committed { theme } => theme,
         }
     }
 }
@@ -87,17 +74,6 @@ pub enum DaemonEvent {
     LoadKeysConfig {
         config: KeysConfig,
     },
-    ThemePreview {
-        client: ClientId,
-        theme: Theme,
-    },
-    ThemeCommit {
-        client: ClientId,
-        theme: Theme,
-    },
-    ThemeRevert {
-        client: ClientId,
-    },
     UpdateDisplays {
         displays: Vec<DisplayInfo>,
     },
@@ -129,9 +105,6 @@ pub enum DaemonEffect {
     },
     ActivateApp {
         target: String,
-    },
-    PersistTheme {
-        theme: Theme,
     },
 }
 
@@ -195,11 +168,6 @@ impl DaemonCore {
 
     /// Verifies all structural invariants of [`DaemonCore`].
     pub fn check_invariants(&self) -> Result<(), InvariantViolation> {
-        if let ThemeState::Previewing { owner, .. } = &self.theme {
-            ensure(self.clients.contains_key(owner), "DaemonCore", || {
-                format!("theme preview owner {owner:?} is not connected")
-            })?;
-        }
         if let Some((owner, map)) = &self.insets {
             ensure(self.clients.contains_key(owner), "DaemonCore", || {
                 format!("insets owner {owner:?} is not connected")
@@ -394,11 +362,7 @@ impl DaemonCore {
                                     effects.push(DaemonEffect::ActivateApp { target });
                                 }
                                 ShortcutAction::Emit(action) => {
-                                    self.broadcast_topic(
-                                        &BusTopic::Actions,
-                                        BusMessage::Action { action },
-                                        &mut effects,
-                                    );
+                                    self.handle_emitted_action(action, &mut effects);
                                 }
                             }
                         }
@@ -448,75 +412,6 @@ impl DaemonCore {
                     });
                 }
             }
-            DaemonEvent::ThemePreview { client, theme } => {
-                if !self.clients.contains_key(&client) {
-                    return effects;
-                }
-                if let ThemeState::Previewing { owner, .. } = &self.theme
-                    && !self.can_take_over(*owner, client)
-                {
-                    let holder = self
-                        .clients
-                        .get(owner)
-                        .map_or("another client", |c| c.name.as_str());
-                    effects.push(DaemonEffect::SendToClient {
-                        client,
-                        message: BusMessage::Error {
-                            message: format!("theme preview already owned by {holder}"),
-                        },
-                    });
-                    return effects;
-                }
-                let committed = self.theme.committed().clone();
-                self.theme = ThemeState::Previewing {
-                    committed,
-                    preview: theme.clone(),
-                    owner: client,
-                };
-                self.broadcast_topic(
-                    &BusTopic::Theme,
-                    BusMessage::Theme {
-                        theme,
-                        preview: true,
-                    },
-                    &mut effects,
-                );
-            }
-            DaemonEvent::ThemeCommit { client, theme } => {
-                if !self.clients.contains_key(&client) {
-                    return effects;
-                }
-                self.theme = ThemeState::Committed {
-                    theme: theme.clone(),
-                };
-                effects.push(DaemonEffect::PersistTheme {
-                    theme: theme.clone(),
-                });
-                self.broadcast_topic(
-                    &BusTopic::Theme,
-                    BusMessage::Theme {
-                        theme,
-                        preview: false,
-                    },
-                    &mut effects,
-                );
-            }
-            DaemonEvent::ThemeRevert { client } => {
-                if matches!(&self.theme, ThemeState::Previewing { owner, .. } if *owner == client) {
-                    let committed = self.theme.committed().clone();
-                    self.theme = ThemeState::Committed {
-                        theme: committed.clone(),
-                    };
-                    self.broadcast_topic(
-                        &BusTopic::Theme,
-                        BusMessage::Theme {
-                            theme: committed,
-                            preview: false,
-                        },
-                        &mut effects,
-                    );
-                }
-            }
             DaemonEvent::UpdateDisplays { displays } => {
                 if displays != self.displays {
                     self.displays = displays.clone();
@@ -564,11 +459,7 @@ impl DaemonCore {
                 }
             }
             DaemonEvent::EmitAction { action } => {
-                self.broadcast_topic(
-                    &BusTopic::Actions,
-                    BusMessage::Action { action },
-                    &mut effects,
-                );
+                self.handle_emitted_action(action, &mut effects);
             }
             DaemonEvent::ActivateApp { client, bundle_id } => {
                 if !self.clients.contains_key(&client) {
@@ -589,6 +480,24 @@ impl DaemonCore {
         effects
     }
 
+    fn handle_emitted_action(&mut self, action: String, effects: &mut Vec<DaemonEffect>) {
+        if action.trim() == "gary-theme:toggle" {
+            let next = self.theme.active().0.toggle_mode();
+            self.theme = ThemeState::Committed {
+                theme: next.clone(),
+            };
+            self.broadcast_topic(
+                &BusTopic::Theme,
+                BusMessage::Theme {
+                    theme: next,
+                    preview: false,
+                },
+                effects,
+            );
+        }
+        self.broadcast_topic(&BusTopic::Actions, BusMessage::Action { action }, effects);
+    }
+
     fn can_take_over(&self, owner: ClientId, requester: ClientId) -> bool {
         if owner == requester {
             return true;
@@ -600,20 +509,6 @@ impl DaemonCore {
     }
 
     fn release_client_ownership(&mut self, client: ClientId, effects: &mut Vec<DaemonEffect>) {
-        if matches!(&self.theme, ThemeState::Previewing { owner, .. } if *owner == client) {
-            let committed = self.theme.committed().clone();
-            self.theme = ThemeState::Committed {
-                theme: committed.clone(),
-            };
-            self.broadcast_topic(
-                &BusTopic::Theme,
-                BusMessage::Theme {
-                    theme: committed,
-                    preview: false,
-                },
-                effects,
-            );
-        }
         if matches!(&self.insets, Some((owner, _)) if *owner == client) {
             self.insets = None;
             self.broadcast_topic(

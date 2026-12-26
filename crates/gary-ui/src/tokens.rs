@@ -1,10 +1,10 @@
-//! Pure Rust Tinted Glass theme tokens derived from [`gary_config::Theme`].
+//! Pure Rust Carbon Glass theme tokens derived from [`gary_config::Theme`] in OKLCH.
 
 use gary_config::Theme;
 use gary_types::Rgba;
 use rune::Color;
 
-/// Derived Tinted Glass color palette for native Rune UI clients.
+/// Derived Carbon Glass color palette for native Rune UI clients.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ThemeTokens {
     /// Whether the base theme background is dark (`relative_luminance() < 0.45`).
@@ -15,6 +15,8 @@ pub struct ThemeTokens {
     pub surface_top: Color,
     /// Bottom stop of the surface tint gradient (surface opacity).
     pub surface_bottom: Color,
+    /// Raised surface fill for active segmented tabs and elevated buttons.
+    pub surface_elevated: Color,
     /// Subtle hover fill for interactive controls.
     pub hover: Color,
     /// Pressed fill for interactive controls.
@@ -37,6 +39,8 @@ pub struct ThemeTokens {
     pub fg_faint: Color,
     /// Theme accent color (used sparingly for active focus, progress, or live indicators).
     pub accent: Color,
+    /// High-contrast foreground color for text or icons drawn over `accent`.
+    pub on_accent: Color,
     /// Semantic positive status color.
     pub good: Color,
     /// Semantic warning status color.
@@ -168,36 +172,47 @@ impl ThemeTokens {
             fallback
         };
 
-        let bg_rgba = pick(&["background"], Rgba::from_u8(24, 22, 22, 255));
-        let fg_rgba = pick(&["foreground"], Rgba::from_u8(218, 220, 224, 255));
-        let accent_rgba = pick(&["accent"], fg_rgba);
+        let bg_rgba = pick(&["background"], Rgba::from_u8(0x0a, 0x0a, 0x0a, 255));
+        let fg_rgba = pick(&["foreground"], Rgba::from_u8(0xed, 0xec, 0xe7, 255));
+        let accent_rgba = pick(&["accent"], Rgba::from_u8(0xdc, 0x1f, 0x3a, 255));
         let is_dark = bg_rgba.relative_luminance() < 0.45;
         let (good_default, warn_default, bad_default) = if is_dark {
             (
-                Rgba::from_u8(138, 154, 123, 255),
-                Rgba::from_u8(196, 178, 138, 255),
-                Rgba::from_u8(196, 116, 110, 255),
+                Rgba::from_u8(0x8a, 0x9a, 0x7b, 255),
+                Rgba::from_u8(0xc4, 0xb2, 0x8a, 255),
+                Rgba::from_u8(0xff, 0x40, 0x57, 255),
             )
         } else {
             (
-                Rgba::from_u8(0x2e, 0x7d, 0x32, 255),
-                Rgba::from_u8(0x9a, 0x5b, 0x00, 255),
-                Rgba::from_u8(0xb7, 0x1c, 0x1c, 255),
+                Rgba::from_u8(0x2f, 0x6f, 0x46, 255),
+                Rgba::from_u8(0x8f, 0x5b, 0x12, 255),
+                Rgba::from_u8(0xc4, 0x1e, 0x35, 255),
             )
         };
-        let black = Rgba::from_u8(0, 0, 0, 255);
-        let white = Rgba::from_u8(255, 255, 255, 255);
+        let white = Rgba::WHITE;
+        let near_black = Rgba::from_u8(0x10, 0x11, 0x14, 255);
 
         let surface_top_rgba = if is_dark {
-            mix_rgba(bg_rgba, fg_rgba, 0.075)
+            oklch_step(bg_rgba, 0.045, 0.85)
         } else {
-            mix_rgba(bg_rgba, white, 0.55)
+            oklch_step(bg_rgba, 0.035, 0.55)
         };
         let surface_bottom_rgba = if is_dark {
-            mix_rgba(bg_rgba, black, 0.10)
+            oklch_step(bg_rgba, 0.012, 0.90)
         } else {
-            mix_rgba(bg_rgba, fg_rgba, 0.025)
+            oklch_step(bg_rgba, 0.005, 0.65)
         };
+        let surface_elevated_rgba = if is_dark {
+            oklch_step(bg_rgba, 0.145, 0.75)
+        } else {
+            white
+        };
+        let on_accent_rgba =
+            if white.contrast_ratio(accent_rgba) >= near_black.contrast_ratio(accent_rgba) {
+                white
+            } else {
+                near_black
+            };
 
         let good_rgba = ensure_alpha_contrast(
             pick(&["green", "good"], good_default),
@@ -261,17 +276,22 @@ impl ThemeTokens {
             bg: rgba_to_color(bg_rgba, 1.0),
             surface_top: rgba_to_color(surface_top_rgba, if is_dark { 0.96 } else { 0.98 }),
             surface_bottom: rgba_to_color(surface_bottom_rgba, if is_dark { 0.97 } else { 0.98 }),
-            hover: rgba_to_color(fg_rgba, if is_dark { 0.075 } else { 0.055 }),
-            press: rgba_to_color(fg_rgba, if is_dark { 0.125 } else { 0.10 }),
-            selected: rgba_to_color(fg_rgba, if is_dark { 0.115 } else { 0.085 }),
-            selected_hover: rgba_to_color(fg_rgba, if is_dark { 0.155 } else { 0.12 }),
-            border_subtle: rgba_to_color(fg_rgba, if is_dark { 0.085 } else { 0.095 }),
-            border: rgba_to_color(fg_rgba, if is_dark { 0.145 } else { 0.155 }),
+            surface_elevated: rgba_to_color(
+                surface_elevated_rgba,
+                if is_dark { 0.94 } else { 0.98 },
+            ),
+            hover: rgba_to_color(fg_rgba, if is_dark { 0.058 } else { 0.048 }),
+            press: rgba_to_color(fg_rgba, if is_dark { 0.098 } else { 0.085 }),
+            selected: rgba_to_color(fg_rgba, if is_dark { 0.090 } else { 0.078 }),
+            selected_hover: rgba_to_color(fg_rgba, if is_dark { 0.130 } else { 0.115 }),
+            border_subtle: rgba_to_color(fg_rgba, if is_dark { 0.055 } else { 0.065 }),
+            border: rgba_to_color(fg_rgba, if is_dark { 0.095 } else { 0.105 }),
             fg: rgba_to_color(fg_rgb, fg_a),
             fg_secondary: rgba_to_color(fg_sec_rgb, fg_sec_a),
             fg_muted: rgba_to_color(fg_muted_rgb, fg_muted_a),
             fg_faint: rgba_to_color(fg_rgba, if is_dark { 0.34 } else { 0.36 }),
             accent: rgba_to_color(accent_rgba, 1.0),
+            on_accent: rgba_to_color(on_accent_rgba, 1.0),
             good: rgba_to_color(good_rgba, 1.0),
             warn: rgba_to_color(warn_rgba, 1.0),
             bad: rgba_to_color(bad_rgba, 1.0),
@@ -279,14 +299,14 @@ impl ThemeTokens {
         }
     }
 
-    /// Returns the top and bottom stops for a Tinted Glass surface wash
-    /// (`0.72..0.78` dark matching `DESIGN.md`, `0.82..0.88` light for contrast on bright backdrops).
+    /// Returns the top and bottom stops for a Carbon Glass surface wash
+    /// (`0.84..0.90` dark, `0.88..0.94` light).
     #[must_use]
     pub fn glass_gradient(&self) -> (Color, Color) {
         let (top_alpha, bottom_alpha) = if self.is_dark {
-            (0.72_f32, 0.78_f32)
+            (0.84_f32, 0.90_f32)
         } else {
-            (0.82_f32, 0.88_f32)
+            (0.88_f32, 0.94_f32)
         };
         (
             self.surface_top.alpha(top_alpha),
@@ -311,8 +331,8 @@ impl ThemeTokens {
             }
             fallback
         };
-        let bg_rgba = pick(&["background"], Rgba::from_u8(24, 22, 22, 255));
-        let fg_rgba = pick(&["foreground"], Rgba::from_u8(218, 220, 224, 255));
+        let bg_rgba = pick(&["background"], Rgba::from_u8(0x0a, 0x0a, 0x0a, 255));
+        let fg_rgba = pick(&["foreground"], Rgba::from_u8(0xed, 0xec, 0xe7, 255));
         let is_dark = bg_rgba.relative_luminance() < 0.45;
         let tint_alpha = theme.bar.glassy_alpha.clamp(0.0, 0.35);
 
@@ -345,15 +365,15 @@ impl ThemeTokens {
 
         let (good_default, warn_default, bad_default) = if is_dark {
             (
-                Rgba::from_u8(138, 154, 123, 255),
-                Rgba::from_u8(196, 178, 138, 255),
-                Rgba::from_u8(196, 116, 110, 255),
+                Rgba::from_u8(0x8a, 0x9a, 0x7b, 255),
+                Rgba::from_u8(0xc4, 0xb2, 0x8a, 255),
+                Rgba::from_u8(0xff, 0x40, 0x57, 255),
             )
         } else {
             (
-                Rgba::from_u8(0x2e, 0x7d, 0x32, 255),
-                Rgba::from_u8(0x9a, 0x5b, 0x00, 255),
-                Rgba::from_u8(0xb7, 0x1c, 0x1c, 255),
+                Rgba::from_u8(0x2f, 0x6f, 0x46, 255),
+                Rgba::from_u8(0x8f, 0x5b, 0x12, 255),
+                Rgba::from_u8(0xc4, 0x1e, 0x35, 255),
             )
         };
         let good_rgba = ensure_alpha_contrast(
@@ -436,4 +456,165 @@ fn mix_rgba(a: Rgba, b: Rgba, t: f64) -> Rgba {
         a.b() * inv + b.b() * k,
         1.0,
     )
+}
+
+fn srgb_to_oklch(color: Rgba) -> (f64, f64, f64) {
+    let r = srgb_to_linear_channel(color.r());
+    let g = srgb_to_linear_channel(color.g());
+    let b = srgb_to_linear_channel(color.b());
+
+    let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+    let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+    let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+
+    let ok_l = 0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s;
+    let ok_a = 1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s;
+    let ok_b = 0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s;
+
+    let c = ok_a.hypot(ok_b);
+    let h = ok_b.atan2(ok_a);
+    (ok_l, c, h)
+}
+
+fn oklch_to_linear_rgb(ok_l: f64, c: f64, h: f64) -> (f64, f64, f64) {
+    let ok_a = c * h.cos();
+    let ok_b = c * h.sin();
+
+    let l_ = ok_l + 0.396_337_777_4 * ok_a + 0.215_803_757_3 * ok_b;
+    let m_ = ok_l - 0.105_561_345_8 * ok_a - 0.063_854_172_8 * ok_b;
+    let s_ = ok_l - 0.089_484_177_5 * ok_a - 1.291_485_548_0 * ok_b;
+
+    let l = l_ * l_ * l_;
+    let m = m_ * m_ * m_;
+    let s = s_ * s_ * s_;
+
+    let r = 4.076_741_662_1 * l - 3.307_711_591_3 * m + 0.230_969_929_2 * s;
+    let g = -1.268_438_004_6 * l + 2.609_757_401_1 * m - 0.341_319_396_5 * s;
+    let b = -0.004_196_086_3 * l - 0.703_418_614_7 * m + 1.707_614_701_0 * s;
+    (r, g, b)
+}
+
+fn in_unit_gamut(r: f64, g: f64, b: f64) -> bool {
+    (0.0..=1.0).contains(&r) && (0.0..=1.0).contains(&g) && (0.0..=1.0).contains(&b)
+}
+
+fn oklch_to_srgb(ok_l: f64, c: f64, h: f64) -> Rgba {
+    let l = ok_l.clamp(0.0, 1.0);
+    if l <= 0.0 {
+        return Rgba::BLACK;
+    }
+    if l >= 1.0 {
+        return Rgba::WHITE;
+    }
+    let chroma = c.max(0.0);
+    let (mut r, mut g, mut b) = oklch_to_linear_rgb(l, chroma, h);
+    if !in_unit_gamut(r, g, b) {
+        let mut lo = 0.0_f64;
+        let mut hi = chroma;
+        for _ in 0..16 {
+            let mid = 0.5 * (lo + hi);
+            let (mr, mg, mb) = oklch_to_linear_rgb(l, mid, h);
+            if in_unit_gamut(mr, mg, mb) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        (r, g, b) = oklch_to_linear_rgb(l, lo, h);
+    }
+    Rgba::new(
+        linear_to_srgb_channel(r),
+        linear_to_srgb_channel(g),
+        linear_to_srgb_channel(b),
+        1.0,
+    )
+}
+
+/// Shifts a color's perceptual OKLCH lightness by `delta_l` while scaling chroma by
+/// `chroma_scale`, gamut-mapping chroma down before sRGB conversion so hue stays stable.
+fn oklch_step(color: Rgba, delta_l: f64, chroma_scale: f64) -> Rgba {
+    let (l, c, h) = srgb_to_oklch(color);
+    oklch_to_srgb((l + delta_l).clamp(0.0, 1.0), c * chroma_scale.max(0.0), h)
+}
+
+#[cfg(test)]
+mod tests {
+    use gary_config::Palette;
+    use tear_pbt::prelude::*;
+
+    use super::*;
+
+    fn color_to_rgba(color: Color) -> Rgba {
+        Rgba::new(
+            linear_to_srgb_channel(f64::from(color.r)),
+            linear_to_srgb_channel(f64::from(color.g)),
+            linear_to_srgb_channel(f64::from(color.b)),
+            1.0,
+        )
+    }
+
+    fn rgb_gen() -> Gen<Rgba> {
+        gens::tuple((
+            gens::u8_range(0..=255),
+            gens::u8_range(0..=255),
+            gens::u8_range(0..=255),
+        ))
+        .map(|(r, g, b)| Rgba::from_u8(r, g, b, 255))
+    }
+
+    #[tear_pbt::test]
+    fn oklch_surface_derivation_preserves_contrast_and_gradient_order() {
+        property(
+            gens::tuple((rgb_gen(), rgb_gen(), rgb_gen())),
+            |_cx, (bg, fg, accent)| {
+                let raw = format!(
+                    "background = \"{}\"\nforeground = \"{}\"\naccent = \"{}\"\n",
+                    bg.to_hex(),
+                    fg.to_hex(),
+                    accent.to_hex(),
+                );
+                let palette = Palette::parse_toml(&raw).unwrap_or_default();
+                let theme = Theme::from_palette(&palette);
+                let tokens = ThemeTokens::from_theme(&theme);
+
+                let top = color_to_rgba(tokens.surface_top);
+                let bottom = color_to_rgba(tokens.surface_bottom);
+                prop_assert!(top.relative_luminance() + 0.01 >= bottom.relative_luminance());
+
+                let max_possible = effective_alpha_contrast(Rgba::WHITE, top, 1.0)
+                    .min(effective_alpha_contrast(Rgba::WHITE, bottom, 1.0))
+                    .max(
+                        effective_alpha_contrast(Rgba::BLACK, top, 1.0)
+                            .min(effective_alpha_contrast(Rgba::BLACK, bottom, 1.0)),
+                    );
+                if max_possible >= AA_CONTRAST_TARGET {
+                    let fg_contrast = effective_alpha_contrast(
+                        color_to_rgba(tokens.fg),
+                        top,
+                        f64::from(tokens.fg.a),
+                    )
+                    .min(effective_alpha_contrast(
+                        color_to_rgba(tokens.fg),
+                        bottom,
+                        f64::from(tokens.fg.a),
+                    ));
+                    prop_assert!(
+                        fg_contrast >= 4.45,
+                        "expected fg contrast >= 4.45 when achievable ({max_possible}), got {fg_contrast}"
+                    );
+                }
+
+                let accent_c = color_to_rgba(tokens.accent);
+                let on_accent_c = color_to_rgba(tokens.on_accent);
+                let on_accent_ratio = on_accent_c.contrast_ratio(accent_c);
+                let alt_ratio = if tokens.on_accent.r > 0.5 {
+                    Rgba::from_u8(0x10, 0x11, 0x14, 255).contrast_ratio(accent_c)
+                } else {
+                    Rgba::WHITE.contrast_ratio(accent_c)
+                };
+                prop_assert!(on_accent_ratio + 0.05 >= alt_ratio);
+            },
+        )
+        .check();
+    }
 }

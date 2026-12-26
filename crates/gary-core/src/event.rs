@@ -3,8 +3,8 @@
 use gary_config::{PluginManifest, ShellConfig, Theme};
 use gary_protocol::{ProcessExit, Request};
 use gary_types::{
-    DisplayId, DisplayInfo, Instant, MediaKey, Modifiers, Pid, Rect, Rgba, SurfaceAddress,
-    SurfaceLayer, Topic, TopicPayload, WallTime,
+    DisplayId, DisplayInfo, Instant, MediaKey, Modifiers, Pid, Rect, SurfaceAddress, SurfaceLayer,
+    Topic, TopicPayload, WallTime,
 };
 
 use crate::timer::{RequestId, TimerId};
@@ -38,10 +38,6 @@ pub enum Event {
     },
     ThemeApplied {
         theme: Theme,
-    },
-    WallpaperBandSampled {
-        display: DisplayId,
-        average: Rgba,
     },
     ShowSurface {
         address: SurfaceAddress,

@@ -2,12 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use crate::id::{DisplayId, Pid};
+use crate::id::DisplayId;
 use crate::input::{Hotkey, HyperKeySpec};
 use crate::permissions::Permission;
-use crate::platform::{
-    AudioScope, AwakeMode, CameraResolution, DockEdge, Equalizer, MediaCommand, PowerAction,
-};
+use crate::platform::{AudioScope, AwakeMode, MediaCommand, PowerAction};
 
 /// Recorded host mutation observed on [`super::FakePlatform`].
 #[derive(Debug, Clone, PartialEq)]
@@ -15,17 +13,12 @@ pub enum FakeMutation {
     SetBrightness(Option<DisplayId>, f32),
     SetMenuBarHidden(bool),
     SetDockAutoHide(bool),
-    SetDockReserve(Option<(DockEdge, f64)>),
     RequestPermission(Permission),
     OpenSettings(Option<Permission>),
     ActivateApp(String),
-    RestoreAppFocus(Pid),
-    RevealInFinder(String),
-    WriteClipboard(String),
     SetAudioVolume(AudioScope, f32),
     SetAudioMuted(AudioScope, bool),
     SetDefaultAudioDevice(AudioScope, String),
-    SetEqualizer(Option<Equalizer>),
     SetBluetoothPower(bool),
     MediaCommand(MediaCommand),
     PowerAction(PowerAction),
@@ -43,13 +36,5 @@ pub enum FakeMutation {
     BluetoothPair(String),
     BluetoothDiscover(String, bool),
     StopPluginResources(String),
-    SetWallpaper(String),
     OpenUrl(String),
-    PasteText(String),
-    WriteClipboardImage(u32, u32),
-    SaveImagePng(String, u32, u32),
-    StartCameraCapture(Option<String>, CameraResolution),
-    StopCameraCapture,
-    SetCameraCenterStage(bool),
-    ShowCameraVideoEffects,
 }

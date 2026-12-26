@@ -8,8 +8,8 @@ use gary_protocol::Request;
 use gary_types::platform::fake::{FakeMutation, FakePlatform};
 use gary_types::{
     AwakeMode, BatterySnapshot, CapabilityName, DiagnosticsSnapshot, DisplayId, DisplayInfo,
-    DockEdge, PermissionsPort, Platform, PowerAction, RasterImage, SurfaceAddress, SurfaceLayer,
-    Topic, TopicCapability, TopicPayload, WallTime,
+    PermissionsPort, Platform, PowerAction, RasterImage, SurfaceAddress, SurfaceLayer, Topic,
+    TopicCapability, TopicPayload, WallTime,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,14 +48,8 @@ impl Platform for SymbolSpyPlatform {
     fn set_menubar_hidden(&self, hidden: bool) -> bool {
         self.inner.set_menubar_hidden(hidden)
     }
-    fn get_dock_autohide(&self) -> Option<bool> {
-        self.inner.get_dock_autohide()
-    }
     fn set_dock_autohide(&self, enabled: bool) -> bool {
         self.inner.set_dock_autohide(enabled)
-    }
-    fn set_dock_reserve(&self, reserve: Option<(DockEdge, f64)>) -> bool {
-        self.inner.set_dock_reserve(reserve)
     }
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         let mut guard = self.symbols.lock().unwrap_or_else(PoisonError::into_inner);

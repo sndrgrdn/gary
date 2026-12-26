@@ -5,19 +5,17 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use gary_config::ShellConfig;
-use gary_types::{PluginId, WeatherHour, WeatherSnapshot};
+use gary_types::{WeatherHour, WeatherSnapshot};
 use serde::Deserialize;
 
 use crate::driver::{WakeSlot, fire_wake};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const RETRY_INTERVAL: Duration = Duration::from_secs(60);
-const PLUGIN_ID: &str = "gary.weather";
 const FORECAST_POINTS: usize = 5;
 const FORECAST_STEP_HOURS: usize = 3;
 
-/// Validated location settings extracted from `shell.json`.
+/// Compiled-in Open-Meteo location settings.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WeatherSettings {
     pub latitude: f64,
@@ -26,36 +24,20 @@ pub(crate) struct WeatherSettings {
 }
 
 impl WeatherSettings {
+    pub(crate) fn builtin() -> Self {
+        Self {
+            latitude: 53.2,
+            longitude: 5.8,
+            place: "Leeuwarden".to_owned(),
+        }
+    }
+
     fn forecast_url(&self) -> String {
         format!(
             "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,weather_code&hourly=temperature_2m&forecast_days=2&timezone=auto",
             self.latitude, self.longitude
         )
     }
-}
-
-/// Reads weather coordinates and place name from `"gary.weather"`.
-pub(crate) fn weather_settings(config: &ShellConfig) -> Option<WeatherSettings> {
-    let id = PluginId::parse(PLUGIN_ID).ok()?;
-    let table = config.settings.get(&id)?;
-    let latitude = table.get("latitude")?.as_f64()?;
-    let longitude = table.get("longitude")?.as_f64()?;
-    if !latitude.is_finite()
-        || !(-90.0..=90.0).contains(&latitude)
-        || !longitude.is_finite()
-        || !(-180.0..=180.0).contains(&longitude)
-    {
-        return None;
-    }
-    let place = table.get("place")?.as_str()?.trim();
-    if place.is_empty() {
-        return None;
-    }
-    Some(WeatherSettings {
-        latitude,
-        longitude,
-        place: place.to_owned(),
-    })
 }
 
 /// Maps a WMO weather interpretation code to a concise uppercase condition label.
@@ -320,22 +302,10 @@ mod tests {
     }
 
     #[tear_pbt::test]
-    fn weather_settings_reads_gary_weather_and_validates_bounds() {
-        let primary = ShellConfig::parse_json(
-            r#"{
-                "settings": {
-                    "gary.weather": { "latitude": 53.2, "longitude": 5.8, "place": " Leeuwarden " }
-                }
-            }"#,
-        )
-        .expect("primary cfg");
-        let parsed = weather_settings(&primary).expect("settings");
-        assert_eq!(parsed.place, "Leeuwarden");
-
-        let bad_lat = ShellConfig::parse_json(
-            r#"{ "settings": { "gary.weather": { "latitude": 95.0, "longitude": 5.8, "place": "Mars" } } }"#,
-        )
-        .expect("bad cfg");
-        assert!(weather_settings(&bad_lat).is_none());
+    fn builtin_weather_settings_have_valid_coordinates_and_place() {
+        let s = WeatherSettings::builtin();
+        assert!(s.latitude.is_finite() && (-90.0..=90.0).contains(&s.latitude));
+        assert!(s.longitude.is_finite() && (-180.0..=180.0).contains(&s.longitude));
+        assert!(!s.place.trim().is_empty());
     }
 }

@@ -103,6 +103,11 @@ impl StateHub {
     }
 
     #[must_use]
+    pub fn has_live_latest(&self, topic: &Topic) -> bool {
+        self.live_latest.contains_key(topic)
+    }
+
+    #[must_use]
     pub fn subscribers(&self) -> &BTreeMap<Topic, BTreeSet<PluginId>> {
         &self.subscribers
     }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gary_config::{Palette, PluginManifest, ShellConfig, Theme};
 use gary_protocol::ProcessExit;
 use gary_types::{
-    BarBackground, InvariantViolation, Pid, PluginId, Rect, Rgba, ScreenSelector, SurfaceAddress,
+    BarBackground, InvariantViolation, Pid, PluginId, Rect, ScreenSelector, SurfaceAddress,
     SurfaceLayer, ensure,
 };
 
@@ -35,7 +35,6 @@ pub struct Shell {
     phase: ShellPhase,
     tokens: Tokens,
     config: ShellConfig,
-    palette: Palette,
     theme: Theme,
     catalog: BTreeMap<PluginId, PluginManifest>,
     active_plugins: BTreeSet<PluginId>,
@@ -51,23 +50,16 @@ impl Shell {
     /// Creates a booting shell coordinator ready to receive [`Event::Started`].
     #[must_use]
     pub fn new(own_pid: Pid) -> Self {
-        let palette = Palette::default();
-        let theme = Theme::from_palette(&palette);
-        let fg = theme
-            .colors
-            .get("foreground")
-            .copied()
-            .unwrap_or(Rgba::WHITE);
+        let theme = Theme::from_palette(&Palette::default());
         Self {
             phase: ShellPhase::Booting,
             tokens: Tokens::new(),
             config: ShellConfig::default(),
-            palette,
             theme,
             catalog: BTreeMap::new(),
             active_plugins: BTreeSet::new(),
             surfaces: SurfaceManager::new(own_pid),
-            bar: BarController::new(BarBackground::Glassy, fg),
+            bar: BarController::new(BarBackground::Glassy),
             reveal: MenuBarReveal::new(),
             hub: StateHub::new(),
             input_gates: InputGates::new(),
@@ -126,10 +118,6 @@ impl Shell {
                 self.theme = theme;
                 self.sync_bar(&mut effects);
                 self.diagnostics.record_trace(now, "theme.applied");
-            }
-            Event::WallpaperBandSampled { display, average } => {
-                self.bar
-                    .on_wallpaper_sampled(&display, average, &mut effects);
             }
             Event::ShowSurface {
                 address,
@@ -254,12 +242,6 @@ impl Shell {
     }
 
     fn sync_bar(&mut self, effects: &mut Vec<Effect>) {
-        let fg = self
-            .theme
-            .colors
-            .get("foreground")
-            .copied()
-            .unwrap_or(Rgba::WHITE);
         let displays = self
             .surfaces
             .displays()
@@ -268,15 +250,14 @@ impl Shell {
             .collect();
         self.bar.sync(
             self.theme.bar.background,
-            fg,
             self.theme.bar.height,
             displays,
-            &mut self.tokens,
             effects,
         );
     }
 
-    fn has_declared_surface(&self, addr: &SurfaceAddress) -> bool {
+    #[must_use]
+    pub fn has_declared_surface(&self, addr: &SurfaceAddress) -> bool {
         self.active_plugins.contains(&addr.plugin)
             && self
                 .catalog
@@ -349,16 +330,12 @@ impl Shell {
                 };
                 self.surfaces.on_park_expired(&key, timer.token, effects);
             }
-            TimerKind::WallpaperResample(display) => {
-                self.bar.on_resample_timer(&display, timer.token, effects);
-            }
         }
     }
 
     fn shutdown(&mut self, exit: ProcessExit, effects: &mut Vec<Effect>) {
         self.phase = ShellPhase::ShuttingDown;
         self.reveal.restore_all(effects);
-        self.bar.shutdown(effects);
         self.surfaces.unmount_all(effects);
         let all_plugins: Vec<PluginId> = self.active_plugins.iter().cloned().collect();
         for plugin in &all_plugins {
@@ -377,11 +354,6 @@ impl Shell {
     #[must_use]
     pub const fn config(&self) -> &ShellConfig {
         &self.config
-    }
-
-    /// Updates the active palette used to resolve `Request::ApplyTheme` overrides.
-    pub fn set_palette(&mut self, palette: Palette) {
-        self.palette = palette;
     }
 
     #[must_use]

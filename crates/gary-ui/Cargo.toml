@@ -13,3 +13,6 @@ workspace = true
 gary-config.workspace = true
 gary-types.workspace = true
 rune.workspace = true
+
+[dev-dependencies]
+tear-pbt.workspace = true

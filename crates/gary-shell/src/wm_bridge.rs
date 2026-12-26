@@ -1,4 +1,4 @@
-//! Direct Unix-socket bridge between `gary-shell` and `$TMPDIR/gary-wm.sock`.
+//! Direct Unix-socket bridge between `gary-shell` and `$TMPDIR/carapace.sock`.
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;

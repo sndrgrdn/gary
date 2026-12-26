@@ -1,12 +1,12 @@
 #![allow(unsafe_code)]
 
-//! SF Symbol and app icon rasterization to straight-alpha RGBA8 pixels (`gary_types::RasterImage`).
+//! SF Symbol rasterization to straight-alpha RGBA8 pixels (`gary_types::RasterImage`).
 
 use gary_types::RasterImage;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2_app_kit::{
     NSCompositingOperation, NSFontWeightRegular, NSGraphicsContext, NSImage,
-    NSImageSymbolConfiguration, NSWorkspace,
+    NSImageSymbolConfiguration,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -198,22 +198,6 @@ pub fn rasterize_sf_symbol(name: &str, point_size: f64, scale: usize) -> Option<
         let img = base.imageWithSymbolConfiguration(&cfg).unwrap_or(base);
         let size = img.size();
         let layout = compute_symbol_layout(size.width, size.height, scale)?;
-        rasterize_ns_image(&img, layout)
-    })
-}
-
-/// Rasterizes the macOS icon for `app_path` at `point_size` and display `scale` into
-/// straight-alpha RGBA8.
-#[must_use]
-pub fn rasterize_app_icon(app_path: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
-    if app_path.is_empty() || !point_size.is_finite() || point_size <= 0.0 || scale == 0 {
-        return None;
-    }
-    let clamped_pt = point_size.min(MAX_POINT_SIZE);
-    autoreleasepool(|_| {
-        let ns_path = NSString::from_str(app_path);
-        let img = NSWorkspace::sharedWorkspace().iconForFile(&ns_path);
-        let layout = compute_symbol_layout(clamped_pt, clamped_pt, scale)?;
         rasterize_ns_image(&img, layout)
     })
 }

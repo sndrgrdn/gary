@@ -28,16 +28,12 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Gary asks loginwindow to restart, shut down, or log out for shell plugins that use the power capability.</string>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>Gary applies system-wide audio equalization to your output devices.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Gary shows and controls your Bluetooth devices for shell plugins that use the bluetooth capability.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
-	<string>Gary reads upcoming calendar events to show your next meeting and join links in Launcher.</string>
+	<string>Gary reads upcoming calendar events to show your next meeting and join links in the Clock panel.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>Gary reads upcoming calendar events to show your next meeting and join links in Launcher.</string>
-	<key>NSCameraUsageDescription</key>
-	<string>Gary shows a live webcam preview when you open Camera.</string>
+	<string>Gary reads upcoming calendar events to show your next meeting and join links in the Clock panel.</string>
 	<key>NSLocationUsageDescription</key>
 	<string>macOS shows Wi-Fi network names only to apps with Location access. Gary uses it for plugins that show Wi-Fi networks.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

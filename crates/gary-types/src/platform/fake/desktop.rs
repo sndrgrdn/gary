@@ -1,8 +1,7 @@
-//! Desktop, display, dock, menu bar, wallpaper, and raster fake state.
+//! Desktop, display, dock, menu bar, and raster fake state.
 
 use std::collections::BTreeSet;
 
-use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
 use crate::id::DisplayId;
 use crate::invariant::{InvariantViolation, ensure};
@@ -14,7 +13,6 @@ pub(super) struct DesktopState {
     pub(super) displays: Vec<DisplayInfo>,
     pub(super) brightness: f32,
     pub(super) dock_autohide: bool,
-    pub(super) wallpaper_band_avg: Rgba,
 }
 
 impl Default for DesktopState {
@@ -23,7 +21,6 @@ impl Default for DesktopState {
             displays: Vec::new(),
             brightness: 0.75,
             dock_autohide: false,
-            wallpaper_band_avg: Rgba::from_u8(24, 24, 28, 255),
         }
     }
 }
@@ -75,6 +72,7 @@ pub(super) fn window_level(layer: SurfaceLayer) -> isize {
         SurfaceLayer::Desktop => -2_147_483_623,
         SurfaceLayer::Below => -1,
         SurfaceLayer::Normal => 0,
+        SurfaceLayer::BelowMenuBar => 23,
         SurfaceLayer::Top => 24,
         SurfaceLayer::Overlay => 25,
         SurfaceLayer::Notch => 26,

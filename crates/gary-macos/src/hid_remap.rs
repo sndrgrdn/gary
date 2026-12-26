@@ -64,7 +64,10 @@ fn iokit() -> &'static IoKitHidFns {
         let handle =
             crate::spi::dlopen_framework("/System/Library/Frameworks/IOKit.framework/IOKit");
         let sys_handle = crate::spi::dlopen_framework("/usr/lib/libSystem.B.dylib");
+        /// # Safety
+        /// `T` must be a function pointer matching the exact C ABI signature of `name` in `h`.
         unsafe fn load<T: Copy>(h: *mut c_void, name: &str) -> Option<T> {
+            const { assert!(std::mem::size_of::<T>() == std::mem::size_of::<*mut c_void>()) };
             // SAFETY: Caller ensures `T` matches `name` and `h` is checked non-null.
             (!h.is_null())
                 .then(|| unsafe { crate::spi::dlsym_fn(h, name) })
@@ -155,9 +158,10 @@ fn read_keyboard_mappings(service: *const c_void, fns: &IoKitHidFns) -> Vec<Hype
         let Some(raw_dict) = etype.downcast_ref::<CFDictionary>() else {
             continue;
         };
-        // SAFETY: `UserKeyMapping` elements are `CFDictionary<CFString, CFType>`.
+        // SAFETY: `CFDictionary<K, V>` is `#[repr(transparent)]` over the opaque `CFDictionary`
+        // type and `UserKeyMapping` elements are `CFDictionary<CFString, CFType>`.
         let dict: &CFDictionary<CFString, CFType> =
-            unsafe { &*(raw_dict as *const CFDictionary as *const CFDictionary<CFString, CFType>) };
+            unsafe { &*std::ptr::from_ref(raw_dict).cast::<CFDictionary<CFString, CFType>>() };
         let src = dict
             .get(&src_key)
             .and_then(|v| v.downcast::<CFNumber>().ok())
@@ -234,6 +238,32 @@ pub(crate) fn set_caps_lock_state(change: impl FnOnce(bool) -> bool) -> bool {
         return false;
     };
 
+    struct IoObjectGuard {
+        handle: u32,
+        release: FnIoObjectRelease,
+    }
+    impl Drop for IoObjectGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.handle` is a non-zero IOKit object owned by this guard.
+            unsafe {
+                let _ = (self.release)(self.handle);
+            }
+        }
+    }
+
+    struct IoConnectGuard {
+        conn: u32,
+        close: FnIoServiceClose,
+    }
+    impl Drop for IoConnectGuard {
+        fn drop(&mut self) {
+            // SAFETY: `self.conn` is a non-zero IOKit connection opened by `IOServiceOpen`.
+            unsafe {
+                let _ = (self.close)(self.conn);
+            }
+        }
+    }
+
     let cls = c"IOHIDSystem";
     // SAFETY: `IOServiceMatching` returns a `+1` CFDictionary consumed by `IOServiceGetMatchingService`.
     let matching = unsafe { matching_fn(cls.as_ptr()) };
@@ -245,38 +275,38 @@ pub(crate) fn set_caps_lock_state(change: impl FnOnce(bool) -> bool) -> bool {
     if service == 0 {
         return false;
     }
+    let service_guard = IoObjectGuard {
+        handle: service,
+        release: release_fn,
+    };
     let mut conn: u32 = 0;
-    // SAFETY: Opens a parameter connection to `IOHIDSystem`.
+    // SAFETY: `service_guard.handle` is a valid `IOHIDSystem` service and `&raw mut conn` is aligned.
     let open_kr = unsafe {
         open_fn(
-            service,
+            service_guard.handle,
             task_self_fn(),
             KIO_HID_PARAM_CONNECT_TYPE,
-            &mut conn,
+            &raw mut conn,
         )
     };
-    // SAFETY: Releases `service` Mach port handle.
-    unsafe {
-        let _ = release_fn(service);
-    }
+    drop(service_guard);
     if open_kr != KERN_SUCCESS || conn == 0 {
         return false;
     }
+    let conn_guard = IoConnectGuard {
+        conn,
+        close: close_fn,
+    };
     let mut locked: u8 = 0;
-    // SAFETY: Queries and updates Caps Lock modifier lock state on open HID connection.
-    let ok = unsafe {
-        if get_lock(conn, KIO_HID_CAPS_LOCK_STATE, &mut locked) == KERN_SUCCESS {
+    // SAFETY: `conn_guard.conn` is an open IOKit HID parameter connection and `&raw mut locked` is a valid `u8` out-parameter.
+    unsafe {
+        if get_lock(conn_guard.conn, KIO_HID_CAPS_LOCK_STATE, &raw mut locked) == KERN_SUCCESS {
             let next = u8::from(change(locked != 0));
-            set_lock(conn, KIO_HID_CAPS_LOCK_STATE, next) == KERN_SUCCESS
+            set_lock(conn_guard.conn, KIO_HID_CAPS_LOCK_STATE, next) == KERN_SUCCESS
         } else {
             false
         }
-    };
-    // SAFETY: Closes opened IOKit connection.
-    unsafe {
-        let _ = close_fn(conn);
     }
-    ok
 }
 
 pub(crate) enum ClaimOutcome {

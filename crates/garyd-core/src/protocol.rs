@@ -1,5 +1,4 @@
-//! Typed NDJSON wire protocol between `garyd` and its clients (`gary-bar`, `gary-launcher`,
-//! `gary-theme`, `gary-wm`, `gary` CLI).
+//! Typed NDJSON wire protocol between `garyd` and its clients (`gary` shell and CLI).
 
 use std::collections::BTreeMap;
 
@@ -40,7 +39,7 @@ impl HotkeyBinding {
     }
 }
 
-/// Per-display reserved screen insets published by bar clients (e.g. `gary-bar`).
+/// Per-display reserved screen insets published by bar clients.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DisplayInsets {
@@ -63,13 +62,6 @@ pub enum BusRequest {
     SetHotkeys {
         bindings: Vec<HotkeyBinding>,
     },
-    ThemePreview {
-        theme: Theme,
-    },
-    ThemeCommit {
-        theme: Theme,
-    },
-    ThemeRevert,
     UpdateInsets {
         insets: BTreeMap<DisplayId, DisplayInsets>,
     },

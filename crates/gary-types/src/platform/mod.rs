@@ -4,31 +4,22 @@
 //! crate above it (`gary-core`, `gary-plugin-sdk`, `gary-shell`, `gary`) programs strictly
 //! against these pure-Rust types and traits, so OS breakage touches only one mapper crate.
 
-pub mod calendar_camera;
+pub mod calendar;
 pub mod dto;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
 
-pub use crate::equalizer::{
-    AudioOutputKind, BiquadCoeffs, Equalizer, EqualizerBand, EqualizerBandType, EqualizerSummary,
-    QuickEqPreset,
-};
-pub use calendar_camera::{
-    CalendarEvent, CalendarSnapshot, CameraDevice, CameraFrame, CameraPosition, CameraResolution,
-    CameraSystemEffects, extract_meeting_url,
-};
+pub use calendar::{CalendarEvent, CalendarSnapshot, extract_meeting_url};
 pub use dto::{
     AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
     AwakeMode, BatterySnapshot, BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot,
-    BrightnessDisplay, BrightnessSnapshot, CapabilityProbe, DiagnosticsSnapshot, DockEdge,
-    FocusSnapshot, InstalledApp, MediaCommand, NowPlayingSnapshot, PowerAction, RasterImage,
-    RestoreState, WeatherHour, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
-    WorkspaceInfo,
+    BrightnessDisplay, BrightnessSnapshot, CapabilityProbe, DiagnosticsSnapshot, FocusSnapshot,
+    MediaCommand, NowPlayingSnapshot, PowerAction, RasterImage, RestoreState, WeatherHour,
+    WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot, WorkspaceInfo,
 };
 
-use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
-use crate::id::{DisplayId, Pid};
+use crate::id::DisplayId;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -72,47 +63,11 @@ pub trait Platform: Send + Sync + 'static {
     /// Hides or restores the native menu bar.
     fn set_menubar_hidden(&self, hidden: bool) -> bool;
 
-    /// Reads whether the native Dock auto-hides.
-    fn get_dock_autohide(&self) -> Option<bool>;
-
     /// Sets native Dock auto-hide state.
     fn set_dock_autohide(&self, enabled: bool) -> bool;
 
-    /// Reserves or releases space on a Dock edge.
-    fn set_dock_reserve(&self, reserve: Option<(DockEdge, f64)>) -> bool;
-
     /// Rasterizes a named vector symbol (SF Symbol on macOS) into premultiplied RGBA8 pixels.
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage>;
-
-    /// Enumerates installed application bundles visible to the launcher.
-    fn installed_apps(&self) -> Vec<InstalledApp> {
-        Vec::new()
-    }
-
-    /// Rasterizes the icon of an application bundle at `app_path` into straight-alpha sRGB RGBA8 pixels.
-    fn rasterize_app_icon(
-        &self,
-        _app_path: &str,
-        _point_size: f64,
-        _scale: usize,
-    ) -> Option<RasterImage> {
-        None
-    }
-
-    /// Reveals a file or application bundle in the host file manager.
-    fn reveal_in_finder(&self, _path: &str) -> Result<(), String> {
-        Err("reveal_in_finder unavailable on this platform".to_owned())
-    }
-
-    /// Writes plain UTF-8 text to the host clipboard.
-    fn write_clipboard_text(&self, _text: &str) -> bool {
-        false
-    }
-
-    /// Reads plain UTF-8 text from the host clipboard, if available.
-    fn read_clipboard_text(&self) -> Option<String> {
-        None
-    }
 
     /// Local timezone offset from UTC in seconds (0 in pure deterministic tests).
     fn local_utc_offset_secs(&self) -> i32 {
@@ -130,11 +85,6 @@ pub trait Platform: Send + Sync + 'static {
     /// Activates a running application by bundle identifier or name.
     fn activate_app(&self, _app: &str) -> Result<(), String> {
         Err("apps.activate unavailable on this platform".to_owned())
-    }
-
-    /// Restores keyboard focus to a previously active process.
-    fn restore_app_focus(&self, _pid: Pid) -> bool {
-        false
     }
 
     /// Samples audio endpoints and default volume/mute (`audio` topic).
@@ -155,16 +105,6 @@ pub trait Platform: Send + Sync + 'static {
     /// Sets the default output or input audio device by ID.
     fn set_default_audio_device(&self, _scope: AudioScope, _device_id: &str) -> bool {
         false
-    }
-
-    /// Installs or clears the system-wide parametric equalizer.
-    fn set_equalizer(&self, _eq: Option<Equalizer>) -> Result<(), String> {
-        Err("audio equalizer unavailable on this platform".to_owned())
-    }
-
-    /// Returns the currently active system-wide equalizer configuration, if any.
-    fn current_equalizer(&self) -> Option<Equalizer> {
-        None
     }
 
     /// Samples Bluetooth controller state (`bluetooth` topic).
@@ -242,22 +182,6 @@ pub trait Platform: Send + Sync + 'static {
         Ok(())
     }
 
-    /// Samples the average RGB color of the top menu-bar band of `display`'s wallpaper.
-    fn sample_wallpaper_band(&self, _display: &DisplayId) -> Option<Rgba> {
-        None
-    }
-
-    /// Sets the desktop wallpaper image on all active screens to `path`.
-    fn set_wallpaper(&self, _path: &str) -> Result<(), String> {
-        Err("set_wallpaper unavailable on this platform".to_owned())
-    }
-
-    /// Reconciles per-screen virtual desktop wallpaper windows after display changes.
-    fn sync_wallpaper_displays(&self) {}
-
-    /// Releases unused allocator magazine pages back to the OS after heavy transient work.
-    fn trim_memory(&self) {}
-
     /// Bitmask of [`CapabilityName::bit`] feeds driven by native push listeners (`0 Hz` polling).
     fn push_capabilities(&self) -> u32 {
         0
@@ -282,18 +206,6 @@ pub trait Platform: Send + Sync + 'static {
         _dir: &std::path::Path,
         _on_change: std::sync::Arc<dyn Fn() + Send + Sync>,
     ) -> Option<Box<dyn Send>> {
-        None
-    }
-
-    /// Returns a cached downscaled thumbnail path for `src` (`jpeg_quality: Some(q)` for opaque
-    /// JPEG backdrops, `None` for PNG preview cards), or `None` when native caching is
-    /// unavailable (for example in hermetic test doubles).
-    fn cached_thumbnail_path(
-        &self,
-        _src: &std::path::Path,
-        _max_side_px: u32,
-        _jpeg_quality: Option<f32>,
-    ) -> Option<std::path::PathBuf> {
         None
     }
 
@@ -365,62 +277,8 @@ pub trait Platform: Send + Sync + 'static {
         Err("open_url unavailable on this platform".to_owned())
     }
 
-    /// Writes plain UTF-8 text to the clipboard and synthesizes paste into the previously active app.
-    /// Returns `true` when paste was synthesized (otherwise text may still be on the clipboard).
-    fn paste_text(&self, _text: &str) -> bool {
-        false
-    }
-
-    /// Encodes straight-alpha RGBA8 pixels as PNG and writes them to the host clipboard.
-    fn write_clipboard_image_png(&self, _rgba: &[u8], _width: u32, _height: u32) -> bool {
-        false
-    }
-
-    /// Encodes straight-alpha RGBA8 pixels as PNG and saves them atomically to `path`.
-    fn save_image_png(
-        &self,
-        _path: &std::path::Path,
-        _rgba: &[u8],
-        _width: u32,
-        _height: u32,
-    ) -> Result<(), String> {
-        Err("save_image_png unavailable on this platform".to_owned())
-    }
-
     /// Reads upcoming calendar events and current calendar access state.
     fn calendar_snapshot(&self) -> CalendarSnapshot {
         CalendarSnapshot::default()
-    }
-
-    /// Lists available camera capture devices.
-    fn camera_devices(&self) -> Vec<CameraDevice> {
-        Vec::new()
-    }
-
-    /// Reads system-wide AVFoundation video effects state for `device_id`.
-    fn camera_system_effects(&self, _device_id: Option<&str>) -> CameraSystemEffects {
-        CameraSystemEffects::default()
-    }
-
-    /// Enables or disables Center Stage when supported by the host and active camera.
-    fn set_camera_center_stage(&self, _enabled: bool) -> bool {
-        false
-    }
-
-    /// Opens the native macOS Control Center Video Effects popover.
-    fn show_camera_video_effects(&self) -> bool {
-        false
-    }
-
-    /// Starts live camera frame capture, delivering frames to `on_frame`.
-    /// Dropping the returned guard stops capture immediately.
-    fn start_camera_capture(
-        &self,
-        _device_id: Option<&str>,
-        _resolution: CameraResolution,
-        _on_frame: Arc<dyn Fn(CameraFrame) + Send + Sync>,
-        _on_error: Arc<dyn Fn(String) + Send + Sync>,
-    ) -> Result<Box<dyn Send>, String> {
-        Err("camera capture unavailable on this platform".to_owned())
     }
 }

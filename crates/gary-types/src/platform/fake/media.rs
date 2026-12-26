@@ -3,7 +3,7 @@
 use crate::invariant::{InvariantViolation, ensure};
 use crate::platform::{
     AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioScope, AudioSnapshot,
-    BluetoothDevice, BluetoothSnapshot, Equalizer, WifiNetwork, WifiSnapshot,
+    BluetoothDevice, BluetoothSnapshot, WifiNetwork, WifiSnapshot,
 };
 
 use super::{FakeMutation, clamp_unit, is_canonical_unit};
@@ -30,8 +30,6 @@ pub(super) struct AudioState {
     output_id: Option<String>,
     input_id: Option<String>,
     airplay_targets: Result<Vec<AirPlayTarget>, String>,
-    equalizer: Option<Equalizer>,
-    equalizer_error: Option<String>,
 }
 
 impl Default for AudioState {
@@ -58,8 +56,6 @@ impl Default for AudioState {
             output_id: Some("builtin-out".to_owned()),
             input_id: Some("builtin-in".to_owned()),
             airplay_targets: airplay_targets(),
-            equalizer: None,
-            equalizer_error: None,
         }
     }
 }
@@ -80,8 +76,6 @@ impl AudioState {
             output,
             input,
             microphone: Vec::new(),
-            equalizer: self.equalizer.clone(),
-            eq_summary: None,
         }
     }
 
@@ -153,31 +147,6 @@ impl AudioState {
 
     pub(super) fn set_airplay_targets(&mut self, targets: Result<Vec<AirPlayTarget>, String>) {
         self.airplay_targets = targets;
-    }
-
-    pub(super) fn set_equalizer_error(&mut self, err: Option<String>) {
-        self.equalizer_error = err;
-    }
-
-    pub(super) fn set_equalizer(
-        &mut self,
-        eq: Option<Equalizer>,
-    ) -> (Result<(), String>, FakeMutation) {
-        let mutation = FakeMutation::SetEqualizer(eq.clone());
-        if let Some(ref err) = self.equalizer_error {
-            return (Err(err.clone()), mutation);
-        }
-        if let Some(ref spec) = eq
-            && let Err(err) = spec.validate()
-        {
-            return (Err(err), mutation);
-        }
-        self.equalizer = eq.filter(Equalizer::is_active);
-        (Ok(()), mutation)
-    }
-
-    pub(super) fn current_equalizer(&self) -> Option<Equalizer> {
-        self.equalizer.clone()
     }
 
     pub(super) fn select_airplay(&mut self, name: &str) -> FakeMutation {

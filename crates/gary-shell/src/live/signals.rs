@@ -1,20 +1,38 @@
 //! Driver signal translation and per-tick event draining for the live Rune host.
 
+use gary_config::Theme;
 use gary_core::Event;
 use gary_protocol::ProcessExit;
-use gary_types::{CapabilityName, Instant, Topic, TopicCapability, TopicPayload, WallTime};
+use gary_types::{DisplayId, Instant, MediaKeyEvent, PluginId, WallTime};
 
 use super::LiveAppState;
-use super::bridge::BackgroundSignal;
 use crate::driver::{DirtyOverlays, OverlayCommand, ShellDriver};
+
+/// Background events sent to the live Rune UI thread.
+pub(super) enum BackgroundSignal {
+    PointerNearTop {
+        display_id: DisplayId,
+        near_top: bool,
+    },
+    OutsidePress,
+    DesktopClick {
+        x: f64,
+        y: f64,
+    },
+    SurfaceKey {
+        plugin: PluginId,
+        key: String,
+    },
+    MediaKey(MediaKeyEvent),
+    DaemonAction(String),
+    DaemonTheme(Box<Theme>),
+}
 
 /// Snapshot of state mutations drained on one live polling tick.
 pub(super) struct LiveTick {
     pub(super) changed: bool,
     pub(super) cmds: Vec<OverlayCommand>,
     pub(super) flags: DirtyOverlays,
-    pub(super) actions: Vec<String>,
-    pub(super) audio_outputs: Vec<Option<gary_types::AudioDeviceState>>,
     pub(super) exited: Option<ProcessExit>,
     pub(super) next_wake: Option<Instant>,
     pub(super) mounted: bool,
@@ -47,8 +65,6 @@ pub(super) fn drain_live_tick(state: &LiveAppState, now: Instant, wall: WallTime
         changed,
         cmds: drv.drain_overlay_commands(),
         flags: drv.take_dirty_overlays(),
-        actions: drv.drain_pending_actions(),
-        audio_outputs: drv.drain_pending_audio_outputs(),
         exited: drv.exited(),
         next_wake: drv.next_wake_deadline(),
         mounted: drv.has_any_surface_mounted(),
@@ -62,34 +78,6 @@ pub(super) fn handle_driver_signal(
     wall: WallTime,
 ) -> bool {
     match sig {
-        BackgroundSignal::PowerChanged(mode) => {
-            let Some(tc) = TopicCapability::try_new(CapabilityName::Power) else {
-                return false;
-            };
-            drv.dispatch(
-                now,
-                wall,
-                Event::TopicPublished {
-                    topic: Topic::Capability(tc),
-                    value: TopicPayload::Power(mode),
-                },
-            );
-            true
-        }
-        BackgroundSignal::EqSummaryChanged(summary) => {
-            drv.set_equalizer_summary(now, wall, Some(summary));
-            true
-        }
-        BackgroundSignal::Quit => {
-            drv.dispatch(
-                now,
-                wall,
-                Event::ShutdownRequested {
-                    exit: ProcessExit::Ok,
-                },
-            );
-            true
-        }
         BackgroundSignal::PointerNearTop {
             display_id,
             near_top,
@@ -143,9 +131,48 @@ pub(super) fn handle_driver_signal(
             );
             true
         }
-        BackgroundSignal::ConfigChanged
-        | BackgroundSignal::DaemonTheme { .. }
-        | BackgroundSignal::DaemonAction(_) => false,
+        BackgroundSignal::DaemonAction(action) => dispatch_daemon_action(drv, &action, now, wall),
+        BackgroundSignal::DaemonTheme(theme) => {
+            drv.apply_theme(*theme, now, wall);
+            true
+        }
+    }
+}
+
+fn dispatch_daemon_action(
+    drv: &mut ShellDriver,
+    action: &str,
+    now: Instant,
+    wall: WallTime,
+) -> bool {
+    let trimmed = action.trim();
+    let req = if trimmed == "reload-config" {
+        gary_protocol::Request::ReloadConfig
+    } else if trimmed == "quit" {
+        gary_protocol::Request::Quit
+    } else if let Some(rest) = trimmed.strip_prefix("toggle:") {
+        let Ok(target) = gary_types::SurfaceAddress::parse(rest) else {
+            return false;
+        };
+        gary_protocol::Request::Toggle { target }
+    } else if let Some(rest) = trimmed.strip_prefix("summon:") {
+        let Ok(target) = gary_types::SurfaceAddress::parse(rest) else {
+            return false;
+        };
+        gary_protocol::Request::Summon { target }
+    } else if let Some(rest) = trimmed.strip_prefix("hide:") {
+        let Ok(target) = gary_types::SurfaceAddress::parse(rest) else {
+            return false;
+        };
+        gary_protocol::Request::Hide { target }
+    } else {
+        return false;
+    };
+    if let Ok(line) = req.encode_line() {
+        let _ = drv.handle_ipc_line(now, wall, &line);
+        true
+    } else {
+        false
     }
 }
 

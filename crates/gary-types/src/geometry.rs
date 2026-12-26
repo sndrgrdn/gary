@@ -176,6 +176,7 @@ pub enum SurfaceLayer {
     Desktop,
     Below,
     Normal,
+    BelowMenuBar,
     Top,
     Overlay,
     Notch,

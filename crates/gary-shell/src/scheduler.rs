@@ -1,8 +1,5 @@
-//! Zero-idle-wake `Condvar` deadline signal, config-directory fingerprint watcher, and Rune
-//! `Shortcut` translation helpers for [`crate::live`].
+//! Zero-idle-wake `Condvar` deadline signal and clock helpers for [`crate::live`].
 
-use std::fs;
-use std::path::Path;
 use std::sync::{Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -84,24 +81,4 @@ pub fn now_wall() -> WallTime {
 pub fn monotonic_since(origin: std::time::Instant) -> Instant {
     let ns = origin.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
     Instant::from_nanos(ns)
-}
-
-pub(crate) fn config_dir_fingerprint(dir: &Path) -> u64 {
-    let mut hash: u64 = 14_695_981_039_346_656_037;
-    let watch_files = [
-        dir.join("shell.json"),
-        dir.join("theme.json"),
-        dir.join("palette.toml"),
-        dir.join("plugins"),
-    ];
-    for path in watch_files {
-        if let Ok(meta) = fs::metadata(&path)
-            && let Ok(mtime) = meta.modified()
-            && let Ok(dur) = mtime.duration_since(UNIX_EPOCH)
-        {
-            hash ^= dur.as_nanos() as u64;
-            hash = hash.wrapping_mul(1_099_511_628_211);
-        }
-    }
-    hash
 }

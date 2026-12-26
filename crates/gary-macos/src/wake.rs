@@ -93,7 +93,10 @@ static IOKIT_WAKE: OnceLock<IoKitWakeFns> = OnceLock::new();
 fn iokit_wake() -> &'static IoKitWakeFns {
     IOKIT_WAKE.get_or_init(|| {
         let handle = spi::dlopen_framework("/System/Library/Frameworks/IOKit.framework/IOKit");
+        /// # Safety
+        /// `T` must be a function pointer matching the exact C ABI signature of `name` in `h`.
         unsafe fn load<T: Copy>(h: *mut c_void, name: &str) -> Option<T> {
+            const { assert!(std::mem::size_of::<T>() == std::mem::size_of::<*mut c_void>()) };
             // SAFETY: Caller guarantees `T` matches the exact C ABI signature of `name`.
             (!h.is_null())
                 .then(|| unsafe { spi::dlsym_fn(h, name) })
@@ -140,9 +143,9 @@ unsafe extern "C" fn power_callback(
             if root_port != 0
                 && let Some(allow) = iokit_wake().allow_power_change
             {
-                // SAFETY: Immediately acknowledges `kIOMessageCanSystemSleep` /
-                // `kIOMessageSystemWillSleep` so macOS never waits 30 seconds before sleeping.
-                let _ = unsafe { allow(root_port, message_argument as isize) };
+                // SAFETY: `root_port` is non-zero and `message_argument.addr()` preserves the
+                // opaque notification cookie passed by IOKit for `IOAllowPowerChange`.
+                let _ = unsafe { allow(root_port, message_argument.addr().cast_signed()) };
             }
         }
         PowerMessageAction::PoweredOn => {

@@ -1,4 +1,4 @@
-//! Lowers `gary_plugin_sdk::UiTree` nodes onto `gary-ui` Tinted Glass Rune elements.
+//! Lowers `gary_plugin_sdk::UiTree` nodes onto `gary-ui` Carbon Glass Rune elements.
 
 mod artwork;
 mod controls;
@@ -15,10 +15,10 @@ use gary_plugin_sdk::ui::{
     ActionId, MAX_TREE_DEPTH, PanelTrailing, StackProps, UiEvent, UiNode, UiTree,
 };
 use gary_plugin_sdk::{Align, Icon, Justify, Tone, Weight};
-use gary_ui::{GlassKind, ListRowProps, ThemeTokens};
+use gary_ui::{GlassSurfaceProps, ListRowProps, ThemeTokens};
 use rune::{
-    Align as RuneAlign, Anim, Color, Cursor, Curve, Easing, El, Image, LoopSpec, Pixels,
-    ScrollSpec, SurfaceFit, TextStyle, TxHandler, col, el, row, text,
+    Align as RuneAlign, Anim, Color, Cursor, Easing, El, Image, LoopSpec, Pixels, ScrollSpec,
+    SurfaceFit, TextStyle, TxHandler, col, el, row, text,
 };
 
 pub use artwork::ArtworkCache;
@@ -36,6 +36,11 @@ pub(crate) const DEFAULT_BAR_PILL_GAP: f32 = 4.0;
 pub(crate) const DEFAULT_BAR_PILL_PX: f32 = 6.0;
 pub(crate) const DEFAULT_ICON_BUTTON_SIZE: f32 = 28.0;
 pub(crate) const DEFAULT_ICON_BUTTON_ICON_SIZE: f32 = 13.5;
+const PANEL_RADIUS: f32 = 10.0;
+const PANEL_OUTER_PX: f32 = 5.0;
+const PANEL_CONTENT_INSET: f32 = 7.0;
+const PANEL_PY: f32 = 10.0;
+const PANEL_GAP: f32 = 10.0;
 pub const MARQUEE_CHAR_WIDTH_FACTOR: f32 = 0.54;
 
 /// Callback invoked by Rune interactive controls when a plugin UI event fires.
@@ -118,18 +123,28 @@ pub(super) struct LowerCtx<'a> {
     pub(super) scroll_accums: Option<&'a ScrollAccumMap>,
     pub(super) panel_open: bool,
     local_icons: IconCache,
-    control_counts: BTreeMap<String, usize>,
+    control_counts: BTreeMap<u64, usize>,
     pub(super) key_buf: String,
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 14_695_981_039_346_656_037;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(1_099_511_628_211);
+    }
+    hash
 }
 
 impl LowerCtx<'_> {
     fn bump_key_buf_count(&mut self) -> usize {
-        if let Some(count) = self.control_counts.get_mut(self.key_buf.as_str()) {
+        let hash = fnv1a_64(self.key_buf.as_bytes());
+        if let Some(count) = self.control_counts.get_mut(&hash) {
             let occ = *count;
             *count = occ.saturating_add(1);
             return occ;
         }
-        self.control_counts.insert(self.key_buf.clone(), 1);
+        self.control_counts.insert(hash, 1);
         0
     }
 
@@ -189,19 +204,16 @@ impl LowerCtx<'_> {
     }
 }
 
-pub(super) fn hover_anim() -> Anim {
-    Curve::tween_proportional(0.1, Easing::EASE_OUT)
-}
-
 pub(super) fn apply_interactive_chrome(elem: El, tokens: &ThemeTokens, active: bool) -> El {
-    let anim = hover_anim();
     elem.hover(if active {
         tokens.selected_hover
     } else {
         tokens.hover
     })
     .press(tokens.press)
-    .hover_motion(anim, anim)
+    .hover_motion(Anim::INSTANT, gary_ui::hover_exit_anim())
+    .press_scale(0.97)
+    .press_motion(gary_ui::press_down_anim(), gary_ui::press_up_anim())
     .cursor(Cursor::Pointer)
 }
 
@@ -280,6 +292,32 @@ pub(super) fn render_children(
         .collect()
 }
 
+fn render_panel_children(cx: &mut LowerCtx<'_>, nodes: &[UiNode], depth: usize) -> Vec<El> {
+    if depth > MAX_TREE_DEPTH {
+        return Vec::new();
+    }
+    nodes
+        .iter()
+        .map(|child| match child {
+            UiNode::ListRow(_) | UiNode::Hairline => render_node(cx, child, depth + 1, false),
+            UiNode::Col(p) => {
+                let nested = render_panel_children(cx, &p.children, depth + 1);
+                let mut c = col().w_full().gap(p.gap);
+                if let Some(max_h) = p.max_height {
+                    c = c.max_h(max_h).scroll(ScrollSpec::default());
+                }
+                apply_justify(apply_items(c, p.align), p.justify).children(nested)
+            }
+            _ => el().w_full().px(PANEL_CONTENT_INSET).child(render_node(
+                cx,
+                child,
+                depth + 1,
+                false,
+            )),
+        })
+        .collect()
+}
+
 pub(super) fn wire_press(elem: El, on_event: Option<&UiEventSink>, action: Option<ActionId>) -> El {
     if let Some(sink) = on_event
         && let Some(action) = action
@@ -324,35 +362,33 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
     match node {
         UiNode::MenuBarItem(p) => render_menu_bar_item(cx, p, depth),
         UiNode::Panel(p) => {
-            let children = render_children(cx, &p.children, depth, false);
-            el().px(14.0)
-                .py(14.0)
-                .child(gary_ui::glass_surface_with_kind(
-                    tokens,
-                    GlassKind::Popover,
-                    p.width,
-                    14.0,
-                    14.0,
-                    14.0,
-                    12.0,
-                    children,
-                ))
+            let children = render_panel_children(cx, &p.children, depth);
+            el().px(14.0).py(14.0).child(gary_ui::glass_surface(
+                tokens,
+                GlassSurfaceProps {
+                    width: p.width,
+                    radius: PANEL_RADIUS,
+                    px: PANEL_OUTER_PX,
+                    py: PANEL_PY,
+                    gap: PANEL_GAP,
+                },
+                children,
+            ))
         }
         UiNode::Osd(p) => {
             let children = render_children(cx, &p.children, depth, true);
             let content = row().w_full().items_center().gap(12.0).children(children);
-            el().px(12.0)
-                .py(12.0)
-                .child(gary_ui::glass_surface_with_kind(
-                    tokens,
-                    GlassKind::Popover,
-                    p.width,
-                    18.0,
-                    16.0,
-                    10.0,
-                    0.0,
-                    [content],
-                ))
+            el().px(12.0).py(12.0).child(gary_ui::glass_surface(
+                tokens,
+                GlassSurfaceProps {
+                    width: p.width,
+                    radius: 18.0,
+                    px: 16.0,
+                    py: 10.0,
+                    gap: 0.0,
+                },
+                [content],
+            ))
         }
         UiNode::PanelHeader(p) => {
             let trailing = match &p.trailing {
@@ -378,7 +414,12 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
                 } else {
                     resolve_tone(tokens, p.icon_tone.unwrap_or(Tone::FgSecondary))
                 };
-                cx.render_icon(ic, DEFAULT_ICON_SIZE, color)
+                let icon_size = if ic == Icon::Dot {
+                    7.0
+                } else {
+                    DEFAULT_ICON_SIZE
+                };
+                cx.render_icon(ic, icon_size, color)
             });
             let trailing = p
                 .trailing
@@ -533,7 +574,7 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
             if p.pill {
                 let mut inner = text(&p.text)
                     .font(style)
-                    .color(color)
+                    .color(tokens.on_accent)
                     .align(map_align(p.align));
                 inner = if p.truncate {
                     inner.nowrap().truncate()
@@ -542,9 +583,8 @@ fn render_node(cx: &mut LowerCtx<'_>, node: &UiNode, depth: usize, in_row: bool)
                 };
                 let mut pill_el = el()
                     .h(22.0)
-                    .radius(11.0)
-                    .fill(tokens.accent.alpha(0.28))
-                    .border(1.0, tokens.accent.alpha(0.65))
+                    .radius(6.0)
+                    .fill(tokens.accent)
                     .center()
                     .child(inner);
                 if let Some(w) = p.width {

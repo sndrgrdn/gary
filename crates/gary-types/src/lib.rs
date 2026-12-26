@@ -7,7 +7,6 @@ pub mod agents;
 pub mod budget;
 pub mod capability;
 pub mod color;
-pub mod equalizer;
 pub mod geometry;
 pub mod id;
 pub mod input;
@@ -24,10 +23,6 @@ pub use agents::{
 pub use budget::{RestartBudget, RestartOutcome};
 pub use capability::{CapabilityName, Topic, TopicCapability};
 pub use color::{ColorError, ColorExpr, Rgba, is_valid_color_token};
-pub use equalizer::{
-    AudioOutputKind, BiquadCoeffs, Equalizer, EqualizerBand, EqualizerBandType, EqualizerSummary,
-    QuickEqPreset,
-};
 pub use geometry::{
     BarBackground, BarSection, DisplayInfo, NotchRange, Point, Rect, ScreenSelector, Size,
     SurfaceLayer,
@@ -44,11 +39,10 @@ pub use permissions::{Permission, PermissionReport, PermissionState, Permissions
 pub use platform::{
     AirPlayTarget, AudioDeviceState, AudioDeviceSummary, AudioMicUser, AudioScope, AudioSnapshot,
     AwakeMode, BatterySnapshot, BluetoothDevice, BluetoothNearbyDevice, BluetoothSnapshot,
-    BrightnessDisplay, BrightnessSnapshot, CalendarEvent, CalendarSnapshot, CameraDevice,
-    CameraFrame, CameraPosition, CameraResolution, CameraSystemEffects, CapabilityProbe,
-    DiagnosticsSnapshot, DockEdge, FocusSnapshot, InstalledApp, MediaCommand, NowPlayingSnapshot,
-    Platform, PowerAction, RasterImage, RestoreState, WeatherHour, WeatherSnapshot, WifiNetwork,
-    WifiSnapshot, WmSnapshot, WorkspaceInfo, extract_meeting_url,
+    BrightnessDisplay, BrightnessSnapshot, CalendarEvent, CalendarSnapshot, CapabilityProbe,
+    DiagnosticsSnapshot, FocusSnapshot, MediaCommand, NowPlayingSnapshot, Platform, PowerAction,
+    RasterImage, RestoreState, WeatherHour, WeatherSnapshot, WifiNetwork, WifiSnapshot, WmSnapshot,
+    WorkspaceInfo, extract_meeting_url,
 };
 pub use time::{Instant, WallTime, nanos};
 pub use topic_payload::{ClockSnapshot, TopicPayload};

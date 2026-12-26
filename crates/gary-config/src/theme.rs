@@ -68,7 +68,7 @@ impl Default for SpacingTheme {
         Self {
             item: 2.0,
             section: 12.0,
-            panel: 12.0,
+            panel: 10.0,
         }
     }
 }
@@ -84,8 +84,8 @@ pub struct RadiusTheme {
 impl Default for RadiusTheme {
     fn default() -> Self {
         Self {
-            item: 6.0,
-            panel: 14.0,
+            item: 5.0,
+            panel: 10.0,
         }
     }
 }
@@ -104,7 +104,7 @@ impl Default for BarTheme {
     fn default() -> Self {
         Self {
             height: 32.0,
-            padding_x: 10.0,
+            padding_x: 14.0,
             background: BarBackground::Glassy,
             glassy_alpha: 0.28,
         }
@@ -138,6 +138,36 @@ struct RawTheme {
 }
 
 impl Theme {
+    /// Compiled-in Carbon Glass dark theme.
+    #[must_use]
+    pub fn builtin_dark() -> Self {
+        Self::from_palette(&Palette::dark())
+    }
+
+    /// Compiled-in Carbon Glass light theme.
+    #[must_use]
+    pub fn builtin_light() -> Self {
+        Self::from_palette(&Palette::light())
+    }
+
+    /// Returns `true` when this theme's background classifies as dark.
+    #[must_use]
+    pub fn is_dark(&self) -> bool {
+        self.colors
+            .get("background")
+            .is_none_or(|bg| bg.relative_luminance() < 0.45)
+    }
+
+    /// Returns the opposite compiled-in theme mode (dark <-> light).
+    #[must_use]
+    pub fn toggle_mode(&self) -> Self {
+        if self.is_dark() {
+            Self::builtin_light()
+        } else {
+            Self::builtin_dark()
+        }
+    }
+
     /// Default theme derived from `palette`.
     #[must_use]
     pub fn from_palette(palette: &Palette) -> Self {

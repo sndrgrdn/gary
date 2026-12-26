@@ -265,14 +265,6 @@ pub(crate) enum BarDismiss {
     },
 }
 
-/// Authority tracking whether disk theme or live daemon preview currently owns the active theme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum ThemeSource {
-    #[default]
-    Disk,
-    DaemonPreview,
-}
-
 /// Sync state for hardware media-key claims with explicit retry state on failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SyncState<T> {

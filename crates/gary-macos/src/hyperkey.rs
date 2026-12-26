@@ -380,7 +380,13 @@ unsafe extern "C-unwind" fn tap_callback(
     }
 }
 
-fn spawn_unified_tap(manager: &UnifiedManager) -> Result<ActiveUnifiedTap, String> {
+struct DesiredUnifiedConfig {
+    hyper_spec: Option<HyperKeySpec>,
+    hotkeys: BTreeSet<Hotkey>,
+    hotkey_callback: Option<HotkeyCallback>,
+}
+
+fn spawn_unified_tap(cfg: &DesiredUnifiedConfig) -> Result<ActiveUnifiedTap, String> {
     #[expect(
         clippy::disallowed_methods,
         reason = "HyperKey event tap measures tap-vs-hold threshold in monotonic real time"
@@ -389,10 +395,10 @@ fn spawn_unified_tap(manager: &UnifiedManager) -> Result<ActiveUnifiedTap, Strin
     let (worker_tx, worker_rx) = mpsc::channel::<TapWork>();
     let ctx = Arc::new(TapContext {
         state: Mutex::new(UnifiedTapState {
-            gate: manager.hyper_spec.map(HyperKeyGate::new),
+            gate: cfg.hyper_spec.map(HyperKeyGate::new),
             origin,
-            hotkey_index: build_hotkey_index(&manager.hotkeys),
-            hotkey_callback: manager.hotkey_callback.clone(),
+            hotkey_index: build_hotkey_index(&cfg.hotkeys),
+            hotkey_callback: cfg.hotkey_callback.clone(),
             swallowed_keys: BTreeSet::new(),
             replaced: BTreeMap::new(),
             remap_generation: 0,
@@ -433,7 +439,7 @@ fn spawn_unified_tap(manager: &UnifiedManager) -> Result<ActiveUnifiedTap, Strin
         }
     };
 
-    if manager
+    if cfg
         .hyper_spec
         .is_some_and(|spec| spec.trigger.is_caps_lock())
     {
@@ -472,10 +478,14 @@ fn stop_active(mut active: ActiveUnifiedTap) -> Option<HyperKeyTrigger> {
     release_trigger
 }
 
-fn reconcile_manager(mut manager: MutexGuard<'_, UnifiedManager>) -> Result<(), String> {
+fn reconcile_manager(
+    slot: &Mutex<UnifiedManager>,
+    mut manager: MutexGuard<'_, UnifiedManager>,
+) -> Result<(), String> {
     if !manager.should_run() {
-        let release_trigger = manager.active.take().and_then(stop_active);
+        let active = manager.active.take();
         drop(manager);
+        let release_trigger = active.and_then(stop_active);
         if let Some(trigger) = release_trigger {
             post_let_go(trigger);
         }
@@ -483,19 +493,39 @@ fn reconcile_manager(mut manager: MutexGuard<'_, UnifiedManager>) -> Result<(), 
     }
 
     let Some(ref active) = manager.active else {
-        let active = spawn_unified_tap(&manager)?;
-        manager.active = Some(active);
+        let desired = DesiredUnifiedConfig {
+            hyper_spec: manager.hyper_spec,
+            hotkeys: manager.hotkeys.clone(),
+            hotkey_callback: manager.hotkey_callback.clone(),
+        };
+        drop(manager);
+        let spawned = spawn_unified_tap(&desired)?;
+        let mut manager = slot
+            .lock()
+            .map_err(|_| "input event tap state lock poisoned".to_owned())?;
+        if !manager.should_run() {
+            drop(manager);
+            let release_trigger = stop_active(spawned);
+            if let Some(trigger) = release_trigger {
+                post_let_go(trigger);
+            }
+            return Ok(());
+        }
+        let displaced = manager.active.replace(spawned);
+        drop(manager);
+        if let Some(old) = displaced
+            && let Some(trigger) = stop_active(old)
+        {
+            post_let_go(trigger);
+        }
         return Ok(());
     };
 
+    let ctx = Arc::clone(&active.ctx);
     let next_index = build_hotkey_index(&manager.hotkeys);
     let next_callback = manager.hotkey_callback.clone();
     let (release_trigger, old_index, old_callback, remap_action) = {
-        let mut st = active
-            .ctx
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut st = ctx.state.lock().unwrap_or_else(PoisonError::into_inner);
         let old_caps = st
             .gate
             .as_ref()
@@ -529,12 +559,12 @@ fn reconcile_manager(mut manager: MutexGuard<'_, UnifiedManager>) -> Result<(), 
         (release_trigger, old_index, old_callback, remap_action)
     };
 
+    drop(manager);
     match remap_action {
-        Some((true, generation)) => claim_keyboards_for(&active.ctx, generation),
-        Some((false, _)) => restore_keyboards_for(&active.ctx),
+        Some((true, generation)) => claim_keyboards_for(&ctx, generation),
+        Some((false, _)) => restore_keyboards_for(&ctx),
         None => {}
     }
-    drop(manager);
     drop(old_index);
     drop(old_callback);
     if let Some(trigger) = release_trigger {
@@ -550,7 +580,7 @@ pub fn set_hyperkey(spec: Option<HyperKeySpec>) -> Result<(), String> {
         .lock()
         .map_err(|_| "input event tap state lock poisoned".to_owned())?;
     manager.hyper_spec = spec;
-    reconcile_manager(manager)
+    reconcile_manager(slot, manager)
 }
 
 /// Installs, updates, or clears global hotkey interception inside the unified `HIDEventTap`.
@@ -564,7 +594,7 @@ pub fn set_global_hotkeys(
         .map_err(|_| "input event tap state lock poisoned".to_owned())?;
     manager.hotkeys = hotkeys;
     manager.hotkey_callback = on_press;
-    reconcile_manager(manager)
+    reconcile_manager(slot, manager)
 }
 
 /// Re-enables the active unified `HIDEventTap` port and schedules a HID keyboard Caps Lock -> F18

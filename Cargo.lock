@@ -89,41 +89,22 @@ dependencies = [
 name = "gary"
 version = "0.13.0"
 dependencies = [
- "gary-camera",
  "gary-client",
  "gary-config",
  "gary-core",
- "gary-equalizer",
- "gary-launcher",
  "gary-macos",
  "gary-protocol",
  "gary-shell",
  "gary-socket",
- "gary-theme",
  "gary-types",
  "garyd-core",
  "serde_json",
 ]
 
 [[package]]
-name = "gary-camera"
-version = "0.13.0"
-dependencies = [
- "gary-config",
- "gary-shell",
- "gary-types",
- "gary-ui",
- "rune",
- "serde",
- "serde_json",
- "tear-pbt",
-]
-
-[[package]]
 name = "gary-client"
 version = "0.13.0"
 dependencies = [
- "gary-config",
  "gary-types",
  "garyd-core",
  "serde_json",
@@ -148,33 +129,6 @@ dependencies = [
  "gary-core",
  "gary-protocol",
  "gary-types",
- "serde",
- "serde_json",
- "tear-pbt",
-]
-
-[[package]]
-name = "gary-equalizer"
-version = "0.13.0"
-dependencies = [
- "gary-shell",
- "gary-types",
- "gary-ui",
- "rune",
- "serde",
- "serde_json",
- "tear-pbt",
-]
-
-[[package]]
-name = "gary-launcher"
-version = "0.13.0"
-dependencies = [
- "gary-config",
- "gary-shell",
- "gary-types",
- "gary-ui",
- "rune",
  "serde",
  "serde_json",
  "tear-pbt",
@@ -241,6 +195,7 @@ dependencies = [
  "gary-ui",
  "garyd",
  "garyd-core",
+ "libc",
  "rune",
  "serde",
  "serde_json",
@@ -259,16 +214,12 @@ dependencies = [
 name = "gary-tear"
 version = "0.13.0"
 dependencies = [
- "gary-camera",
  "gary-config",
  "gary-core",
- "gary-equalizer",
- "gary-launcher",
  "gary-plugin-sdk",
  "gary-protocol",
  "gary-shell",
  "gary-socket",
- "gary-theme",
  "gary-types",
  "gary-ui",
  "garyd-core",
@@ -276,22 +227,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tear-host",
- "toml",
-]
-
-[[package]]
-name = "gary-theme"
-version = "0.13.0"
-dependencies = [
- "gary-config",
- "gary-shell",
- "gary-types",
- "gary-ui",
- "libc",
- "rune",
- "serde",
- "serde_json",
- "tear-pbt",
  "toml",
 ]
 
@@ -312,6 +247,7 @@ dependencies = [
  "gary-config",
  "gary-types",
  "rune",
+ "tear-pbt",
 ]
 
 [[package]]

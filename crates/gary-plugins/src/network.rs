@@ -2,8 +2,8 @@
 
 use gary_plugin_sdk::{
     AsyncResult, CapabilityName, Effect, GaryPlugin, Icon, IconButton, Input, InvariantViolation,
-    Label, ListRow, MenuBarItem, Never, PluginPresence, RequestId, Stack, Surface, Switch, Symbol,
-    Tone, TopicCapability, Topics, Ui, WifiNetwork, WifiSnapshot,
+    Label, ListRow, MenuBarItem, Never, PluginPresence, RequestId, Stack, Surface, SurfaceEvent,
+    Switch, Symbol, Tone, TopicCapability, Topics, Ui, WifiNetwork, WifiSnapshot,
 };
 
 use crate::request_seq::RequestSeq;
@@ -157,17 +157,27 @@ impl GaryPlugin for NetworkPlugin {
                 (state, vec![Effect::WifiRequestLocation])
             }
             Input::Topic(_) => {
-                if topics
-                    .wifi
-                    .as_deref()
-                    .is_some_and(|w| !w.available || !is_powered(w))
-                {
+                let clear_scan = topics.wifi.as_deref().is_some_and(|w| {
+                    !w.available
+                        || !is_powered(w)
+                        || (matches!(state.scan, ScanPhase::Scanned(_)) && w.networks.is_some())
+                });
+                if clear_scan {
                     state.scan = ScanPhase::Idle;
                 }
                 (state, Vec::new())
             }
             Input::AsyncCompleted { id, result } => handle_async(state, id, result),
-            Input::Surface(_) | Input::MediaKey(_) => (state, Vec::new()),
+            Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
+                if matches!(state.scan, ScanPhase::Scanned(_) | ScanPhase::Error(_)) {
+                    state.scan = ScanPhase::Idle;
+                }
+                (state, Vec::new())
+            }
+            Input::Surface(
+                SurfaceEvent::Opened(_) | SurfaceEvent::Closed(Surface::MenuBarItem | Surface::Osd),
+            )
+            | Input::MediaKey(_) => (state, Vec::new()),
             Input::TimerFired(timer) => match timer {},
         }
     }
@@ -226,7 +236,12 @@ fn handle_async(
     };
     state.pending = PendingOp::Idle;
     let effects = match result {
-        Ok(_) => Vec::new(),
+        Ok(_) => {
+            if matches!(state.scan, ScanPhase::Scanned(_)) {
+                state.scan = ScanPhase::Idle;
+            }
+            Vec::new()
+        }
         Err(err) => vec![Effect::LogWarn(format!("wifi {op} failed: {err}"))],
     };
     (state, effects)
@@ -306,59 +321,61 @@ fn render_panel(state: &NetworkState, wifi: Option<&WifiSnapshot>, ui: &mut Ui<N
             ui.hairline();
         }
 
-        ui.row_between(|ui| {
-            ui.section_label("Networks");
-            ui.icon_button(
-                IconButton::new(Icon::Refresh, "Scan")
-                    .size(22.0)
-                    .icon_size(13.0)
-                    .on_press(NetworkEvent::Scan),
-            );
+        ui.col(Stack::gap(6.0), |ui| {
+            ui.row_between(|ui| {
+                ui.section_label("Networks");
+                ui.icon_button(
+                    IconButton::new(Icon::Refresh, "Scan")
+                        .size(18.0)
+                        .icon_size(12.5)
+                        .on_press(NetworkEvent::Scan),
+                );
+            });
+
+            let pending_label = match &state.pending {
+                PendingOp::Idle => None,
+                PendingOp::Joining { ssid, .. } => Some(format!("Joining {ssid}...")),
+                PendingOp::Forgetting { ssid, .. } => Some(format!("Forgetting {ssid}...")),
+            };
+            if let Some(label) = pending_label {
+                ui.label(Label::new(label).size(11.5).tone(Tone::FgMuted).truncate());
+            }
+
+            if needs_location(snap) {
+                ui.empty_state_with_action(
+                    Icon::LockShield,
+                    "Location access is needed for Wi-Fi network names",
+                    "Grant location access",
+                    NetworkEvent::RequestLocation,
+                );
+            }
+
+            match &state.scan {
+                ScanPhase::Idle => match snap.networks.as_deref() {
+                    Some(nets) if !nets.is_empty() => render_networks(nets, snap, current_ssid, ui),
+                    Some(_) | None => {
+                        ui.label(
+                            Label::new("Scan to discover nearby networks")
+                                .size(12.0)
+                                .tone(Tone::FgMuted),
+                        );
+                    }
+                },
+                ScanPhase::Scanning(_) => {
+                    ui.label(Label::new("Scanning...").size(12.0).tone(Tone::FgMuted));
+                }
+                ScanPhase::Error(err) => {
+                    ui.label(Label::new(err.as_str()).size(12.0).tone(Tone::Warn));
+                }
+                ScanPhase::Scanned(nets) => {
+                    if nets.is_empty() {
+                        ui.empty_state(Icon::Wifi, "No networks found");
+                    } else {
+                        render_networks(nets, snap, current_ssid, ui);
+                    }
+                }
+            }
         });
-
-        let pending_label = match &state.pending {
-            PendingOp::Idle => None,
-            PendingOp::Joining { ssid, .. } => Some(format!("Joining {ssid}...")),
-            PendingOp::Forgetting { ssid, .. } => Some(format!("Forgetting {ssid}...")),
-        };
-        if let Some(label) = pending_label {
-            ui.label(Label::new(label).size(11.5).tone(Tone::FgMuted).truncate());
-        }
-
-        if needs_location(snap) {
-            ui.empty_state_with_action(
-                Icon::LockShield,
-                "Location access is needed for Wi-Fi network names",
-                "Grant location access",
-                NetworkEvent::RequestLocation,
-            );
-        }
-
-        match &state.scan {
-            ScanPhase::Idle => match snap.networks.as_deref() {
-                Some(nets) if !nets.is_empty() => render_networks(nets, snap, current_ssid, ui),
-                Some(_) | None => {
-                    ui.label(
-                        Label::new("Scan to discover nearby networks")
-                            .size(12.0)
-                            .tone(Tone::FgMuted),
-                    );
-                }
-            },
-            ScanPhase::Scanning(_) => {
-                ui.label(Label::new("Scanning...").size(12.0).tone(Tone::FgMuted));
-            }
-            ScanPhase::Error(err) => {
-                ui.label(Label::new(err.as_str()).size(12.0).tone(Tone::Warn));
-            }
-            ScanPhase::Scanned(nets) => {
-                if nets.is_empty() {
-                    ui.empty_state(Icon::Wifi, "No networks found");
-                } else {
-                    render_networks(nets, snap, current_ssid, ui);
-                }
-            }
-        }
     });
 }
 

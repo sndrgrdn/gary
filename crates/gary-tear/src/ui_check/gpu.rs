@@ -75,21 +75,6 @@ pub(crate) fn chroma([r, g, b, _]: [u8; 4]) -> u8 {
     r.max(g).max(b).saturating_sub(r.min(g).min(b))
 }
 
-pub(crate) fn color_dist([r, g, b, _]: [u8; 4], [wr, wg, wb]: [u8; 3]) -> i32 {
-    (i32::from(r) - i32::from(wr)).abs()
-        + (i32::from(g) - i32::from(wg)).abs()
-        + (i32::from(b) - i32::from(wb)).abs()
-}
-
-pub(crate) fn solid_pixels(w: u32, h: u32, [r, g, b]: [u8; 3]) -> rune::Pixels {
-    let count = (w as usize).saturating_mul(h as usize);
-    let mut rgba = Vec::with_capacity(count.saturating_mul(4));
-    for _ in 0..count {
-        rgba.extend_from_slice(&[r, g, b, 255]);
-    }
-    rune::Pixels::from_rgba(w, h, rgba)
-}
-
 pub(crate) fn render_to_rgba<S: 'static>(
     rt: &mut Runtime<S>,
     width: u32,

@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use gary_protocol::{ProcessExit, Response};
 use gary_types::{
-    DisplayId, Instant, PluginId, Rect, Rgba, SurfaceLayer, SurfaceName, Topic, TopicPayload,
-    WallTime,
+    DisplayId, Instant, PluginId, Rect, SurfaceLayer, SurfaceName, Topic, TopicPayload, WallTime,
 };
 
 use crate::effect::Effect;
@@ -25,7 +24,6 @@ pub struct SimHost {
     pub running_feeds: BTreeSet<Topic>,
     pub delivered_topics: Vec<(PluginId, Topic, TopicPayload)>,
     pub bar_aside: BTreeMap<DisplayId, bool>,
-    pub bar_contrast: BTreeMap<DisplayId, Option<Rgba>>,
     pub ipc_replies: BTreeMap<RequestId, Response>,
     pub exited: Option<ProcessExit>,
 }
@@ -48,7 +46,6 @@ impl SimHost {
             running_feeds: BTreeSet::new(),
             delivered_topics: Vec::new(),
             bar_aside: BTreeMap::new(),
-            bar_contrast: BTreeMap::new(),
             ipc_replies: BTreeMap::new(),
             exited: None,
         }
@@ -139,9 +136,6 @@ impl SimHost {
                     self.mounted_surfaces.remove(&key);
                     self.parked_surfaces.remove(&key);
                 }
-                Effect::SetBarContrastForeground { display, color } => {
-                    self.bar_contrast.insert(display.clone(), *color);
-                }
                 Effect::SetBarOverlayReveal { display, aside } => {
                     self.bar_aside.insert(display.clone(), *aside);
                 }
@@ -165,9 +159,7 @@ impl SimHost {
                 Effect::Exit(code) => {
                     self.exited = Some(*code);
                 }
-                Effect::RestoreAppFocus(_)
-                | Effect::SyncBuiltinBar { .. }
-                | Effect::SampleWallpaperBand { .. }
+                Effect::SyncBuiltinBar { .. }
                 | Effect::SyncMediaKeys { .. }
                 | Effect::DispatchMediaKey { .. } => {}
             }

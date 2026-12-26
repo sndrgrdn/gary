@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gary_config::{Palette, Theme};
+use gary_config::Theme;
 use gary_macos::MacosPlatform;
 use gary_macos::signals::install_shutdown_signals;
 use gary_types::Platform;
@@ -20,7 +20,7 @@ Usage:
 
 Options:
   --socket <path>      Unix socket path (default: $TMPDIR/garyd.sock)
-  --config-dir <path>  Config directory for palette.toml and keys.toml (default: ~/.config/gary)
+  --config-dir <path>  Config directory for keys.toml (default: ~/.config/gary)
   -h, --help           Show this help message";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,12 +115,7 @@ fn main() {
         }
     };
 
-    let palette_path = config_dir.join("palette.toml");
-    let palette = std::fs::read_to_string(&palette_path)
-        .ok()
-        .and_then(|raw| Palette::parse_toml(&raw).ok())
-        .unwrap_or_default();
-    let theme = Theme::from_palette(&palette);
+    let theme = Theme::builtin_dark();
 
     let keys_path = config_dir.join("keys.toml");
     let keys = std::fs::read_to_string(&keys_path)
@@ -136,7 +131,7 @@ fn main() {
 
     let platform: Arc<dyn Platform> = Arc::new(MacosPlatform::new());
     let sink = Arc::new(
-        PlatformEffectsSink::new(platform, Some(palette_path))
+        PlatformEffectsSink::new(platform)
             .with_refresh_hook(Arc::new(gary_macos::hyperkey::refresh_after_wake)),
     );
     let handle = match start_daemon_with_keys_path(sock.clone(), theme, keys, Some(keys_path), sink)

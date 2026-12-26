@@ -179,10 +179,8 @@ struct SendSourceTarget {
 }
 
 // SAFETY: `CFRetain`/`CFRelease`, `CFRunLoopSourceSignal`, and `CFRunLoopWakeUp` are thread-safe
-// on retained CoreFoundation handles.
+// on retained CoreFoundation handles, and `SendSourceTarget` is only stored inside a `Mutex`.
 unsafe impl Send for SendSourceTarget {}
-// SAFETY: Shared only via cloned retained handles outside the `Mutex`.
-unsafe impl Sync for SendSourceTarget {}
 
 impl Clone for SendSourceTarget {
     fn clone(&self) -> Self {
@@ -386,7 +384,7 @@ pub(crate) fn spawn_event_tap<State: Send + Sync + 'static>(
     let thread = std::thread::Builder::new()
         .name(format!("gary-{name}"))
         .spawn(move || {
-            let ctx_ptr = Arc::as_ptr(&state_thread) as *mut c_void;
+            let ctx_ptr = Arc::as_ptr(&state_thread).cast_mut().cast::<c_void>();
             // SAFETY: `callback` and `ctx_ptr` stay valid until after `CFRunLoop::run()` returns.
             let port = unsafe {
                 CGEvent::tap_create(
@@ -429,6 +427,10 @@ pub(crate) fn spawn_event_tap<State: Send + Sync + 'static>(
             run_until_stopped(&phase);
             set_port(&state_thread, None);
             CGEvent::tap_enable(&port, false);
+            // SAFETY: `source` was added to `rl` on this thread in `kCFRunLoopCommonModes` and
+            // remains valid until `remove_source` + `invalidate` complete.
+            unsafe { rl.remove_source(Some(&source), kCFRunLoopCommonModes) };
+            source.invalidate();
             detach_stop_observer(&rl, &observer);
             drop(observer);
             drop(port);

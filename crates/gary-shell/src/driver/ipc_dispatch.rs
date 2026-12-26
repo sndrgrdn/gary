@@ -48,8 +48,37 @@ impl ShellDriver {
                 Ok(()) => Response::ok_text("reloaded"),
                 Err(e) => Response::err(e.to_string()),
             },
+            Request::Summon { target } => {
+                if !self.shell.has_declared_surface(&target) {
+                    Response::err(format!(
+                        "unknown surface {}:{}",
+                        target.plugin, target.surface
+                    ))
+                } else {
+                    let mut queue = std::collections::VecDeque::new();
+                    let owner = target.plugin.clone();
+                    self.handle_surface_request(now, &owner, target, false, &mut queue);
+                    self.event_queue.extend(queue);
+                    self.drain_event_queue(now, wall);
+                    Response::ok_text("ok")
+                }
+            }
+            Request::Toggle { target } => {
+                if !self.shell.has_declared_surface(&target) {
+                    Response::err(format!(
+                        "unknown surface {}:{}",
+                        target.plugin, target.surface
+                    ))
+                } else {
+                    let mut queue = std::collections::VecDeque::new();
+                    let owner = target.plugin.clone();
+                    self.handle_surface_request(now, &owner, target, true, &mut queue);
+                    self.event_queue.extend(queue);
+                    self.drain_event_queue(now, wall);
+                    Response::ok_text("ok")
+                }
+            }
             other => {
-                let is_theme = matches!(other, Request::ApplyTheme { .. });
                 let Some(req_id) = self.req_tokens.issue_request() else {
                     return encode_response(&Response::err("request token space exhausted"));
                 };
@@ -62,11 +91,6 @@ impl ShellDriver {
                         request: other,
                     },
                 );
-                if is_theme && matches!(self.last_ipc_reply, Some(Response::Ok { .. })) {
-                    let theme = self.shell.theme().clone();
-                    self.sync_theme(&theme);
-                    self.invalidate_theme_views();
-                }
                 self.last_ipc_reply
                     .take()
                     .unwrap_or_else(|| Response::err("no response produced"))
@@ -75,10 +99,13 @@ impl ShellDriver {
         encode_response(&reply)
     }
 
-    /// Non-blocking drain of all IPC requests queued from `gary-socket`.
+    /// Non-blocking bounded drain of IPC requests queued from `gary-socket`.
     pub fn drain_ipc(&mut self, inbox: &IpcInbox, now: Instant, wall: WallTime) -> usize {
+        const MAX_BATCH: usize = 64;
         let mut handled = 0usize;
-        while let Ok(env) = inbox.rx.try_recv() {
+        while handled < MAX_BATCH
+            && let Ok(env) = inbox.rx.try_recv()
+        {
             let reply = self.handle_ipc_line(now, wall, &env.line);
             let _sent = env.reply.send(reply);
             handled += 1;

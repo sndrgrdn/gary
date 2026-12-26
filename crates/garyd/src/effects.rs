@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
-use gary_config::Theme;
 use gary_types::{Hotkey, HyperKeySpec};
 use garyd_core::KeysConfig;
 
@@ -95,7 +94,6 @@ pub(crate) enum EffectCommand {
     SyncHyperKey(Option<HyperKeySpec>),
     SyncHotkeys(BTreeSet<Hotkey>),
     ActivateApp(String),
-    PersistTheme(Theme),
     RefreshAfterWake,
     Shutdown,
 }
@@ -140,7 +138,6 @@ pub(crate) fn run_effects_worker(
                 hotkeys_sync.apply("set_global_hotkeys", hotkeys, now, |h| sink.sync_hotkeys(h));
             }
             Some(EffectCommand::ActivateApp(target)) => sink.activate_app(&target),
-            Some(EffectCommand::PersistTheme(theme)) => sink.persist_theme(&theme),
             Some(EffectCommand::RefreshAfterWake) => {
                 refresh_sync.apply("refresh_after_wake", (), now, |()| sink.refresh_input());
             }

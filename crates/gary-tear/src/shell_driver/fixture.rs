@@ -12,8 +12,8 @@ use gary_plugin_sdk::{
 use gary_shell::BuiltinPlugin;
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, PermissionsPort, Platform, RasterImage,
-    Rect, SurfaceLayer, TopicCapability, TopicPayload, WifiNetwork, WifiSnapshot,
+    DiagnosticsSnapshot, DisplayId, DisplayInfo, PermissionsPort, Platform, RasterImage, Rect,
+    SurfaceLayer, TopicCapability, TopicPayload, WifiNetwork, WifiSnapshot,
 };
 use tear_host::Failure;
 
@@ -350,14 +350,8 @@ impl Platform for ToggleFailPlatform {
     fn set_menubar_hidden(&self, hidden: bool) -> bool {
         self.inner.set_menubar_hidden(hidden)
     }
-    fn get_dock_autohide(&self) -> Option<bool> {
-        self.inner.get_dock_autohide()
-    }
     fn set_dock_autohide(&self, enabled: bool) -> bool {
         self.inner.set_dock_autohide(enabled)
-    }
-    fn set_dock_reserve(&self, reserve: Option<(DockEdge, f64)>) -> bool {
-        self.inner.set_dock_reserve(reserve)
     }
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         self.inner.rasterize_symbol(name, point_size, scale)

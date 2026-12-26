@@ -42,8 +42,7 @@ Commands:
   summon <plugin[:surface]>     Show a plugin surface
   hide <plugin[:surface]>       Hide a plugin surface
   toggle <plugin[:surface]>     Toggle a plugin surface
-  reload [plugin]               Hot-reload one or all plugin VMs
-  reload-config                 Reload shell.json, theme.json, and palette.toml
+  reload-config                 Re-apply compiled-in shell layout
   trace [cursor]                Read event trace entries since cursor
   tree <plugin[:surface]>       Dump structured surface or bar tree JSON
   click <target> <key>          Send a synthetic click to a surface element
@@ -53,8 +52,7 @@ Commands:
   action <target> <name>        Invoke a named surface action
   capture <target> <path>       Capture a surface artifact (.png or .json)
   frames [seconds]              Read live frame, VM, and topic feed telemetry
-  plugin <list|enable|disable> [...]
-                                List, enable, or disable compiled-in Gary widgets
+  plugin [list]                 List compiled-in Gary Plugins
   daemon [start|status|emit <action>]
                                 Start garyd, check status, or emit a bus action
   emit <action>                 Emit a named bus action over garyd.sock
@@ -289,7 +287,7 @@ fn run_app(
     let displays = platform.snapshot_displays();
 
     if !headless {
-        return match gary_shell::live::run_live_shell_with_bridge(
+        return match gary_shell::live::run_live_shell_with_daemon(
             ShellDriverConfig {
                 platform,
                 drives_system: true,
@@ -297,19 +295,10 @@ fn run_app(
                 own_pid,
                 displays,
                 extra_builtins: Vec::new(),
+                config: None,
+                theme: None,
             },
             Some(daemon_socket),
-            |app, bridge| {
-                vec![
-                    Box::new(gary_launcher::attach_launcher_overlay(app, bridge.clone())),
-                    Box::new(gary_theme::attach_theme_overlay(app, bridge.clone())),
-                    Box::new(gary_equalizer::attach_equalizer_overlay(
-                        app,
-                        bridge.clone(),
-                    )),
-                    Box::new(gary_camera::attach_camera_overlay(app, bridge)),
-                ]
-            },
         ) {
             Ok(code) => exit_with(code),
             Err(ShellDriverError::AlreadyRunning(_)) => exit_with(ProcessExit::AlreadyRunning),
@@ -336,6 +325,8 @@ fn run_app(
         own_pid,
         displays,
         extra_builtins: Vec::new(),
+        config: None,
+        theme: None,
     }) {
         Ok(d) => d,
         Err(e) => {
@@ -498,17 +489,6 @@ fn parse_ipc_request(cmd: &str, args: &[String]) -> Result<Request, String> {
                 .map_err(|_| "frames seconds must be an integer".to_owned())?
                 .unwrap_or(1);
             Ok(Request::Frames { seconds })
-        }
-        "apply-theme" => {
-            let path_or_json =
-                required_arg(args, 0, "apply-theme requires <theme.json-path | json>")?;
-            let theme_json = if path_or_json.trim_start().starts_with('{') {
-                path_or_json.to_owned()
-            } else {
-                std::fs::read_to_string(path_or_json)
-                    .map_err(|e| format!("failed to read theme file {path_or_json}: {e}"))?
-            };
-            Ok(Request::ApplyTheme { theme_json })
         }
         other => Err(format!("unknown command \"{other}\" (run `gary --help`)")),
     }

@@ -183,13 +183,13 @@ fn render_header(ui: &mut Ui<ClockEvent>, year: i64, month: u8, show_today: bool
                 );
             }
             ui.icon_button(
-                IconButton::new(Icon::Backward, "Previous month")
+                IconButton::new(Icon::ChevronLeft, "Previous month")
                     .size(24.0)
                     .icon_size(12.5)
                     .on_press(ClockEvent::PrevMonth),
             );
             ui.icon_button(
-                IconButton::new(Icon::Forward, "Next month")
+                IconButton::new(Icon::ChevronRight, "Next month")
                     .size(24.0)
                     .icon_size(12.5)
                     .on_press(ClockEvent::NextMonth),
@@ -267,48 +267,50 @@ fn render_today_events(
     today: CivilDate,
 ) {
     ui.hairline();
-    ui.section_label("Today");
-    if calendar.permission != PermissionState::Granted {
-        ui.list_row(
-            ListRow::new("Calendar access")
-                .icon(Icon::Clock)
-                .meta("Grant")
-                .on_press(ClockEvent::RequestCalendarAccess),
-        );
-        return;
-    }
-
-    let events = events_for_today(&calendar.events, today, snap.utc_offset_secs);
-    if events.is_empty() {
-        ui.text("No events today", 12.0, Tone::FgMuted);
-        return;
-    }
-
-    ui.col_scrollable(Stack::gap(2.0), EVENTS_MAX_HEIGHT, |ui| {
-        for ev in events {
-            let ongoing = !ev.all_day && ev.start_unix <= snap.unix && snap.unix < ev.end_unix;
-            let icon_tone = if ongoing {
-                Tone::Good
-            } else if ev.meeting_url.is_some() {
-                Tone::Accent
-            } else {
-                Tone::FgMuted
-            };
-            let meta = if ev.all_day {
-                "All day".to_owned()
-            } else if ongoing {
-                "Now".to_owned()
-            } else {
-                format_local_hhmm(ev.start_unix, snap.utc_offset_secs)
-            };
+    ui.col(Stack::gap(6.0), |ui| {
+        ui.section_label("Today");
+        if calendar.permission != PermissionState::Granted {
             ui.list_row(
-                ListRow::new(&ev.title)
-                    .icon(Icon::Dot)
-                    .icon_tone(icon_tone)
-                    .meta(meta)
-                    .on_press(ClockEvent::OpenEvent(ev.open_url())),
+                ListRow::new("Calendar access")
+                    .icon(Icon::Clock)
+                    .meta("Grant")
+                    .on_press(ClockEvent::RequestCalendarAccess),
             );
+            return;
         }
+
+        let events = events_for_today(&calendar.events, today, snap.utc_offset_secs);
+        if events.is_empty() {
+            ui.text("No events today", 12.0, Tone::FgMuted);
+            return;
+        }
+
+        ui.col_scrollable(Stack::gap(2.0), EVENTS_MAX_HEIGHT, |ui| {
+            for ev in events {
+                let ongoing = !ev.all_day && ev.start_unix <= snap.unix && snap.unix < ev.end_unix;
+                let icon_tone = if ongoing {
+                    Tone::Good
+                } else if ev.meeting_url.is_some() {
+                    Tone::Accent
+                } else {
+                    Tone::FgMuted
+                };
+                let meta = if ev.all_day {
+                    "All day".to_owned()
+                } else if ongoing {
+                    "Now".to_owned()
+                } else {
+                    format_local_hhmm(ev.start_unix, snap.utc_offset_secs)
+                };
+                ui.list_row(
+                    ListRow::new(&ev.title)
+                        .icon(Icon::Dot)
+                        .icon_tone(icon_tone)
+                        .meta(meta)
+                        .on_press(ClockEvent::OpenEvent(ev.open_url())),
+                );
+            }
+        });
     });
 }
 

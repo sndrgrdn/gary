@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::ffi::{CString, c_int, c_void};
 use std::sync::OnceLock;
 
-use gary_types::{CapabilityProbe, DockEdge, Rect};
-use objc2_core_foundation::{CFBoolean, CFDictionary, CFString, CGPoint, CGRect, CGSize};
+use gary_types::CapabilityProbe;
+use objc2_core_foundation::{CFBoolean, CFDictionary, CFString};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -23,9 +23,6 @@ pub(crate) struct AudioObjectPropertyAddress {
 
 type FnMainConn = unsafe extern "C" fn() -> c_int;
 type FnSetMenuBar = unsafe extern "C" fn(c_int, f64, f64, f32) -> c_int;
-type FnGetDockRect = unsafe extern "C" fn(c_int, *mut CGRect, *mut c_int, *mut c_int) -> c_int;
-type FnSetDockRect = unsafe extern "C" fn(c_int, CGRect, c_int, c_int) -> c_int;
-type FnGetDockAutoHide = unsafe extern "C" fn() -> u8;
 type FnSetDockAutoHide = unsafe extern "C" fn(u8);
 type FnGetBrightness = unsafe extern "C" fn(u32, *mut f32) -> c_int;
 type FnSetBrightness = unsafe extern "C" fn(u32, f32) -> c_int;
@@ -105,9 +102,6 @@ macro_rules! spi_symbols {
 spi_symbols! {
     sls_main_conn: FnMainConn => (SKYLIGHT, "SLSMainConnectionID"),
     sls_set_menubar: FnSetMenuBar => (SKYLIGHT, "SLSSetMenuBarInsetAndAlpha"),
-    sls_get_dock_rect: FnGetDockRect => (SKYLIGHT, "SLSGetDockRectWithOrientation"),
-    sls_set_dock_rect: FnSetDockRect => (SKYLIGHT, "SLSSetDockRectWithOrientation"),
-    core_dock_get_autohide: FnGetDockAutoHide => (APP_SERVICES, "CoreDockGetAutoHideEnabled"),
     core_dock_set_autohide: FnSetDockAutoHide => (APP_SERVICES, "CoreDockSetAutoHideEnabled"),
     display_get_brightness: FnGetBrightness => (DISPLAY_SERVICES, "DisplayServicesGetBrightness"),
     display_set_brightness: FnSetBrightness => (DISPLAY_SERVICES, "DisplayServicesSetBrightness"),
@@ -199,6 +193,7 @@ pub(crate) fn dlopen_framework(path: &str) -> *mut c_void {
 /// Caller must ensure `F` matches the exact C ABI signature of `name` and `handle` is either null
 /// (`RTLD_DEFAULT`) or a valid handle returned by `dlopen`.
 pub(crate) unsafe fn dlsym_fn<F: Copy>(handle: *mut c_void, name: &str) -> Option<F> {
+    const { assert!(std::mem::size_of::<F>() == std::mem::size_of::<*mut c_void>()) };
     let cname = CString::new(name).ok()?;
     let target = if handle.is_null() {
         libc::RTLD_DEFAULT
@@ -271,13 +266,6 @@ pub fn set_builtin_brightness(display_id: u32, level: f32) -> bool {
     unsafe { func(display_id, level.clamp(0.0, 1.0)) == 0 }
 }
 
-#[must_use]
-pub fn get_dock_autohide() -> Option<bool> {
-    let func = table().core_dock_get_autohide?;
-    // SAFETY: Read-only query returning C `Boolean` (`u8`, `0` or non-zero).
-    Some(unsafe { func() != 0 })
-}
-
 pub fn set_dock_autohide(enabled: bool) -> bool {
     let Some(func) = table().core_dock_set_autohide else {
         return false;
@@ -285,85 +273,6 @@ pub fn set_dock_autohide(enabled: bool) -> bool {
     // SAFETY: Invokes cached `CoreDockSetAutoHideEnabled` with C `Boolean` (`0` or `1`).
     unsafe { func(u8::from(enabled)) };
     true
-}
-
-#[must_use]
-pub fn get_dock_rect() -> Option<(Rect, i32, i32)> {
-    let main_conn = table().sls_main_conn?;
-    let get_rect = table().sls_get_dock_rect?;
-    let mut rect = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(0.0, 0.0));
-    let mut reason: c_int = 0;
-    let mut orientation: c_int = 0;
-    // SAFETY: Valid aligned out-pointers passed to 4-arg `SLSGetDockRectWithOrientation`.
-    let ok = unsafe {
-        let cid = main_conn();
-        get_rect(cid, &raw mut rect, &raw mut reason, &raw mut orientation) == 0
-    };
-    ok.then(|| {
-        (
-            Rect::new(
-                rect.origin.x,
-                rect.origin.y,
-                rect.size.width.max(0.0),
-                rect.size.height.max(0.0),
-            ),
-            reason,
-            orientation,
-        )
-    })
-}
-
-/// Reserves Dock edge space via SkyLight `SLSSetDockRectWithOrientation`.
-/// Releasing (`None`) does NOT overwrite Dock auto-hide so the caller can restore user preference.
-pub fn set_dock_reserve(reserve: Option<(DockEdge, f64)>) -> bool {
-    let Some((edge, size)) = reserve else {
-        return true;
-    };
-    if !size.is_finite() || size <= 0.0 {
-        return false;
-    }
-    let (Some(main_conn), Some(set_rect)) = (table().sls_main_conn, table().sls_set_dock_rect)
-    else {
-        return false;
-    };
-    let _ = set_dock_autohide(true);
-    let main_bounds = crate::display::snapshot_displays()
-        .into_iter()
-        .next()
-        .map(|d| d.frame)
-        .unwrap_or(Rect::new(0.0, 0.0, 1512.0, 982.0));
-    let (cg_rect, orientation) = match edge {
-        DockEdge::Bottom => (
-            CGRect::new(
-                CGPoint::new(
-                    main_bounds.origin.x,
-                    main_bounds.origin.y + main_bounds.size.height - size,
-                ),
-                CGSize::new(main_bounds.size.width, size),
-            ),
-            2,
-        ),
-        DockEdge::Left => (
-            CGRect::new(
-                CGPoint::new(main_bounds.origin.x, main_bounds.origin.y),
-                CGSize::new(size, main_bounds.size.height),
-            ),
-            3,
-        ),
-        DockEdge::Right => (
-            CGRect::new(
-                CGPoint::new(
-                    main_bounds.origin.x + main_bounds.size.width - size,
-                    main_bounds.origin.y,
-                ),
-                CGSize::new(size, main_bounds.size.height),
-            ),
-            4,
-        ),
-    };
-    let reason = get_dock_rect().map_or(0, |(_, r, _)| r);
-    // SAFETY: Calls cached `SLSMainConnectionID` and 4-arg `SLSSetDockRectWithOrientation`.
-    unsafe { set_rect(main_conn(), cg_rect, reason, orientation) == 0 }
 }
 
 pub fn set_menubar_hidden(hidden: bool) -> bool {

@@ -11,6 +11,11 @@ const BATTERY_TOPIC: TopicCapability = match TopicCapability::try_new(Capability
     None => panic!("battery publishes a topic"),
 };
 
+const POWER_TOPIC: TopicCapability = match TopicCapability::try_new(CapabilityName::Power) {
+    Some(cap) => cap,
+    None => panic!("power publishes a topic"),
+};
+
 const PANEL_WIDTH: f32 = 264.0;
 const AWAKE_LABELS: [&str; 3] = ["Off", "System", "Display"];
 const POWER_ROWS: [(&str, Icon, PowerAction); 4] = [
@@ -45,7 +50,7 @@ impl GaryPlugin for PowerPlugin {
     const ID: &'static str = "gary.power";
     const NAME: &'static str = "Power";
     const CAPABILITIES: &'static [CapabilityName] = &[CapabilityName::Power];
-    const SUBSCRIBES: &'static [TopicCapability] = &[BATTERY_TOPIC];
+    const SUBSCRIBES: &'static [TopicCapability] = &[BATTERY_TOPIC, POWER_TOPIC];
     const PRESENCE: PluginPresence = PluginPresence::MenuBarItemWithPanel;
 
     fn init() -> (Self::State, Vec<Effect<Self::Timer>>) {
@@ -55,7 +60,7 @@ impl GaryPlugin for PowerPlugin {
     fn step(
         mut state: Self::State,
         input: Input<Self::Event, Self::Timer>,
-        _topics: &Topics,
+        topics: &Topics,
     ) -> (Self::State, Vec<Effect<Self::Timer>>) {
         match input {
             Input::Action(PowerEvent::TogglePanel) => {
@@ -72,10 +77,15 @@ impl GaryPlugin for PowerPlugin {
                     Effect::PowerExecute(action),
                 ],
             ),
-            Input::Surface(_)
-            | Input::Topic(_)
-            | Input::AsyncCompleted { .. }
-            | Input::MediaKey(_) => (state, Vec::new()),
+            Input::Topic(_) => {
+                if let Some(live) = topics.power {
+                    state.awake = live;
+                }
+                (state, Vec::new())
+            }
+            Input::Surface(_) | Input::AsyncCompleted { .. } | Input::MediaKey(_) => {
+                (state, Vec::new())
+            }
             Input::TimerFired(timer) => match timer {},
         }
     }
@@ -98,20 +108,23 @@ impl GaryPlugin for PowerPlugin {
                         None => ui.panel_header("Power"),
                     }
                     ui.col(Stack::gap(6.0), |ui| {
-                        ui.section_label("STAY AWAKE");
+                        ui.section_label("Stay awake");
+                        let active_awake = topics.power.unwrap_or(state.awake);
                         ui.segmented(
-                            Segmented::new(AWAKE_LABELS, awake_index(state.awake))
+                            Segmented::new(AWAKE_LABELS, awake_index(active_awake))
                                 .on_select(|idx| PowerEvent::SetAwake(awake_from_index(idx))),
                         );
                     });
                     ui.hairline();
-                    for (label, icon, action) in POWER_ROWS {
-                        ui.list_row(
-                            ListRow::new(label)
-                                .icon(icon)
-                                .on_press(PowerEvent::Execute(action)),
-                        );
-                    }
+                    ui.col(Stack::gap(2.0), |ui| {
+                        for (label, icon, action) in POWER_ROWS {
+                            ui.list_row(
+                                ListRow::new(label)
+                                    .icon(icon)
+                                    .on_press(PowerEvent::Execute(action)),
+                            );
+                        }
+                    });
                 });
             }
             Surface::Osd => {}

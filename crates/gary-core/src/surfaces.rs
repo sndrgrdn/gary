@@ -35,27 +35,23 @@ pub enum MountState {
     },
 }
 
-/// M2 state machine managing live/parked overlays and focus return.
+/// M2 state machine managing live/parked overlays and focus tracking.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SurfaceManager {
-    own_pid: Pid,
     displays: Vec<DisplayInfo>,
     focused_display: Option<DisplayId>,
     mounts: BTreeMap<Arc<MountKey>, MountState>,
     focused_mount: Option<Arc<MountKey>>,
-    previous_app: Option<Pid>,
 }
 
 impl SurfaceManager {
     #[must_use]
-    pub fn new(own_pid: Pid) -> Self {
+    pub fn new(_own_pid: Pid) -> Self {
         Self {
-            own_pid,
             displays: Vec::new(),
             focused_display: None,
             mounts: BTreeMap::new(),
             focused_mount: None,
-            previous_app: None,
         }
     }
 
@@ -263,11 +259,7 @@ impl SurfaceManager {
             })
             .map(|(key, _)| Arc::clone(key));
         self.focused_mount = replacement;
-        if self.focused_mount.is_none()
-            && let Some(prev) = self.previous_app.take()
-        {
-            effects.push(Effect::RestoreAppFocus(prev));
-        }
+        let _ = effects;
     }
 
     fn unmount_key(&mut self, key: &MountKey, cancel_timer: bool, effects: &mut Vec<Effect>) {
@@ -316,11 +308,6 @@ impl SurfaceManager {
                 })?;
             }
         }
-        ensure(
-            self.previous_app != Some(self.own_pid),
-            "SurfaceManager",
-            || "previous_app equals own_pid".into(),
-        )?;
         if let Some(ref fm) = self.focused_mount {
             ensure(
                 matches!(

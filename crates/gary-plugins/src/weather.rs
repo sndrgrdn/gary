@@ -58,13 +58,25 @@ fn format_temp_short(raw: f32) -> String {
     }
 }
 
+fn sentence_case(s: &str) -> String {
+    let trimmed = s.trim();
+    let mut chars = trimmed.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out = String::with_capacity(trimmed.len());
+    out.extend(first.to_uppercase());
+    out.extend(chars.flat_map(char::to_lowercase));
+    out
+}
+
 fn format_subtitle(condition: &str, place: &str) -> String {
-    let cond = condition.trim().to_ascii_uppercase();
-    let city = place.trim().to_ascii_uppercase();
+    let cond = sentence_case(condition);
+    let city = place.trim();
     match (cond.is_empty(), city.is_empty()) {
         (false, false) => format!("{cond} · {city}"),
         (false, true) => cond,
-        (true, false) => city,
+        (true, false) => city.to_owned(),
         (true, true) => String::new(),
     }
 }
@@ -115,13 +127,13 @@ impl GaryPlugin for WeatherPlugin {
                         ui.symbol(
                             Symbol::new(weather_icon(weather.weather_code))
                                 .size(13.5)
-                                .tone(Tone::Fg),
+                                .tone(Tone::FgSecondary),
                         );
                         ui.label(
                             Label::new(format_temp_c(weather.temperature_c))
                                 .size(12.5)
                                 .tabular()
-                                .tone(Tone::Fg),
+                                .tone(Tone::FgSecondary),
                         );
                     },
                 );
@@ -316,7 +328,7 @@ mod tests {
             prop_assert_eq!(has_sparkline, hourly_len >= 2);
             let has_subtitle = panel
                 .find_map(&mut |n| {
-                    matches!(n, UiNode::Label(l) if l.text == "PARTLY CLOUDY · LEEUWARDEN")
+                    matches!(n, UiNode::Label(l) if l.text == "Partly cloudy · Leeuwarden")
                         .then_some(())
                 })
                 .is_some();

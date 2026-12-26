@@ -2,15 +2,15 @@
 
 use gary_types::{
     AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot, BluetoothSnapshot, BrightnessDisplay,
-    BrightnessSnapshot, DiagnosticsSnapshot, DisplayId, DisplayInfo, DockEdge, FocusSnapshot,
-    InstalledApp, MediaCommand, MediaKey, NowPlayingSnapshot, PermissionsPort, Pid, Platform,
-    PowerAction, RasterImage, Rgba, SurfaceLayer, WifiSnapshot,
+    BrightnessSnapshot, DiagnosticsSnapshot, DisplayId, DisplayInfo, FocusSnapshot, MediaCommand,
+    MediaKey, NowPlayingSnapshot, PermissionsPort, Platform, PowerAction, RasterImage,
+    SurfaceLayer, WifiSnapshot,
 };
 
 use crate::permissions::MacosPermissions;
 use crate::{
-    airplay, apps, audio, battery, bluetooth, calendar, camera, display, hyperkey, imageio,
-    mediakeys, nowplaying, power, spi, symbols, telemetry, wallpaper, wifi,
+    airplay, apps, audio, battery, bluetooth, calendar, display, hyperkey, mediakeys, nowplaying,
+    power, spi, symbols, telemetry, wifi,
 };
 
 /// The single macOS 27.3 translation adapter ("the mapper") implementing [`Platform`].
@@ -66,6 +66,7 @@ impl Platform for MacosPlatform {
             SurfaceLayer::Desktop => -2_147_483_623,
             SurfaceLayer::Below => -1,
             SurfaceLayer::Normal => 0,
+            SurfaceLayer::BelowMenuBar => 23,
             SurfaceLayer::Top => 24,
             SurfaceLayer::Overlay => 25,
             SurfaceLayer::Notch => 26,
@@ -98,45 +99,12 @@ impl Platform for MacosPlatform {
         spi::set_menubar_hidden(hidden)
     }
 
-    fn get_dock_autohide(&self) -> Option<bool> {
-        spi::get_dock_autohide()
-    }
-
     fn set_dock_autohide(&self, enabled: bool) -> bool {
         spi::set_dock_autohide(enabled)
     }
 
-    fn set_dock_reserve(&self, reserve: Option<(DockEdge, f64)>) -> bool {
-        spi::set_dock_reserve(reserve)
-    }
-
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         symbols::rasterize_sf_symbol(name, point_size, scale)
-    }
-
-    fn installed_apps(&self) -> Vec<InstalledApp> {
-        apps::scan_installed_apps()
-    }
-
-    fn rasterize_app_icon(
-        &self,
-        app_path: &str,
-        point_size: f64,
-        scale: usize,
-    ) -> Option<RasterImage> {
-        symbols::rasterize_app_icon(app_path, point_size, scale)
-    }
-
-    fn reveal_in_finder(&self, path: &str) -> Result<(), String> {
-        apps::reveal_in_finder(path)
-    }
-
-    fn write_clipboard_text(&self, text: &str) -> bool {
-        apps::write_clipboard_text(text)
-    }
-
-    fn read_clipboard_text(&self) -> Option<String> {
-        apps::read_clipboard_text()
     }
 
     fn local_utc_offset_secs(&self) -> i32 {
@@ -159,10 +127,6 @@ impl Platform for MacosPlatform {
         apps::activate_app(app)
     }
 
-    fn restore_app_focus(&self, pid: Pid) -> bool {
-        apps::restore_app_focus(pid)
-    }
-
     fn audio_snapshot(&self) -> AudioSnapshot {
         audio::audio_snapshot()
     }
@@ -177,14 +141,6 @@ impl Platform for MacosPlatform {
 
     fn set_default_audio_device(&self, scope: AudioScope, device_id: &str) -> bool {
         audio::set_default_device(scope, device_id)
-    }
-
-    fn set_equalizer(&self, eq: Option<gary_types::Equalizer>) -> Result<(), String> {
-        crate::equalizer::set_equalizer(eq)
-    }
-
-    fn current_equalizer(&self) -> Option<gary_types::Equalizer> {
-        crate::equalizer::current_equalizer()
     }
 
     fn bluetooth_snapshot(&self) -> BluetoothSnapshot {
@@ -247,22 +203,6 @@ impl Platform for MacosPlatform {
         power::set_stay_awake(mode)
     }
 
-    fn sample_wallpaper_band(&self, display: &DisplayId) -> Option<Rgba> {
-        wallpaper::sample_wallpaper_band(display)
-    }
-
-    fn set_wallpaper(&self, path: &str) -> Result<(), String> {
-        wallpaper::set_wallpaper(path)
-    }
-
-    fn sync_wallpaper_displays(&self) {
-        crate::desktop_wallpaper::sync_wallpaper_displays();
-    }
-
-    fn trim_memory(&self) {
-        crate::trim_malloc_memory();
-    }
-
     fn push_capabilities(&self) -> u32 {
         crate::feed_wake::push_capabilities()
     }
@@ -287,15 +227,6 @@ impl Platform for MacosPlatform {
             on_change();
         })?;
         Some(Box::new(handle))
-    }
-
-    fn cached_thumbnail_path(
-        &self,
-        src: &std::path::Path,
-        max_side_px: u32,
-        jpeg_quality: Option<f32>,
-    ) -> Option<std::path::PathBuf> {
-        crate::thumb_cache::cached_thumbnail_path(src, max_side_px, jpeg_quality)
     }
 
     fn airplay_targets(&self) -> Result<Vec<gary_types::AirPlayTarget>, String> {
@@ -354,52 +285,7 @@ impl Platform for MacosPlatform {
         apps::open_url(url)
     }
 
-    fn paste_text(&self, text: &str) -> bool {
-        apps::paste_text(text)
-    }
-
-    fn write_clipboard_image_png(&self, rgba: &[u8], width: u32, height: u32) -> bool {
-        apps::write_clipboard_image_png(rgba, width, height)
-    }
-
-    fn save_image_png(
-        &self,
-        path: &std::path::Path,
-        rgba: &[u8],
-        width: u32,
-        height: u32,
-    ) -> Result<(), String> {
-        imageio::save_rgba_png(path, rgba, width, height)
-    }
-
     fn calendar_snapshot(&self) -> gary_types::CalendarSnapshot {
         calendar::calendar_snapshot()
-    }
-
-    fn camera_devices(&self) -> Vec<gary_types::CameraDevice> {
-        camera::camera_devices()
-    }
-
-    fn camera_system_effects(&self, device_id: Option<&str>) -> gary_types::CameraSystemEffects {
-        camera::camera_system_effects(device_id)
-    }
-
-    fn set_camera_center_stage(&self, enabled: bool) -> bool {
-        camera::set_camera_center_stage(enabled)
-    }
-
-    fn show_camera_video_effects(&self) -> bool {
-        camera::show_camera_video_effects()
-    }
-
-    fn start_camera_capture(
-        &self,
-        device_id: Option<&str>,
-        resolution: gary_types::CameraResolution,
-        on_frame: std::sync::Arc<dyn Fn(gary_types::CameraFrame) + Send + Sync>,
-        _on_error: std::sync::Arc<dyn Fn(String) + Send + Sync>,
-    ) -> Result<Box<dyn Send>, String> {
-        camera::start_camera_capture(device_id, resolution, on_frame)
-            .map(|h| Box::new(h) as Box<dyn Send>)
     }
 }

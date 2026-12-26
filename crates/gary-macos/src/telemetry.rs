@@ -338,41 +338,45 @@ pub(crate) fn ensure_focus_watcher() {
 pub(crate) fn ensure_clock_observers() {
     use block2::RcBlock;
     use objc2::msg_send;
+    use objc2::rc::autoreleasepool;
     use objc2::runtime::{AnyClass, AnyObject};
     use objc2_app_kit::NSWorkspace;
     use objc2_foundation::NSString;
 
     static REGISTERED: OnceLock<()> = OnceLock::new();
     let _ = REGISTERED.get_or_init(|| {
-        let register = |center: *mut AnyObject, name: &str| {
-            if center.is_null() {
-                return;
+        autoreleasepool(|_| {
+            let register = |center: *mut AnyObject, name: &str| {
+                if center.is_null() {
+                    return;
+                }
+                let ns_name = NSString::from_str(name);
+                let block = RcBlock::new(move |_note: *mut AnyObject| {
+                    crate::feed_wake::notify(gary_types::CapabilityName::Clock);
+                });
+                let nil: *const AnyObject = std::ptr::null();
+                // SAFETY: `center` is a checked non-null `NSNotificationCenter`, `ns_name` is a
+                // valid `NSString`, and `block` is copied by Foundation inside this autoreleasepool.
+                unsafe {
+                    let _: *mut AnyObject = msg_send![
+                        center,
+                        addObserverForName: &*ns_name,
+                        object: nil,
+                        queue: nil,
+                        usingBlock: &*block
+                    ];
+                }
+            };
+            if let Some(nc_cls) = AnyClass::get(c"NSNotificationCenter") {
+                // SAFETY: `NSNotificationCenter.defaultCenter` returns a valid singleton inside an autoreleasepool.
+                let nc: *mut AnyObject = unsafe { msg_send![nc_cls, defaultCenter] };
+                register(nc, "NSSystemClockDidChangeNotification");
+                register(nc, "NSSystemTimeZoneDidChangeNotification");
             }
-            let ns_name = NSString::from_str(name);
-            let block = RcBlock::new(move |_note: *mut AnyObject| {
-                crate::feed_wake::notify(gary_types::CapabilityName::Clock);
-            });
-            let nil: *const AnyObject = std::ptr::null();
-            // SAFETY: Valid `NSNotificationCenter`, notification name, and block copied by Foundation.
-            unsafe {
-                let _: *mut AnyObject = msg_send![
-                    center,
-                    addObserverForName: &*ns_name,
-                    object: nil,
-                    queue: nil,
-                    usingBlock: &*block
-                ];
-            }
-        };
-        if let Some(nc_cls) = AnyClass::get(c"NSNotificationCenter") {
-            // SAFETY: Standard Foundation default notification center.
-            let nc: *mut AnyObject = unsafe { msg_send![nc_cls, defaultCenter] };
-            register(nc, "NSSystemClockDidChangeNotification");
-            register(nc, "NSSystemTimeZoneDidChangeNotification");
-        }
-        let ws = NSWorkspace::sharedWorkspace();
-        // SAFETY: Standard AppKit workspace notification center.
-        let ws_nc: *mut AnyObject = unsafe { msg_send![&*ws, notificationCenter] };
-        register(ws_nc, "NSWorkspaceDidWakeNotification");
+            let ws = NSWorkspace::sharedWorkspace();
+            // SAFETY: `ws` is a valid `NSWorkspace` singleton; `notificationCenter` returns its valid center.
+            let ws_nc: *mut AnyObject = unsafe { msg_send![&*ws, notificationCenter] };
+            register(ws_nc, "NSWorkspaceDidWakeNotification");
+        });
     });
 }

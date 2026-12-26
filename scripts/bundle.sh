@@ -46,7 +46,7 @@ cp "target/$PROFILE/garyd" "$APP/Contents/MacOS/garyd"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 plutil -replace CFBundleShortVersionString -string "$VERSION" "$APP/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "$BUILD" "$APP/Contents/Info.plist"
-cp Resources/theme.json Resources/Gary.icns scripts/install.sh "$APP/Contents/Resources/"
+cp Resources/Gary.icns scripts/install.sh "$APP/Contents/Resources/"
 
 mkdir -p "$APP/Contents/Resources/mediaremote-adapter"
 cp Vendor/mediaremote-adapter/bin/mediaremote-adapter.pl Vendor/mediaremote-adapter/LICENSE \

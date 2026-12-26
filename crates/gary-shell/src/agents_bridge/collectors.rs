@@ -352,8 +352,10 @@ fn grok_token(now_unix: i64) -> Result<String, AgentProblem> {
         }
         let exp_iso = format_unix_iso_utc(now_unix.saturating_add(tok.expires_in));
         slot.insert("expires_at".to_owned(), serde_json::Value::String(exp_iso));
-        if let Ok(bytes) = serde_json::to_vec_pretty(&doc) {
-            drop(gary_config::atomic::write_atomic(&auth_path, &bytes));
+        if let Ok(bytes) = serde_json::to_vec_pretty(&doc)
+            && let Err(err) = gary_config::atomic::write_atomic(&auth_path, &bytes)
+        {
+            eprintln!("gary: failed to persist refreshed OAuth token: {err}");
         }
     }
     drop(lock_file);

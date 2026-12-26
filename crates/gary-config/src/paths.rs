@@ -40,18 +40,8 @@ impl GaryPaths {
     }
 
     #[must_use]
-    pub fn shell_config(&self) -> PathBuf {
-        self.config_dir.join("shell.json")
-    }
-
-    #[must_use]
-    pub fn theme_config(&self) -> PathBuf {
-        self.config_dir.join("theme.json")
-    }
-
-    #[must_use]
-    pub fn palette_config(&self) -> PathBuf {
-        self.config_dir.join("palette.toml")
+    pub fn keys_config(&self) -> PathBuf {
+        self.config_dir.join("keys.toml")
     }
 
     #[must_use]
@@ -66,6 +56,6 @@ impl GaryPaths {
 
     #[must_use]
     pub fn wm_socket(&self) -> PathBuf {
-        self.socket_path.with_file_name("gary-wm.sock")
+        self.socket_path.with_file_name("carapace.sock")
     }
 }

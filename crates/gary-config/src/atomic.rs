@@ -62,12 +62,13 @@ fn write_tmp_atomic(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let target = resolve_symlink_target(path);
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
         fs::create_dir_all(parent)?;
     }
 
-    let file_name = path
+    let file_name = target
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("gary-atomic");
@@ -87,7 +88,7 @@ fn write_tmp_atomic(
         return Err(err);
     }
     drop(file);
-    if let Err(err) = fs::rename(&tmp_path, path) {
+    if let Err(err) = fs::rename(&tmp_path, &target) {
         drop(fs::remove_file(&tmp_path));
         return Err(err);
     }

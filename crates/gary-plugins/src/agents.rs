@@ -131,27 +131,28 @@ impl GaryPlugin for AgentsPlugin {
             Surface::Panel => {
                 ui.panel(PANEL_WIDTH, |ui| {
                     let choosing = state.view == AgentsView::Choose;
-                    ui.panel_header_with("Agents", |ui| {
-                        ui.row(Stack::gap(4.0).align(Align::Center), |ui| {
-                            ui.icon_button(
-                                IconButton::new(Icon::SlidersHorizontal, "Choose agents")
-                                    .size(24.0)
-                                    .icon_size(12.5)
-                                    .active(choosing)
-                                    .on_press(AgentsEvent::ToggleChoose),
-                            );
-                            ui.icon_button(
-                                IconButton::new(Icon::Refresh, "Refresh")
-                                    .size(24.0)
-                                    .icon_size(12.5)
-                                    .on_press(AgentsEvent::Refresh),
-                            );
-                        });
-                    });
-
                     let snap = topics.agents.as_deref();
                     let caption = build_caption(state.view, snap, topics.clock.as_ref());
-                    ui.label(Label::new(caption).size(11.0).tone(Tone::FgMuted).tabular());
+                    ui.col(Stack::gap(2.0), |ui| {
+                        ui.panel_header_with("Agents", |ui| {
+                            ui.row(Stack::gap(4.0).align(Align::Center), |ui| {
+                                ui.icon_button(
+                                    IconButton::new(Icon::SlidersHorizontal, "Choose agents")
+                                        .size(20.0)
+                                        .icon_size(12.5)
+                                        .active(choosing)
+                                        .on_press(AgentsEvent::ToggleChoose),
+                                );
+                                ui.icon_button(
+                                    IconButton::new(Icon::Refresh, "Refresh")
+                                        .size(20.0)
+                                        .icon_size(12.5)
+                                        .on_press(AgentsEvent::Refresh),
+                                );
+                            });
+                        });
+                        ui.label(Label::new(caption).size(11.0).tone(Tone::FgMuted).tabular());
+                    });
 
                     let Some(snap) = snap else {
                         ui.empty_state(Icon::Gauge0, "Checking agent limits...");

@@ -14,7 +14,6 @@ use gary_types::{
 };
 use tear_pbt::prelude::*;
 
-#[allow(clippy::expect_used)]
 fn sample_display(index: usize) -> DisplayInfo {
     DisplayInfo {
         id: DisplayId::parse(format!("display-{index}")).expect("id"),
@@ -26,7 +25,6 @@ fn sample_display(index: usize) -> DisplayInfo {
     }
 }
 
-#[allow(clippy::expect_used)]
 fn manifest(
     id: &str,
     subscribes: &[CapabilityName],

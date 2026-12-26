@@ -48,9 +48,6 @@ pub enum Request {
         target: SurfaceAddress,
     },
     ReloadConfig,
-    ApplyTheme {
-        theme_json: String,
-    },
     ListPlugins,
     Doctor,
     Stats,

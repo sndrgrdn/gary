@@ -16,14 +16,12 @@ use gary_protocol::{Request, Response};
 use gary_shell::{ShellDriver, ShellDriverConfig};
 use gary_types::platform::fake::FakePlatform;
 use gary_types::{
-    BarBackground, Instant, MediaKeyEvent, Modifiers, Pid, Platform, PluginId, SurfaceAddress,
-    Topic, TopicPayload, WallTime,
+    Instant, MediaKeyEvent, Modifiers, Pid, Platform, PluginId, SurfaceAddress, Topic,
+    TopicPayload, WallTime,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tear_host::{Choice, Failure, Host, HostCtx, Hosts, Test, TestInfo, World};
-
-use crate::ui_check::{BAR_VIEWPORT, SurfaceTarget, VisualOpts, check_surface_visuals};
 
 use fixture::{
     BAR_TARGET, FIXTURE_BAR_KEY, FIXTURE_ID, FIXTURE_SURFACE, ToggleFailPlatform, WIFI_TOPIC,
@@ -55,7 +53,6 @@ pub enum DriverAction {
     DesktopClick,
     EscapeKey,
     SetPowerFail { fail: bool },
-    ApplyTheme { bg: String },
     ReloadConfigFromDisk { enabled: bool },
     InspectIpc { verb: IpcVerb },
 }
@@ -110,8 +107,8 @@ impl DriverApp {
         let paths = GaryPaths::under_root(&root);
         fs::create_dir_all(&paths.config_dir)
             .map_err(|e| Failure::assert("mkdir-cfg", e.to_string()))?;
-        fs::write(paths.shell_config(), shell_config_json(true))
-            .map_err(|e| Failure::assert("write-cfg", e.to_string()))?;
+        let config = gary_config::ShellConfig::parse_json(&shell_config_json(true))
+            .map_err(|e| Failure::assert("parse-cfg", e.to_string()))?;
 
         let fail_power = Arc::new(AtomicBool::new(false));
         let wrapped = Arc::new(ToggleFailPlatform {
@@ -126,6 +123,8 @@ impl DriverApp {
             own_pid: Pid::new(4242).ok_or_else(|| Failure::assert("pid", "bad pid"))?,
             displays: vec![single_display()?],
             extra_builtins: vec![fixture_builtin()?],
+            config: Some(config),
+            theme: None,
         })
         .map_err(|e| Failure::assert("boot", e.to_string()))?;
 
@@ -473,44 +472,13 @@ impl DriverApp {
                 self.fail_power.store(fail, Ordering::Release);
                 Ok(json!({ "fail_power": fail }))
             }
-            DriverAction::ApplyTheme { bg } => {
-                let resp = self.send_ipc(Request::ApplyTheme {
-                    theme_json: format!(
-                        r#"{{ "bar": {{ "height": 32, "paddingX": 10, "background": "{bg}", "glassyAlpha": 0.28 }} }}"#
-                    ),
-                })?;
-                require_ok(resp, &format!("apply-theme({bg})"))?;
-                let expected_bg = if bg == "solid" {
-                    BarBackground::Solid
-                } else {
-                    BarBackground::None
-                };
-                if self.driver().shell().theme().bar.background != expected_bg {
-                    return Err(Failure::mismatch(
-                        "apply-theme-did-not-update-bar-bg",
-                        format!("{expected_bg:?}"),
-                        format!("{:?}", self.driver().shell().theme().bar.background),
-                    ));
-                }
-                let bar_opts = VisualOpts::bar().allow_empty(!self.enabled);
-                let _ = check_surface_visuals(
-                    &mut self.driver,
-                    SurfaceTarget::Bar(0),
-                    (BAR_VIEWPORT.0, 38.0),
-                    &bar_opts,
-                    "shell-driver/bar",
-                )?;
-                Ok(json!({ "bg": bg }))
-            }
             DriverAction::ReloadConfigFromDisk { enabled } => {
                 self.enabled = enabled;
-                fs::write(self.paths.shell_config(), shell_config_json(enabled))
-                    .map_err(|e| Failure::assert("write-cfg", e.to_string()))?;
+                let config = gary_config::ShellConfig::parse_json(&shell_config_json(enabled))
+                    .map_err(|e| Failure::assert("parse-cfg", e.to_string()))?;
                 let now = self.now();
                 let wall = self.wall();
-                self.driver_mut()
-                    .reload_from_disk(now, wall)
-                    .map_err(|e| Failure::assert("reload-disk", e.to_string()))?;
+                self.driver_mut().apply_config(config, now, wall);
                 let _ = self.drain_overlays();
                 let _ = self.drain_new_logs();
                 Ok(json!({ "enabled": enabled, "plugins": self.driver().loaded_plugin_count() }))
@@ -674,12 +642,6 @@ impl Test for ShellDriverTest {
             Choice::exact(DriverAction::EscapeKey),
             Choice::exact(DriverAction::SetPowerFail { fail: true }).weight(2),
             Choice::exact(DriverAction::SetPowerFail { fail: false }),
-            Choice::exact(DriverAction::ApplyTheme {
-                bg: "solid".to_owned(),
-            }),
-            Choice::exact(DriverAction::ApplyTheme {
-                bg: "none".to_owned(),
-            }),
             Choice::exact(DriverAction::ReloadConfigFromDisk { enabled: false }),
             Choice::exact(DriverAction::ReloadConfigFromDisk { enabled: true }),
             Choice::exact(DriverAction::InspectIpc {

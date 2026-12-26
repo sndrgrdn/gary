@@ -350,33 +350,35 @@ fn render_paired_devices(
     pending: &PendingOp,
     busy: bool,
 ) {
-    ui.section_label("Devices");
-    if devices.is_empty() {
-        ui.label(
-            Label::new("No paired devices")
-                .size(12.0)
-                .tone(Tone::FgMuted),
-        );
-        return;
-    }
-    ui.col(Stack::gap(2.0), |ui| {
-        for dev in devices {
-            let label = device_label(dev.name.as_deref(), &dev.address);
-            let mut row = ListRow::new(label)
-                .icon(Icon::BluetoothWave)
-                .selected(dev.connected)
-                .disabled(busy);
-            if let Some(meta) = paired_meta(dev, pending) {
-                row = row.meta(meta);
-            }
-            if !busy {
-                row = row.on_press(BluetoothEvent::ToggleDevice {
-                    address: dev.address.clone(),
-                    connected: dev.connected,
-                });
-            }
-            ui.list_row(row);
+    ui.col(Stack::gap(6.0), |ui| {
+        ui.section_label("Devices");
+        if devices.is_empty() {
+            ui.label(
+                Label::new("No paired devices")
+                    .size(12.0)
+                    .tone(Tone::FgMuted),
+            );
+            return;
         }
+        ui.col(Stack::gap(2.0), |ui| {
+            for dev in devices {
+                let label = device_label(dev.name.as_deref(), &dev.address);
+                let mut row = ListRow::new(label)
+                    .icon(Icon::BluetoothWave)
+                    .selected(dev.connected)
+                    .disabled(busy);
+                if let Some(meta) = paired_meta(dev, pending) {
+                    row = row.meta(meta);
+                }
+                if !busy {
+                    row = row.on_press(BluetoothEvent::ToggleDevice {
+                        address: dev.address.clone(),
+                        connected: dev.connected,
+                    });
+                }
+                ui.list_row(row);
+            }
+        });
     });
 }
 
@@ -391,36 +393,38 @@ fn render_nearby_devices(
         DiscoveryPhase::Active => ("Stop discovery", true, "Searching for nearby devices…"),
         DiscoveryPhase::Idle => ("Discover devices", false, "No nearby devices"),
     };
-    ui.row_between(|ui| {
-        ui.section_label("Nearby");
-        ui.icon_button(
-            IconButton::new(Icon::Refresh, discover_label)
-                .size(22.0)
-                .icon_size(12.0)
-                .active(active)
-                .on_press(BluetoothEvent::ToggleDiscovery),
-        );
-    });
-    if nearby.is_empty() {
-        ui.label(Label::new(empty_msg).size(12.0).tone(Tone::FgMuted));
-        return;
-    }
-    ui.col(Stack::gap(2.0), |ui| {
-        for dev in nearby {
-            let label = device_label(dev.name.as_deref(), &dev.address);
-            let mut row = ListRow::new(label).icon(Icon::BluetoothWave).disabled(busy);
-            if let PendingOp::Pairing { address, .. } = pending
-                && address == &dev.address
-            {
-                row = row.meta("Pairing…");
-            }
-            if !busy {
-                row = row.on_press(BluetoothEvent::PairDevice {
-                    address: dev.address.clone(),
-                });
-            }
-            ui.list_row(row);
+    ui.col(Stack::gap(6.0), |ui| {
+        ui.row_between(|ui| {
+            ui.section_label("Nearby");
+            ui.icon_button(
+                IconButton::new(Icon::Refresh, discover_label)
+                    .size(18.0)
+                    .icon_size(12.5)
+                    .active(active)
+                    .on_press(BluetoothEvent::ToggleDiscovery),
+            );
+        });
+        if nearby.is_empty() {
+            ui.label(Label::new(empty_msg).size(12.0).tone(Tone::FgMuted));
+            return;
         }
+        ui.col(Stack::gap(2.0), |ui| {
+            for dev in nearby {
+                let label = device_label(dev.name.as_deref(), &dev.address);
+                let mut row = ListRow::new(label).icon(Icon::BluetoothWave).disabled(busy);
+                if let PendingOp::Pairing { address, .. } = pending
+                    && address == &dev.address
+                {
+                    row = row.meta("Pairing…");
+                }
+                if !busy {
+                    row = row.on_press(BluetoothEvent::PairDevice {
+                        address: dev.address.clone(),
+                    });
+                }
+                ui.list_row(row);
+            }
+        });
     });
 }
 

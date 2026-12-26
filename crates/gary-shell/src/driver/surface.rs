@@ -38,7 +38,7 @@ impl ShellDriver {
             runtime,
             surface,
             self.theme_tokens,
-            self.last_artwork_url.as_deref(),
+            None,
             (max_w, max_h),
         ) else {
             return fallback;
@@ -201,7 +201,11 @@ impl ShellDriver {
             };
             let effective = self
                 .measured_surface_rects
-                .get(&(key.plugin.clone(), key.surface.as_str().to_owned()))
+                .get(&(
+                    key.plugin.clone(),
+                    key.surface.as_str().to_owned(),
+                    key.display.clone(),
+                ))
                 .copied()
                 .unwrap_or(*rect);
             x >= effective.min_x()

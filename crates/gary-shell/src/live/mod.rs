@@ -1,8 +1,7 @@
 //! Live Rune native windowing runtime (`App::windowless().keep_running()`, multi-display notched
 //! bar overlays, dynamic plugin surface overlays, zero-idle-wake `Condvar` +
-//! `AppHandle::wake()` scheduler, desktop pointer menu-bar reveal, and FS config watcher).
+//! `AppHandle::wake()` scheduler, and desktop pointer menu-bar reveal).
 
-mod bridge;
 mod insets;
 mod overlays;
 mod signals;
@@ -25,15 +24,14 @@ use rune::{
     App, AppHandle, AppSpec, Cx, DisplayTarget, El, GpuBudget, NativeDisplayId, OverlayHandle, Tx,
 };
 
-pub use bridge::LiveShellBridge;
-use bridge::{AtomicPointer, BackgroundSignal, BridgeCallbacks};
+use signals::BackgroundSignal;
 
 use crate::daemon_bridge::{DaemonBridge, DaemonBridgeEvent};
 use crate::driver::{
     IpcInbox, OverlayCommand, OverlaySurfaceMetrics, ShellDriver, ShellDriverConfig,
     ShellDriverError, SyncState, start_ipc_server_with_wake,
 };
-use crate::scheduler::{SchedulerSignal, SchedulerState, config_dir_fingerprint};
+use crate::scheduler::{SchedulerSignal, SchedulerState};
 pub use crate::scheduler::{monotonic_since, now_wall};
 use overlays::apply_overlay_command;
 use signals::{LiveTick, drain_live_tick, handle_driver_signal};
@@ -145,11 +143,9 @@ pub struct LiveAppState {
     media_keys: SyncState<BTreeSet<MediaKey>>,
     exit_slot: Arc<Mutex<Option<ProcessExit>>>,
     displays_for_ptr: Arc<[(DisplayId, Rect)]>,
-    last_pointer: Arc<AtomicPointer>,
-    bridge_callbacks: BridgeCallbacks,
     any_surface_mounted: Arc<AtomicBool>,
-    desktop_click_active: Arc<AtomicBool>,
     pointer_monitor: PointerMonitor,
+    last_ax_check: Option<Instant>,
     metric_handles: Rc<RefCell<OverlayMetricHandles>>,
     insets_pub: insets::InsetsPublisher,
     daemon_bridge: DaemonBridge,
@@ -269,14 +265,25 @@ fn accessibility_granted(driver: &Rc<RefCell<ShellDriver>>) -> bool {
         == PermissionState::Granted
 }
 
-fn install_pointer_monitor(state: &mut LiveAppState) {
+fn accessibility_granted_throttled(state: &mut LiveAppState, now: Instant) -> bool {
+    const AX_RETRY_COOLDOWN_NS: u64 = 1_000_000_000;
+    if let Some(prev) = state.last_ax_check
+        && now.as_nanos().saturating_sub(prev.as_nanos()) < AX_RETRY_COOLDOWN_NS
+    {
+        return false;
+    }
+    state.last_ax_check = Some(now);
+    accessibility_granted(&state.driver)
+}
+
+fn install_pointer_monitor(state: &mut LiveAppState, now: Instant) {
     let should_attempt = match &state.pointer_monitor {
         PointerMonitor::Active(subscription) => {
             let _alive = &**subscription;
             false
         }
         PointerMonitor::Pending => true,
-        PointerMonitor::Failed(_) => accessibility_granted(&state.driver),
+        PointerMonitor::Failed(_) => accessibility_granted_throttled(state, now),
     };
     if !should_attempt {
         return;
@@ -287,15 +294,12 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
     let bg_tx_ptr = state.bg_tx.clone();
     let wake_ptr = handle.clone();
     let displays_for_ptr = Arc::clone(&state.displays_for_ptr);
-    let last_pointer = Arc::clone(&state.last_pointer);
     let any_mounted = Arc::clone(&state.any_surface_mounted);
-    let desktop_click_active = Arc::clone(&state.desktop_click_active);
     let mut last_near_display: Option<DisplayId> = None;
     match handle.observe_desktop_pointer(move |ev| {
         let (px, py) = (f64::from(ev.position().0), f64::from(ev.position().1));
-        last_pointer.store(px, py);
         if matches!(ev.kind, rune::DesktopPointerKind::Down(_))
-            && (any_mounted.load(Ordering::Relaxed) || desktop_click_active.load(Ordering::Relaxed))
+            && any_mounted.load(Ordering::Relaxed)
         {
             drop(bg_tx_ptr.send(BackgroundSignal::DesktopClick { x: px, y: py }));
             wake_ptr.wake();
@@ -338,55 +342,40 @@ fn install_pointer_monitor(state: &mut LiveAppState) {
 }
 
 fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
-    install_pointer_monitor(state);
-
     let now = monotonic_since(state.start_instant);
     let wall = now_wall();
-    let mut dirty = false;
+    install_pointer_monitor(state, now);
 
-    while let Ok(sig) = state.bg_rx.try_recv() {
+    let mut dirty = false;
+    const MAX_BG_BATCH: usize = 64;
+    let mut drained = 0usize;
+    while drained < MAX_BG_BATCH
+        && let Ok(sig) = state.bg_rx.try_recv()
+    {
+        drained += 1;
         match sig {
-            BackgroundSignal::ConfigChanged => {
+            BackgroundSignal::DaemonTheme(theme) => {
                 let (prev, next) = {
                     let mut drv = state.driver.borrow_mut();
                     let prev = drv.shell().theme().clone();
-                    drop(drv.reload_from_disk(now, wall));
+                    drv.apply_theme(*theme, now, wall);
                     (prev, drv.shell().theme().clone())
                 };
                 dirty = true;
-                if prev != next {
-                    if let Some(h) = state.app_handle.get() {
-                        h.set_color_scheme(color_scheme_for_theme(&next));
-                    }
-                    state.bridge_callbacks.emit_theme(&next);
+                if prev != next
+                    && let Some(h) = state.app_handle.get()
+                {
+                    h.set_color_scheme(color_scheme_for_theme(&next));
                 }
-            }
-            BackgroundSignal::DaemonTheme { theme, preview } => {
-                let applied = {
-                    let mut drv = state.driver.borrow_mut();
-                    drv.apply_live_theme_with_preview(theme, preview, now, wall);
-                    drv.shell().theme().clone()
-                };
-                dirty = true;
-                if let Some(h) = state.app_handle.get() {
-                    h.set_color_scheme(color_scheme_for_theme(&applied));
-                }
-                state.bridge_callbacks.emit_theme(&applied);
-            }
-            BackgroundSignal::DaemonAction(action) => {
-                state.bridge_callbacks.emit_action(&action);
             }
             BackgroundSignal::DesktopClick { x, y } => {
-                {
-                    let mut drv = state.driver.borrow_mut();
-                    dirty |= handle_driver_signal(
-                        &mut drv,
-                        BackgroundSignal::DesktopClick { x, y },
-                        now,
-                        wall,
-                    );
-                }
-                state.bridge_callbacks.emit_desktop_click(x, y);
+                let mut drv = state.driver.borrow_mut();
+                dirty |= handle_driver_signal(
+                    &mut drv,
+                    BackgroundSignal::DesktopClick { x, y },
+                    now,
+                    wall,
+                );
             }
             other => {
                 let mut drv = state.driver.borrow_mut();
@@ -394,41 +383,44 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
             }
         }
     }
+    if drained == MAX_BG_BATCH
+        && let Some(h) = state.app_handle.get()
+    {
+        h.wake();
+    }
 
     let LiveTick {
         changed,
         cmds,
         flags,
-        actions,
-        audio_outputs,
         exited,
         next_wake,
         mounted,
     } = drain_live_tick(state, now, wall);
     dirty |= changed;
-    actions
-        .iter()
-        .for_each(|a| state.bridge_callbacks.emit_action(a));
-    for out in audio_outputs {
-        state.bridge_callbacks.emit_audio_output(out);
-    }
     state.any_surface_mounted.store(mounted, Ordering::Relaxed);
     state.scheduler.set_deadline(next_wake);
     let had_overlay_commands = !cmds.is_empty();
+    let mut bar_sync_changed = false;
     let mut mounted_this_tick: BTreeSet<SurfaceOverlayKey> = BTreeSet::new();
     for cmd in cmds {
-        if let OverlayCommand::MountSurface {
-            ref plugin,
-            ref surface,
-            ref display,
-            ..
-        } = cmd
-        {
-            mounted_this_tick.insert(SurfaceOverlayKey {
-                plugin: plugin.clone(),
-                surface: surface.clone(),
-                display: display.clone(),
-            });
+        match &cmd {
+            OverlayCommand::SyncBuiltinBar { .. } => {
+                bar_sync_changed = true;
+            }
+            OverlayCommand::MountSurface {
+                plugin,
+                surface,
+                display,
+                ..
+            } => {
+                mounted_this_tick.insert(SurfaceOverlayKey {
+                    plugin: plugin.clone(),
+                    surface: surface.clone(),
+                    display: display.clone(),
+                });
+            }
+            _ => {}
         }
         apply_overlay_command(state, cmd);
         dirty = true;
@@ -438,9 +430,12 @@ fn live_poll(state: &mut LiveAppState, _now_secs: f64, _tx: &mut Tx) -> bool {
         if !mounted {
             state.driver.borrow_mut().headless.clear_cached();
         }
-        insets::sync_live_insets(state);
+        if bar_sync_changed {
+            insets::sync_live_insets(state);
+        }
     }
-    if matches!(state.media_keys, SyncState::Failed { .. }) && accessibility_granted(&state.driver)
+    if matches!(state.media_keys, SyncState::Failed { .. })
+        && accessibility_granted_throttled(state, now)
     {
         overlays::retry_media_keys(state);
     }
@@ -503,47 +498,15 @@ pub fn run_live_shell(cfg: ShellDriverConfig) -> Result<ProcessExit, ShellDriver
 
 /// Runs Gary's live native macOS Rune shell, optionally bridging theme updates and bar insets
 /// over `daemon_socket` (`garyd.sock`).
+///
+/// Acquires the exclusive `gary-socket` BEFORE booting `ShellDriver` so duplicate instances return
+/// [`ShellDriverError::AlreadyRunning`] without mutating desktop claims.
 pub fn run_live_shell_with_daemon(
     cfg: ShellDriverConfig,
     daemon_socket: Option<PathBuf>,
 ) -> Result<ProcessExit, ShellDriverError> {
-    run_live_shell_with_overlays(cfg, daemon_socket, |_| Vec::new())
-}
-
-/// Runs Gary's live native macOS Rune shell with additional overlays attached to the shared
-/// `rune::App<LiveAppState>`, dropping returned overlay guards after `app.run()` returns.
-///
-/// Acquires the exclusive `gary-socket` BEFORE booting `ShellDriver` so duplicate instances return
-/// [`ShellDriverError::AlreadyRunning`] without mutating desktop claims.
-pub fn run_live_shell_with_overlays<F>(
-    cfg: ShellDriverConfig,
-    daemon_socket: Option<PathBuf>,
-    attach_overlays: F,
-) -> Result<ProcessExit, ShellDriverError>
-where
-    F: FnOnce(&mut App<LiveAppState>) -> Vec<Box<dyn Any>>,
-{
-    run_live_shell_with_bridge(cfg, daemon_socket, |app, _bridge| attach_overlays(app))
-}
-
-/// Runs Gary's live native macOS Rune shell with additional overlays attached to the shared
-/// `rune::App<LiveAppState>` and a [`LiveShellBridge`] for subscribing to daemon actions/themes
-/// and controlling Stay Awake, config reload, and exit.
-///
-/// Acquires the exclusive `gary-socket` BEFORE booting `ShellDriver` so duplicate instances return
-/// [`ShellDriverError::AlreadyRunning`] without mutating desktop claims.
-pub fn run_live_shell_with_bridge<F>(
-    cfg: ShellDriverConfig,
-    daemon_socket: Option<PathBuf>,
-    attach_overlays: F,
-) -> Result<ProcessExit, ShellDriverError>
-where
-    F: FnOnce(&mut App<LiveAppState>, LiveShellBridge) -> Vec<Box<dyn Any>>,
-{
     let platform_for_cleanup = Arc::clone(&cfg.platform);
-    let paths_for_bridge = cfg.paths.clone();
     let socket_path = cfg.paths.socket_path.clone();
-    let config_dir: PathBuf = cfg.paths.config_dir.clone();
     let insets_path = cfg.paths.insets_file();
     let display_rects: Arc<[(DisplayId, Rect)]> = cfg
         .displays
@@ -591,21 +554,6 @@ where
 
     let (bg_tx, bg_rx) = mpsc::channel::<BackgroundSignal>();
     let any_surface_mounted = Arc::new(AtomicBool::new(false));
-    let desktop_click_active = Arc::new(AtomicBool::new(false));
-    let last_pointer = Arc::new(AtomicPointer::default());
-    let bridge_callbacks = BridgeCallbacks::default();
-
-    let bridge = LiveShellBridge::new(
-        Rc::clone(&driver),
-        Arc::clone(&platform_for_cleanup),
-        paths_for_bridge,
-        bg_tx.clone(),
-        Arc::clone(&app_handle_once),
-        Arc::clone(&display_rects),
-        Arc::clone(&last_pointer),
-        Arc::clone(&desktop_click_active),
-        bridge_callbacks.clone(),
-    );
 
     let mut spec = AppSpec::without_init("Gary", (1.0, 1.0), live_root_view);
     spec.poll = Some(live_poll);
@@ -616,31 +564,27 @@ where
     let handle_for_init = Arc::clone(&app_handle_once);
     let bg_tx_for_init = bg_tx.clone();
     let displays_for_ptr = Arc::clone(&display_rects);
-    let last_pointer_for_init = Arc::clone(&last_pointer);
     let any_mounted_for_init = Arc::clone(&any_surface_mounted);
-    let desktop_click_for_init = Arc::clone(&desktop_click_active);
     let metric_handles_for_init = Rc::clone(&metric_handles);
     let daemon_bridge = match daemon_socket {
         Some(sock) => {
-            let bg_tx_daemon = bg_tx.clone();
-            let wake_daemon = Arc::clone(&app_handle_once);
-            DaemonBridge::connect_or_standalone(&sock, move |event| {
-                let signal = match event {
-                    DaemonBridgeEvent::Theme { theme, preview } => {
-                        BackgroundSignal::DaemonTheme { theme, preview }
-                    }
+            let tx_action = bg_tx.clone();
+            let handle_action = Arc::clone(&app_handle_once);
+            DaemonBridge::connect_or_standalone(&sock, move |ev| {
+                let sig = match ev {
                     DaemonBridgeEvent::Action(action) => BackgroundSignal::DaemonAction(action),
+                    DaemonBridgeEvent::Theme(theme) => BackgroundSignal::DaemonTheme(theme),
                 };
-                drop(bg_tx_daemon.send(signal));
-                if let Some(h) = wake_daemon.get() {
+                drop(tx_action.send(sig));
+                if let Some(h) = handle_action.get() {
                     h.wake();
                 }
             })
         }
-        None => DaemonBridge::standalone(driver.borrow().shell().theme().clone()),
+        None => DaemonBridge::standalone(),
     };
 
-    let mut app = App::new_with(spec, move || {
+    let app = App::new_with(spec, move || {
         UI_DRIVER.with(|slot| {
             *slot.borrow_mut() = Some(Rc::clone(&driver_for_init));
         });
@@ -660,11 +604,9 @@ where
             },
             exit_slot: exit_for_init,
             displays_for_ptr,
-            last_pointer: last_pointer_for_init,
-            bridge_callbacks,
             any_surface_mounted: any_mounted_for_init,
-            desktop_click_active: desktop_click_for_init,
             pointer_monitor: PointerMonitor::Pending,
+            last_ax_check: None,
             metric_handles: metric_handles_for_init,
             insets_pub: insets::InsetsPublisher::new(insets_path, std::process::id()),
             daemon_bridge,
@@ -677,7 +619,6 @@ where
         volatile: 128 * 1024 * 1024,
     }));
 
-    let overlay_guards = attach_overlays(&mut app, bridge);
     let handle = app.handle();
     handle.set_color_scheme(color_scheme_for_theme(driver.borrow().shell().theme()));
     drop(app_handle_once.set(handle.clone()));
@@ -689,65 +630,15 @@ where
         .name("gary-scheduler".to_owned())
         .spawn(move || run_scheduler_loop(&sched_bg, start_instant, &handle_bg));
 
-    // Isolated config-dir watcher: 0 Hz kqueue EVFILT_VNODE via Platform, falling back to 500ms
-    // polling only on platforms without native directory watching.
-    let bg_tx_watch = bg_tx.clone();
-    let handle_watch = handle.clone();
-    let last_fp_watch = Arc::new(Mutex::new(config_dir_fingerprint(&config_dir)));
-    let watch_dir = config_dir.clone();
-    let on_dir_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-        let fp = config_dir_fingerprint(&watch_dir);
-        let changed = {
-            let Ok(mut prev) = last_fp_watch.lock() else {
-                return;
-            };
-            if *prev == fp {
-                false
-            } else {
-                *prev = fp;
-                true
-            }
-        };
-        if changed {
-            drop(bg_tx_watch.send(BackgroundSignal::ConfigChanged));
-            handle_watch.wake();
-        }
-    });
-    let native_watch =
-        platform_for_cleanup.watch_directory(&config_dir, Arc::clone(&on_dir_change));
-    let (watch_stop_tx, watch_thread) = if native_watch.is_some() {
-        (None, None)
-    } else {
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
-        let fallback_cb = Arc::clone(&on_dir_change);
-        let th = std::thread::Builder::new()
-            .name("gary-config-watch".to_owned())
-            .spawn(move || {
-                while let Err(mpsc::RecvTimeoutError::Timeout) =
-                    stop_rx.recv_timeout(Duration::from_millis(500))
-                {
-                    fallback_cb();
-                }
-            })
-            .ok();
-        (Some(stop_tx), th)
-    };
-
     handle.wake();
     app.run();
 
-    drop(overlay_guards);
     drop(platform_for_cleanup.set_media_key_claims(std::collections::BTreeSet::new(), None));
     UI_DRIVER.with(|slot| {
         *slot.borrow_mut() = None;
     });
     scheduler.shutdown();
-    drop(native_watch);
-    drop(watch_stop_tx);
     if let Ok(th) = bg_thread {
-        drop(th.join());
-    }
-    if let Some(th) = watch_thread {
         drop(th.join());
     }
     driver.borrow_mut().drain_plugin_logs();

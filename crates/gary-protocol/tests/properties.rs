@@ -34,9 +34,7 @@ fn request_gen() -> Gen<Request> {
         3 => Request::Hide { target },
         4 => Request::Toggle { target },
         5 => Request::ReloadConfig,
-        6 => Request::ApplyTheme {
-            theme_json: r#"{"colors":{}}"#.to_owned(),
-        },
+        6 => Request::ListPlugins,
         7 => Request::ListPlugins,
         8 => Request::Doctor,
         9 => Request::Stats,

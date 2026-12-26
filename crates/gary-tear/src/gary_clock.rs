@@ -273,9 +273,10 @@ impl ClockApp {
                         .and_then(|p| elements.get(p))
                         .is_some_and(|parent| {
                             !parent.exiting
-                                && parent
-                                    .effective_fill
-                                    .is_some_and(|c| c.a > 0.2 && c.b > c.r)
+                                && parent.effective_fill.is_some_and(|c| {
+                                    let chroma = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+                                    c.a > 0.2 && chroma >= 0.25
+                                })
                                 && (parent.rect[3] - 22.0).abs() <= 2.0
                         })
             });

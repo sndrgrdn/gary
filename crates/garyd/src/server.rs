@@ -19,7 +19,6 @@ use garyd_core::{
 };
 
 use crate::effects::{EffectCommand, KeysWatcher, run_effects_worker};
-use crate::palette_file::write_palette_atomic;
 
 const MAX_LINE_BYTES: usize = 1024 * 1024;
 const CLIENT_OUTBOUND_CAPACITY: usize = 64;
@@ -30,7 +29,6 @@ pub trait DaemonEffectsSink: Send + Sync + 'static {
     fn sync_hyperkey(&self, spec: Option<HyperKeySpec>) -> Result<(), String>;
     fn sync_hotkeys(&self, hotkeys: &BTreeSet<Hotkey>) -> Result<(), String>;
     fn activate_app(&self, target: &str);
-    fn persist_theme(&self, theme: &Theme);
     /// Re-enables input taps and re-applies keyboard remaps after sleep/wake or hotplug.
     fn refresh_input(&self) -> Result<(), String> {
         Ok(())
@@ -43,22 +41,18 @@ type RefreshHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 /// Default sink backed by `Arc<dyn Platform>`.
 pub struct PlatformEffectsSink {
     platform: Arc<dyn Platform>,
-    palette_path: Option<PathBuf>,
     refresh_hook: Option<RefreshHook>,
     event_sender: Mutex<Option<EventSender>>,
-    tmp_seq: AtomicU64,
 }
 
 impl PlatformEffectsSink {
     /// Creates a sink that forwards OS effects to `platform`.
     #[must_use]
-    pub fn new(platform: Arc<dyn Platform>, palette_path: Option<PathBuf>) -> Self {
+    pub fn new(platform: Arc<dyn Platform>) -> Self {
         Self {
             platform,
-            palette_path,
             refresh_hook: None,
             event_sender: Mutex::new(None),
-            tmp_seq: AtomicU64::new(0),
         }
     }
 
@@ -106,15 +100,6 @@ impl DaemonEffectsSink for PlatformEffectsSink {
     fn activate_app(&self, target: &str) {
         if let Err(err) = self.platform.activate_app(target) {
             eprintln!("garyd: activate_app({target}) failed: {err}");
-        }
-    }
-
-    fn persist_theme(&self, theme: &Theme) {
-        let Some(ref path) = self.palette_path else {
-            return;
-        };
-        if let Err(err) = write_palette_atomic(path, theme, &self.tmp_seq) {
-            eprintln!("garyd: persist_theme({}) failed: {err}", path.display());
         }
     }
 
@@ -602,9 +587,6 @@ fn dispatch_effects(
             DaemonEffect::ActivateApp { target } => {
                 drop(effects_tx.send(EffectCommand::ActivateApp(target)));
             }
-            DaemonEffect::PersistTheme { theme } => {
-                drop(effects_tx.send(EffectCommand::PersistTheme(theme)));
-            }
         }
     }
 
@@ -675,13 +657,6 @@ fn run_event_loop(
                     BusRequest::SetHotkeys { bindings } => {
                         core.step(DaemonEvent::SetHotkeys { client, bindings })
                     }
-                    BusRequest::ThemePreview { theme } => {
-                        core.step(DaemonEvent::ThemePreview { client, theme })
-                    }
-                    BusRequest::ThemeCommit { theme } => {
-                        core.step(DaemonEvent::ThemeCommit { client, theme })
-                    }
-                    BusRequest::ThemeRevert => core.step(DaemonEvent::ThemeRevert { client }),
                     BusRequest::UpdateInsets { insets } => {
                         core.step(DaemonEvent::UpdateInsets { client, insets })
                     }

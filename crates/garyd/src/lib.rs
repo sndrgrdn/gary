@@ -3,7 +3,6 @@
 //! Headless Gary base daemon runtime (`garyd`).
 
 mod effects;
-mod palette_file;
 mod server;
 
 pub use server::{

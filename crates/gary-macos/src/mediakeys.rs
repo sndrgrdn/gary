@@ -104,12 +104,16 @@ unsafe extern "C-unwind" fn tap_callback(
 
     if let Some(callback) = cb {
         let modifiers = cgflags_to_modifiers(CGEvent::flags(Some(event)));
-        callback(MediaKeyEvent {
-            key,
-            down,
-            is_repeat,
-            modifiers,
-        });
+        drop(std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || {
+                callback(MediaKeyEvent {
+                    key,
+                    down,
+                    is_repeat,
+                    modifiers,
+                });
+            },
+        )));
     }
     std::ptr::null_mut()
 }
@@ -132,7 +136,9 @@ pub fn set_media_key_claims(
         .map_err(|_| "mediakeys state lock poisoned".to_owned())?;
 
     if keys.is_empty() {
-        if let Some(active) = guard.take() {
+        let active = guard.take();
+        drop(guard);
+        if let Some(active) = active {
             stop_active(active);
         }
         return Ok(());
@@ -155,6 +161,7 @@ pub fn set_media_key_claims(
         drop(old_callback);
         return Ok(());
     }
+    drop(guard);
 
     let ctx = Arc::new(MediaTapContext {
         state: Mutex::new(TapState {
@@ -178,10 +185,18 @@ pub fn set_media_key_claims(
         Arc::clone(&ctx),
         |c: &MediaTapContext, port| c.tap_port.set(port),
     )?;
-    *guard = Some(ActiveMediaTap {
+    let new_active = ActiveMediaTap {
         ctx,
         runloop,
         thread: Some(thread),
-    });
+    };
+    let mut guard = slot
+        .lock()
+        .map_err(|_| "mediakeys state lock poisoned".to_owned())?;
+    let displaced = guard.replace(new_active);
+    drop(guard);
+    if let Some(old) = displaced {
+        stop_active(old);
+    }
     Ok(())
 }

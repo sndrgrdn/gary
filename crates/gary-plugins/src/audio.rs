@@ -3,10 +3,10 @@
 use gary_plugin_sdk::{
     AirPlayTarget, Align, AsyncResult, AudioScope, CapabilityName, DragPhase, Effect, GaryPlugin,
     Icon, IconButton, Input, InvariantViolation, Label, ListRow, MenuBarItem, Never, Percent,
-    PluginPresence, RequestId, Segmented, Slider, Stack, Surface, SurfaceEvent, Symbol, Tone,
-    TopicCapability, Topics, Ui,
+    PluginPresence, RequestId, Slider, Stack, Surface, SurfaceEvent, Symbol, Tone, TopicCapability,
+    Topics, Ui,
 };
-use gary_types::{AudioDeviceState, AudioOutputKind, EqualizerSummary};
+use gary_types::AudioDeviceState;
 
 use crate::request_seq::RequestSeq;
 
@@ -41,6 +41,7 @@ pub enum ScrubPhase {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioState {
     pub airplay: AirplayPhase,
+    pub selecting_airplay: Option<RequestId>,
     pub scrub: ScrubPhase,
     pub requests: RequestSeq,
 }
@@ -55,8 +56,6 @@ pub enum AudioEvent {
     SelectDevice(AudioScope, String),
     RefreshAirplay,
     SelectAirplay(String),
-    SelectQuickEq(u32),
-    OpenEqualizer,
 }
 
 /// Menu bar item and panel for system output/input volume, devices, and AirPlay routing.
@@ -82,6 +81,11 @@ impl GaryPlugin for AudioPlugin {
             state
                 .requests
                 .check_in_range("AudioPlugin", "airplay", req)?;
+        }
+        if let Some(req) = state.selecting_airplay {
+            state
+                .requests
+                .check_in_range("AudioPlugin", "selecting_airplay", req)?;
         }
         Ok(())
     }
@@ -139,7 +143,10 @@ impl GaryPlugin for AudioPlugin {
                 (state, vec![Effect::AudioSetDefaultDevice { id, scope }])
             }
             Input::Action(AudioEvent::SelectAirplay(name)) => match state.requests.alloc() {
-                Some(id) => (state, vec![Effect::AudioSelectAirplay { id, name }]),
+                Some(id) => {
+                    state.selecting_airplay = Some(id);
+                    (state, vec![Effect::AudioSelectAirplay { id, name }])
+                }
                 None => (
                     state,
                     vec![Effect::LogWarn("audio request id exhausted".to_owned())],
@@ -158,32 +165,10 @@ impl GaryPlugin for AudioPlugin {
                     )
                 }
             },
-            Input::Action(AudioEvent::SelectQuickEq(idx)) => {
-                let kind = channel_state(topics, AudioScope::Output)
-                    .map_or(AudioOutputKind::ExternalOutput, |o| {
-                        AudioOutputKind::classify(&o.name, &o.transport)
-                    });
-                let preset_id = kind
-                    .quick_presets()
-                    .get(idx as usize)
-                    .map_or("off", |p| p.id);
-                (
-                    state,
-                    vec![Effect::EmitAction(format!(
-                        "gary-equalizer:preset:{preset_id}"
-                    ))],
-                )
-            }
-            Input::Action(AudioEvent::OpenEqualizer) => (
-                state,
-                vec![
-                    Effect::SurfaceHide(Surface::Panel),
-                    Effect::EmitAction("gary-equalizer:toggle".to_owned()),
-                ],
-            ),
             Input::Surface(SurfaceEvent::Closed(Surface::Panel)) => {
                 state.scrub = ScrubPhase::Idle;
                 state.airplay = AirplayPhase::Idle;
+                state.selecting_airplay = None;
                 (state, Vec::new())
             }
             Input::Surface(
@@ -201,6 +186,16 @@ impl GaryPlugin for AudioPlugin {
                         }
                         Err(msg) => AirplayPhase::Error(msg),
                     };
+                    return (state, Vec::new());
+                }
+                if state.selecting_airplay == Some(id) {
+                    state.selecting_airplay = None;
+                    if let Err(msg) = result {
+                        return (
+                            state,
+                            vec![Effect::LogWarn(format!("airplay select failed: {msg}"))],
+                        );
+                    }
                 }
                 (state, Vec::new())
             }
@@ -258,49 +253,56 @@ impl GaryPlugin for AudioPlugin {
                     if let Some(out) = snap.output.as_ref() {
                         let out_vol = scrubbed_volume(state.scrub, AudioScope::Output, out);
                         let out_muted = out.muted.unwrap_or(false);
-                        render_volume_section(ui, AudioScope::Output, out_vol, out_muted);
+                        ui.col(Stack::gap(6.0), |ui| {
+                            render_volume_section(ui, AudioScope::Output, out_vol, out_muted);
 
-                        let active_id = Some(out.id.as_str());
-                        for dev in snap.devices.iter().filter(|d| d.output) {
-                            ui.list_row(
-                                ListRow::new(&dev.name)
-                                    .icon(device_icon(&dev.transport, AudioScope::Output))
-                                    .selected(active_id == Some(dev.id.as_str()))
-                                    .on_press(AudioEvent::SelectDevice(
-                                        AudioScope::Output,
-                                        dev.id.clone(),
-                                    )),
-                            );
-                        }
+                            let active_id = Some(out.id.as_str());
+                            ui.col(Stack::gap(2.0), |ui| {
+                                for dev in snap.devices.iter().filter(|d| d.output) {
+                                    ui.list_row(
+                                        ListRow::new(&dev.name)
+                                            .icon(device_icon(&dev.transport, AudioScope::Output))
+                                            .selected(active_id == Some(dev.id.as_str()))
+                                            .on_press(AudioEvent::SelectDevice(
+                                                AudioScope::Output,
+                                                dev.id.clone(),
+                                            )),
+                                    );
+                                }
+                            });
+                        });
                     } else {
                         ui.empty_state(Icon::SpeakerSlash, "No output device");
                     }
 
-                    render_equalizer_section(ui, snap.output.as_ref(), snap.eq_summary.as_ref());
                     render_airplay_section(ui, &state.airplay);
 
                     if let Some(inp) = snap.input.as_ref() {
                         ui.hairline();
                         let in_vol = scrubbed_volume(state.scrub, AudioScope::Input, inp);
                         let in_muted = inp.muted.unwrap_or(false);
-                        render_volume_section(ui, AudioScope::Input, in_vol, in_muted);
+                        ui.col(Stack::gap(6.0), |ui| {
+                            render_volume_section(ui, AudioScope::Input, in_vol, in_muted);
 
-                        let input_devices: Vec<_> =
-                            snap.devices.iter().filter(|d| d.input).collect();
-                        if input_devices.len() > 1 {
-                            let active_id = Some(inp.id.as_str());
-                            for dev in input_devices {
-                                ui.list_row(
-                                    ListRow::new(&dev.name)
-                                        .icon(Icon::Mic)
-                                        .selected(active_id == Some(dev.id.as_str()))
-                                        .on_press(AudioEvent::SelectDevice(
-                                            AudioScope::Input,
-                                            dev.id.clone(),
-                                        )),
-                                );
+                            let input_devices: Vec<_> =
+                                snap.devices.iter().filter(|d| d.input).collect();
+                            if input_devices.len() > 1 {
+                                let active_id = Some(inp.id.as_str());
+                                ui.col(Stack::gap(2.0), |ui| {
+                                    for dev in input_devices {
+                                        ui.list_row(
+                                            ListRow::new(&dev.name)
+                                                .icon(Icon::Mic)
+                                                .selected(active_id == Some(dev.id.as_str()))
+                                                .on_press(AudioEvent::SelectDevice(
+                                                    AudioScope::Input,
+                                                    dev.id.clone(),
+                                                )),
+                                        );
+                                    }
+                                });
                             }
-                        }
+                        });
                     }
                 });
             }
@@ -312,7 +314,7 @@ impl GaryPlugin for AudioPlugin {
 fn render_volume_section(ui: &mut Ui<AudioEvent>, scope: AudioScope, volume: Percent, muted: bool) {
     let (heading, icon, slider_label, mute_label) = match scope {
         AudioScope::Output => (
-            "OUTPUT",
+            "Output",
             volume_icon(volume, muted),
             "Output volume",
             if muted {
@@ -322,7 +324,7 @@ fn render_volume_section(ui: &mut Ui<AudioEvent>, scope: AudioScope, volume: Per
             },
         ),
         AudioScope::Input => (
-            "INPUT",
+            "Input",
             Icon::Mic,
             "Input volume",
             if muted { "Unmute input" } else { "Mute input" },
@@ -333,7 +335,7 @@ fn render_volume_section(ui: &mut Ui<AudioEvent>, scope: AudioScope, volume: Per
         ui.row(Stack::gap(8.0).align(Align::Center), |ui| {
             ui.icon_button(
                 IconButton::new(icon, mute_label)
-                    .size(26.0)
+                    .size(18.0)
                     .icon_size(13.5)
                     .active(muted)
                     .tone(if muted { Tone::FgMuted } else { Tone::Fg })
@@ -355,100 +357,46 @@ fn render_volume_section(ui: &mut Ui<AudioEvent>, scope: AudioScope, volume: Per
     });
 }
 
-fn render_equalizer_section(
-    ui: &mut Ui<AudioEvent>,
-    output: Option<&AudioDeviceState>,
-    summary: Option<&EqualizerSummary>,
-) {
-    ui.hairline();
-    let kind = output.map_or(AudioOutputKind::ExternalOutput, |o| {
-        AudioOutputKind::classify(&o.name, &o.transport)
-    });
-    let quick = kind.quick_presets();
-    let (status_label, status_tone, selected_idx, meta) = match summary {
-        Some(s) if s.bypassed => ("Bypassed", Tone::FgMuted, u32::MAX, "Bypassed"),
-        Some(s) if s.active => (
-            "Active",
-            Tone::Accent,
-            quick
-                .iter()
-                .position(|p| p.id == s.preset_id)
-                .map_or(u32::MAX, |i| i as u32),
-            s.preset_name.as_str(),
-        ),
-        Some(s) => (
-            "Off",
-            Tone::FgMuted,
-            quick
-                .iter()
-                .position(|p| p.id == s.preset_id)
-                .map_or(u32::MAX, |i| i as u32),
-            s.preset_name.as_str(),
-        ),
-        None => ("Off", Tone::FgMuted, 0, "Off"),
-    };
-    ui.col(Stack::gap(4.0), |ui| {
-        ui.row_between(|ui| {
-            ui.section_label("EQUALIZER");
-            ui.label(
-                Label::new(status_label)
-                    .size(11.0)
-                    .tone(status_tone)
-                    .align(Align::End),
-            );
-        });
-        ui.segmented(
-            Segmented::new(quick.map(|p| p.label), selected_idx)
-                .on_select(AudioEvent::SelectQuickEq),
-        );
-        ui.list_row(
-            ListRow::new("Equalizer…")
-                .icon(Icon::SpeakerWave2)
-                .meta(meta)
-                .on_press(AudioEvent::OpenEqualizer),
-        );
-        if let Some(prob) = summary.and_then(|s| s.problem.as_deref()) {
-            ui.text(prob, 11.0, Tone::Bad);
-        }
-    });
-}
-
 fn render_airplay_section(ui: &mut Ui<AudioEvent>, phase: &AirplayPhase) {
     ui.hairline();
-    ui.row_between(|ui| {
-        ui.section_label("AIRPLAY");
-        ui.icon_button(
-            IconButton::new(Icon::Refresh, "Refresh AirPlay")
-                .size(22.0)
-                .icon_size(13.0)
-                .on_press(AudioEvent::RefreshAirplay),
-        );
-    });
-    match phase {
-        AirplayPhase::Idle => {
-            ui.text("Refresh to search for AirPlay devices", 11.5, Tone::FgMuted);
-        }
-        AirplayPhase::Loading(_) => {
-            ui.text("Searching...", 11.5, Tone::FgMuted);
-        }
-        AirplayPhase::Error(msg) => {
-            ui.text(msg, 11.5, Tone::FgMuted);
-        }
-        AirplayPhase::Loaded(targets) => {
-            if targets.is_empty() {
-                ui.text("No AirPlay devices", 11.5, Tone::FgMuted);
-            } else {
-                for target in targets {
-                    ui.list_row(
-                        ListRow::new(&target.name)
-                            .icon(Icon::AirplayAudio)
-                            .selected(target.selected)
-                            .on_press(AudioEvent::SelectAirplay(target.name.clone())),
-                    );
+    ui.col(Stack::gap(6.0), |ui| {
+        ui.row_between(|ui| {
+            ui.section_label("AirPlay");
+            ui.icon_button(
+                IconButton::new(Icon::Refresh, "Refresh AirPlay")
+                    .size(18.0)
+                    .icon_size(12.5)
+                    .on_press(AudioEvent::RefreshAirplay),
+            );
+        });
+        match phase {
+            AirplayPhase::Idle => {
+                ui.text("Refresh to search for AirPlay devices", 11.5, Tone::FgMuted);
+            }
+            AirplayPhase::Loading(_) => {
+                ui.text("Searching...", 11.5, Tone::FgMuted);
+            }
+            AirplayPhase::Error(msg) => {
+                ui.text(msg, 11.5, Tone::FgMuted);
+            }
+            AirplayPhase::Loaded(targets) => {
+                if targets.is_empty() {
+                    ui.text("No AirPlay devices", 11.5, Tone::FgMuted);
+                } else {
+                    ui.col(Stack::gap(2.0), |ui| {
+                        for target in targets {
+                            ui.list_row(
+                                ListRow::new(&target.name)
+                                    .icon(Icon::AirplayAudio)
+                                    .selected(target.selected)
+                                    .on_press(AudioEvent::SelectAirplay(target.name.clone())),
+                            );
+                        }
+                    });
                 }
             }
         }
-    }
+    });
 }
 
 fn channel_state(topics: &Topics, scope: AudioScope) -> Option<&AudioDeviceState> {
@@ -633,8 +581,6 @@ mod tests {
                 muted: Some(in_muted),
             }),
             microphone: Vec::new(),
-            equalizer: None,
-            eq_summary: None,
         }
     }
 
@@ -930,74 +876,6 @@ mod tests {
                 prop_assert!(h.check_invariants().is_ok());
             },
         )
-        .check();
-    }
-
-    #[tear_pbt::test]
-    fn quick_eq_presets_follow_selected_output_source() {
-        property(gens::constant(()), |_cx, ()| {
-            let mut h = Harness::<AudioPlugin>::new();
-            let mut snap = sample_snapshot(0.5, false, false, false, 0.0, false);
-            snap.output = Some(AudioDeviceState {
-                id: "mbp".to_owned(),
-                name: "MacBook Pro Speakers".to_owned(),
-                transport: "builtin".to_owned(),
-                volume: Some(0.5),
-                muted: Some(false),
-            });
-            h.try_topic(TopicPayload::Audio(Arc::new(snap.clone())))
-                .expect("speakers topic");
-            h.try_send(Input::Action(AudioEvent::SelectQuickEq(1)))
-                .expect("eq 1");
-            h.observe(&[HostEffect::EmitAction(
-                "gary-equalizer:preset:macbook-balanced".to_owned(),
-            )]);
-            h.try_send(Input::Action(AudioEvent::SelectQuickEq(2)))
-                .expect("eq 2");
-            h.observe(&[HostEffect::EmitAction(
-                "gary-equalizer:preset:warm-full".to_owned(),
-            )]);
-
-            snap.output = Some(AudioDeviceState {
-                id: "airpods".to_owned(),
-                name: "AirPods Pro".to_owned(),
-                transport: "bluetooth".to_owned(),
-                volume: Some(0.5),
-                muted: Some(false),
-            });
-            h.try_topic(TopicPayload::Audio(Arc::new(snap.clone())))
-                .expect("airpods topic");
-            h.try_send(Input::Action(AudioEvent::SelectQuickEq(1)))
-                .expect("eq 1");
-            h.observe(&[HostEffect::EmitAction(
-                "gary-equalizer:preset:airpods-pro2-autoeq".to_owned(),
-            )]);
-            h.try_send(Input::Action(AudioEvent::SelectQuickEq(2)))
-                .expect("eq 2");
-            h.observe(&[HostEffect::EmitAction(
-                "gary-equalizer:preset:warm-full".to_owned(),
-            )]);
-
-            snap.output = Some(AudioDeviceState {
-                id: "studio-display".to_owned(),
-                name: "Studio Display XDR".to_owned(),
-                transport: "usb".to_owned(),
-                volume: Some(0.5),
-                muted: Some(false),
-            });
-            h.try_topic(TopicPayload::Audio(Arc::new(snap)))
-                .expect("studio display topic");
-            h.try_send(Input::Action(AudioEvent::SelectQuickEq(1)))
-                .expect("eq 1");
-            h.observe(&[HostEffect::EmitAction(
-                "gary-equalizer:preset:studio-display-flat".to_owned(),
-            )]);
-            h.try_send(Input::Action(AudioEvent::SelectQuickEq(2)))
-                .expect("eq 2");
-            h.observe(&[HostEffect::EmitAction(
-                "gary-equalizer:preset:warm-full".to_owned(),
-            )]);
-        })
         .check();
     }
 }

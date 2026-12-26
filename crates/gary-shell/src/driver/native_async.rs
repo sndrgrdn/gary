@@ -37,8 +37,11 @@ impl NativeAsyncRunner {
     }
 
     pub(crate) fn drain(&self) -> Vec<NativeAsyncCompletion> {
+        const MAX_BATCH: usize = 64;
         let mut out = Vec::new();
-        while let Ok(item) = self.rx.try_recv() {
+        while out.len() < MAX_BATCH
+            && let Ok(item) = self.rx.try_recv()
+        {
             out.push(item);
         }
         out

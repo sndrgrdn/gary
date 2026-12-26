@@ -2,11 +2,11 @@
 
 mod gpu;
 
-pub(crate) use gpu::{chroma, color_dist, pixel_at, render_to_rgba, solid_pixels};
+pub(crate) use gpu::{pixel_at, render_to_rgba};
 
 use std::cell::RefCell;
 
-use gary_config::{Palette, Theme};
+use gary_config::Theme;
 use gary_shell::ShellDriver;
 use gary_types::PluginId;
 use gary_ui::ThemeTokens;
@@ -119,51 +119,12 @@ thread_local! {
     static CHECK_RT: RefCell<Option<Runtime<CheckState>>> = const { RefCell::new(None) };
 }
 
-pub(crate) const LIGHT_PALETTE_TOML: &str = "\
-background = \"#f5f5f7\"
-foreground = \"#1d1d1f\"
-accent = \"#0071e3\"
-good = \"#1e8e3e\"
-warn = \"#b45309\"
-bad = \"#c5221f\"
-muted = \"#6e6e73\"
-surface = \"#ffffff\"
-";
-
 pub(crate) fn dark_tokens() -> ThemeTokens {
-    ThemeTokens::from_theme(&Theme::from_palette(&Palette::default()))
+    ThemeTokens::from_theme(&Theme::builtin_dark())
 }
 
 pub(crate) fn light_tokens() -> Result<ThemeTokens, Failure> {
-    let palette = Palette::parse_toml(LIGHT_PALETTE_TOML)
-        .map_err(|e| Failure::assert("ui-light-palette-parse", e.to_string()))?;
-    Ok(ThemeTokens::from_theme(&Theme::from_palette(&palette)))
-}
-
-pub(crate) fn assert_true(cond: bool, check: &str, msg: impl Into<String>) -> Result<(), Failure> {
-    if cond {
-        Ok(())
-    } else {
-        Err(Failure::assert(check, msg.into()))
-    }
-}
-
-pub(crate) fn assert_near(check: &str, got: f32, want: f32, eps: f32) -> Result<(), Failure> {
-    if got.is_finite() && (got - want).abs() <= eps {
-        Ok(())
-    } else {
-        Err(Failure::mismatch(
-            check,
-            format!("{want} (±{eps})"),
-            format!("{got}"),
-        ))
-    }
-}
-
-pub(crate) fn find_by_key<'a>(elements: &'a [ElementInfo], key: &str) -> Option<&'a ElementInfo> {
-    elements
-        .iter()
-        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+    Ok(ThemeTokens::from_theme(&Theme::builtin_light()))
 }
 
 pub(crate) fn check_rect_sanity(

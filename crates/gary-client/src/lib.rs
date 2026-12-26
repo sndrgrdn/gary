@@ -287,7 +287,7 @@ impl GaryClient {
         self.writer.update_insets(insets)
     }
 
-    /// Broadcasts a named action (e.g. `"gary-launcher:toggle"`) on the `Actions` topic.
+    /// Broadcasts a named action on the `Actions` topic.
     pub fn emit_action(&mut self, action: impl Into<String>) -> Result<(), ClientError> {
         self.writer.emit_action(action)
     }

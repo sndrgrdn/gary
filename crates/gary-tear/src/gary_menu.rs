@@ -78,10 +78,8 @@ impl MenuApp {
             .ok_or_else(|| Failure::assert("menu-card-missing", "panel card not found"))?;
         let first_row = elements
             .iter()
-            .find(|e| !e.exiting && e.label.as_deref() == Some("Switch Theme…"))
-            .ok_or_else(|| {
-                Failure::assert("menu-switch-theme-missing", "Switch Theme… row missing")
-            })?;
+            .find(|e| !e.exiting && e.label.as_deref() == Some("Reload Config"))
+            .ok_or_else(|| Failure::assert("menu-reload-missing", "Reload Config row missing"))?;
         let sleep_row = elements
             .iter()
             .find(|e| !e.exiting && e.label.as_deref() == Some("Sleep"))
@@ -116,13 +114,7 @@ impl MenuApp {
                     self.panel_open = !self.panel_open;
                     if self.panel_open {
                         let elements = self.harness.surface_elements(PANEL_TARGET)?;
-                        for label in [
-                            "Switch Theme…",
-                            "Next Wallpaper",
-                            "Reload Config",
-                            "Lock Screen",
-                            "Sleep",
-                        ] {
+                        for label in ["Reload Config", "Lock Screen", "Sleep"] {
                             if !elements
                                 .iter()
                                 .any(|el| el.get("label").and_then(Value::as_str) == Some(label))

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use gary_config::GaryPaths;
+use gary_config::{GaryPaths, ShellConfig};
 use gary_protocol::{Request, Response};
 use gary_shell::{ShellDriver, ShellDriverConfig};
 use gary_types::{
@@ -25,7 +25,6 @@ static NEXT_HARNESS_DIR: AtomicU64 = AtomicU64::new(1);
 const BAR_TARGET: &str = "builtin.bar";
 
 pub(crate) struct PluginHarness {
-    pub(crate) paths: GaryPaths,
     driver: Option<ShellDriver>,
     root: PathBuf,
     pub(crate) now_ms: u64,
@@ -55,8 +54,8 @@ impl PluginHarness {
         let paths = GaryPaths::under_root(&root);
         fs::create_dir_all(&paths.config_dir)
             .map_err(|e| Failure::assert("mkdir-cfg", e.to_string()))?;
-        fs::write(paths.shell_config(), config_json)
-            .map_err(|e| Failure::assert("write-cfg", e.to_string()))?;
+        let config = ShellConfig::parse_json(config_json)
+            .map_err(|e| Failure::assert("parse-cfg", e.to_string()))?;
         before_boot(&paths)?;
 
         let display = DisplayInfo {
@@ -74,11 +73,12 @@ impl PluginHarness {
             own_pid: Pid::new(pid).ok_or_else(|| Failure::assert("pid", "bad pid"))?,
             displays: vec![display],
             extra_builtins: Vec::new(),
+            config: Some(config),
+            theme: None,
         })
         .map_err(|e| Failure::assert("boot", e.to_string()))?;
 
         Ok(Self {
-            paths,
             driver: Some(driver),
             root,
             now_ms: 10,
@@ -146,13 +146,12 @@ impl PluginHarness {
     }
 
     pub(crate) fn reload_config(&mut self, config_json: &str) -> Result<(), Failure> {
-        fs::write(self.paths.shell_config(), config_json)
-            .map_err(|e| Failure::assert("write-cfg", e.to_string()))?;
+        let config = ShellConfig::parse_json(config_json)
+            .map_err(|e| Failure::assert("parse-cfg", e.to_string()))?;
         self.now_ms += 10;
         let now = self.now();
-        self.driver_mut()
-            .reload_from_disk(now, WallTime::EPOCH)
-            .map_err(|e| Failure::assert("reload", e.to_string()))
+        self.driver_mut().apply_config(config, now, WallTime::EPOCH);
+        Ok(())
     }
 
     pub(crate) fn check_plugin_invariants(

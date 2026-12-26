@@ -93,16 +93,6 @@ impl DisplayId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    /// Parses a `"cg-<u32>"` CoreGraphics display identifier, returning `None` otherwise.
-    #[must_use]
-    pub fn cg_id(&self) -> Option<u32> {
-        let raw = self.0.strip_prefix("cg-")?;
-        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        raw.parse().ok()
-    }
 }
 
 impl Serialize for DisplayId {

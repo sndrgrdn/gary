@@ -1,6 +1,5 @@
 //! IPC request handling for [`Shell`](super::Shell).
 
-use gary_config::Theme;
 use gary_protocol::{ProcessExit, Request, Response};
 use gary_types::{Instant, SurfaceLayer};
 use serde::Serialize;
@@ -150,24 +149,6 @@ impl Shell {
                     id,
                     response: json_response(&entries),
                 });
-            }
-            Request::ApplyTheme { theme_json } => {
-                match Theme::parse_json(&theme_json, &self.palette) {
-                    Ok(theme) => {
-                        self.theme = theme;
-                        self.sync_bar(effects);
-                        effects.push(Effect::IpcReply {
-                            id,
-                            response: Response::ok_text("applied"),
-                        });
-                    }
-                    Err(error) => {
-                        effects.push(Effect::IpcReply {
-                            id,
-                            response: Response::err(error.to_string()),
-                        });
-                    }
-                }
             }
             Request::ReloadConfig
             | Request::Doctor

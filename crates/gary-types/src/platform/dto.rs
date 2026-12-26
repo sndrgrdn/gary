@@ -1,55 +1,8 @@
 //! Pure-Rust data transfer objects crossing Gary's single [`Platform`](super::Platform) boundary.
 
-use std::fmt;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-
-use crate::equalizer::{Equalizer, EqualizerSummary};
-
-/// Validated screen edge for Dock space reservation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum DockEdge {
-    Bottom,
-    Left,
-    Right,
-}
-
-impl DockEdge {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Bottom => "bottom",
-            Self::Left => "left",
-            Self::Right => "right",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "bottom" => Some(Self::Bottom),
-            "left" => Some(Self::Left),
-            "right" => Some(Self::Right),
-            _ => None,
-        }
-    }
-}
-
-impl fmt::Display for DockEdge {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-/// Installed macOS application bundle discovered by [`Platform::installed_apps`](super::Platform::installed_apps).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InstalledApp {
-    pub name: String,
-    pub path: String,
-    pub bundle_id: Option<String>,
-}
 
 /// Straight-alpha sRGB RGBA8 bitmap returned by symbol/icon rasterization.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,10 +111,6 @@ pub struct AudioSnapshot {
     pub input: Option<AudioDeviceState>,
     #[serde(default)]
     pub microphone: Vec<AudioMicUser>,
-    #[serde(default)]
-    pub equalizer: Option<Equalizer>,
-    #[serde(default)]
-    pub eq_summary: Option<EqualizerSummary>,
 }
 
 /// Brightness reading for one display (`brightness` topic).

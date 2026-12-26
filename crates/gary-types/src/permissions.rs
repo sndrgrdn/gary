@@ -15,22 +15,18 @@ use crate::id::IdError;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Permission {
     Accessibility,
-    AudioCapture,
     Automation,
     Bluetooth,
     Calendars,
-    Camera,
     Location,
 }
 
 impl Permission {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 5] = [
         Self::Accessibility,
-        Self::AudioCapture,
         Self::Automation,
         Self::Bluetooth,
         Self::Calendars,
-        Self::Camera,
         Self::Location,
     ];
 
@@ -38,11 +34,9 @@ impl Permission {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Accessibility => "accessibility",
-            Self::AudioCapture => "audio-capture",
             Self::Automation => "automation",
             Self::Bluetooth => "bluetooth",
             Self::Calendars => "calendars",
-            Self::Camera => "camera",
             Self::Location => "location",
         }
     }
@@ -50,11 +44,9 @@ impl Permission {
     pub fn parse(raw: &str) -> Result<Self, IdError> {
         match raw {
             "accessibility" => Ok(Self::Accessibility),
-            "audio-capture" => Ok(Self::AudioCapture),
             "automation" => Ok(Self::Automation),
             "bluetooth" => Ok(Self::Bluetooth),
             "calendars" => Ok(Self::Calendars),
-            "camera" => Ok(Self::Camera),
             "location" => Ok(Self::Location),
             _ => Err(IdError::UnknownPermission(raw.to_owned())),
         }

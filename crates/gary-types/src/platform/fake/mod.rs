@@ -8,18 +8,15 @@ mod system;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
-use crate::color::Rgba;
 use crate::geometry::{DisplayInfo, SurfaceLayer};
-use crate::id::{DisplayId, Pid};
+use crate::id::DisplayId;
 use crate::input::{Hotkey, HyperKeySpec};
 use crate::invariant::InvariantViolation;
 use crate::permissions::{Permission, PermissionState, PermissionsPort};
 use crate::platform::{
     AirPlayTarget, AudioDeviceSummary, AudioScope, AudioSnapshot, AwakeMode, BatterySnapshot,
-    BluetoothSnapshot, CalendarSnapshot, CameraDevice, CameraFrame, CameraResolution,
-    CameraSystemEffects, DiagnosticsSnapshot, DockEdge, Equalizer, FocusSnapshot, InstalledApp,
-    MediaCommand, NowPlayingSnapshot, Platform, PowerAction, RasterImage, WifiNetwork,
-    WifiSnapshot,
+    BluetoothSnapshot, CalendarSnapshot, DiagnosticsSnapshot, FocusSnapshot, MediaCommand,
+    NowPlayingSnapshot, Platform, PowerAction, RasterImage, WifiNetwork, WifiSnapshot,
 };
 
 pub use mutations::FakeMutation;
@@ -27,18 +24,6 @@ pub use mutations::FakeMutation;
 use desktop::DesktopState;
 use media::{AudioState, ConnectivityState};
 use system::{InputState, PermissionsState};
-
-struct FakeCameraGuard {
-    inner: Arc<Mutex<Inner>>,
-}
-
-impl Drop for FakeCameraGuard {
-    fn drop(&mut self) {
-        if let Ok(mut g) = self.inner.lock() {
-            g.mutations.push(FakeMutation::StopCameraCapture);
-        }
-    }
-}
 
 struct Inner {
     desktop: DesktopState,
@@ -48,12 +33,7 @@ struct Inner {
     permissions: PermissionsState,
     awake_mode: AwakeMode,
     now_playing: NowPlayingSnapshot,
-    installed_apps: Vec<InstalledApp>,
-    clipboard_text: Option<String>,
     calendar: CalendarSnapshot,
-    camera_devices: Vec<CameraDevice>,
-    camera_effects: CameraSystemEffects,
-    camera_error: Option<String>,
     mutations: Vec<FakeMutation>,
 }
 
@@ -67,12 +47,7 @@ impl Default for Inner {
             permissions: PermissionsState::default(),
             awake_mode: AwakeMode::Off,
             now_playing: NowPlayingSnapshot::default(),
-            installed_apps: Vec::new(),
-            clipboard_text: None,
             calendar: CalendarSnapshot::default(),
-            camera_devices: Vec::new(),
-            camera_effects: CameraSystemEffects::default(),
-            camera_error: None,
             mutations: Vec::new(),
         }
     }
@@ -141,11 +116,6 @@ impl FakePlatform {
         self.mutate(|g| g.now_playing = snapshot);
     }
 
-    /// Replaces the installed application list reported by [`Platform::installed_apps`].
-    pub fn set_installed_apps(&self, apps: Vec<InstalledApp>) {
-        self.mutate(|g| g.installed_apps = apps);
-    }
-
     /// Replaces the audio endpoint list and active output/input device ids.
     pub fn set_audio_devices(
         &self,
@@ -161,11 +131,6 @@ impl FakePlatform {
         self.mutate(|g| g.audio.set_airplay_targets(targets));
     }
 
-    /// Forces [`Platform::set_equalizer`] to return an error (or clears the injected error).
-    pub fn set_equalizer_error(&self, err: Option<String>) {
-        self.mutate(|g| g.audio.set_equalizer_error(err));
-    }
-
     /// Sets the authorization state for one permission without recording a mutation.
     pub fn set_permission(&self, perm: Permission, state: PermissionState) {
         self.mutate(|g| g.permissions.set_state(perm, state));
@@ -174,21 +139,6 @@ impl FakePlatform {
     /// Replaces the snapshot reported by [`Platform::calendar_snapshot`].
     pub fn set_calendar_snapshot(&self, snapshot: CalendarSnapshot) {
         self.mutate(|g| g.calendar = snapshot);
-    }
-
-    /// Replaces the device list reported by [`Platform::camera_devices`].
-    pub fn set_camera_devices(&self, devices: Vec<CameraDevice>) {
-        self.mutate(|g| g.camera_devices = devices);
-    }
-
-    /// Replaces the simulated AVFoundation video effects state for camera tests.
-    pub fn set_camera_effects(&self, effects: CameraSystemEffects) {
-        self.mutate(|g| g.camera_effects = effects);
-    }
-
-    /// Forces [`Platform::start_camera_capture`] to fail with `err` (or clears the injected error).
-    pub fn set_camera_error(&self, err: Option<String>) {
-        self.mutate(|g| g.camera_error = err);
     }
 
     /// Returns the currently registered global hotkey set.
@@ -277,34 +227,11 @@ impl Platform for FakePlatform {
     fn set_menubar_hidden(&self, hidden: bool) -> bool {
         self.mutate_record(|_| FakeMutation::SetMenuBarHidden(hidden))
     }
-    fn get_dock_autohide(&self) -> Option<bool> {
-        self.with_state(|g| g.desktop.dock_autohide)
-    }
     fn set_dock_autohide(&self, enabled: bool) -> bool {
         self.mutate_record(|g| g.desktop.set_dock_autohide(enabled))
     }
-    fn set_dock_reserve(&self, reserve: Option<(DockEdge, f64)>) -> bool {
-        self.mutate_record(|_| FakeMutation::SetDockReserve(reserve))
-    }
     fn rasterize_symbol(&self, name: &str, point_size: f64, scale: usize) -> Option<RasterImage> {
         desktop::fake_raster(!name.is_empty(), point_size, scale, 128, 255)
-    }
-    fn installed_apps(&self) -> Vec<InstalledApp> {
-        self.with_state(|g| g.installed_apps.clone())
-            .unwrap_or_default()
-    }
-    fn reveal_in_finder(&self, path: &str) -> Result<(), String> {
-        self.record(FakeMutation::RevealInFinder(path.to_owned()));
-        Ok(())
-    }
-    fn write_clipboard_text(&self, text: &str) -> bool {
-        self.mutate_record(|g| {
-            g.clipboard_text = Some(text.to_owned());
-            FakeMutation::WriteClipboard(text.to_owned())
-        })
-    }
-    fn read_clipboard_text(&self) -> Option<String> {
-        self.with_state(|g| g.clipboard_text.clone()).flatten()
     }
     fn diagnostics(&self) -> DiagnosticsSnapshot {
         system::diagnostics(self.with_state(|g| g.desktop.displays.len()).unwrap_or(0))
@@ -315,10 +242,6 @@ impl Platform for FakePlatform {
     fn activate_app(&self, app: &str) -> Result<(), String> {
         self.record(FakeMutation::ActivateApp(app.to_owned()));
         Ok(())
-    }
-    fn restore_app_focus(&self, pid: Pid) -> bool {
-        self.record(FakeMutation::RestoreAppFocus(pid));
-        true
     }
     fn audio_snapshot(&self) -> AudioSnapshot {
         self.with_state(|g| g.audio.snapshot())
@@ -332,17 +255,6 @@ impl Platform for FakePlatform {
     }
     fn set_default_audio_device(&self, scope: AudioScope, device_id: &str) -> bool {
         self.mutate_record(|g| g.audio.set_default_device(scope, device_id))
-    }
-    fn set_equalizer(&self, eq: Option<Equalizer>) -> Result<(), String> {
-        self.mutate(|g| {
-            let (res, mutation) = g.audio.set_equalizer(eq);
-            g.mutations.push(mutation);
-            res
-        })
-        .unwrap_or_else(|| Err("lock poisoned".to_owned()))
-    }
-    fn current_equalizer(&self) -> Option<Equalizer> {
-        self.with_state(|g| g.audio.current_equalizer()).flatten()
     }
     fn bluetooth_snapshot(&self) -> BluetoothSnapshot {
         self.with_state(|g| g.connectivity.bluetooth_snapshot())
@@ -380,16 +292,6 @@ impl Platform for FakePlatform {
         } else {
             Err("lock poisoned".to_owned())
         }
-    }
-    fn sample_wallpaper_band(&self, _display: &DisplayId) -> Option<Rgba> {
-        self.with_state(|g| g.desktop.wallpaper_band_avg)
-    }
-    fn set_wallpaper(&self, path: &str) -> Result<(), String> {
-        if path.is_empty() {
-            return Err("wallpaper path must not be empty".to_owned());
-        }
-        self.record(FakeMutation::SetWallpaper(path.to_owned()));
-        Ok(())
     }
     fn seek_media(&self, seconds: f64) -> bool {
         self.record(FakeMutation::SeekMedia(seconds));
@@ -466,76 +368,8 @@ impl Platform for FakePlatform {
         self.record(FakeMutation::OpenUrl(url.to_owned()));
         Ok(())
     }
-    fn paste_text(&self, text: &str) -> bool {
-        self.mutate_record(|g| {
-            g.clipboard_text = Some(text.to_owned());
-            FakeMutation::PasteText(text.to_owned())
-        })
-    }
-    fn write_clipboard_image_png(&self, _rgba: &[u8], width: u32, height: u32) -> bool {
-        self.mutate_record(|_| FakeMutation::WriteClipboardImage(width, height))
-    }
-    fn save_image_png(
-        &self,
-        path: &std::path::Path,
-        _rgba: &[u8],
-        width: u32,
-        height: u32,
-    ) -> Result<(), String> {
-        self.record(FakeMutation::SaveImagePng(
-            path.display().to_string(),
-            width,
-            height,
-        ));
-        Ok(())
-    }
     fn calendar_snapshot(&self) -> CalendarSnapshot {
         self.with_state(|g| g.calendar.clone()).unwrap_or_default()
-    }
-    fn camera_devices(&self) -> Vec<CameraDevice> {
-        self.with_state(|g| g.camera_devices.clone())
-            .unwrap_or_default()
-    }
-    fn camera_system_effects(&self, _device_id: Option<&str>) -> CameraSystemEffects {
-        self.with_state(|g| g.camera_effects).unwrap_or_default()
-    }
-    fn set_camera_center_stage(&self, enabled: bool) -> bool {
-        self.mutate(|g| {
-            g.mutations
-                .push(FakeMutation::SetCameraCenterStage(enabled));
-            if g.camera_effects.center_stage_supported {
-                g.camera_effects.center_stage_enabled = enabled;
-                true
-            } else {
-                false
-            }
-        })
-        .unwrap_or(false)
-    }
-    fn show_camera_video_effects(&self) -> bool {
-        self.record(FakeMutation::ShowCameraVideoEffects);
-        true
-    }
-    fn start_camera_capture(
-        &self,
-        device_id: Option<&str>,
-        resolution: CameraResolution,
-        _on_frame: Arc<dyn Fn(CameraFrame) + Send + Sync>,
-        _on_error: Arc<dyn Fn(String) + Send + Sync>,
-    ) -> Result<Box<dyn Send>, String> {
-        let err = self.mutate(|g| {
-            g.mutations.push(FakeMutation::StartCameraCapture(
-                device_id.map(ToOwned::to_owned),
-                resolution,
-            ));
-            g.camera_error.clone()
-        });
-        if let Some(Some(message)) = err {
-            return Err(message);
-        }
-        Ok(Box::new(FakeCameraGuard {
-            inner: Arc::clone(&self.inner),
-        }))
     }
 }
 
@@ -550,7 +384,7 @@ mod tests {
     use super::{FakeMutation, FakePlatform, clamp_unit, desktop};
     use crate::input::{Hotkey, KeyName, Modifiers};
     use crate::permissions::{Permission, PermissionState};
-    use crate::platform::{AudioScope, AwakeMode, DockEdge, Platform};
+    use crate::platform::{AudioScope, AwakeMode, Platform};
 
     fn hostile_f32_gen() -> Gen<f32> {
         gens::one_of([
@@ -628,20 +462,13 @@ mod tests {
         TriggerHotkey(Hotkey),
         SetMenuBarHidden(bool),
         SetDockAutoHide(bool),
-        SetDockReserve(Option<f64>),
         SetBluetoothPower(bool),
-        RevealInFinder,
-        WriteClipboard,
     }
 
     fn op_gen() -> Gen<Op> {
         let scope = gens::constant_from([AudioScope::Output, AudioScope::Input]);
         let perm = gens::constant_from(Permission::ALL);
         let opt_perm = gens::one_of([gens::constant(None), perm.clone().map(Some)]);
-        let dock_res = gens::one_of([
-            gens::constant(None),
-            gens::f64().allow_nan(true).allow_infinity(true).map(Some),
-        ]);
         gens::one_of([
             hostile_f32_gen().map(Op::SetBrightness),
             gens::tuple((scope.clone(), hostile_f32_gen())).map(|(s, v)| Op::SetVolume(s, v)),
@@ -655,10 +482,7 @@ mod tests {
             hotkey_gen().map(Op::TriggerHotkey),
             gens::bool().map(Op::SetMenuBarHidden),
             gens::bool().map(Op::SetDockAutoHide),
-            dock_res.map(Op::SetDockReserve),
             gens::bool().map(Op::SetBluetoothPower),
-            gens::constant(Op::RevealInFinder),
-            gens::constant(Op::WriteClipboard),
         ])
     }
     #[tear_pbt::test]
@@ -921,17 +745,8 @@ mod tests {
                     Op::SetDockAutoHide(e) => {
                         let _ = fake.set_dock_autohide(e);
                     }
-                    Op::SetDockReserve(r) => {
-                        let _ = fake.set_dock_reserve(r.map(|px| (DockEdge::Bottom, px)));
-                    }
                     Op::SetBluetoothPower(on) => {
                         let _ = fake.set_bluetooth_power(on);
-                    }
-                    Op::RevealInFinder => {
-                        prop_assert!(fake.reveal_in_finder("/Applications/Safari.app").is_ok());
-                    }
-                    Op::WriteClipboard => {
-                        prop_assert!(fake.write_clipboard_text("gary"));
                     }
                 }
                 prop_assert!(fake.check_invariants().is_ok());

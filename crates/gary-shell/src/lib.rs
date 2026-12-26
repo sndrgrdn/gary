@@ -29,7 +29,6 @@ pub use feeds::TopicFeedScheduler;
 pub use gary_plugins::{BuiltinPlugin, builtin_plugins};
 pub use live::{
     LiveAppState, monotonic_since, now_wall, run_live_shell, run_live_shell_with_daemon,
-    run_live_shell_with_overlays,
 };
 pub use symbols::PlatformSymbolProvider;
 pub use ui_lower::MARQUEE_CHAR_WIDTH_FACTOR;

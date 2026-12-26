@@ -22,11 +22,9 @@ impl MacosPermissions {
     fn tcc_service(perm: Permission) -> &'static str {
         match perm {
             Permission::Accessibility => "kTCCServiceAccessibility",
-            Permission::AudioCapture => "kTCCServiceAudioCapture",
             Permission::Automation => "kTCCServiceAppleEvents",
             Permission::Bluetooth => "kTCCServiceBluetoothAlways",
             Permission::Calendars => "kTCCServiceCalendar",
-            Permission::Camera => "kTCCServiceCamera",
             Permission::Location => "kTCCServiceLocation",
         }
     }
@@ -36,9 +34,6 @@ impl MacosPermissions {
             Some(Permission::Accessibility) => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
             }
-            Some(Permission::AudioCapture) => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture"
-            }
             Some(Permission::Automation) => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
             }
@@ -47,9 +42,6 @@ impl MacosPermissions {
             }
             Some(Permission::Calendars) => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars"
-            }
-            Some(Permission::Camera) => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera"
             }
             Some(Permission::Location) => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices"
@@ -86,12 +78,6 @@ impl PermissionsPort for MacosPermissions {
         }
         if perm == Permission::Calendars {
             let state = crate::calendar::request_calendar_access();
-            if state.is_granted() {
-                return state;
-            }
-        }
-        if perm == Permission::Camera {
-            let state = crate::camera::request_camera_access();
             if state.is_granted() {
                 return state;
             }

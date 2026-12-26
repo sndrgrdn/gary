@@ -1,4 +1,4 @@
-//! Built-in `gary.wm` plugin: menu bar workspace switcher backed by `gary-wm.sock`.
+//! Built-in `gary.wm` plugin: menu bar workspace switcher backed by `carapace.sock`.
 
 use gary_plugin_sdk::{
     Align, CapabilityName, Effect, GaryPlugin, Icon, Input, Label, MenuBarItem, Never,
